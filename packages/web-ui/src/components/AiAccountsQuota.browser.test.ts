@@ -132,8 +132,8 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           const headerRows = Array.from(document.querySelectorAll(".ai-header-quota-row")).map(row => ({
             label: row.querySelector(".ai-header-quota-label").textContent,
             pct: row.querySelector(".ai-header-quota-pct").textContent,
-            fill: row.querySelector(".ai-quota-fill").getAttribute("style"),
-            tone: row.querySelector(".ai-quota-fill").className.replace("ai-quota-fill ", ""),
+            fill: row.querySelector(".quota-ring").getAttribute("data-percent"),
+            tone: row.querySelector(".quota-ring-fill").getAttribute("class").replace("quota-ring-fill ", ""),
             overflows: overflows(row.querySelector(".ai-header-quota-pct")),
             wraps: row.getBoundingClientRect().height
               > row.querySelector(".ai-header-quota-label").getBoundingClientRect().height * 1.6,
@@ -164,7 +164,7 @@ it("shows remaining quota in the accounts panel header and detail", async contex
   const bundle = output.output.find(chunk => chunk.type === "chunk");
   if (!bundle) throw new Error("Missing browser bundle");
   const styles = await Promise.all(
-    ["tokens.css", "styles.css", "components/ai-accounts.css"].map(file => readFile(join(root, "src", file), "utf8"))
+    ["tokens.css", "styles.css", "components/quota-ring.css", "components/ai-accounts.css"].map(file => readFile(join(root, "src", file), "utf8"))
   );
   const html = '<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css><div id=app style="width:1100px"></div><pre></pre><script type=module src=/app.js></script>';
   const server = createServer((req, res) => {
@@ -214,7 +214,7 @@ it("shows remaining quota in the accounts panel header and detail", async contex
     // Collapsed header: the two Gemini windows, as remaining.
     expect(result.headerRows.map((r: { label: string }) => r.label)).toEqual(["Gemini 5h", "Gemini 周"]);
     expect(result.headerRows.map((r: { pct: string }) => r.pct)).toEqual(["剩余 100%", "剩余 68.2%"]);
-    expect(result.headerRows.map((r: { fill: string }) => r.fill)).toEqual(["width: 100%;", "width: 68.2%;"]);
+    expect(result.headerRows.map((r: { fill: string }) => r.fill)).toEqual(["100", "68.2"]);
     expect(result.headerRows.map((r: { tone: string }) => r.tone)).toEqual(["ok", "ok"]);
     // The decimal value must fit its column on one line.
     expect(result.headerRows.map((r: { overflows: boolean }) => r.overflows)).toEqual([false, false]);

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
-import { killProcessTree } from "../shared/process.js";
+import { killProcessTree, spawnCli } from "../shared/process.js";
 import type { ProcessTransport, SpawnedTransportProcess } from "../transport.js";
 
 export interface JsonRpcRequestMessage {
@@ -65,12 +65,11 @@ export class StdioJsonRpcClient {
       });
     } else {
       this.isRemoteTransport = false;
-      this.proc = spawn(this.command, this.args, {
+      this.proc = spawnCli(this.command, this.args, {
         cwd: this.options.cwd,
         env: { ...process.env, ...this.options.env },
-        shell: process.platform === "win32",
         stdio: ["pipe", "pipe", "pipe"],
-      });
+      }) as ChildProcessWithoutNullStreams;
     }
 
     const rl = readline.createInterface({ input: this.proc.stdout });

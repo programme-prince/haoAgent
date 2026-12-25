@@ -581,6 +581,7 @@
       "global": "User global",
       "builtin": "Built-in"
     },
+    "antigravityBuiltin": "Antigravity Built-in Skills",
     "clearSourceTitle": "Click to clear source filter",
     "searchPlaceholder": "Search skill name, summary, or source...",
     "searchAria": "Search skills",

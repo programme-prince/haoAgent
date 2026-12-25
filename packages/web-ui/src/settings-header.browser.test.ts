@@ -57,7 +57,10 @@ it("renders the settings header as a breadcrumb with a compact close control", a
           import React from "react";
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
+          import { initI18n } from "./src/i18n/index.js";
           import { SettingsPage } from "./src/components/SettingsPage.tsx";
+
+          initI18n();
 
           const h = React.createElement;
           const noop = () => {};

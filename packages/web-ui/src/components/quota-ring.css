@@ -1,0 +1,28 @@
+/* Shared circular quota ring — design tokens only */
+
+.quota-ring {
+  display: block;
+  flex-shrink: 0;
+}
+
+.quota-ring-track {
+  fill: none;
+  stroke: var(--color-border-strong);
+}
+
+.quota-ring-fill {
+  fill: none;
+  transition: stroke-dashoffset var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.quota-ring-fill.ok {
+  stroke: var(--color-success);
+}
+
+.quota-ring-fill.warn {
+  stroke: var(--color-warning);
+}
+
+.quota-ring-fill.err {
+  stroke: var(--color-error);
+}

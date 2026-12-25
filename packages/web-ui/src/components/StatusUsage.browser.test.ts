@@ -59,8 +59,8 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
           import "./src/test-setup.ts";
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
-          import { StatusUsage, useStatusUsage } from "./src/components/StatusUsage.tsx";
-          import { pickStatusUsageSummary } from "./src/components/ai-account-shared.ts";
+          import { StatusUsageChip, StatusUsagePopover, useStatusUsage } from "./src/components/StatusUsage.tsx";
+          import { pickStatusUsageItems } from "./src/components/ai-account-shared.ts";
           import { RuntimeBrandIcon } from "./src/icons.tsx";
 
           const HOUR = 3600000;
@@ -119,6 +119,22 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
                 activeAccountId: null, todayTokens: 0, accounts: [] },
               { provider: "opencode", displayName: "OpenCode", subtitle: "", isolationMode: "env-home",
                 activeAccountId: null, todayTokens: 0, accounts: [] },
+              {
+                provider: "dsh", displayName: "DeepSeek Harness", subtitle: "", isolationMode: "env-home",
+                activeAccountId: null, todayTokens: 0, accounts: [],
+                systemDefaultStatus: {
+                  authState: "authenticated", email: "me@example.com", planLabel: null,
+                  authMethod: "dsh-account", detail: null,
+                  quota: {
+                    status: "ok", source: "api", updatedAt: new Date(now - 2 * 60000).toISOString(), error: null,
+                    buckets: [
+                      { id: "dsh-balance-cny", label: "充值余额", window: "other", kind: "balance", amount: "12.34", currency: "CNY", usedPercent: 0, remainingPercent: 0, resetsAt: null },
+                      { id: "dsh-bonus-cny", label: "赠金", window: "other", kind: "bonus", amount: "5.00", currency: "CNY", usedPercent: 0, remainingPercent: 0, resetsAt: null },
+                      { id: "dsh-cost-cny", label: "累计消费", window: "other", kind: "cost", amount: "88.00", currency: "CNY", usedPercent: 0, remainingPercent: 0, resetsAt: null },
+                    ],
+                  },
+                },
+              },
             ],
           };
           // Same engines, but no readable quota anywhere (logged out / API key only).
@@ -138,6 +154,7 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
             { type: "codex-app", label: "Codex" },
             { type: "antigravity", label: "Antigravity CLI" },
             { type: "opencode", label: "OpenCode CLI" },
+            { type: "dsh", label: "DeepSeek Harness" },
           ];
 
           const calls = [];
@@ -148,12 +165,14 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
 
           const opened = [];
           const h = React.createElement;
-          // Mirrors how App wires the bar into the existing engine icon row.
+          // Mirrors how App wires per-engine chips + one shared popover into the engine icon row.
           function StatusBar() {
             const usage = useStatusUsage(() => {});
-            const summary = usage.snapshot
-              ? pickStatusUsageSummary(usage.snapshot, RUNTIMES.map(r => r.type))
+            const [popoverState, setPopoverState] = React.useState(null);
+            const items = usage.snapshot
+              ? pickStatusUsageItems(usage.snapshot, RUNTIMES.map(r => r.type))
               : null;
+            const anchorEl = popoverState && items?.has(popoverState.provider) ? popoverState.anchor : null;
             return h("div", { className: "shell", style: { height: "100%" } },
               h("div", { className: "topbar" }),
               h("div", { className: "main" }),
@@ -161,17 +180,27 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
                 h("div", { className: "status-group" },
                   h("span", { className: "status-conn-btn" }, "已连接"),
                   h("span", { className: "status-runtimes" },
-                    RUNTIMES.map(r => h("span", {
-                      key: r.type, className: "status-runtime", title: r.label + " · 可用",
-                      "data-runtime": r.type,
-                    },
-                      h(RuntimeBrandIcon, { type: r.type, size: 12 }),
-                      summary && summary.provider === r.type && h(StatusUsage, {
-                        usage, summary,
-                        onOpenUsage: () => opened.push("usage"),
-                        onOpenAccounts: () => opened.push("accounts"),
-                      })
-                    ))
+                    RUNTIMES.map(r => {
+                      const item = items?.get(r.type);
+                      return h("span", {
+                        key: r.type, className: "status-runtime", title: r.label + " · 可用",
+                        "data-runtime": r.type,
+                      },
+                        h(RuntimeBrandIcon, { type: r.type, size: 12 }),
+                        item && h(StatusUsageChip, {
+                          item,
+                          expanded: popoverState?.provider === r.type && Boolean(anchorEl),
+                          onToggle: (provider, anchor) => setPopoverState(prev => prev?.provider === provider ? null : { provider, anchor }),
+                        })
+                      );
+                    }),
+                    h(StatusUsagePopover, {
+                      usage,
+                      anchorEl,
+                      onClose: () => setPopoverState(null),
+                      onOpenUsage: () => opened.push("usage"),
+                      onOpenAccounts: () => opened.push("accounts"),
+                    })
                   )
                 )
               )
@@ -182,7 +211,9 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
           flushSync(() => createRoot(container).render(h(StatusBar)));
 
           const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-          const bar = () => document.querySelector(".status-usage-btn");
+          const bar = () => document.querySelector('.status-usage-btn[data-provider="claude-sdk"]');
+          const agyBar = () => document.querySelector('.status-usage-btn[data-provider="antigravity"]');
+          const dshBar = () => document.querySelector('.status-usage-btn[data-provider="dsh"]');
           const popover = () => document.querySelector(".status-usage-popover");
           const runtimeSpan = type => document.querySelector('.status-runtime[data-runtime="' + type + '"]');
 
@@ -190,6 +221,8 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
           for (let i = 0; i < 100 && !bar(); i++) await wait(20);
 
           const chip = bar();
+          const agyChip = agyBar();
+          const dshChip = dshBar();
           const chipRect = chip.getBoundingClientRect();
           const chipText = chip.textContent;
           const chipSvgCount = chip.querySelectorAll("svg").length;
@@ -206,12 +239,16 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
           const chipHeight = Math.round(chipRect.height);
           const statusbarHeight = Math.round(footerRect.height);
           const chipWidth = Math.round(chipRect.width);
-          const fillStyle = chip.querySelector(".status-usage-bar-fill").getAttribute("style");
-          const fillTone = chip.querySelector(".status-usage-bar-fill").className.replace("status-usage-bar-fill ", "");
+          const fillStyle = chip.querySelector(".quota-ring").getAttribute("data-percent");
+          const fillTone = chip.querySelector(".quota-ring-fill").getAttribute("class").replace("quota-ring-fill ", "");
+          const agyFill = agyChip.querySelector(".quota-ring").getAttribute("data-percent");
+          const dshText = dshChip.textContent;
+          const dshTitle = dshChip.getAttribute("title");
           // The bar sits directly after its own icon and before the next engine's icon.
           const afterIcon = chipRect.left >= iconRect.right - 0.5;
           const beforeNextIcon = chipRect.right <= nextIconRect.left + 0.5;
           const barCount = document.querySelectorAll(".status-usage-btn").length;
+          const providersWithChip = Array.from(document.querySelectorAll(".status-usage-btn")).map(el => el.getAttribute("data-provider"));
 
           chip.click();
           await wait(50);
@@ -233,8 +270,8 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
             bars: Array.from(row.querySelectorAll(".status-usage-bar-row")).map(barRow => ({
               label: barRow.querySelector(".status-usage-bar-label").textContent,
               pct: barRow.querySelector(".status-usage-bar-pct").textContent,
-              fill: barRow.querySelector(".status-usage-bar-fill").getAttribute("style"),
-              tone: barRow.querySelector(".status-usage-bar-fill").className.replace("status-usage-bar-fill ", ""),
+              fill: barRow.querySelector(".quota-ring")?.getAttribute("data-percent") ?? null,
+              tone: barRow.querySelector(".quota-ring-fill")?.getAttribute("class").replace("quota-ring-fill ", "") ?? null,
               // A decimal percentage must stay on one line inside its column: if it
               // wrapped, the row would grow past the single-line label beside it.
               pctOverflows: barRow.querySelector(".status-usage-bar-pct").scrollWidth
@@ -255,6 +292,19 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
           await wait(30);
           const closedAfterLink = !popover();
           const openedAfterLink = [...opened];
+
+          // Clicking another engine's chip while open re-anchors the single shared popover.
+          chip.click();
+          await wait(30);
+          dshChip.click();
+          await wait(50);
+          const popoverCountAfterSwitch = document.querySelectorAll(".status-usage-popover").length;
+          const dshExpandedAfterSwitch = dshChip.getAttribute("aria-expanded");
+          const claudeExpandedAfterSwitch = chip.getAttribute("aria-expanded");
+          const dshPopoverLeft = Math.round(popover().getBoundingClientRect().left);
+          const dshChipLeft = Math.round(dshChip.getBoundingClientRect().left);
+          dshChip.click();
+          await wait(30);
 
           // Reopen and dismiss with Escape.
           chip.click();
@@ -295,23 +345,41 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
           chip.click();
           await wait(30);
 
-          // With no readable quota anywhere, the bar must disappear rather than sit dead.
+          // Quota-only updates must not bounce back into POST /quota/refresh.
+          const callsBeforeQuotaEvent = calls.length;
+          window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", { detail: { reason: "quota" } }));
+          await wait(120);
+          const callsAfterQuotaEvent = calls.slice(callsBeforeQuotaEvent);
+
+          // An attached quota snapshot updates immediately with zero HTTP calls.
+          const callsBeforeInlineQuota = calls.length;
+          window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", {
+            detail: { reason: "quota", snapshot: withoutQuota },
+          }));
+          await wait(60);
+          const barAfterInlineQuota = document.querySelectorAll(".status-usage-btn").length;
+          const callsAfterInlineQuota = calls.slice(callsBeforeInlineQuota);
+
+          // Re-hydrate with no readable quota anywhere via plain event.
           payload = withoutQuota;
           window.dispatchEvent(new CustomEvent("haoagent:accounts-updated"));
           await wait(120);
           const barAfterNoQuota = document.querySelectorAll(".status-usage-btn").length;
-          const iconsStillThere = document.querySelectorAll(".status-runtime svg").length;
+          const iconsStillThere = document.querySelectorAll(".status-runtime > svg").length;
 
           document.querySelector("body > pre").textContent = JSON.stringify({
             chipText, chipSvgCount, chipTitle, chipAriaLabel, chipHeight, chipWidth, statusbarHeight,
-            statusbarText, parentRuntime, afterIcon, beforeNextIcon, barCount, fillStyle, fillTone,
+            statusbarText, parentRuntime, afterIcon, beforeNextIcon, barCount, providersWithChip,
+            fillStyle, fillTone, agyFill, dshText, dshTitle,
+            popoverCountAfterSwitch, dshExpandedAfterSwitch, claudeExpandedAfterSwitch, dshPopoverLeft, dshChipLeft,
             chipExpandedBefore, popoverBeforeOpen, expandedAfterOpen,
             rows, links, updatedNote, aboveChip, insideViewport,
             closedAfterLink, openedAfterLink, closedAfterEscape, closedAfterOutside,
             popoverPosition, popoverDisplay, popoverOverflowY, popoverConnected, bodyScrolls,
             popoverWidth: Math.round(popRect.width), popoverHeight: Math.round(popRect.height),
             footerAtBottom: Math.abs(footerRect.bottom - shellRect.bottom) < 1,
-            short, barAfterNoQuota, iconsStillThere,
+            short, callsAfterQuotaEvent, barAfterInlineQuota, callsAfterInlineQuota,
+            barAfterNoQuota, iconsStillThere,
             calls,
           });
         `;
@@ -323,7 +391,7 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
   const bundle = output.output.find(chunk => chunk.type === "chunk");
   if (!bundle) throw new Error("Missing browser bundle");
   const styles = await Promise.all(
-    ["tokens.css", "styles.css", "components/status-usage.css"].map(file => readFile(join(root, "src", file), "utf8"))
+    ["tokens.css", "styles.css", "components/quota-ring.css", "components/status-usage.css"].map(file => readFile(join(root, "src", file), "utf8"))
   );
   const html = '<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css><div id=app style="width:1200px;height:700px"></div><div id=outside style="width:50px;height:50px"></div><pre></pre><script type=module src=/app.js></script>';
   const server = createServer((req, res) => {
@@ -373,20 +441,31 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
     }
     expect(result).toBeTruthy();
 
-    // Bar: bare, inside the icon span of the engine with the least quota left
-    // (Claude weekly: 9% remaining, 91% used).
-    expect(result.barCount).toBe(1);
+    // Per-engine chips: Claude (ring 9% warn), Antigravity (ring 17.8% warn), and
+    // DeepSeek Harness (compact balance text). OpenCode and Codex stay bare icons.
+    expect(result.barCount).toBe(3);
+    expect(result.providersWithChip).toEqual(["claude-sdk", "antigravity", "dsh"]);
     expect(result.parentRuntime).toBe("claude-sdk");
     expect(result.afterIcon).toBe(true);
     expect(result.beforeNextIcon).toBe(true);
     expect(result.chipText).toBe("");
-    expect(result.chipSvgCount).toBe(0);
-    // The status bar reads exactly as it did before, bar aside.
-    expect(result.statusbarText).toBe("已连接");
-    // Bar length is what is left, so a nearly spent window is a nearly empty bar.
-    expect(result.fillStyle).toBe("width: 9%;");
+    expect(result.chipSvgCount).toBe(1);
+    expect(result.agyFill).toBe("17.8");
+    expect(result.dshText).toContain("12.34");
+    expect(result.dshTitle).toContain("充值余额");
+    expect(result.dshTitle).toContain("赠金");
+    expect(result.dshTitle).toContain("累计消费");
+    expect(result.statusbarText).toContain("已连接");
+    expect(result.statusbarText).toContain("12.34");
+    // Switching triggers keeps exactly one popover open and moves its anchor.
+    expect(result.popoverCountAfterSwitch).toBe(1);
+    expect(result.dshExpandedAfterSwitch).toBe("true");
+    expect(result.claudeExpandedAfterSwitch).toBe("false");
+    expect(result.dshPopoverLeft).toBeGreaterThanOrEqual(result.dshChipLeft - 2);
+    // Ring arc matches what is left, so a nearly spent window is a nearly empty ring.
+    expect(result.fillStyle).toBe("9");
     expect(result.fillTone).toBe("warn");
-    expect(result.chipWidth).toBeLessThanOrEqual(40);
+    expect(result.chipWidth).toBeLessThanOrEqual(24);
     expect(result.chipHeight).toBeLessThanOrEqual(26);
     expect(result.statusbarHeight).toBe(26);
     expect(result.footerAtBottom).toBe(true);
@@ -397,18 +476,18 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
     expect(result.chipExpandedBefore).toBe("false");
     expect(result.popoverBeforeOpen).toBe(false);
 
-    // Popover: only logged-in / used engines, each with its own quota bars.
+    // Popover: only logged-in / used engines, each with its own quota rings or amounts.
     expect(result.expandedAfterOpen).toBe("true");
-    expect(result.rows.map((r: { name: string }) => r.name)).toEqual(["Antigravity", "Claude Code"]);
+    expect(result.rows.map((r: { name: string }) => r.name)).toEqual(["Antigravity", "Claude Code", "DeepSeek Harness"]);
     expect(result.rows[0].meta).toBe("1h 11m 后重置");
     expect(result.rows[0].bars.map((b: { label: string }) => b.label)).toEqual([
       "Gemini 5h", "Gemini 周", "Claude / GPT 5h", "Claude / GPT 周",
     ]);
     // Text shows the engine's own remaining figure, decimals and all.
     expect(result.rows[0].bars.map((b: { pct: string }) => b.pct)).toEqual(["17.8%", "68.2%", "100%", "50%"]);
-    // Bar length matches the remaining figure, not 100 − used.
+    // Ring arc matches the remaining figure, not 100 − used.
     expect(result.rows[0].bars.map((b: { fill: string }) => b.fill)).toEqual([
-      "width: 17.8%;", "width: 68.2%;", "width: 100%;", "width: 50%;",
+      "17.8", "68.2", "100", "50",
     ]);
     // Colour still warns on how much is used.
     expect(result.rows[0].bars[0].tone).toBe("warn");
@@ -422,7 +501,7 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
     expect(result.rows[1].title).toBe("管理 Claude Code 账户 · 今日 13.9M tok");
     expect(result.rows[1].bars.map((b: { label: string }) => b.label)).toEqual(["5h 限额", "周限额"]);
     expect(result.rows[1].bars.map((b: { pct: string }) => b.pct)).toEqual(["88%", "9%"]);
-    expect(result.rows[1].bars.map((b: { fill: string }) => b.fill)).toEqual(["width: 88%;", "width: 9%;"]);
+    expect(result.rows[1].bars.map((b: { fill: string }) => b.fill)).toEqual(["88", "9"]);
     expect(result.rows[1].bars[1].tone).toBe("warn");
 
     // Footer and placement.
@@ -453,11 +532,19 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
     expect(result.short.height).toBeLessThanOrEqual(result.short.chipTop - 16);
     expect(result.short.bodyOverflowY).toBe("auto");
     expect(result.short.bodyScrolls).toBe(true);
-    expect(result.short.rowsRendered).toBe(2);
+    expect(result.short.rowsRendered).toBe(3);
+
+    // Quota-only event triggers a read-only GET (no POST /quota/refresh bounce).
+    expect(result.callsAfterQuotaEvent).toEqual([
+      { url: "http://127.0.0.1:18790/api/v1/ai-accounts", method: "GET" },
+    ]);
+    // Inline snapshot updates immediately without any HTTP request.
+    expect(result.barAfterInlineQuota).toBe(0);
+    expect(result.callsAfterInlineQuota).toEqual([]);
 
     // No readable quota → no bar, but the engine icons are untouched.
     expect(result.barAfterNoQuota).toBe(0);
-    expect(result.iconsStillThere).toBe(4);
+    expect(result.iconsStillThere).toBe(5);
 
     // Hydration uses the cheap cached GET first, then the TTL-guarded refresh.
     expect(result.calls.slice(0, 2)).toEqual([

@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
-import { getDataDir } from "@haoagent/shared";
+import { getDataDir, resolveAgentHome, resolveOpenCodeDirs } from "@haoagent/shared";
 import { backfillUsage, repairOpenCodeUnknownModels } from "./core/usage-history.js";
 
 const apply = process.argv.includes("--apply");
@@ -11,13 +11,12 @@ if (!fs.existsSync(file)) throw new Error("未找到 haoAgent 数据库");
 const db = new DatabaseSync(file, { readOnly: !apply });
 try {
   const home = os.homedir();
-  const opencodeDb = path.join(
-    process.env.XDG_DATA_HOME || path.join(home, ".local/share"),
-    "opencode/opencode.db"
-  );
+  const { dataDir, dataDirCandidates } = resolveOpenCodeDirs({ home });
+  const existingOpenCodeDir = dataDirCandidates.find((dir) => fs.existsSync(path.join(dir, "opencode.db")));
+  const opencodeDb = path.join(existingOpenCodeDir ?? dataDir, "opencode.db");
   console.log(await backfillUsage(db, {
-    claude: process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"),
-    codex: process.env.CODEX_HOME || path.join(home, ".codex"),
+    claude: resolveAgentHome("claude", { home }),
+    codex: resolveAgentHome("codex", { home }),
     opencode: opencodeDb,
   }, apply));
   console.log("opencode model repair:", repairOpenCodeUnknownModels(db, opencodeDb, apply));

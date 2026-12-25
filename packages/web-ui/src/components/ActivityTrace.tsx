@@ -1228,7 +1228,7 @@ export function MessageTimeline(props: {
               {props.connectionState?.lastDisconnectedAt && (
                 <div>
                   {t("trace.connection.disconnectedAt", {
-                    time: new Date(props.connectionState.lastDisconnectedAt).toLocaleTimeString(),
+                    time: new Date(props.connectionState.lastDisconnectedAt).toLocaleTimeString(i18n.language),
                   })}
                 </div>
               )}
@@ -1400,7 +1400,7 @@ export function MessageTimeline(props: {
               const dateLabel = hit.createdAt
                 ? (() => {
                     const ms = Date.parse(hit.createdAt);
-                    return Number.isFinite(ms) ? new Date(ms).toLocaleDateString() : "";
+                    return Number.isFinite(ms) ? new Date(ms).toLocaleDateString(i18n.language) : "";
                   })()
                 : "";
               const canJump = Boolean(props.onJumpToMessage || props.onJumpToSession);

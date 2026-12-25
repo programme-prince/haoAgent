@@ -98,6 +98,7 @@
     "openCodeQuota": "当前模型额度已用尽，请在主会话切换可用模型后重试。",
     "executionFailed": "执行失败：{{detail}}",
     "runtimeError": "运行出错：{{code}}",
-    "unsupportedWindowsCliWrapper": "无法直接启动此 Windows CLI 脚本：{{path}}。请配置实际的可执行文件路径，或重新安装 CLI。"
+    "unsupportedWindowsCliWrapper": "无法直接启动此 Windows CLI 脚本：{{path}}。请配置实际的可执行文件路径，或重新安装 CLI。",
+    "noLinuxTerminalEmulator": "未检测到可用的 Linux 终端模拟器（已尝试 xdg-terminal-exec / gnome-terminal / konsole / xfce4-terminal / kitty / alacritty / wezterm / x-terminal-emulator）。请复制下方命令在终端中手动执行。"
   }
 }

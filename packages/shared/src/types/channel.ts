@@ -272,6 +272,10 @@ export interface ChannelRecord {
     approvalPolicy: ApprovalPolicy;
     model?: string;
     reasoningEffort?: ReasoningEffort;
+    /** Effective model resolved identically to daemon execution (session override -> Bot default when same local runtime). */
+    effectiveModel?: string;
+    /** Effective reasoning effort resolved identically to daemon execution. */
+    effectiveReasoningEffort?: ReasoningEffort;
     orchestrator?: AntigravityOrchestrator;
     primary: boolean;
     parentSessionId?: string;

@@ -1,13 +1,15 @@
 /* Status bar usage bar + popover — Hao Ink & Porcelain tokens only */
 
-/* A bare progress bar that sits directly after its engine icon. No text here:
+/* A bare circular ring that sits directly after its engine icon. No text here:
    the percentage and reset time live in the tooltip and the popover. */
 .status-usage-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: 20px;
   height: 20px;
   margin-left: var(--space-2xs);
-  padding: 0 var(--space-2xs);
+  padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -20,14 +22,25 @@
   background: var(--color-surface-hover);
 }
 
-.status-usage-btn .status-usage-bar-track {
-  width: 32px;
+.status-usage-btn.amount {
+  width: auto;
+  padding: 0 var(--space-2xs);
+  color: var(--color-secondary);
+  font-size: var(--font-label-xs-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.status-usage-btn.amount:hover,
+.status-usage-btn.amount[aria-expanded="true"] {
+  color: var(--color-primary);
 }
 
 .status-usage-bar-row {
   display: grid;
-  /* The last column holds "68.2%", so it is sized for a decimal, not an integer. */
-  grid-template-columns: 96px minmax(0, 1fr) 42px;
+  /* Middle column holds "68.2%" / "100%" on one line beside the 16px ring. */
+  grid-template-columns: minmax(0, 1fr) 44px 16px;
   align-items: center;
   gap: var(--space-sm);
   font-size: var(--font-label-xs-size);
@@ -35,7 +48,7 @@
 }
 
 .status-usage-bar-row.amount {
-  grid-template-columns: 96px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .status-usage-bar-label {
@@ -44,26 +57,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-.status-usage-bar-track {
-  position: relative;
-  display: block;
-  height: 5px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-active);
-  overflow: hidden;
-}
-
-.status-usage-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: var(--radius-full);
-  transition: width var(--motion-state-change-duration) var(--motion-state-change-easing);
-}
-
-.status-usage-bar-fill.ok { background: var(--color-accent); }
-.status-usage-bar-fill.warn { background: var(--color-warning); }
-.status-usage-bar-fill.err { background: var(--color-error); }
 
 .status-usage-bar-pct {
   color: var(--color-primary);

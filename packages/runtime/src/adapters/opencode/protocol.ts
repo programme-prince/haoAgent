@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import type {
-  ApprovalActionType,
+import {
+  resolveOpenCodeDirs,
+  type ApprovalActionType,
   ApprovalPolicy,
   AttachmentRecord,
   McpServerConfig,
@@ -336,12 +337,13 @@ export function buildOpenCodeStdinPrompt(
   return prompt;
 }
 
-export function getOpenCodeDbPath(homeDir = os.homedir()): string {
-  return path.join(
-    process.env.XDG_DATA_HOME || path.join(homeDir, ".local", "share"),
-    "opencode",
-    "opencode.db"
-  );
+export function getOpenCodeDbPath(
+  homeDir = os.homedir(),
+  env: NodeJS.ProcessEnv = homeDir === os.homedir() ? process.env : {}
+): string {
+  const { dataDirCandidates } = resolveOpenCodeDirs({ home: homeDir, env });
+  const found = dataDirCandidates.find((dir) => fs.existsSync(path.join(dir, "opencode.db")));
+  return path.join(found ?? dataDirCandidates[0], "opencode.db");
 }
 
 // streamed is the end of the model stream. completed can include tool execution.

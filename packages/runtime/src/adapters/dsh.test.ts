@@ -46,7 +46,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
       [Symbol.for("nodejs.util.promisify.custom")]: (
         bin: string,
         args: string[] = [],
-        _opts?: Record<string, unknown>
+        opts?: { env?: Record<string, string | undefined> }
       ) => {
         if (execFileState.impl) {
           return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
@@ -55,7 +55,13 @@ vi.mock("node:child_process", async (importOriginal) => ({
             );
           });
         }
-        if (args.includes("--version") || args.includes("--help")) {
+        const envArgs = opts?.env
+          ? Object.entries(opts.env)
+              .filter(([k]) => k.startsWith("HAOAGENT_CLI_ARG_"))
+              .map(([, v]) => v ?? "")
+          : [];
+        const effectiveArgs = [...args, ...envArgs];
+        if (effectiveArgs.includes("--version") || effectiveArgs.includes("--help")) {
           return Promise.resolve({ stdout: PROBE_TEXT, stderr: "" });
         }
         return Promise.resolve({ stdout: "", stderr: "" });
@@ -200,6 +206,22 @@ afterEach(() => {
 });
 
 describe("DSH ACP config mapping", () => {
+  it("propagates contextWindow aliases from ACP model options", () => {
+    const state = parseAcpConfigOptions([
+      {
+        id: "model",
+        category: "model",
+        currentValue: "m1",
+        options: [
+          { value: "m1", name: "M1", contextWindow: 128000 },
+          { value: "m2", name: "M2", context_window: 256000 },
+          { value: "m3", name: "M3", maxContextTokens: 64000 },
+        ],
+      },
+    ], "dsh");
+    expect(state.models.map((m) => m.contextWindow)).toEqual([128000, 256000, 64000]);
+  });
+
   it("maps grouped config options to models and reasoning efforts while preserving opaque values", () => {
     const state = parseAcpConfigOptions(sampleConfigOptions(), "dsh");
     expect(state.currentModel).toBe(FLASH_OFFICIAL);
@@ -1005,21 +1027,32 @@ describe("DSH stdio MCP command absolutization", () => {
   }
 
   it("resolves bare command names to absolute paths and keeps others untouched", async () => {
-    const fakeWhere = path.join(os.tmpdir(), "dsh-test-fake-npx.cmd");
-    fs.writeFileSync(fakeWhere, "");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-mcp-path-"));
+    const ext = process.platform === "win32" ? ".cmd" : "";
+    const fakeName = `hao-mcp-fixture-${process.pid}`;
+    const fakeBin = path.join(tmpDir, `${fakeName}${ext}`);
+    fs.writeFileSync(fakeBin, "", { mode: 0o755 });
+    const prevPath = process.env.PATH;
+    const prevWinPath = process.env.Path;
     try {
-      mockLocate(fakeWhere);
+      process.env.PATH = `${tmpDir}${path.delimiter}${prevPath ?? ""}`;
+      if (process.platform === "win32") process.env.Path = process.env.PATH;
       const servers = [
         { name: "absolute", transport: "stdio" as const, command: "C:\\tools\\mcp.exe", args: [] },
-        { name: "bare", transport: "stdio" as const, command: "npx", args: ["-y", "foo"] },
+        { name: "bare", transport: "stdio" as const, command: fakeName, args: ["-y", "foo"] },
         { name: "http", transport: "http" as const, url: "http://localhost:1" },
       ];
       const resolved = await absolutizeMcpCommands(servers);
       expect(resolved[0].command).toBe("C:\\tools\\mcp.exe");
-      expect(resolved[1].command).toBe(fakeWhere);
+      expect(resolved[1].command).toBe(fakeBin);
       expect(resolved[2].command).toBeUndefined();
     } finally {
-      fs.rmSync(fakeWhere, { force: true });
+      process.env.PATH = prevPath;
+      if (process.platform === "win32") {
+        if (prevWinPath === undefined) delete process.env.Path;
+        else process.env.Path = prevWinPath;
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
@@ -1031,10 +1064,16 @@ describe("DSH stdio MCP command absolutization", () => {
   });
 
   it("createSession passes absolutized mcpServers to the ACP handshake", async () => {
-    const fakeWhere = path.join(os.tmpdir(), "dsh-test-fake-node2.cmd");
-    fs.writeFileSync(fakeWhere, "");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-mcp-session-"));
+    const ext = process.platform === "win32" ? ".cmd" : "";
+    const fakeName = `hao-mcp-sess-${process.pid}`;
+    const fakeBin = path.join(tmpDir, `${fakeName}${ext}`);
+    fs.writeFileSync(fakeBin, "", { mode: 0o755 });
+    const prevPath = process.env.PATH;
+    const prevWinPath = process.env.Path;
     try {
-      mockLocate(fakeWhere);
+      process.env.PATH = `${tmpDir}${path.delimiter}${prevPath ?? ""}`;
+      if (process.platform === "win32") process.env.Path = process.env.PATH;
       vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
       const rpc = installRpcMock((method) => {
         if (method === "initialize") {
@@ -1049,17 +1088,22 @@ describe("DSH stdio MCP command absolutization", () => {
       const session = await new DshAdapter().createSession(
         startOptions({
           mcpServers: [
-            { name: "bare", transport: "stdio", command: "npx", args: ["-y", "foo"] },
+            { name: "bare", transport: "stdio", command: fakeName, args: ["-y", "foo"] },
           ],
         })
       );
       expect(session.externalSessionId).toBe("sid-mcp");
       const newCall = rpc.calls.find((call) => call.method === "session/new");
       expect(newCall?.params.mcpServers).toEqual([
-        expect.objectContaining({ command: fakeWhere }),
+        expect.objectContaining({ command: fakeBin }),
       ]);
     } finally {
-      fs.rmSync(fakeWhere, { force: true });
+      process.env.PATH = prevPath;
+      if (process.platform === "win32") {
+        if (prevWinPath === undefined) delete process.env.Path;
+        else process.env.Path = prevWinPath;
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

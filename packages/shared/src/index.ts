@@ -28,3 +28,4 @@ export * from "./types/browser.js";
 export * from "./types/session-window.js";
 export * from "./types/ai-accounts.js";
 export * from "./types/agent-history.js";
+export * from "./agent-paths.js";

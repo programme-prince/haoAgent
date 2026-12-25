@@ -11,13 +11,13 @@ import {
   formatRemainingPercent,
   formatResetTime,
   isAmountBucket,
-  pickStatusUsageSummary,
   quotaBucketLabel,
   quotaTone,
   remainingPercent,
+  type StatusUsageItem,
   type StatusUsageRow,
-  type StatusUsageSummary,
 } from "./ai-account-shared.js";
+import { QuotaRing } from "./QuotaRing.js";
 import "./status-usage.css";
 
 const POPOVER_WIDTH = 360;
@@ -78,10 +78,23 @@ export function useStatusUsage(onToast: (message: string) => void): StatusUsageD
 
   useEffect(() => {
     void hydrate();
-    const onExternalUpdate = () => void hydrate();
+    const onExternalUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ reason?: string; snapshot?: AiAccountsSnapshot } | undefined>).detail;
+      // Quota refreshes only read cached state (or apply the attached snapshot)
+      // to avoid bouncing back into POST /quota/refresh.
+      if (detail?.reason === "quota") {
+        if (detail.snapshot) {
+          setSnapshot(detail.snapshot);
+        } else {
+          void poll();
+        }
+        return;
+      }
+      void hydrate();
+    };
     window.addEventListener("haoagent:accounts-updated", onExternalUpdate);
     return () => window.removeEventListener("haoagent:accounts-updated", onExternalUpdate);
-  }, [hydrate]);
+  }, [hydrate, poll]);
 
   return { snapshot, refreshing, refresh, poll };
 }
@@ -114,8 +127,8 @@ function bucketTitle(row: StatusUsageRow, bucket: AiQuotaBucket, t: TFunction<"m
 }
 
 /**
- * 一条额度窗口：进度条长度 = 还剩多少（越用越短），颜色按已用比例告警；
- * 金额型额度（余额 / 赠金 / 累计消费）直接展示金额，不渲染进度条。
+ * 一条额度窗口：圆环弧长 = 还剩多少（越用越短），颜色按已用比例告警；
+ * 金额型额度（余额 / 赠金 / 累计消费）直接展示金额，不渲染圆环。
  */
 const QuotaBar: React.FC<{ row: StatusUsageRow; bucket: AiQuotaBucket }> = ({ row, bucket }) => {
   const { t } = useTranslation("misc");
@@ -131,34 +144,107 @@ const QuotaBar: React.FC<{ row: StatusUsageRow; bucket: AiQuotaBucket }> = ({ ro
   return (
     <div className="status-usage-bar-row" title={title}>
       <span className="status-usage-bar-label">{quotaBucketLabel(bucket)}</span>
-      <span className="status-usage-bar-track">
-        <span
-          className={`status-usage-bar-fill ${quotaTone(bucket.usedPercent)}`}
-          style={{ width: `${remainingPercent(bucket)}%` }}
-        />
-      </span>
       <span className="status-usage-bar-pct">{formatRemainingPercent(bucket)}%</span>
+      <QuotaRing
+        percent={remainingPercent(bucket)}
+        tone={quotaTone(bucket.usedPercent)}
+        size={16}
+        strokeWidth={2.5}
+      />
     </div>
   );
 };
 
-interface StatusUsageProps {
+interface StatusUsageChipProps {
+  item: StatusUsageItem;
+  expanded: boolean;
+  onToggle: (provider: StatusUsageItem["provider"], anchor: HTMLButtonElement) => void;
+}
+
+/**
+ * 单个引擎图标旁的状态栏额度触发器：
+ * - 周期额度引擎（Claude / Codex / Antigravity）渲染 14px 紧凑圆环；
+ * - 金额型引擎（DeepSeek Harness）渲染紧凑余额数字。
+ */
+export const StatusUsageChip: React.FC<StatusUsageChipProps> = ({ item, expanded, onToggle }) => {
+  const { t } = useTranslation("misc");
+  const { bucket, engine, kind, remaining, amountText, amountBuckets } = item;
+
+  if (kind === "amount") {
+    const details = (amountBuckets && amountBuckets.length > 0 ? amountBuckets : [bucket])
+      .map((b) => `${quotaBucketLabel(b)} ${formatQuotaAmount(b)}`)
+      .join(" · ");
+    return (
+      <button
+        type="button"
+        className="status-usage-btn amount"
+        data-provider={item.provider}
+        data-kind="amount"
+        aria-haspopup="dialog"
+        aria-expanded={expanded}
+        aria-label={t("statusUsage.triggerAmountAria", {
+          engine,
+          label: quotaBucketLabel(bucket),
+          value: amountText ?? formatQuotaAmount(bucket),
+        })}
+        title={t("statusUsage.triggerAmountTitle", { engine, details })}
+        onClick={(event) => onToggle(item.provider, event.currentTarget)}
+      >
+        {amountText ?? formatQuotaAmount(bucket)}
+      </button>
+    );
+  }
+
+  const reset = formatResetTime(bucket.resetsAt);
+  return (
+    <button
+      type="button"
+      className="status-usage-btn"
+      data-provider={item.provider}
+      data-kind="ring"
+      aria-haspopup="dialog"
+      aria-expanded={expanded}
+      aria-label={t("statusUsage.triggerAria", { engine, label: quotaBucketLabel(bucket), pct: formatRemainingPercent(bucket) })}
+      title={t("statusUsage.triggerTitle", {
+        engine,
+        label: quotaBucketLabel(bucket),
+        pct: formatRemainingPercent(bucket),
+        reset: reset ? ` · ${reset}` : "",
+      })}
+      onClick={(event) => onToggle(item.provider, event.currentTarget)}
+    >
+      <QuotaRing
+        percent={remaining}
+        tone={quotaTone(bucket.usedPercent)}
+        size={14}
+        strokeWidth={2.6}
+      />
+    </button>
+  );
+};
+
+interface StatusUsagePopoverProps {
   usage: StatusUsageData;
-  /** 状态栏上要挂进度条的那个引擎；没有就不渲染任何入口。 */
-  summary: StatusUsageSummary | null;
+  /** 当前打开浮层所锚定的引擎触发按钮；为 null 时关闭浮层。 */
+  anchorEl: HTMLButtonElement | null;
+  onClose: () => void;
   onOpenUsage: () => void;
   onOpenAccounts: () => void;
 }
 
 /**
- * 状态栏上的一条进度条（紧跟在对应引擎图标后面）加上点击展开的额度浮层。
- * 状态栏里只有进度条本身；文字、百分比和重置时间都在悬停提示与浮层里。
+ * 所有状态栏额度圆环/余额共享的单一浮层：点击任意一个触发器都在其上方展开全量明细。
  */
-export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpenUsage, onOpenAccounts }) => {
+export const StatusUsagePopover: React.FC<StatusUsagePopoverProps> = ({
+  usage,
+  anchorEl,
+  onClose,
+  onOpenUsage,
+  onOpenAccounts,
+}) => {
   const { t } = useTranslation("misc");
   const { snapshot, refreshing, refresh, poll } = usage;
-  const [open, setOpen] = useState(false);
-  const anchorRef = useRef<HTMLButtonElement>(null);
+  const open = Boolean(anchorEl);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; bottom: number; maxHeight: number } | null>(null);
   const rows = useMemo(() => (snapshot ? buildStatusUsageRows(snapshot) : []), [snapshot]);
@@ -171,10 +257,12 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
   }, [open, poll]);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!anchorEl) {
+      setPos(null);
+      return;
+    }
     const update = () => {
-      const rect = anchorRef.current?.getBoundingClientRect();
-      if (!rect) return;
+      const rect = anchorEl.getBoundingClientRect();
       // `position: fixed` resolves against the layout viewport, which is what
       // getBoundingClientRect() and documentElement.clientWidth/Height measure.
       // window.innerWidth/innerHeight include scrollbars and would be off by a
@@ -195,19 +283,20 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [open]);
+  }, [anchorEl]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!anchorEl) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (popoverRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
-      setOpen(false);
+      if (popoverRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest(".status-usage-btn")) return;
+      onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOpen(false);
-        anchorRef.current?.focus();
+        onClose();
+        anchorEl.focus();
       }
     };
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -216,9 +305,9 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [anchorEl, onClose]);
 
-  if (!summary) return null;
+  if (!open || !pos) return null;
 
   const updatedLabel = formatUpdatedAt(
     rows.map((row) => row.quotaUpdatedAt).filter((iso): iso is string => Boolean(iso))
@@ -226,106 +315,78 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
       .at(-1) ?? null,
     t
   );
-  const { bucket, engine, remaining } = summary;
-  const reset = formatResetTime(bucket.resetsAt);
 
-  return (
-    <>
-      <button
-        ref={anchorRef}
-        type="button"
-        className="status-usage-btn"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={t("statusUsage.triggerAria", { engine, label: quotaBucketLabel(bucket), pct: formatRemainingPercent(bucket) })}
-        title={t("statusUsage.triggerTitle", {
-          engine,
-          label: quotaBucketLabel(bucket),
-          pct: formatRemainingPercent(bucket),
-          reset: reset ? ` · ${reset}` : "",
-        })}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <span className="status-usage-bar-track">
-          <span
-            className={`status-usage-bar-fill ${quotaTone(bucket.usedPercent)}`}
-            style={{ width: `${remaining}%` }}
-          />
-        </span>
-      </button>
-      {open && pos && createPortal(
-        <div
-          ref={popoverRef}
-          className="status-usage-popover"
-          role="dialog"
-          aria-label={t("statusUsage.popoverAria")}
-          style={{ left: pos.left, bottom: pos.bottom, maxHeight: pos.maxHeight }}
+  return createPortal(
+    <div
+      ref={popoverRef}
+      className="status-usage-popover"
+      role="dialog"
+      aria-label={t("statusUsage.popoverAria")}
+      style={{ left: pos.left, bottom: pos.bottom, maxHeight: pos.maxHeight }}
+    >
+      <div className="status-usage-popover-head">
+        <strong>{t("statusUsage.popoverTitle")}</strong>
+        <button
+          type="button"
+          className="status-usage-icon-btn"
+          title={t("statusUsage.refreshQuota")}
+          aria-label={t("statusUsage.refreshQuota")}
+          disabled={refreshing}
+          onClick={() => void refresh(true)}
         >
-          <div className="status-usage-popover-head">
-            <strong>{t("statusUsage.popoverTitle")}</strong>
+          <IconRefresh size={13} className={refreshing ? "is-spinning" : undefined} />
+        </button>
+      </div>
+      <div className="status-usage-popover-body">
+        {rows.map((row) => (
+          <div key={row.provider} className="status-usage-row">
             <button
               type="button"
-              className="status-usage-icon-btn"
-              title={t("statusUsage.refreshQuota")}
-              aria-label={t("statusUsage.refreshQuota")}
-              disabled={refreshing}
-              onClick={() => void refresh(true)}
+              className="status-usage-row-head"
+              title={
+                row.tokens
+                  ? t("statusUsage.manageAccountWithTokens", { name: row.name, tokens: row.tokens })
+                  : t("statusUsage.manageAccount", { name: row.name })
+              }
+              onClick={() => { onClose(); onOpenAccounts(); }}
             >
-              <IconRefresh size={13} className={refreshing ? "is-spinning" : undefined} />
+              <span className="status-usage-row-icon">
+                <RuntimeBrandIcon type={row.provider} size={16} />
+              </span>
+              <span className="status-usage-row-name">{row.name}</span>
+              <span className={`status-usage-row-meta${row.metaMuted ? " muted" : ""}`}>{row.meta}</span>
+              <IconChevronRight size={12} className="status-usage-row-chevron" />
             </button>
-          </div>
-          <div className="status-usage-popover-body">
-            {rows.map((row) => (
-              <div key={row.provider} className="status-usage-row">
-                <button
-                  type="button"
-                  className="status-usage-row-head"
-                  title={
-                    row.tokens
-                      ? t("statusUsage.manageAccountWithTokens", { name: row.name, tokens: row.tokens })
-                      : t("statusUsage.manageAccount", { name: row.name })
-                  }
-                  onClick={() => { setOpen(false); onOpenAccounts(); }}
-                >
-                  <span className="status-usage-row-icon">
-                    <RuntimeBrandIcon type={row.provider} size={16} />
-                  </span>
-                  <span className="status-usage-row-name">{row.name}</span>
-                  <span className={`status-usage-row-meta${row.metaMuted ? " muted" : ""}`}>{row.meta}</span>
-                  <IconChevronRight size={12} className="status-usage-row-chevron" />
-                </button>
-                {row.buckets.length > 0 && (
-                  <div className="status-usage-bars">
-                    {row.buckets.map((rowBucket) => (
-                      <QuotaBar key={rowBucket.id} row={row} bucket={rowBucket} />
-                    ))}
-                  </div>
-                )}
+            {row.buckets.length > 0 && (
+              <div className="status-usage-bars">
+                {row.buckets.map((rowBucket) => (
+                  <QuotaBar key={rowBucket.id} row={row} bucket={rowBucket} />
+                ))}
               </div>
-            ))}
+            )}
           </div>
-          <div className="status-usage-popover-foot">
-            {updatedLabel && <small>{updatedLabel}</small>}
-            <button
-              type="button"
-              className="status-usage-foot-link"
-              onClick={() => { setOpen(false); onOpenUsage(); }}
-            >
-              <span>{t("statusUsage.usageDetails")}</span>
-              <IconChevronRight size={12} />
-            </button>
-            <button
-              type="button"
-              className="status-usage-foot-link"
-              onClick={() => { setOpen(false); onOpenAccounts(); }}
-            >
-              <span>{t("statusUsage.manageAccounts")}</span>
-              <IconChevronRight size={12} />
-            </button>
-          </div>
-        </div>,
-        document.body
-      )}
-    </>
+        ))}
+      </div>
+      <div className="status-usage-popover-foot">
+        {updatedLabel && <small>{updatedLabel}</small>}
+        <button
+          type="button"
+          className="status-usage-foot-link"
+          onClick={() => { onClose(); onOpenUsage(); }}
+        >
+          <span>{t("statusUsage.usageDetails")}</span>
+          <IconChevronRight size={12} />
+        </button>
+        <button
+          type="button"
+          className="status-usage-foot-link"
+          onClick={() => { onClose(); onOpenAccounts(); }}
+        >
+          <span>{t("statusUsage.manageAccounts")}</span>
+          <IconChevronRight size={12} />
+        </button>
+      </div>
+    </div>,
+    document.body
   );
 };

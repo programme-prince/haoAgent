@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "./i18n/format.js";
 import { i18n, readLanguagePref, useLocale, type ResolvedLocale } from "./i18n/index.js";
 import { formatMessageError, localizeDaemonError } from "./i18n/daemon-compat.js";
+import { localizeNotification } from "./i18n/localize-notification.js";
 import {
   cloneDefaultNotificationPreferences,
   CODEX_THREAD_BUSY_NOTICE,
@@ -101,8 +102,8 @@ import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtT
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
-import { StatusUsage, useStatusUsage } from "./components/StatusUsage.js";
-import { pickStatusUsageSummary } from "./components/ai-account-shared.js";
+import { StatusUsageChip, StatusUsagePopover, useStatusUsage } from "./components/StatusUsage.js";
+import { pickStatusUsageItems } from "./components/ai-account-shared.js";
 import { LinkedHistoryTranscript } from "./components/LinkedHistoryTranscript.js";
 import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
 import { indexProject, mergeLazySubtree, planChatFileOpen, resolveChatFile } from "./chat-files.js";
@@ -219,6 +220,7 @@ import {
 } from "./archived-sessions.js";
 import {
   formatSubsessionToggleTitle,
+  isBotPrimarySession,
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
   resolveRootSubsessionState,
@@ -2460,11 +2462,12 @@ export function App() {
             windowFocused: isAppForeground(),
             activeChannelId: visibleChatIdRef.current,
           })) {
+            const localized = localizeNotification(n);
             void showSystemNotification(
               {
                 id: n.id,
-                title: n.title,
-                body: n.body,
+                title: localized.title,
+                body: localized.body,
                 channelId: n.channelId,
                 approvalId: n.kind === "approval_requested" ? n.refId : undefined,
                 silent: !notifPrefsRef.current.sound,
@@ -4811,11 +4814,18 @@ export function App() {
       label: RUNTIME_SHORT_LABELS[r.type] || r.displayName || r.type,
     }));
   const statusUsage = useStatusUsage(showToastMsg);
-  // The bar attaches to the icon of the engine whose quota is closest to its limit,
-  // so only engines that actually have an icon in the status bar are candidates.
-  const usageSummary = !showRemoteStatus && statusUsage.snapshot
-    ? pickStatusUsageSummary(statusUsage.snapshot, availableRuntimes.map((r) => r.type))
+  const [usagePopover, setUsagePopover] = useState<{ provider: string; anchor: HTMLButtonElement } | null>(null);
+  // Each visible engine with readable quota shows its own ring (or balance for
+  // amount-based wallets like DeepSeek Harness) right beside its icon.
+  const usageItems = !showRemoteStatus && statusUsage.snapshot
+    ? pickStatusUsageItems(statusUsage.snapshot, availableRuntimes.map((r) => r.type))
     : null;
+  const activeUsageAnchor = usagePopover && usageItems?.has(usagePopover.provider as Parameters<typeof usageItems.has>[0])
+    ? usagePopover.anchor
+    : null;
+  const toggleUsagePopover = useCallback((provider: string, anchor: HTMLButtonElement) => {
+    setUsagePopover((prev) => (prev?.provider === provider ? null : { provider, anchor }));
+  }, []);
   const cliUpdates = useCliUpdates({
     runtimes,
     onRefresh: refreshRuntimes,
@@ -8085,8 +8095,8 @@ export function App() {
                           key={`${activeChannel.id}:${activeChannel.session.runtimeType}:${remoteCli ? activeChannel.hostId : "local"}`}
                           bot={activeDmBot}
                           runtimeType={activeChannel.session.runtimeType}
-                          selectedModel={activeChannel.session.model}
-                          selectedEffort={activeChannel.session.reasoningEffort}
+                          selectedModel={activeChannel.session.effectiveModel ?? activeChannel.session.model}
+                          selectedEffort={activeChannel.session.effectiveReasoningEffort ?? activeChannel.session.reasoningEffort}
                           orchestrator={remoteCli ? undefined : activeChannel.session.orchestrator}
                           align="right"
                           runtime={remoteIssue ? undefined : activeHealth}
@@ -8122,10 +8132,11 @@ export function App() {
                               showToastMsg(tc("toast.restoredDefaultModel"));
                               return;
                             }
-                            if (
-                              !remoteCli && activeChannel.id === `ch_dm_${activeDmBot.id}` &&
-                              activeChannel.session?.runtimeType === activeDmBot.runtimeType
-                            ) {
+                            const syncBotDefault =
+                              !remoteCli &&
+                              isBotPrimarySession(activeChannel, activeDmBot.id) &&
+                              activeChannel.session?.runtimeType === activeDmBot.runtimeType;
+                            if (syncBotDefault) {
                               await api.updateBot(activeDmBot.id, {
                                 runtimeConfig: {
                                   ...activeDmBot.runtimeConfig,
@@ -8137,7 +8148,7 @@ export function App() {
                             }
                             const modelText = patch.model || (remoteCli ? tc("composer.defaultRemoteModel") : tc("composer.defaultLocalModel"));
                             const effText = patch.reasoningEffort ? ` · ${patch.reasoningEffort}` : "";
-                            const scopeText = !remoteCli && activeChannel.id === `ch_dm_${activeDmBot.id}` ? "" : tc("composer.onlyThisSession");
+                            const scopeText = syncBotDefault ? "" : tc("composer.onlyThisSession");
                             showToastMsg(tc("toast.switchedModel", { model: modelText, effort: effText, scope: scopeText }));
                           }}
                         />
@@ -8525,19 +8536,28 @@ export function App() {
               aria-label={tc("ws.availableRuntimesAria", { scope: showRemoteStatus ? tc("ws.remoteLabel") : tc("ws.localLabel"), list: availableRuntimes.map((runtime) => runtime.label).join(tc("welcome.listSeparator")) })}
             >
               {showRemoteStatus && <span title={activeChannelRemoteHost?.label}>{tc("ws.remoteCli")}</span>}
-              {availableRuntimes.map((runtime) => (
-                <span key={runtime.type} className="status-runtime" title={tc("ws.runtimeAvailable", { label: runtime.label })}>
-                  <RuntimeBrandIcon type={runtime.type} size={12} />
-                  {usageSummary?.provider === runtime.type && (
-                    <StatusUsage
-                      usage={statusUsage}
-                      summary={usageSummary}
-                      onOpenUsage={() => openSettings("usage")}
-                      onOpenAccounts={() => openSettings("accounts")}
-                    />
-                  )}
-                </span>
-              ))}
+              {availableRuntimes.map((runtime) => {
+                const usageItem = usageItems?.get(runtime.type as Parameters<NonNullable<typeof usageItems>["get"]>[0]);
+                return (
+                  <span key={runtime.type} className="status-runtime" title={tc("ws.runtimeAvailable", { label: runtime.label })}>
+                    <RuntimeBrandIcon type={runtime.type} size={12} />
+                    {usageItem && (
+                      <StatusUsageChip
+                        item={usageItem}
+                        expanded={usagePopover?.provider === runtime.type && Boolean(activeUsageAnchor)}
+                        onToggle={toggleUsagePopover}
+                      />
+                    )}
+                  </span>
+                );
+              })}
+              <StatusUsagePopover
+                usage={statusUsage}
+                anchorEl={activeUsageAnchor}
+                onClose={() => setUsagePopover(null)}
+                onOpenUsage={() => openSettings("usage")}
+                onOpenAccounts={() => openSettings("accounts")}
+              />
             </span>
           )}
         </div>

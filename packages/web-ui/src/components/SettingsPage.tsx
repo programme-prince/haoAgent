@@ -5,6 +5,7 @@ import { AiAccountsPanel } from "./AiAccountsPanel.js";
 import { RemoteHostsSettings } from "./RemoteHostsSettings.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import {
   cloneDefaultComposerAssist,
   cloneDefaultNotificationPreferences,
@@ -196,18 +197,6 @@ const BGFX_MODE_OPTIONS: readonly BgFxMode[] = ["code", "coins", "koi", "lollipo
 const BGFX_INTENSITY_OPTIONS: readonly BgFxIntensity[] = ["soft", "normal"];
 const BGFX_SCOPE_OPTIONS: readonly BgFxScope[] = ["workbench", "chat"];
 const BGFX_FILE_VIEW_OPTIONS: readonly BgFxFileViewMode[] = ["sides", "translucent", "off"];
-const SETTINGS_TAB_FALLBACKS: Record<SettingsTab, string> = {
-  usage: "用量",
-  runtimes: "智能体 CLI",
-  accounts: "AI 账户",
-  routing: "分会话与模型",
-  mcp: "MCP 服务器",
-  hosts: "远程主机",
-  bots: "Bots 设置",
-  notifications: "通知",
-  appearance: "外观",
-  storage: "存储与路径",
-};
 
 const NOTIFICATION_KIND_META: Record<
   NotificationKind,
@@ -249,7 +238,7 @@ function formatAutomationSchedule(
     return ts("helpers.schedule.everySeconds", { count: auto.intervalSec });
   }
   if (auto.triggerType === "once" && auto.runAt) {
-    return ts("helpers.schedule.once", { time: new Date(auto.runAt).toLocaleString() });
+    return ts("helpers.schedule.once", { time: new Date(auto.runAt).toLocaleString(i18n.language) });
   }
   return auto.mode === "look_around"
     ? ts("helpers.schedule.lookAround")
@@ -780,17 +769,18 @@ export function SettingsPage(props: {
     }
     try {
       const res = await api.loginRuntime(rt.type, mode);
+      const localizedMsg = localizeDaemonError(res.message) || res.message;
       if (mode === "terminal") {
         setLoginSessions((prev) => {
           const next = { ...prev };
           delete next[rt.type];
           return next;
         });
-        props.onToast(res.message);
+        props.onToast(localizedMsg);
       } else {
         setLoginSessions((prev) => ({
           ...prev,
-          [rt.type]: { ...res, showOutput: prev[rt.type]?.showOutput ?? false },
+          [rt.type]: { ...res, message: localizedMsg, showOutput: prev[rt.type]?.showOutput ?? false },
         }));
         if (res.status === "success") {
           props.onToast(ts("runtimes.login.completed", { name: rt.displayName || rt.type }));
@@ -798,7 +788,7 @@ export function SettingsPage(props: {
         } else if (res.loginUrl) {
           props.onToast(ts("runtimes.login.linkGenerated"));
         } else if (!res.ok) {
-          props.onToast(res.message);
+          props.onToast(localizedMsg);
         }
       }
     } catch (err) {
@@ -1442,9 +1432,13 @@ export function SettingsPage(props: {
                   setBinaryDrafts((prev) => ({ ...prev, [rt.type]: e.target.value }))
                 }
                 placeholder={
-                  rt.type === "dsh"
-                    ? ts("runtimes.row.pathDrawerPlaceholderDsh")
-                    : ts("runtimes.row.pathDrawerPlaceholder")
+                  props.systemInfo?.platform === "win32"
+                    ? rt.type === "dsh"
+                      ? ts("runtimes.row.pathDrawerPlaceholderDsh")
+                      : ts("runtimes.row.pathDrawerPlaceholder")
+                    : rt.type === "dsh"
+                      ? ts("runtimes.row.pathDrawerPlaceholderDshPosix")
+                      : ts("runtimes.row.pathDrawerPlaceholderPosix")
                 }
               />
               <button
@@ -1513,7 +1507,7 @@ export function SettingsPage(props: {
           <span className="settings-breadcrumb-current">{t("settings.nav.settings", "设置")}</span>
           <span className="settings-breadcrumb-sep" aria-hidden="true">/</span>
           <span className="settings-breadcrumb-tab" aria-current="page">
-            {t(`settings.nav.tabs.${props.activeTab}`, SETTINGS_TAB_FALLBACKS[props.activeTab])}
+            {ts(`nav.tabs.${props.activeTab}`)}
           </span>
         </nav>
         <button className="icon-btn" aria-label={t("settings.nav.closeSettings", "关闭设置")} title={t("settings.nav.closeSettings", "关闭设置")} onClick={props.onClose}>
@@ -1528,7 +1522,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("runtimes")}
           >
             <IconPlug size={15} />
-            <span>{t("settings.nav.tabs.runtimes", SETTINGS_TAB_FALLBACKS.runtimes)}</span>
+            <span>{ts("nav.tabs.runtimes")}</span>
             <span className="settings-nav-badge">
               {installedRuntimes.length}/{realRuntimes.length}
             </span>
@@ -1538,21 +1532,21 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("accounts")}
           >
             <IconUser size={15} />
-            <span>{t("settings.nav.tabs.accounts", SETTINGS_TAB_FALLBACKS.accounts)}</span>
+            <span>{ts("nav.tabs.accounts")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "routing" ? "active" : ""}`}
             onClick={() => props.onTabChange("routing")}
           >
             <IconSubSession size={15} />
-            <span>{t("settings.nav.tabs.routing", SETTINGS_TAB_FALLBACKS.routing)}</span>
+            <span>{ts("nav.tabs.routing")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "mcp" ? "active" : ""}`}
             onClick={() => props.onTabChange("mcp")}
           >
             <IconWrench size={15} />
-            <span>{t("settings.nav.tabs.mcp", SETTINGS_TAB_FALLBACKS.mcp)}</span>
+            <span>{ts("nav.tabs.mcp")}</span>
             <span className="settings-nav-badge">{props.mcpServers.length + 1}</span>
           </button>
           <button
@@ -1560,7 +1554,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("hosts")}
           >
             <IconGlobe size={15} />
-            <span>{t("settings.nav.tabs.hosts", SETTINGS_TAB_FALLBACKS.hosts)}</span>
+            <span>{ts("nav.tabs.hosts")}</span>
             <span className="settings-nav-badge">{props.remoteHosts.length}</span>
           </button>
           <button
@@ -1568,7 +1562,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("bots")}
           >
             <IconBot size={15} />
-            <span>{t("settings.nav.tabs.bots", SETTINGS_TAB_FALLBACKS.bots)}</span>
+            <span>{ts("nav.tabs.bots")}</span>
             <span className="settings-nav-badge">{props.bots.length}</span>
           </button>
           <button
@@ -1576,24 +1570,24 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("notifications")}
           >
             <IconBell size={15} />
-            <span>{t("settings.nav.tabs.notifications", SETTINGS_TAB_FALLBACKS.notifications)}</span>
+            <span>{ts("nav.tabs.notifications")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "appearance" ? "active" : ""}`}
             onClick={() => props.onTabChange("appearance")}
           >
             <IconSparkles size={15} />
-            <span>{t("settings.nav.tabs.appearance", SETTINGS_TAB_FALLBACKS.appearance)}</span>
+            <span>{ts("nav.tabs.appearance")}</span>
           </button>
           <button className={`settings-nav-item ${props.activeTab === "usage" ? "active" : ""}`} onClick={() => props.onTabChange("usage")}>
-            <IconPulse size={15} /><span>{t("settings.nav.tabs.usage", SETTINGS_TAB_FALLBACKS.usage)}</span>
+            <IconPulse size={15} /><span>{ts("nav.tabs.usage")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "storage" ? "active" : ""}`}
             onClick={() => props.onTabChange("storage")}
           >
             <IconFolder size={15} />
-            <span>{t("settings.nav.tabs.storage", SETTINGS_TAB_FALLBACKS.storage)}</span>
+            <span>{ts("nav.tabs.storage")}</span>
           </button>
         </aside>
 
@@ -2177,7 +2171,7 @@ export function SettingsPage(props: {
               selectedBot.workspaceRoot ||
               props.systemInfo?.settings.defaultWorkspaceRoot ||
               (props.systemInfo?.botsDir
-                ? `${props.systemInfo.botsDir}\\${selectedBot.id}\\workspace`
+                ? joinPath(props.systemInfo.botsDir, selectedBot.id, "workspace")
                 : "");
 
             const botSkillsCount = localSkills.filter(
@@ -2731,7 +2725,7 @@ export function SettingsPage(props: {
                             {formatAutomationSchedule(auto, tsAny)}
                             {auto.nextRunAt
                               ? ts("bots.schedule.nextRun", {
-                                  time: new Date(auto.nextRunAt).toLocaleString(),
+                                  time: new Date(auto.nextRunAt).toLocaleString(i18n.language),
                                 })
                               : ""}
                           </span>

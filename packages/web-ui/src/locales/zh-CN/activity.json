@@ -280,6 +280,8 @@
     "ttft": "每步首 token (TTFT)",
     "ttftTitle": "每步从开始请求到收到首个 token 的平均耗时 (TTFT)",
     "tps": "输出速度 (TPS)",
+    "tpsTurnAggregatedHint": "当前引擎仅按轮次汇总用量，未提供单请求流式速度，因此不显示 TPS。",
+    "usageNotReportedHint": "当前引擎暂未上报本会话的计费用量，因此令牌与费用统计为空。",
     "cost": "费用",
     "cacheHit": "缓存命中",
     "modelsInvolved": "涉及模型",

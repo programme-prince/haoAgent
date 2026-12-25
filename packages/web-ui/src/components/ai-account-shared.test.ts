@@ -6,6 +6,7 @@ import {
   formatCompactTokens,
   formatRemainingPercent,
   formatResetTime,
+  pickStatusUsageItems,
   pickStatusUsageSummary,
   quotaBucketLabel,
   quotaTone,
@@ -501,5 +502,135 @@ describe("amount-type quota buckets and DSH profile labels", () => {
       },
     });
     expect(activeSummaryLabel(g)).toBe("系统默认 (HAOoooooo)");
+  });
+
+  it("builds per-engine status bar items with rings and DSH balance fallback", () => {
+    const nowIso = new Date().toISOString();
+    const snap = {
+      providers: [
+        group({
+          provider: "antigravity",
+          isolationMode: "native-vault",
+          currentNativeAccount: {
+            email: "a@example.com",
+            subject: null,
+            authMethod: "consumer",
+            tierLabel: null,
+            expiresAt: null,
+            matchedAccountId: null,
+            quota: {
+              status: "ok",
+              source: "cli",
+              updatedAt: nowIso,
+              buckets: [
+                bucket({ id: "g5", label: "Gemini 5h", group: "Gemini", window: "5h", usedPercent: 82, remainingPercent: 17.8 }),
+                bucket({ id: "gw", label: "Gemini 周", group: "Gemini", window: "weekly", usedPercent: 32, remainingPercent: 68.2 }),
+              ],
+            },
+          },
+        }),
+        group({
+          provider: "claude-sdk",
+          systemDefaultStatus: {
+            authState: "authenticated",
+            email: null,
+            planLabel: "Max",
+            authMethod: "oauth",
+            detail: null,
+            quota: {
+              status: "ok",
+              source: "api",
+              updatedAt: nowIso,
+              buckets: [
+                bucket({ id: "c5", label: "5h 限额", window: "5h", usedPercent: 12 }),
+                bucket({ id: "cw", label: "周限额", window: "weekly", usedPercent: 91 }),
+              ],
+            },
+          },
+        }),
+        group({
+          provider: "dsh",
+          systemDefaultStatus: {
+            authState: "authenticated",
+            email: null,
+            planLabel: null,
+            authMethod: "dsh-account",
+            detail: null,
+            quota: {
+              status: "ok",
+              source: "api",
+              updatedAt: nowIso,
+              buckets: [
+                bucket({ id: "dsh-bal", label: "充值余额", window: "other", kind: "balance", amount: "12.34", currency: "CNY" }),
+                bucket({ id: "dsh-bon", label: "赠金", window: "other", kind: "bonus", amount: "5.00", currency: "CNY" }),
+                bucket({ id: "dsh-cost", label: "累计消费", window: "other", kind: "cost", amount: "88.00", currency: "CNY" }),
+              ],
+            },
+          },
+        }),
+        group({ provider: "opencode" }),
+      ],
+    };
+
+    const items = pickStatusUsageItems(snap, ["claude-sdk", "antigravity", "dsh", "opencode"]);
+    expect([...items.keys()]).toEqual(["antigravity", "claude-sdk", "dsh"]);
+    expect(items.get("antigravity")).toMatchObject({ kind: "ring", remaining: 17.8, engine: "Antigravity" });
+    expect(items.get("claude-sdk")).toMatchObject({ kind: "ring", remaining: 9, engine: "Claude" });
+    expect(items.get("dsh")).toMatchObject({ kind: "amount", engine: "DeepSeek" });
+    expect(items.get("dsh")?.amountText).toContain("12.34");
+    expect(items.get("dsh")?.amountBuckets?.length).toBe(3);
+
+    // Zero balance falls back to positive bonus; cost alone never shows as balance.
+    const bonusOnly = pickStatusUsageItems({
+      providers: [
+        group({
+          provider: "dsh",
+          systemDefaultStatus: {
+            authState: "authenticated",
+            email: null,
+            planLabel: null,
+            authMethod: "dsh-account",
+            detail: null,
+            quota: {
+              status: "ok",
+              source: "api",
+              updatedAt: nowIso,
+              buckets: [
+                bucket({ id: "dsh-bal", label: "充值余额", window: "other", kind: "balance", amount: "0.00", currency: "CNY" }),
+                bucket({ id: "dsh-bon", label: "赠金", window: "other", kind: "bonus", amount: "7.50", currency: "CNY" }),
+              ],
+            },
+          },
+        }),
+      ],
+    });
+    expect(bonusOnly.get("dsh")?.amountText).toContain("7.50");
+
+    const costOnly = pickStatusUsageItems({
+      providers: [
+        group({
+          provider: "dsh",
+          systemDefaultStatus: {
+            authState: "authenticated",
+            email: null,
+            planLabel: null,
+            authMethod: "dsh-account",
+            detail: null,
+            quota: {
+              status: "ok",
+              source: "api",
+              updatedAt: nowIso,
+              buckets: [
+                bucket({ id: "dsh-cost", label: "累计消费", window: "other", kind: "cost", amount: "42.00", currency: "CNY" }),
+              ],
+            },
+          },
+        }),
+      ],
+    });
+    expect(costOnly.size).toBe(0);
+
+    // Respects visibleTypes filter.
+    expect([...pickStatusUsageItems(snap, ["dsh"]).keys()]).toEqual(["dsh"]);
   });
 });

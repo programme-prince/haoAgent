@@ -346,3 +346,84 @@ export function pickStatusUsageSummary(
   }
   return best;
 }
+
+export interface StatusUsageItem {
+  provider: AiAccountProvider;
+  bucket: AiQuotaBucket;
+  engine: string;
+  kind: "ring" | "amount";
+  /** 还剩多少百分比（0–100）；金额型条目为 0。 */
+  remaining: number;
+  /** 金额型条目的紧凑展示文案（例如 ¥12.34）。 */
+  amountText?: string;
+  /** 金额型引擎的所有钱包桶，用于悬停提示展示完整明细。 */
+  amountBuckets?: AiQuotaBucket[];
+}
+
+function parseBucketAmount(bucket: AiQuotaBucket): number {
+  const num = Number((bucket.amount ?? "").trim());
+  return Number.isFinite(num) ? num : NaN;
+}
+
+function pickPrimaryAmountBucket(buckets: AiQuotaBucket[]): AiQuotaBucket | null {
+  const balances = buckets.filter((b) => b.kind === "balance");
+  const positiveBalance = balances.find((b) => parseBucketAmount(b) > 0);
+  if (positiveBalance) return positiveBalance;
+  const positiveBonus = buckets.find((b) => b.kind === "bonus" && parseBucketAmount(b) > 0);
+  if (positiveBonus) return positiveBonus;
+  // Never show cumulative spend (`cost`) as available credit.
+  return balances[0] ?? null;
+}
+
+/**
+ * 为状态栏上每个有可读额度的引擎各生成一条指示项：
+ * - 有 5h / weekly 周期额度的引擎：选它自己剩余比例最少的窗口（画圆环）；
+ * - 纯金额型引擎（如 DeepSeek Harness）：选可用余额 / 赠金（显示紧凑金额）；
+ * - 没登录或没额度的引擎不生成条目，保持纯图标。
+ */
+export function pickStatusUsageItems(
+  snapshot: { providers: AiProviderAccountGroup[] },
+  visibleTypes?: Iterable<string>
+): Map<AiAccountProvider, StatusUsageItem> {
+  const visible = visibleTypes ? new Set(visibleTypes) : null;
+  const items = new Map<AiAccountProvider, StatusUsageItem>();
+  for (const group of snapshot.providers) {
+    if (visible && !visible.has(group.provider)) continue;
+    const buckets = okBuckets(group);
+    if (buckets.length === 0) continue;
+
+    let tightest: { bucket: AiQuotaBucket; remaining: number } | null = null;
+    for (const bucket of buckets) {
+      if (bucket.window !== "5h" && bucket.window !== "weekly") continue;
+      const remaining = remainingPercent(bucket);
+      if (!tightest || remaining < tightest.remaining) {
+        tightest = { bucket, remaining };
+      }
+    }
+    if (tightest) {
+      items.set(group.provider, {
+        provider: group.provider,
+        bucket: tightest.bucket,
+        engine: STATUS_ENGINE_NAMES[group.provider],
+        kind: "ring",
+        remaining: tightest.remaining,
+      });
+      continue;
+    }
+
+    const amountBuckets = buckets.filter(isAmountBucket);
+    const primaryAmount = pickPrimaryAmountBucket(amountBuckets);
+    if (primaryAmount) {
+      items.set(group.provider, {
+        provider: group.provider,
+        bucket: primaryAmount,
+        engine: STATUS_ENGINE_NAMES[group.provider],
+        kind: "amount",
+        remaining: 0,
+        amountText: formatQuotaAmount(primaryAmount),
+        amountBuckets,
+      });
+    }
+  }
+  return items;
+}

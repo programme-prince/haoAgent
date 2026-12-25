@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isAntigravityOrchestrator, type CostSource } from "@haoagent/shared";
+import { isAntigravityOrchestrator, resolveOpenCodeDirs, type CostSource } from "@haoagent/shared";
 
 /** Official per-1M-token pricing in USD. */
 export interface ModelPriceEntry {
@@ -421,9 +421,9 @@ export function calculateTokenCostUsd(
 }
 
 function defaultOpenCodeCatalogPath(): string {
-  const xdgCache = process.env.XDG_CACHE_HOME?.trim();
-  const base = xdgCache || path.join(os.homedir(), ".cache");
-  return path.join(base, "opencode", "models.json");
+  const { cacheDir, cacheDirCandidates } = resolveOpenCodeDirs();
+  const existing = cacheDirCandidates.find((dir) => fs.existsSync(path.join(dir, "models.json")));
+  return path.join(existing ?? cacheDir, "models.json");
 }
 
 interface PricingDiskCache {

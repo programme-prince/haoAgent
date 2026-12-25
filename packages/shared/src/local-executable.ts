@@ -1,8 +1,95 @@
+import { execFileSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 const windowsExtensions = [".exe", ".com", ".cmd", ".bat"];
+const PATH_BEGIN_MARK = "__HAOAGENT_PATH_BEGIN__";
+const PATH_END_MARK = "__HAOAGENT_PATH_END__";
+const ANSI_ESCAPE_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;
+
+let cachedLoginShellPath: string | null | undefined;
+
+export function parseLoginShellPathOutput(stdout: string): string | undefined {
+  const cleaned = stdout.replace(ANSI_ESCAPE_RE, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+  const start = cleaned.indexOf(PATH_BEGIN_MARK);
+  if (start < 0) return undefined;
+  const end = cleaned.indexOf(PATH_END_MARK, start + PATH_BEGIN_MARK.length);
+  if (end < 0) return undefined;
+  const extracted = cleaned.slice(start + PATH_BEGIN_MARK.length, end).trim();
+  return extracted && extracted.length <= 8000 ? extracted : undefined;
+}
+
+export function mergePathLists(primary: string, secondary: string, platform: NodeJS.Platform = process.platform): string {
+  const sep = platform === "win32" ? ";" : ":";
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [...primary.split(sep), ...secondary.split(sep)]) {
+    const dir = raw.trim().replace(/^"(.*)"$/, "$1");
+    if (!dir) continue;
+    const key = platform === "win32" ? dir.toLowerCase() : dir;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(dir);
+  }
+  return out.join(sep);
+}
+
+/**
+ * On macOS/Linux GUI launches (Finder, Dock, .desktop), Electron inherits a minimal PATH.
+ * Probe the user's login shell once per process and merge the discovered PATH entries.
+ */
+export function loadLoginShellPath(options: {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  timeoutMs?: number;
+  forceRefresh?: boolean;
+} = {}): string | undefined {
+  const { env = process.env, platform = process.platform, timeoutMs = 2500, forceRefresh = false } = options;
+  if (platform === "win32") return undefined;
+  if (!forceRefresh && cachedLoginShellPath !== undefined) {
+    return cachedLoginShellPath ?? undefined;
+  }
+  const rawCandidates = [env.SHELL, "/bin/zsh", "/bin/bash", "/bin/sh"].filter(
+    (s): s is string => Boolean(s && path.posix.isAbsolute(s))
+  );
+  const candidates = Array.from(new Set(rawCandidates));
+  const posixShells = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh"]);
+  const posixDumpCmd = `printf '${PATH_BEGIN_MARK}%s${PATH_END_MARK}' "$PATH"`;
+  const fishDumpCmd = `printf '${PATH_BEGIN_MARK}%s${PATH_END_MARK}' (string join : $PATH)`;
+  for (const shell of candidates) {
+    const base = path.posix.basename(shell).toLowerCase();
+    let shellArgs: string[];
+    if (base === "fish") {
+      shellArgs = ["-lc", fishDumpCmd];
+    } else if (posixShells.has(base)) {
+      shellArgs = ["-ilc", posixDumpCmd];
+    } else {
+      continue;
+    }
+    try {
+      const stdout = execFileSync(shell, shellArgs, {
+        encoding: "utf8",
+        timeout: timeoutMs,
+        stdio: ["ignore", "pipe", "ignore"],
+        env: { ...env, TERM: "dumb" },
+      });
+      const parsed = parseLoginShellPathOutput(stdout);
+      if (parsed) {
+        cachedLoginShellPath = parsed;
+        return parsed;
+      }
+    } catch {
+      // Try next shell candidate or silently fall back.
+    }
+  }
+  cachedLoginShellPath = null;
+  return undefined;
+}
+
+export function resetLoginShellPathCache(): void {
+  cachedLoginShellPath = undefined;
+}
 
 export function executableEnvValue(env: NodeJS.ProcessEnv, key: string, windows: boolean): string | undefined {
   if (!windows) return env[key];
@@ -58,6 +145,8 @@ export function locateLocalExecutables(
     home?: string;
     cwd?: string;
     extraWindowsExtensions?: readonly string[];
+    extraDirs?: readonly string[];
+    includeLoginShellPath?: boolean;
   } = {},
 ): string[] {
   const { env = process.env, platform = process.platform, home = os.homedir(), cwd = process.cwd() } = options;
@@ -75,9 +164,14 @@ export function locateLocalExecutables(
         .map((extension) => command + extension)
     : [command];
 
-  const searchPath = executableEnvValue(env, "PATH", windows) ?? "";
+  const basePath = executableEnvValue(env, "PATH", windows) ?? "";
+  const loginPath = !windows && options.includeLoginShellPath && env === process.env
+    ? loadLoginShellPath({ env, platform })
+    : undefined;
+  const searchPath = loginPath ? mergePathLists(basePath, loginPath, platform) : basePath;
   const directories = explicitPath ? [cwd] : [
     ...searchPath.split(windows ? ";" : ":").map((dir) => dir.trim().replace(/^"(.*)"$/, "$1")),
+    ...(options.extraDirs ?? []),
     ...globalBinDirectories(env, platform, home),
   ].filter((dir) => path.isAbsolute(dir));
 

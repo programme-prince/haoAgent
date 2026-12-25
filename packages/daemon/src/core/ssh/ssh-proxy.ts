@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import { Duplex } from "node:stream";
 import { unsafeProxyCommand, type RemoteHost } from "@haoagent/shared";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 import { SshError } from "./ssh-errors.js";
 
 const MAX_JUMP_HOPS = 8;
@@ -64,6 +65,14 @@ function resolveSystemSshBinary(): string {
   if (process.env.HAOAGENT_SYSTEM_SSH_PATH?.trim()) {
     return process.env.HAOAGENT_SYSTEM_SSH_PATH.trim();
   }
+  const extraDirs = process.platform === "win32"
+    ? [
+        path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH"),
+        path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin"),
+      ]
+    : [];
+  const found = locateLocalExecutables("ssh", { extraDirs })[0];
+  if (found) return found;
   if (process.platform === "win32") {
     return path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe");
   }

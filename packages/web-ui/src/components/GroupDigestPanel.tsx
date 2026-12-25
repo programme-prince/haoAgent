@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import type {
   GroupContextDigest,
   GroupEpochArchive,
@@ -271,7 +272,7 @@ export function GroupDigestPanel(props: {
                       <span style={{ fontSize: 11, opacity: 0.7, flexShrink: 0 }}>{reasonLabel}</span>
                     </button>
                     <div style={{ fontSize: 11, opacity: 0.65, marginTop: 2 }}>
-                      {item.createdAt ? new Date(item.createdAt).toLocaleString() : ""}
+                      {item.createdAt ? new Date(item.createdAt).toLocaleString(i18n.language) : ""}
                     </div>
                     {isOpen && (
                       <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6 }}>

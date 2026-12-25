@@ -1,3 +1,5 @@
+import { i18n } from "../i18n/index.js";
+
 export type Model3dFormat = "glb" | "gltf" | "stl" | "obj";
 
 export function detectModel3dFormat(fileName: string): Model3dFormat | null {
@@ -20,7 +22,7 @@ export function formatModelCount(count: number): string {
   if (!Number.isFinite(count) || count < 0) return "0";
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`;
   if (count >= 10_000) return `${(count / 1_000).toFixed(1)}k`;
-  return count.toLocaleString("en-US");
+  return count.toLocaleString(i18n.language);
 }
 
 export function formatDimension(value: number): string {

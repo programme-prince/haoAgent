@@ -581,6 +581,7 @@
       "global": "用户全局",
       "builtin": "内置技能"
     },
+    "antigravityBuiltin": "Antigravity 内置技能",
     "clearSourceTitle": "点击清除来源筛选",
     "searchPlaceholder": "搜索技能名称、简介或来源...",
     "searchAria": "搜索技能",

@@ -54,3 +54,63 @@ export function formatNumber(
 ): string {
   return new Intl.NumberFormat(locale, options).format(value);
 }
+
+export function formatCompactNumber(
+  value: number,
+  locale: ResolvedLocale,
+  maximumFractionDigits = 1
+): string {
+  if (!Number.isFinite(value)) return "0";
+  return new Intl.NumberFormat(locale, {
+    notation: "compact",
+    maximumFractionDigits,
+  }).format(value);
+}
+
+export function formatBytes(
+  bytes: number,
+  locale: ResolvedLocale = "zh-CN",
+  decimals = 1
+): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const scaled = bytes / Math.pow(1024, idx);
+  const formatted = new Intl.NumberFormat(locale, {
+    maximumFractionDigits: idx === 0 ? 0 : decimals,
+  }).format(scaled);
+  return `${formatted} ${units[idx]}`;
+}
+
+export function formatDuration(ms: number, locale: ResolvedLocale = "zh-CN"): string {
+  if (!Number.isFinite(ms) || ms < 0) return locale === "en-US" ? "0s" : "0秒";
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return locale === "en-US" ? `${totalSec}s` : `${totalSec}秒`;
+  const totalMin = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (totalMin < 60) {
+    return locale === "en-US" ? `${totalMin}m ${sec}s` : `${totalMin}分${sec}秒`;
+  }
+  const hours = Math.floor(totalMin / 60);
+  const min = totalMin % 60;
+  return locale === "en-US" ? `${hours}h ${min}m` : `${hours}小时${min}分`;
+}
+
+export function formatRelativeTime(
+  value: Date | string | number,
+  locale: ResolvedLocale = "zh-CN",
+  now: number = Date.now()
+): string {
+  const d = toDate(value);
+  if (!d) return "";
+  const diffSec = Math.round((d.getTime() - now) / 1000);
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  const abs = Math.abs(diffSec);
+  if (abs < 60) return rtf.format(diffSec, "second");
+  const diffMin = Math.round(diffSec / 60);
+  if (Math.abs(diffMin) < 60) return rtf.format(diffMin, "minute");
+  const diffHour = Math.round(diffMin / 60);
+  if (Math.abs(diffHour) < 24) return rtf.format(diffHour, "hour");
+  const diffDay = Math.round(diffHour / 24);
+  return rtf.format(diffDay, "day");
+}

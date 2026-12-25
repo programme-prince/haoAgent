@@ -534,6 +534,22 @@ async function waitForCollaborationResult<T>(promise: Promise<T>, timeoutMs: num
   }
 }
 
+export function resolveEffectiveModel(input: {
+  sessionModel?: string | null;
+  botModel?: string | null;
+  runtimeType: string;
+  botRuntimeType?: string;
+  remoteCli?: boolean;
+}): string | undefined {
+  const sessionModel = input.sessionModel?.trim();
+  if (sessionModel) return sessionModel;
+  const botModel = input.botModel?.trim();
+  if (!input.remoteCli && input.botRuntimeType === input.runtimeType && botModel) {
+    return botModel;
+  }
+  return undefined;
+}
+
 export class CollabEngine implements HubBackendBridge {
   private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController; cwd?: string; dispatchId?: string }>();
   private readonly removingWorktrees = new Set<string>();
@@ -2268,7 +2284,12 @@ export class CollabEngine implements HubBackendBridge {
       const baseRuntimeConfig = bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
       const binaryOverride = appSettings?.runtimeBinaryOverrides?.[runtimeType];
       const sessionModel = channel.session?.model;
-      const effectiveModel = sessionModel || baseRuntimeConfig.model;
+      const effectiveModel = resolveEffectiveModel({
+        sessionModel,
+        botModel: baseRuntimeConfig.model,
+        runtimeType,
+        botRuntimeType: bot.runtimeType,
+      });
       const rawEffort = channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
       const effectiveEffort = this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
       const effectiveRuntimeConfig = {
@@ -3610,7 +3631,13 @@ export class CollabEngine implements HubBackendBridge {
     const baseRuntimeConfig = !remoteHost && bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
     const binaryOverride = remoteHost ? undefined : appSettings?.runtimeBinaryOverrides?.[runtimeType];
     const sessionModel = params.channel.session?.model;
-    const effectiveModel = sessionModel || baseRuntimeConfig.model;
+    const effectiveModel = resolveEffectiveModel({
+      sessionModel,
+      botModel: baseRuntimeConfig.model,
+      runtimeType,
+      botRuntimeType: bot.runtimeType,
+      remoteCli: Boolean(remoteHost),
+    });
     const rawEffort = params.channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
     const effectiveEffort = remoteHost ? rawEffort : this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
     const dispatchToken = params.channel.session?.primary ? crypto.randomBytes(32).toString("hex") : undefined;
@@ -9138,18 +9165,30 @@ export class CollabEngine implements HubBackendBridge {
       COUNT(CASE WHEN state <> 'running' THEN 1 END) AS finished FROM subsession_tasks
       WHERE parent_id = ? AND delivery IN ('pending','sending')`).get(row.id) : undefined;
     const isHome = row.id === `ch_dm_${botId}`;
-    let fallbackBotModel: string | undefined;
-    let fallbackBotEffort: ReasoningEffort | undefined;
-    if (settings && isHome && settings.remote_execution_mode !== "remote-cli" && settings.bot_config_json) {
+    let botModel: string | undefined;
+    let botEffort: ReasoningEffort | undefined;
+    if (settings && settings.bot_config_json) {
       try {
         const parsed = JSON.parse(settings.bot_config_json) as { model?: string; reasoningEffort?: ReasoningEffort };
-        fallbackBotModel = parsed.model || undefined;
-        fallbackBotEffort = parsed.reasoningEffort || undefined;
+        botModel = parsed.model || undefined;
+        botEffort = parsed.reasoningEffort || undefined;
       } catch {
         // ignore invalid json
       }
     }
+    const isRemoteCli = settings?.remote_execution_mode === "remote-cli";
+    const fallbackBotModel = settings && isHome && !isRemoteCli ? botModel : undefined;
+    const fallbackBotEffort = settings && isHome && !isRemoteCli ? botEffort : undefined;
     const effectiveRuntime = settings ? (settings.runtime_type ?? settings.saved_runtime ?? settings.bot_runtime) : undefined;
+    const resolvedEffectiveModel = settings && effectiveRuntime
+      ? resolveEffectiveModel({
+          sessionModel: settings.model,
+          botModel,
+          runtimeType: effectiveRuntime,
+          botRuntimeType: settings.bot_runtime,
+          remoteCli: isRemoteCli,
+        })
+      : undefined;
     let orchestrator;
     if (effectiveRuntime === "antigravity" && isAntigravityOrchestrator(settings?.model) && settings?.orchestrator_json) {
       try {
@@ -9158,6 +9197,9 @@ export class CollabEngine implements HubBackendBridge {
         // Keep a legacy session usable if its optional override cannot be decoded.
       }
     }
+    const resolvedEffectiveEffort = settings && effectiveRuntime && !orchestrator
+      ? (settings.reasoning_effort || (!isRemoteCli && effectiveRuntime === settings.bot_runtime ? botEffort : undefined))
+      : undefined;
     const sourceGroupName = row.source_group_id
       ? ((this.db.prepare("SELECT name FROM channels WHERE id = ?").get(row.source_group_id) as { name?: string } | undefined)?.name ?? undefined)
       : undefined;
@@ -9195,6 +9237,8 @@ export class CollabEngine implements HubBackendBridge {
         ),
         model: settings.model || fallbackBotModel,
         reasoningEffort: orchestrator ? undefined : settings.reasoning_effort || fallbackBotEffort,
+        ...(resolvedEffectiveModel ? { effectiveModel: resolvedEffectiveModel } : {}),
+        ...(resolvedEffectiveEffort ? { effectiveReasoningEffort: resolvedEffectiveEffort } : {}),
         ...(orchestrator && { orchestrator }),
         primary: !row.parent_session_id,
         taskProgress: progress ? { ...progress, createdAt: progress.createdAt || undefined } : undefined,

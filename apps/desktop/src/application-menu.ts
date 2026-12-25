@@ -1,5 +1,6 @@
 import { app, MenuItem, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
 import { resolveUiLocale, type ResolvedUiLocale, type UiLocalePref } from "@haoagent/shared";
+import { dt } from "./desktop-locale.js";
 
 let currentLocale: ResolvedUiLocale | null = null;
 
@@ -25,25 +26,17 @@ export function setDesktopLocale(prefOrLocale: UiLocalePref | string): ResolvedU
   currentLocale = next;
   const maximizeItem = commands.get("toggleMaximize");
   if (maximizeItem) {
-    maximizeItem.label = next === "en-US" ? "Maximize / Restore" : "最大化 / 还原";
+    maximizeItem.label = dt(next, "menu.toggleMaximize");
   }
   return next;
 }
 
 export function getEditContextMenuLabels(locale: ResolvedUiLocale = getDesktopLocale()) {
-  if (locale === "en-US") {
-    return {
-      cut: "Cut",
-      copy: "Copy",
-      paste: "Paste",
-      selectAll: "Select All",
-    };
-  }
   return {
-    cut: "剪切",
-    copy: "复制",
-    paste: "粘贴",
-    selectAll: "全选",
+    cut: dt(locale, "menu.edit.cut"),
+    copy: dt(locale, "menu.edit.copy"),
+    paste: dt(locale, "menu.edit.paste"),
+    selectAll: dt(locale, "menu.edit.selectAll"),
   };
 }
 
@@ -63,7 +56,7 @@ commands.set("toggleMaximize", new MenuItem({
 export function registerApplicationMenu(window: BrowserWindow, entryUrl: string, requestRelaunch: () => void): void {
   const maximizeItem = commands.get("toggleMaximize");
   if (maximizeItem) {
-    maximizeItem.label = getDesktopLocale() === "en-US" ? "Maximize / Restore" : "最大化 / 还原";
+    maximizeItem.label = dt(getDesktopLocale(), "menu.toggleMaximize");
   }
   window.webContents.ipc.handle("haoagent:menu-command", (event, command: unknown) => {
     // Only the configured app's main frame can dispatch these fixed menu commands.

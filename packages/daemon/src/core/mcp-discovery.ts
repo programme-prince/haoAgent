@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { DiscoveredMcpServer, DiscoveredMcpServersResponse } from "@haoagent/shared";
+import {
+  resolveAgentHome,
+  resolveClaudeJsonPath,
+  type DiscoveredMcpServer,
+  type DiscoveredMcpServersResponse,
+} from "@haoagent/shared";
 
 interface RawMcpEntry {
   name: string;
@@ -274,11 +279,15 @@ export function discoverLocalMcpServers(
   const scannedSources: string[] = [];
   const allEntries: RawMcpEntry[] = [];
 
+  const claudeHome = resolveAgentHome("claude", { home: homeDir });
+  const agyCliHome = resolveAgentHome("antigravity", { home: homeDir });
+  const cursorHome = resolveAgentHome("cursor", { home: homeDir });
   const jsonTargets: Array<{ source: string; filePath: string }> = [
-    { source: "Claude", filePath: path.join(homeDir, ".claude.json") },
-    { source: "Claude", filePath: path.join(homeDir, ".claude", "settings.json") },
+    { source: "Claude", filePath: resolveClaudeJsonPath({ home: homeDir }) },
+    { source: "Claude", filePath: path.join(claudeHome, "settings.json") },
+    { source: "Antigravity", filePath: path.join(agyCliHome, "mcp_config.json") },
     { source: "Antigravity", filePath: path.join(homeDir, ".gemini", "antigravity", "mcp_config.json") },
-    { source: "Cursor", filePath: path.join(homeDir, ".cursor", "mcp.json") },
+    { source: "Cursor", filePath: path.join(cursorHome, "mcp.json") },
   ];
 
   for (const target of jsonTargets) {
@@ -288,7 +297,7 @@ export function discoverLocalMcpServers(
     }
   }
 
-  const codexToml = path.join(homeDir, ".codex", "config.toml");
+  const codexToml = path.join(resolveAgentHome("codex", { home: homeDir }), "config.toml");
   if (fs.existsSync(codexToml)) {
     if (!scannedSources.includes("Codex")) scannedSources.push("Codex");
     allEntries.push(...readCodexTomlMcps(codexToml));
