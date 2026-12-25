@@ -196,6 +196,8 @@
     "antigravityCredentialTooLarge": "Antigravity credential exceeds Windows Credential Manager limit (2,560 bytes)",
     "antigravityCredentialInvalid": "Invalid Antigravity credential format; cannot write",
     "answerAllQuestions": "Please answer every question first",
+    "askExpiredOrResolved": "This pending request has expired or was already handled. Please refresh.",
+    "askInvalidDecision": "Invalid action for this pending request",
     "artifactInvalidFilename": "Invalid artifact filename",
     "artifactUniqueNameFailed": "Unable to allocate a unique artifact filename",
     "artifactWriteFailed": "Unable to write artifact file",

@@ -177,7 +177,12 @@ import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { AppDialogHost } from "./components/AppDialogHost.js";
 import { confirmDialog, promptDialog } from "./app-dialog.js";
-import { validRemoteCwd, type RemoteHostSummary } from "@haoagent/shared";
+import {
+  ChannelStateLedger,
+  reconcileChannelSnapshot,
+  validRemoteCwd,
+  type RemoteHostSummary,
+} from "@haoagent/shared";
 import { isRemoteCli, remoteChoices, remoteRuntimeIssue, sessionInput, useRemotePool, useRemotePoolHosts, type SessionWorkspace } from "./remote-cli.js";
 import { useRemoteHosts } from "./use-remote-hosts.js";
 import { SshHostKeyDialog } from "./components/SshHostKeyDialog.js";
@@ -227,6 +232,9 @@ import { collectComposerHistory } from "./composer-history.js";
 import { useComposerAssist } from "./use-composer-assist.js";
 import { ComposerSuggestions } from "./components/ComposerSuggestions.js";
 import { EnhancePreview } from "./components/EnhancePreview.js";
+import { NeedsYouStrip } from "./components/NeedsYouStrip.js";
+import { BoardView } from "./components/BoardView.js";
+import { BrowserPip } from "./components/BrowserPip.js";
 import {
   archiveTimestamp,
   buildArchivedMeta,
@@ -301,7 +309,7 @@ import {
   ShellBrandIcon,
 } from "./icons.js";
 
-type WorkspaceView = "chat" | "items" | "automations" | "skills";
+type WorkspaceView = "chat" | "items" | "boards" | "automations" | "skills";
 
 export interface PendingAttachment extends AttachmentRecord {
   id: string;
@@ -576,6 +584,9 @@ export function App() {
     >
   >({});
   const [itemsRefreshSignal, setItemsRefreshSignal] = useState(0);
+  const [needsYouRefreshSignal, setNeedsYouRefreshSignal] = useState(0);
+  const [pipDismissedTabId, setPipDismissedTabId] = useState("");
+  const channelLedgerRef = useRef(new ChannelStateLedger());
   const [automationsRefreshSignal, setAutomationsRefreshSignal] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [groupReplyDrafts, setGroupReplyDrafts] = useState<Record<string, GroupReplyInput | undefined>>({});
@@ -2377,6 +2388,7 @@ export function App() {
       if (relevant.length === 0) return;
       const byMessage = new Map<string, BufferedStreamChunk[]>();
       for (const item of relevant) {
+        channelLedgerRef.current.markLiveWrite(item.messageId);
         const list = byMessage.get(item.messageId);
         if (list) list.push(item);
         else byMessage.set(item.messageId, [item]);
@@ -2520,9 +2532,11 @@ export function App() {
         });
       } else if (ev.type === "approval.requested") {
         setApprovals((prev) => [ev.approval, ...prev.filter((a) => a.id !== ev.approval.id)]);
+        setNeedsYouRefreshSignal((n) => n + 1);
       } else if (ev.type === "approval.resolved") {
         setApprovals((prev) => prev.filter((a) => a.id !== ev.approvalId));
         setSelectedQuestionId(current => current === ev.approvalId ? "" : current);
+        setNeedsYouRefreshSignal((n) => n + 1);
       } else if (ev.type === "offer.created") {
         setOffers((prev) => [ev.offer, ...prev.filter((o) => o.id !== ev.offer.id)]);
       } else if (ev.type === "offer.resolved") {
@@ -2633,19 +2647,25 @@ export function App() {
       flushStreamChunks();
 
       if (ev.type === "message.created") {
+        channelLedgerRef.current.clearTombstone(ev.message.id);
+        channelLedgerRef.current.markLiveWrite(ev.message.id);
         setMessages((prev) =>
           prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message]
         );
       } else if (ev.type === "message.updated") {
+        channelLedgerRef.current.markLiveWrite(ev.message.id);
         setMessages((prev) => prev.some((m) => m.id === ev.message.id)
           ? prev.map((m) => m.id === ev.message.id ? ev.message : m)
           : [...prev, ev.message]);
       } else if (ev.type === "message.suppressed") {
+        channelLedgerRef.current.addTombstone(ev.messageId);
         setMessages((prev) => prev.filter((m) => m.id !== ev.messageId));
       } else if (ev.type === "message.runtime_notice") {
+        channelLedgerRef.current.markLiveWrite(ev.messageId);
         setMessages(previous => previous.map(message => message.id === ev.messageId
           ? { ...message, runtimeNotice: ev.notice, runtimeNoticeMeta: ev.notice ? ev.meta : undefined } : message));
       } else if (ev.type === "message.tool") {
+        channelLedgerRef.current.markLiveWrite(ev.messageId);
         setMessages((prev) =>
           prev.map((m) => {
             if (m.id !== ev.messageId) return m;
@@ -2676,6 +2696,7 @@ export function App() {
           })
         );
       } else if (ev.type === "message.block") {
+        channelLedgerRef.current.markLiveWrite(ev.messageId);
         setMessages((prev) =>
           prev.map((m) =>
             m.id === ev.messageId
@@ -2687,6 +2708,7 @@ export function App() {
           )
         );
       } else if (ev.type === "message.done") {
+        channelLedgerRef.current.markLiveWrite(ev.messageId);
         setMessages((prev) =>
           prev.map((m) =>
             m.id === ev.messageId
@@ -2769,8 +2791,9 @@ export function App() {
     channelId: string,
     options?: { markLoaded?: boolean; notifyOnError?: boolean }
   ) => {
-    // 记录请求发起前本地已有的消息 id：只有这些“旧消息”才允许按服务端快照清理，
-    // 请求在途期间新到达的消息要保留，避免快照竞态把流式气泡误删。
+    // 记录请求发起时间戳与本地已有消息 id，交给 ChannelStateLedger 做单调快照合并，
+    // 确保迟到快照不会覆写新到达的流式增量、不会回退终态消息、也不会复活已抑制消息。
+    const requestedAt = Date.now();
     const existedBeforeSync = new Set(
       messageRowsRef.current
         .filter((message) => message.channelId === channelId)
@@ -2787,54 +2810,17 @@ export function App() {
       if (statsRes?.stats) {
         setChannelStats(statsRes.stats);
       }
-      setMessages((previous) => {
-        const snapshot = new Map(msgRes.messages.map((message) => [message.id, message]));
-        const snapshotOldestId = msgRes.messages[0]?.id;
-        for (const localMsg of previous.filter((item) => item.channelId === channelId)) {
-          const serverMsg = snapshot.get(localMsg.id);
-          if (!serverMsg) {
-            if (shouldKeepLocalOnlyMessage(localMsg, existedBeforeSync.has(localMsg.id), snapshotOldestId)) {
-              snapshot.set(localMsg.id, localMsg);
-            }
-          } else if (serverMsg.groupReplyMode && (
-            localMsg.updatedAt > serverMsg.updatedAt ||
-            (localMsg.updatedAt === serverMsg.updatedAt && (
-              serverMsg.status === "queued" || (serverMsg.status === "streaming" && localMsg.status !== "queued" && localMsg.status !== "streaming")
-            ))
-          )) {
-            snapshot.set(localMsg.id, localMsg);
-          } else if (serverMsg.status === "streaming" && localMsg.status === "streaming") {
-            // 合并服务端实时快照与拉取期间到达的增量事件，保留更完整的一份
-            const mergedTools = new Map(serverMsg.toolCalls.map((tc) => [tc.callId, tc]));
-            for (const ltc of localMsg.toolCalls) {
-              const stc = mergedTools.get(ltc.callId);
-              if (!stc) {
-                mergedTools.set(ltc.callId, ltc);
-              } else {
-                mergedTools.set(ltc.callId, {
-                  ...stc,
-                  ...ltc,
-                  args: ltc.args && Object.keys(ltc.args).length > 0 ? ltc.args : stc.args,
-                  resultPreview: ltc.resultPreview ?? stc.resultPreview,
-                  thoughtOffset: stc.thoughtOffset ?? ltc.thoughtOffset,
-                });
-              }
-            }
-            const mergedBlocks =
-              blocksCompleteness(localMsg.blocks) > blocksCompleteness(serverMsg.blocks)
-                ? localMsg.blocks
-                : serverMsg.blocks ?? localMsg.blocks;
-            snapshot.set(localMsg.id, {
-              ...serverMsg,
-              content: localMsg.content.length > serverMsg.content.length ? localMsg.content : serverMsg.content,
-              thought: localMsg.thought.length > serverMsg.thought.length ? localMsg.thought : serverMsg.thought,
-              toolCalls: Array.from(mergedTools.values()),
-              ...(mergedBlocks && mergedBlocks.length > 0 ? { blocks: mergedBlocks } : {}),
-            });
-          }
-        }
-        return [...snapshot.values()].sort((a, b) => a.id.localeCompare(b.id));
-      });
+      setMessages((previous) =>
+        reconcileChannelSnapshot(previous, msgRes.messages, {
+          channelId,
+          requestedAt,
+          ledger: channelLedgerRef.current,
+          existedBeforeSync,
+          snapshotOldestId: msgRes.messages[0]?.id,
+          shouldKeepLocalOnly: shouldKeepLocalOnlyMessage,
+          blocksCompleteness,
+        })
+      );
       if (queueRes) {
         setChannelQueues((prev) => ({ ...prev, [channelId]: queueRes.queue }));
       }
@@ -5568,6 +5554,16 @@ export function App() {
               <IconCheckSquare size={16} />
             </button>
             <button
+              className={`rail-btn ${!showSettings && workspaceView === "boards" ? "active" : ""}`}
+              title={tc("topbar.viewBoards")}
+              onClick={() => {
+                closeSettings();
+                setWorkspaceView((v) => (v === "boards" ? "chat" : "boards"));
+              }}
+            >
+              <IconGitFork size={16} />
+            </button>
+            <button
               className={`rail-btn ${!showSettings && workspaceView === "automations" ? "active" : ""}`}
               title={tc("topbar.viewAutomations")}
               onClick={() => {
@@ -6589,6 +6585,15 @@ export function App() {
               onOpenBadge={openTokenBadge}
               onBotDeleted={cleanupDeletedBotTabs}
               onToast={showToastMsg}
+            />
+          ) : workspaceView === "boards" ? (
+            <BoardView
+              workspaceRoot={activeChannel?.workspaceRoot || undefined}
+              onOpenSession={(targetId) => {
+                setWorkspaceView("chat");
+                setActiveChannelId(targetId);
+              }}
+              onNotify={(msg) => showToastMsg(msg)}
             />
           ) : workspaceView === "skills" ? (
             <SkillsPage
@@ -8156,6 +8161,12 @@ export function App() {
                       onDiscard={composerAssist.discardEnhance}
                     />
                   )}
+                  <NeedsYouStrip
+                    channelId={activeChannel.id}
+                    refreshSignal={needsYouRefreshSignal}
+                    onJumpToSession={(targetId) => setActiveChannelId(targetId)}
+                    onNotify={(msg) => showToastMsg(msg)}
+                  />
                   <RichComposer
                     key={activeChannel.id}
                     ref={composerRef}
@@ -8531,7 +8542,21 @@ export function App() {
             remoteHosts={remote.hosts} onOpenRemoteTerminal={openRemoteTerminal}
             onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         </main>
-        <BrowserTabHost
+        <BrowserPip
+          url={openBrowserTabs[openBrowserTabs.length - 1]?.url || ""}
+          title={openBrowserTabs[openBrowserTabs.length - 1]?.title || ""}
+          visible={
+            browserSettingsConfig?.pipEnabled !== false &&
+            !showInspector &&
+            workspaceView === "chat" &&
+            openBrowserTabs.length > 0 &&
+            Boolean(openBrowserTabs[openBrowserTabs.length - 1]?.url) &&
+            pipDismissedTabId !== openBrowserTabs[openBrowserTabs.length - 1]?.tabId
+          }
+          onExpand={() => setShowInspector(true)}
+          onClose={() => setPipDismissedTabId(openBrowserTabs[openBrowserTabs.length - 1]?.tabId || "")}
+        />
+      <BrowserTabHost
           ref={browserHostRef}
           tabs={openBrowserTabs}
           activeTabId={activeBrowserTabId}

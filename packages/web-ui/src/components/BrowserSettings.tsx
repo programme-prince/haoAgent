@@ -653,6 +653,22 @@ export function BrowserSettings(props: {
 
           <div className="settings-kv-row">
             <div className="settings-kv-info">
+              <div className="settings-kv-label">{t("browser.worktree.pipLabel")}</div>
+              <div className="settings-kv-desc">{t("browser.worktree.pipDesc")}</div>
+            </div>
+            <label className="settings-switch">
+              <input
+                type="checkbox"
+                checked={prefs.pipEnabled}
+                disabled={saving}
+                onChange={(e) => void save({ pipEnabled: e.target.checked })}
+              />
+              <span className="settings-switch-slider" />
+            </label>
+          </div>
+
+          <div className="settings-kv-row">
+            <div className="settings-kv-info">
               <div className="settings-kv-label">{t("browser.worktree.profileScopeLabel")}</div>
               <div className="settings-kv-desc">{t("browser.worktree.profileScopeDesc")}</div>
             </div>

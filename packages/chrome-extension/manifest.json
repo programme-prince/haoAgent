@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "120",
+  "name": "haoAgent Chrome Relay",
+  "version": "0.1.0",
+  "description": "Connects your local Chrome browser to haoAgent in an isolated tab group.",
+  "permissions": ["debugger", "tabs", "tabGroups", "storage", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "haoAgent Relay"
+  }
+}

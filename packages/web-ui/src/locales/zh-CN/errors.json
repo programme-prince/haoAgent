@@ -196,6 +196,8 @@
     "antigravityCredentialTooLarge": "Antigravity 凭证体积超出 Windows 凭据管理器上限（2560 字节）",
     "antigravityCredentialInvalid": "无效的 Antigravity 凭证格式，无法写入",
     "answerAllQuestions": "请先回答每个问题",
+    "askExpiredOrResolved": "该待确认请求已过期或已处理，请刷新后再试",
+    "askInvalidDecision": "无效的处理动作",
     "artifactInvalidFilename": "无效的 Artifact 文件名",
     "artifactUniqueNameFailed": "无法为 Artifact 分配唯一文件名",
     "artifactWriteFailed": "无法写入 Artifact 文件",

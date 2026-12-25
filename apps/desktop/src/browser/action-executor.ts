@@ -784,6 +784,88 @@ export async function executeBrowserAgentOp(
         return { ok: true, data: { handled: action }, effects };
       }
 
+      case "upload_files": {
+        const selector = op.selector || "input[type=\"file\"]";
+        const files = Array.isArray(op.filePaths)
+          ? op.filePaths.filter((p) => typeof p === "string" && p.trim() && !p.includes("\0"))
+          : [];
+        if (files.length === 0) {
+          return { ok: false, error: "filePaths is required for upload_files" };
+        }
+        const doc = (await session.send("DOM.getDocument", { depth: 1 })) as { root?: { nodeId?: number } };
+        const rootId = doc?.root?.nodeId;
+        if (!rootId) return { ok: false, error: "Unable to inspect document root" };
+        const queried = (await session.send("DOM.querySelector", { nodeId: rootId, selector })) as { nodeId?: number };
+        if (!queried?.nodeId) return { ok: false, error: `File input not found: ${selector}` };
+        await session.send("DOM.setFileInputFiles", { nodeId: queried.nodeId, files });
+        return { ok: true, data: { selector, count: files.length } };
+      }
+
+      case "set_viewport": {
+        const vp = op.viewport;
+        if (!vp || !Number.isFinite(vp.width) || !Number.isFinite(vp.height)) {
+          return { ok: false, error: "viewport { width, height } is required" };
+        }
+        await session.send("Emulation.setDeviceMetricsOverride", {
+          width: Math.max(320, Math.round(vp.width)),
+          height: Math.max(240, Math.round(vp.height)),
+          deviceScaleFactor: vp.deviceScaleFactor ?? 1,
+          mobile: Boolean(vp.mobile),
+        });
+        return { ok: true, data: { width: vp.width, height: vp.height, mobile: Boolean(vp.mobile) } };
+      }
+
+      case "export_page": {
+        const format = op.exportFormat ?? "markdown";
+        if (format === "pdf") {
+          const pdf = (await session.send("Page.printToPDF", { printBackground: true })) as { data?: string };
+          const maxBase64 = 20 * 1024 * 1024;
+          const base64Length = pdf?.data?.length ?? 0;
+          if (base64Length > maxBase64) {
+            return { ok: false, error: `Exported PDF exceeds ${Math.round(maxBase64 / (1024 * 1024))}MB limit` };
+          }
+          return { ok: true, data: { format: "pdf", base64Length, data: pdf?.data } };
+        }
+        const md = (await session.send("Runtime.evaluate", {
+          expression: `(() => ({ title: document.title, url: location.href, text: (document.body?.innerText || "").slice(0, 120000) }))()`,
+          returnByValue: true,
+        })) as { result?: { value?: { title?: string; url?: string; text?: string } } };
+        const v = md?.result?.value;
+        const markdown = `# ${v?.title || ""}\n\nSource: ${v?.url || prevUrl}\n\n${v?.text || ""}`;
+        return { ok: true, data: { format: "markdown", markdown } };
+      }
+
+      case "background_fetch": {
+        const rawUrls = Array.isArray(op.urls) ? op.urls.filter((u) => typeof u === "string" && u.trim()).slice(0, 10) : [];
+        const urls = rawUrls.filter((raw) => {
+          try {
+            const parsed = new URL(raw);
+            if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+            const host = parsed.hostname.toLowerCase();
+            if (host === "169.254.169.254" || host === "metadata.google.internal") return false;
+            return true;
+          } catch {
+            return false;
+          }
+        });
+        if (urls.length === 0) return { ok: false, error: "valid http(s) urls are required for background_fetch" };
+        const expr = `Promise.all(${JSON.stringify(urls)}.map(async (u) => {
+          try {
+            const r = await fetch(u, { credentials: "include" });
+            const text = await r.text();
+            return { url: u, ok: r.ok, status: r.status, text: text.slice(0, 40000) };
+          } catch (e) {
+            return { url: u, ok: false, error: String(e) };
+          }
+        }))`;
+        const evaluated = (await session.send("Runtime.evaluate", {
+          expression: expr,
+          awaitPromise: true,
+          returnByValue: true,
+        })) as { result?: { value?: unknown } };
+        return { ok: true, data: { results: evaluated?.result?.value ?? [] } };
+      }
+
       default:
         return { ok: false, error: dtCurrent("browser.unsupportedAction", { action: op.action }) };
     }
