@@ -327,8 +327,7 @@ export function IntegrationsSettings(props: {
         )}
         <form
           onSubmit={(e) => void handleAddMapping(e)}
-          className="settings-hstack settings-hstack--wrap"
-          style={mappings.length > 0 ? { marginTop: "var(--space-lg)" } : undefined}
+          className="settings-hstack settings-hstack--wrap settings-card--mt"
         >
           <InspectorCompactSelect
             value={newPlatform}

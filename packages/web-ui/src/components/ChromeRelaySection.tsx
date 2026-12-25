@@ -82,7 +82,7 @@ export function ChromeRelaySection(props: {
       <div className="settings-kv-list settings-card--mt">
         <div className="settings-kv-row">
           <span>{t("chromeRelay.statusLabel")}</span>
-          <div className="settings-hstack">
+          <div className="settings-hstack settings-hstack--wrap">
             <span className={`status-pill ${status?.connected ? "ok" : ""}`}>
               {status?.connected ? t("chromeRelay.connected") : t("chromeRelay.disconnected")}
             </span>
@@ -99,7 +99,7 @@ export function ChromeRelaySection(props: {
 
         <div className="settings-kv-row">
           <span>{t("chromeRelay.backendLabel")}</span>
-          <div className="settings-hstack">
+          <div className="settings-hstack settings-hstack--wrap">
             <label className="settings-check">
               <input
                 type="radio"
@@ -132,7 +132,7 @@ export function ChromeRelaySection(props: {
         {status?.wsUrl && (
           <div className="settings-kv-row">
             <span>{t("chromeRelay.wsUrlLabel")}</span>
-            <div className="settings-hstack">
+            <div className="settings-hstack settings-hstack--wrap">
               <code className="settings-code-inline">{status.wsUrl}</code>
               <button type="button" className="btn sm" onClick={() => void copyText(status.wsUrl!)}>
                 <IconCopy size={13} />
@@ -144,7 +144,7 @@ export function ChromeRelaySection(props: {
         {token && (
           <div className="settings-kv-row">
             <span>{t("chromeRelay.tokenLabel")}</span>
-            <div className="settings-hstack">
+            <div className="settings-hstack settings-hstack--wrap">
               <code className="settings-code-inline">{showToken ? token : "••••••••••••••••"}</code>
               <button type="button" className="btn sm" onClick={() => setShowToken((v) => !v)}>
                 {showToken ? t("chromeRelay.hide") : t("chromeRelay.show")}

@@ -60,6 +60,8 @@
   line-height: var(--font-body-sm-line-height);
   color: var(--color-secondary);
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .settings-page-note--mb {
@@ -83,6 +85,8 @@
   font-size: var(--font-code-sm-size);
   line-height: var(--font-code-sm-line-height);
   color: var(--color-primary);
+  min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
 }
 
@@ -121,8 +125,8 @@
   flex-wrap: wrap;
 }
 
-/* Extra card spacing when adjacency (.settings-card + .settings-card) is broken
-   by an intervening element or a nested container. */
+/* Extra top spacing when the adjacent-card rule does not apply (nested
+   containers, non-card siblings, or card body sections). */
 .settings-card--mt {
   margin-top: var(--space-xl);
 }
@@ -139,10 +143,4 @@
   font-size: var(--font-label-xs-size);
   line-height: var(--font-label-xs-line-height);
   color: var(--color-primary);
-}
-
-/* Remote hosts panel is nested one level below .settings-section, so the
-   shared adjacent-sibling card spacing does not reach it. */
-.remote-hosts .settings-card + .settings-card {
-  margin-top: var(--space-xl);
 }

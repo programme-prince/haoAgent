@@ -364,7 +364,7 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
   }
 
   return <section className="settings-card">
-    <header className="settings-card-head">
+    <header className="settings-card-head rh-heading">
       <div>
         <div className="settings-card-title-row">
           <span className="settings-card-title">{t("remoteHosts.import.title")}</span>

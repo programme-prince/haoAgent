@@ -109,6 +109,7 @@ export function SwarmSettings(props: {
               min={1}
               max={60}
               className="input settings-num-input"
+              aria-label={t("swarm.thresholdLabel")}
               value={stallThresholdMinutes}
               onChange={(e) => setStallThresholdMinutes(e.target.value)}
             />
@@ -120,6 +121,7 @@ export function SwarmSettings(props: {
               min={1}
               max={120}
               className="input settings-num-input"
+              aria-label={t("swarm.cooldownLabel")}
               value={cooldownMinutes}
               onChange={(e) => setCooldownMinutes(e.target.value)}
             />
@@ -131,6 +133,7 @@ export function SwarmSettings(props: {
               min={1}
               max={20}
               className="input settings-num-input"
+              aria-label={t("swarm.maxWakesLabel")}
               value={maxWakes}
               onChange={(e) => setMaxWakes(e.target.value)}
             />
@@ -160,6 +163,7 @@ export function SwarmSettings(props: {
               min={0}
               step="0.5"
               className="input settings-mid-input"
+              aria-label={t("swarm.dailyLimitLabel")}
               placeholder="USD"
               value={budgetLimitUsd}
               onChange={(e) => setBudgetLimitUsd(e.target.value)}
@@ -186,7 +190,7 @@ export function SwarmSettings(props: {
 
       {/* Formation templates */}
       {formations.length > 0 && (
-        <div className="settings-card">
+        <div className="settings-card settings-card--mt">
           <div className="settings-card-head">
             <div>
               <div className="settings-card-title-row">

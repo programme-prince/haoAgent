@@ -138,7 +138,7 @@ export function McpOAuthSection(props: { onToast: (msg: string) => void }) {
                 </span>
               )}
             </div>
-            <div className="settings-hstack">
+            <div className="settings-hstack settings-hstack--wrap">
               <button
                 type="button"
                 className="btn sm"
