@@ -430,44 +430,125 @@ function sendError(
 /** 单次树请求递归的最大深度与节点总数，超出部分标记 lazy 由前端按需展开。 */
 const TREE_MAX_DEPTH = 16;
 const TREE_MAX_NODES = 8000;
-
 /**
- * 构建文件树：正常目录递归内联；达到深度或节点预算的目录标记 `lazy`
- * （children 不返回），前端展开该目录时再通过子树接口按需加载。
+ * 根树与子树扫描时默认延迟展开的重型依赖/构建/缓存目录：
+ * 保留目录本身可见，但不在首次扫描时消耗节点预算，避免饿死同级业务目录。
  */
-function buildFileTree(rootDir: string, relDir = "", depth = 0, budget = { nodes: TREE_MAX_NODES }): BotFileNode[] {
-  if (depth > TREE_MAX_DEPTH) return [];
-  const absDir = relDir ? path.join(rootDir, relDir) : rootDir;
-  if (!fs.existsSync(absDir)) return [];
-  const entries = fs.readdirSync(absDir, { withFileTypes: true });
-  const nodes: BotFileNode[] = [];
-  for (const entry of entries) {
-    // 仅隐藏 .git：git 内部数据库，误操作可能损坏仓库历史；其余目录（含
-    // node_modules / dist 等构建产物）照常展示，与系统资源管理器保持一致。
-    if (entry.name === ".git" && entry.isDirectory()) continue;
-    const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) {
-      if (budget.nodes <= 0 || depth >= TREE_MAX_DEPTH) {
-        nodes.push({ name: entry.name, path: relPath, type: "dir", lazy: true });
-        continue;
-      }
-      const children = buildFileTree(rootDir, relPath, depth + 1, budget);
-      nodes.push({ name: entry.name, path: relPath, type: "dir", children });
-    } else {
-      budget.nodes -= 1;
-      nodes.push({ name: entry.name, path: relPath, type: "file" });
-    }
-  }
+const TREE_DEFAULT_LAZY_DIRS = new Set([
+  "node_modules",
+  ".pnpm-store",
+  "dist",
+  "build",
+  "out",
+  "target",
+  ".next",
+  ".nuxt",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".turbo",
+  ".cache",
+]);
+
+function sortFileTreeNodes(nodes: BotFileNode[]): void {
   nodes.sort((a, b) => {
     if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
     return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
   });
-  return nodes;
+}
+
+/**
+ * 构建文件树（浅层优先 / BFS）：正常目录优先内联；重型依赖/构建目录或达到深度/节点预算
+ * 的目录标记 `lazy`（children 不返回），前端展开该目录时再通过子树接口按需加载。
+ */
+export function buildFileTree(
+  rootDir: string,
+  relDir = "",
+  maxDepth = TREE_MAX_DEPTH,
+  maxNodes = TREE_MAX_NODES
+): BotFileNode[] {
+  const startAbs = relDir ? path.join(rootDir, relDir) : rootDir;
+  if (!fs.existsSync(startAbs)) return [];
+
+  const rootNodes: BotFileNode[] = [];
+  let remainingNodes = maxNodes;
+  type QueueItem = {
+    absDir: string;
+    relDir: string;
+    depth: number;
+    target: BotFileNode[];
+    node?: BotFileNode;
+  };
+  const queue: QueueItem[] = [{ absDir: startAbs, relDir, depth: 0, target: rootNodes }];
+  let queueHead = 0;
+
+  while (queueHead < queue.length) {
+    const current = queue[queueHead++]!;
+    if (current.node && remainingNodes <= 0) {
+      current.node.lazy = true;
+      delete current.node.children;
+      continue;
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current.absDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const dirEntries: Array<{ entry: fs.Dirent; relPath: string }> = [];
+    const fileEntries: Array<{ entry: fs.Dirent; relPath: string }> = [];
+    for (const entry of entries) {
+      // 仅隐藏 .git：git 内部数据库，误操作可能损坏仓库历史；其余目录（含
+      // node_modules / dist 等构建产物）照常展示，与系统资源管理器保持一致。
+      if (entry.name === ".git" && entry.isDirectory()) continue;
+      const relPath = current.relDir ? `${current.relDir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) dirEntries.push({ entry, relPath });
+      else fileEntries.push({ entry, relPath });
+    }
+
+    for (const { entry, relPath } of fileEntries) {
+      remainingNodes -= 1;
+      current.target.push({ name: entry.name, path: relPath, type: "file" });
+    }
+
+    dirEntries.sort((a, b) => a.entry.name.localeCompare(b.entry.name, undefined, { sensitivity: "base" }));
+    for (const { entry, relPath } of dirEntries) {
+      remainingNodes -= 1;
+      const shouldDefer =
+        TREE_DEFAULT_LAZY_DIRS.has(entry.name) ||
+        current.depth >= maxDepth ||
+        remainingNodes <= 0;
+      if (shouldDefer) {
+        current.target.push({ name: entry.name, path: relPath, type: "dir", lazy: true });
+      } else {
+        const children: BotFileNode[] = [];
+        const node: BotFileNode = { name: entry.name, path: relPath, type: "dir", children };
+        current.target.push(node);
+        queue.push({
+          absDir: path.join(current.absDir, entry.name),
+          relDir: relPath,
+          depth: current.depth + 1,
+          target: children,
+          node,
+        });
+      }
+    }
+    sortFileTreeNodes(current.target);
+  }
+  return rootNodes;
+}
+
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(start, end);
 }
 
 /** 请求单个目录（含子树）的内容，供前端懒加载展开 lazy 目录。 */
-function buildLazySubtree(rootDir: string, dirRel: string): { dir: string; tree: BotFileNode[] } | null {
-  const cleaned = dirRel.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+export function buildLazySubtree(rootDir: string, dirRel: string): { dir: string; tree: BotFileNode[] } | null {
+  const cleaned = trimSlashes(dirRel.replace(/\\/g, "/"));
   if (!cleaned || cleaned.split("/").some(part => part === "." || part === "..")) return null;
   const absDir = path.join(rootDir, cleaned);
   const resolvedRoot = path.resolve(rootDir);

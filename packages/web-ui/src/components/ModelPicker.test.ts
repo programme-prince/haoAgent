@@ -472,4 +472,72 @@ describe("session model fallback", () => {
     );
     expect(html).toContain("wb DeepSeek V4.1 Flash");
   });
+
+  it("does not inherit a bot model or effort from a different runtime", () => {
+    const claudeBot: BotConfig = {
+      ...MOCK_BOT,
+      runtimeType: "claude-sdk",
+      runtimeConfig: {
+        model: "deepseek/deepseek-flash[1m]",
+        reasoningEffort: "high",
+      },
+    };
+    const agyRuntime: RuntimeHealthInfo = {
+      type: "antigravity",
+      available: true,
+      displayName: "Antigravity CLI",
+      models: [
+        { id: "gemini-4-neon", label: "Gemini Neon", isDefault: true, reasoningEfforts: ["low", "high"] },
+        { id: "gemini-4-carbon", label: "Gemini Carbon", reasoningEfforts: ["medium", "high"] },
+      ],
+    };
+    const dshRuntime: RuntimeHealthInfo = {
+      type: "dsh",
+      available: true,
+      displayName: "DeepSeek Harness",
+      models: [
+        { id: "deepseek-v4-flash", label: "deepseek-v4-flash", isDefault: true },
+        { id: "deepseek-v4-pro", label: "deepseek-v4-pro" },
+      ],
+    };
+
+    const agyHtml = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: claudeBot,
+        runtimeType: "antigravity",
+        runtime: agyRuntime,
+        defaultOpen: true,
+        onSelect: async () => {},
+      })
+    );
+    expect(agyHtml).toContain("Gemini Neon");
+    expect(agyHtml).not.toContain("deepseek/deepseek-flash[1m]");
+    expect(agyHtml).not.toContain("已保存的模型不在当前可用目录中");
+
+    const dshHtml = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: claudeBot,
+        runtimeType: "dsh",
+        runtime: dshRuntime,
+        defaultOpen: true,
+        onSelect: async () => {},
+      })
+    );
+    expect(dshHtml).toContain("deepseek-v4-flash");
+    expect(dshHtml).not.toContain("deepseek/deepseek-flash[1m]");
+    expect(dshHtml).not.toContain("已保存的模型不在当前可用目录中");
+
+    const agyCustomHtml = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: claudeBot,
+        runtimeType: "antigravity",
+        selectedModel: "gemini-4-carbon",
+        runtime: agyRuntime,
+        defaultOpen: true,
+        onSelect: async () => {},
+      })
+    );
+    expect(agyCustomHtml).toContain("gemini-4-neon");
+    expect(agyCustomHtml).not.toContain("deepseek/deepseek-flash[1m]");
+  });
 });

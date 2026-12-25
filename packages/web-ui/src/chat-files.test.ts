@@ -1,8 +1,15 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ToolCallSnapshot } from "@haoagent/shared";
-import { indexProject, planChatFileOpen, resolveChatFile, toolFilePaths } from "./chat-files.js";
+import type { BotFileNode, ToolCallSnapshot } from "@haoagent/shared";
+import {
+  findExpandedLazyDirs,
+  hydrateExpandedLazyDirs,
+  indexProject,
+  planChatFileOpen,
+  resolveChatFile,
+  toolFilePaths,
+} from "./chat-files.js";
 import { fileChangeRows, fileChanges } from "./file-changes.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
 import { MessageTimeline } from "./components/ActivityTrace.js";
@@ -197,5 +204,101 @@ describe("file changes in the timeline", () => {
     expect(html).not.toContain(">文件<");
     expect(html).toContain('class="file-add-count">+1');
     expect(html).toContain('class="file-remove-count">−1');
+  });
+});
+
+describe("lazy directory hydration", () => {
+  it("finds and hydrates nested expanded lazy directories in shallow-first order", async () => {
+    const rootTree: BotFileNode[] = [
+      { name: "docs", path: "docs", type: "dir", lazy: true },
+      { name: "reports", path: "reports", type: "dir", lazy: true },
+      { name: "other", path: "other", type: "dir", lazy: true },
+    ];
+    const expanded = { docs: true, "docs/sub": true, reports: true };
+    expect(findExpandedLazyDirs(rootTree, expanded)).toEqual(["docs", "reports"]);
+
+    const fetched: string[] = [];
+    const hydrated = await hydrateExpandedLazyDirs(rootTree, expanded, async (dirPath) => {
+      fetched.push(dirPath);
+      if (dirPath === "docs") {
+        return {
+          dirPath,
+          tree: [{ name: "sub", path: "docs/sub", type: "dir" as const, lazy: true }],
+        };
+      }
+      if (dirPath === "docs/sub") {
+        return {
+          dirPath,
+          tree: [{ name: "a.md", path: "docs/sub/a.md", type: "file" as const }],
+        };
+      }
+      return {
+        dirPath,
+        tree: [{ name: "r.md", path: "reports/r.md", type: "file" as const }],
+      };
+    });
+
+    expect(fetched).toEqual(["docs", "reports", "docs/sub"]);
+    expect(hydrated.failed).toEqual({});
+    expect(hydrated.tree[0]).toMatchObject({
+      path: "docs",
+      children: [
+        {
+          path: "docs/sub",
+          children: [{ path: "docs/sub/a.md", type: "file" }],
+        },
+      ],
+    });
+    expect(hydrated.tree[0].lazy).toBeUndefined();
+    expect(hydrated.tree[1].lazy).toBeUndefined();
+    expect(hydrated.tree[2]).toMatchObject({ path: "other", lazy: true });
+  });
+
+  it("records failed directories once without blocking healthy siblings or looping", async () => {
+    const rootTree: BotFileNode[] = [
+      { name: "broken", path: "broken", type: "dir", lazy: true },
+      { name: "healthy", path: "healthy", type: "dir", lazy: true },
+    ];
+    const calls: string[] = [];
+    const hydrated = await hydrateExpandedLazyDirs(
+      rootTree,
+      { broken: true, healthy: true },
+      async (dirPath) => {
+        calls.push(dirPath);
+        if (dirPath === "broken") throw new Error("permission denied");
+        return {
+          dirPath,
+          tree: [{ name: "ok.txt", path: "healthy/ok.txt", type: "file" as const }],
+        };
+      }
+    );
+
+    expect(calls).toEqual(["broken", "healthy"]);
+    expect(hydrated.failed).toEqual({ broken: "permission denied" });
+    expect(hydrated.tree[0]).toMatchObject({ path: "broken", lazy: true });
+    expect(hydrated.tree[1]).toMatchObject({
+      path: "healthy",
+      children: [{ path: "healthy/ok.txt", type: "file" }],
+    });
+  });
+
+  it("stops fetching when cancelled", async () => {
+    let cancelled = false;
+    const fetched: string[] = [];
+    const hydrated = await hydrateExpandedLazyDirs(
+      [
+        { name: "a", path: "a", type: "dir" as const, lazy: true },
+        { name: "b", path: "b", type: "dir" as const, lazy: true },
+      ],
+      { a: true, b: true },
+      async (dirPath) => {
+        fetched.push(dirPath);
+        cancelled = true;
+        return { dirPath, tree: [] };
+      },
+      { concurrency: 1, isCancelled: () => cancelled }
+    );
+    expect(fetched).toEqual(["a"]);
+    expect(hydrated.tree[0].lazy).toBe(true);
   });
 });

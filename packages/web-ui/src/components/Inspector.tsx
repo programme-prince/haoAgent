@@ -31,7 +31,7 @@ import {
   type DraggedTreeItem,
   type FileTreeDragPayload,
 } from "../file-tree-drag.js";
-import { mergeLazySubtree } from "../chat-files.js";
+import { findExpandedLazyDirs, hydrateExpandedLazyDirs, mergeLazySubtree } from "../chat-files.js";
 import { baseNameSelection, validateRename } from "../file-tree-rename.js";
 import {
   EMPTY_FILE_TREE_SELECTION,
@@ -266,6 +266,8 @@ export function Inspector(props: {
   messages?: MessageRecord[];
   activeMessageId?: string;
   project?: Awaited<ReturnType<typeof api.listChannelFiles>>;
+  projectHydrationFailed?: { key: string; failed: Record<string, string> };
+  onExpandedDirsChange?: (expandedDirs: Record<string, boolean>) => void;
   git: ReturnType<typeof useGitWorkspace>;
   onRefreshProject?: () => void;
   /** 项目工作区树由 App 持有，lazy 目录展开时经此回调按需加载并合并子树。 */
@@ -357,9 +359,13 @@ export function Inspector(props: {
   const fileDirPath = currentFiles?.dir ?? "";
   const [fileFilter, setFileFilter] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [expandedSource, setExpandedSource] = useState(fileSource);
+  const expandedDirsRef = useRef<Record<string, boolean>>(expandedDirs);
+  expandedDirsRef.current = expandedDirs;
   const [loadingDirs, setLoadingDirs] = useState<ReadonlySet<string>>(() => new Set());
   const [failedDirs, setFailedDirs] = useState<Record<string, string>>({});
   const lazyDirEpoch = useRef(0);
+  const autoAttemptedLazyNodesRef = useRef<WeakSet<BotFileNode>>(new WeakSet());
   const lazyDirSeq = useRef(0);
   const lazyDirRequests = useRef<Map<string, number>>(new Map());
   const [fileMenu, setFileMenu] = useState<FileTreeMenuTarget | null>(null);
@@ -416,10 +422,22 @@ export function Inspector(props: {
   useEffect(() => {
     lazyDirEpoch.current += 1;
     lazyDirRequests.current.clear();
+    setExpandedSource(fileSource);
     setExpandedDirs({});
     setLoadingDirs(new Set());
     setFailedDirs({});
   }, [fileSource]);
+
+  useEffect(() => {
+    if (projectView && expandedSource === fileSource) {
+      props.onExpandedDirsChange?.(expandedDirs);
+    }
+  }, [projectView, expandedSource, fileSource, expandedDirs, props.onExpandedDirsChange]);
+
+  useEffect(() => {
+    if (!projectView || !props.projectHydrationFailed) return;
+    setFailedDirs(props.projectHydrationFailed.failed);
+  }, [projectView, props.projectHydrationFailed]);
 
   // Close popovers on outside click / Escape
   useEffect(() => {
@@ -545,8 +563,24 @@ export function Inspector(props: {
       const managed = "groupDir" in result
         ? result.groupDir === result.dir ? ["group.json", "transcript.jsonl"] : []
         : ["bot.json", "memory.md", "persona.md", "sessions", "memory"];
-      setListedFiles({ source: fileSource, tree: result.tree, dir: result.dir, managed, remote: "hostId" in result && Boolean(result.hostId) });
-      setFailedDirs({});
+      const expandedSnapshot = expandedDirsRef.current;
+      const hydrated = await hydrateExpandedLazyDirs(
+        result.tree,
+        expandedSnapshot,
+        async (dirPath) => {
+          const sub = groupFileId
+            ? await api.listChannelFiles(groupFileId, dirPath)
+            : await api.listBotFiles(inspectedBotId, dirPath);
+          if (sub.dirPath == null) throw new Error(t("inspector.dirLoadFailed"));
+          return sub;
+        },
+        {
+          isCancelled: () => fileRequest.current !== requestId || fileSourceRef.current !== fileSource,
+        }
+      );
+      if (fileRequest.current !== requestId || fileSourceRef.current !== fileSource) return;
+      setListedFiles({ source: fileSource, tree: hydrated.tree, dir: result.dir, managed, remote: "hostId" in result && Boolean(result.hostId) });
+      setFailedDirs(hydrated.failed);
     } catch {
       if (fileRequest.current === requestId) setListedFiles(null);
     }
@@ -702,6 +736,49 @@ export function Inspector(props: {
       if (!isStale()) markLoading(false);
     }
   };
+
+  // Fallback hydration: if any expanded directory in the active tree is still marked lazy
+  // (e.g. after a refresh race or remote workspace reload), trigger lazy loading automatically
+  // while skipping in-flight, failed, and already-attempted node instances to avoid retry loops.
+  useEffect(() => {
+    if (effectiveTab !== "files" || !currentFiles || expandedSource !== fileSource) return;
+    if (projectView && !props.onExpandProjectDir) return;
+    const skip = new Set<string>(loadingDirs);
+    for (const failedPath of Object.keys(failedDirs)) skip.add(failedPath);
+    if (projectView && props.projectHydrationFailed) {
+      for (const failedPath of Object.keys(props.projectHydrationFailed.failed)) skip.add(failedPath);
+    }
+    const missing = findExpandedLazyDirs(fileTree, expandedDirs, skip);
+    if (missing.length === 0) return;
+    const missingSet = new Set(missing);
+    const nodesToLoad: Array<{ path: string; node: BotFileNode }> = [];
+    const collect = (nodes: BotFileNode[]) => {
+      for (const node of nodes) {
+        if (node.type !== "dir") continue;
+        if (node.lazy && missingSet.has(node.path) && !autoAttemptedLazyNodesRef.current.has(node)) {
+          autoAttemptedLazyNodesRef.current.add(node);
+          nodesToLoad.push({ path: node.path, node });
+        }
+        if (node.children && node.children.length > 0) collect(node.children);
+      }
+    };
+    collect(fileTree);
+    for (const { path: dirPath } of nodesToLoad) {
+      void expandLazyDir(dirPath);
+    }
+  }, [
+    effectiveTab,
+    currentFiles,
+    expandedSource,
+    fileSource,
+    projectView,
+    props.onExpandProjectDir,
+    props.projectHydrationFailed,
+    fileTree,
+    expandedDirs,
+    loadingDirs,
+    failedDirs,
+  ]);
 
   const openTreeFile = (relativePath: string, pin: boolean) => {
     if (projectView) props.onOpenChannelFile?.(props.activeChannel!, relativePath, pin, "workspace");
