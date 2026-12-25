@@ -1,40 +1,57 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type {
+  PlanBlockDef,
+  PlanBlockKind,
+  PlanBlockState,
+  PlanBlockStatus,
+  PlanDefinition,
+  PlanReportPreview,
+  PlanStateFile,
+} from "@haoagent/shared";
 
-export type PlanBlockKind = "implementation" | "review";
-export type PlanBlockStatus = "pending" | "claimed" | "submitted" | "passed" | "needs_changes" | "escalated";
+export type { PlanBlockDef, PlanBlockKind, PlanBlockState, PlanBlockStatus, PlanDefinition, PlanStateFile };
 
-export interface PlanBlockDef {
-  id: string;
-  taskId: string;
-  kind: PlanBlockKind;
-  title: string;
-  dependsOn: string[];
+const MAX_REPORT_PREVIEW_BYTES = 200 * 1024;
+const workspaceLocks = new Map<string, Promise<unknown>>();
+
+function normalizeLockKey(workspaceRoot: string): string {
+  const resolved = path.resolve(workspaceRoot);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-export interface PlanDefinition {
-  title: string;
-  maxReviewCycles: number;
-  blocks: PlanBlockDef[];
+export async function withPlanWorkspaceLock<T>(workspaceRoot: string, fn: () => T | Promise<T>): Promise<T> {
+  const key = normalizeLockKey(workspaceRoot);
+  const prev = workspaceLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => gate);
+  workspaceLocks.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (workspaceLocks.get(key) === chained) {
+      workspaceLocks.delete(key);
+    }
+  }
 }
 
-export interface PlanBlockState {
-  id: string;
-  status: PlanBlockStatus;
-  claimedBy?: string;
-  reportPath?: string;
-  reviewCycles: number;
-  reworkNote?: string;
-}
-
-export interface PlanStateFile {
-  activeBlockId?: string;
-  blocks: Record<string, PlanBlockState>;
-  updatedAt: string;
+function atomicWriteJson(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, filePath);
 }
 
 /**
- * Validates that a DAG has no unknown dependencies and no cycles.
+ * Validates that a DAG has valid block ids, no unknown dependencies, no cycles,
+ * and every review block can pair with an implementation block (explicit
+ * `reviewsBlockId` or matching `taskId`).
  */
 export function validatePlanDag(plan: PlanDefinition): string | null {
   if (!Number.isInteger(plan.maxReviewCycles) || plan.maxReviewCycles < 1) {
@@ -42,7 +59,7 @@ export function validatePlanDag(plan: PlanDefinition): string | null {
   }
   const byId = new Map<string, PlanBlockDef>();
   for (const block of plan.blocks) {
-    if (!block.id || block.id === "." || block.id === "..") {
+    if (!block.id || block.id === "." || block.id === ".." || /[\\/]/.test(block.id)) {
       return `Invalid block id "${block.id}"`;
     }
     if (byId.has(block.id)) {
@@ -53,6 +70,21 @@ export function validatePlanDag(plan: PlanDefinition): string | null {
   for (const block of plan.blocks) {
     for (const dep of block.dependsOn) {
       if (!byId.has(dep)) return `Unknown dependency "${dep}" on block "${block.id}"`;
+    }
+    if (block.kind === "review") {
+      if (block.reviewsBlockId) {
+        const target = byId.get(block.reviewsBlockId);
+        if (!target || target.kind !== "implementation") {
+          return `Review block "${block.id}" references unknown or non-implementation block "${block.reviewsBlockId}"`;
+        }
+      } else {
+        const matchingImpl = plan.blocks.find(
+          (b) => b.taskId === block.taskId && b.kind === "implementation" && b.id !== block.id
+        );
+        if (!matchingImpl) {
+          return `Review block "${block.id}" has no paired implementation block for taskId "${block.taskId}"`;
+        }
+      }
     }
   }
   const state = new Map<string, 0 | 1 | 2>();
@@ -90,6 +122,10 @@ export class PlanWeaveStore {
     this.resultsDir = path.join(this.dir, "results");
   }
 
+  hasPlan(): boolean {
+    return fs.existsSync(this.planPath) && fs.existsSync(this.statePath);
+  }
+
   setPlan(plan: PlanDefinition): void {
     const err = validatePlanDag(plan);
     if (err) throw new Error(err);
@@ -99,20 +135,91 @@ export class PlanWeaveStore {
       blocks[b.id] = { id: b.id, status: "pending", reviewCycles: 0 };
     }
     const state: PlanStateFile = { blocks, updatedAt: new Date().toISOString() };
-    fs.writeFileSync(this.planPath, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
-    fs.writeFileSync(this.statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    atomicWriteJson(this.planPath, plan);
+    atomicWriteJson(this.statePath, state);
   }
 
   getStatus(): { plan: PlanDefinition; state: PlanStateFile } | null {
     if (!fs.existsSync(this.planPath) || !fs.existsSync(this.statePath)) return null;
-    const plan = JSON.parse(fs.readFileSync(this.planPath, "utf8")) as PlanDefinition;
-    const state = JSON.parse(fs.readFileSync(this.statePath, "utf8")) as PlanStateFile;
-    return { plan, state };
+    try {
+      const plan = JSON.parse(fs.readFileSync(this.planPath, "utf8")) as PlanDefinition;
+      const state = JSON.parse(fs.readFileSync(this.statePath, "utf8")) as PlanStateFile;
+      if (!plan || !Array.isArray(plan.blocks) || !state || typeof state.blocks !== "object") {
+        throw new Error("Plan files have invalid structure");
+      }
+      return { plan, state };
+    } catch (err) {
+      throw new Error(
+        `Corrupted plan files: ${err instanceof Error ? err.message : "invalid JSON"}`
+      );
+    }
+  }
+
+  getReadyBlockIds(): string[] {
+    const loaded = this.getStatus();
+    if (!loaded) return [];
+    const { plan, state } = loaded;
+    if (state.activeBlockId) return [];
+    const ready = (block: PlanBlockDef) =>
+      block.dependsOn.every((depId) => {
+        const depState = state.blocks[depId];
+        return depState && (depState.status === "passed" || depState.status === "submitted");
+      });
+    const reworkIds = plan.blocks
+      .filter((b) => {
+        const s = state.blocks[b.id];
+        return s?.status === "needs_changes" && s.reviewCycles < plan.maxReviewCycles;
+      })
+      .map((b) => b.id);
+    const pendingIds = plan.blocks
+      .filter((b) => state.blocks[b.id]?.status === "pending" && ready(b))
+      .map((b) => b.id);
+    return [...reworkIds, ...pendingIds];
+  }
+
+  private resolveSafeReportPath(blockId: string): string {
+    if (!blockId || blockId === "." || blockId === ".." || /[\\/]/.test(blockId)) {
+      throw new Error(`Invalid block id "${blockId}"`);
+    }
+    const sanitized = blockId.replace(/[^A-Za-z0-9._-]/g, "_");
+    if (!sanitized || sanitized === "." || sanitized === "..") {
+      throw new Error(`Invalid block id "${blockId}"`);
+    }
+    const safeDirName =
+      sanitized === blockId
+        ? sanitized
+        : `${sanitized}-${crypto.createHash("sha256").update(blockId).digest("hex").slice(0, 8)}`;
+    const baseDir = path.resolve(this.resultsDir);
+    const taskDir = path.resolve(baseDir, safeDirName);
+    if (!taskDir.startsWith(`${baseDir}${path.sep}`)) {
+      throw new Error(`Block id escapes results directory: "${blockId}"`);
+    }
+    return path.join(taskDir, "report.md");
+  }
+
+  readReport(blockId: string, maxBytes = MAX_REPORT_PREVIEW_BYTES): PlanReportPreview | null {
+    const reportPath = this.resolveSafeReportPath(blockId);
+    if (!fs.existsSync(reportPath)) return null;
+    const stat = fs.statSync(reportPath);
+    if (!stat.isFile()) return null;
+    const fd = fs.openSync(reportPath, "r");
+    try {
+      const readLen = Math.min(stat.size, maxBytes);
+      const buf = Buffer.alloc(readLen);
+      const bytesRead = fs.readSync(fd, buf, 0, readLen, 0);
+      return {
+        path: reportPath,
+        content: buf.subarray(0, bytesRead).toString("utf8"),
+        truncated: stat.size > maxBytes,
+      };
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   private saveState(state: PlanStateFile): void {
     state.updatedAt = new Date().toISOString();
-    fs.writeFileSync(this.statePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    atomicWriteJson(this.statePath, state);
   }
 
   claimNext(workerId: string): PlanBlockDef | null {
@@ -152,18 +259,11 @@ export class PlanWeaveStore {
     if (!blockState || state.activeBlockId !== blockId) {
       throw new Error(`Block "${blockId}" is not currently claimed`);
     }
-    const safeDirName = blockId.replace(/[^A-Za-z0-9._-]/g, "_");
-    if (!safeDirName || safeDirName === "." || safeDirName === "..") {
-      throw new Error(`Invalid block id "${blockId}"`);
-    }
-    const baseDir = path.resolve(this.resultsDir);
-    const taskDir = path.resolve(baseDir, safeDirName);
-    if (!taskDir.startsWith(`${baseDir}${path.sep}`)) {
-      throw new Error(`Block id escapes results directory: "${blockId}"`);
-    }
-    fs.mkdirSync(taskDir, { recursive: true });
-    const reportPath = path.join(taskDir, "report.md");
-    fs.writeFileSync(reportPath, reportMarkdown, "utf8");
+    const reportPath = this.resolveSafeReportPath(blockId);
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    const tmpPath = `${reportPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, reportMarkdown, "utf8");
+    fs.renameSync(tmpPath, reportPath);
     blockState.status = "submitted";
     blockState.reportPath = reportPath;
     state.activeBlockId = undefined;
@@ -180,9 +280,29 @@ export class PlanWeaveStore {
     const loaded = this.getStatus();
     if (!loaded) throw new Error("No active plan");
     const { plan, state } = loaded;
+    const reviewDef = plan.blocks.find((b) => b.id === reviewBlockId);
+    const targetDef = plan.blocks.find((b) => b.id === targetImplBlockId);
     const reviewState = state.blocks[reviewBlockId];
     const targetState = state.blocks[targetImplBlockId];
-    if (!reviewState || !targetState) throw new Error("Unknown block ID");
+    if (!reviewDef || !targetDef || !reviewState || !targetState) throw new Error("Unknown block ID");
+    if (reviewDef.kind !== "review") {
+      throw new Error(`Block "${reviewBlockId}" is not a review block`);
+    }
+    if (targetDef.kind !== "implementation") {
+      throw new Error(`Block "${targetImplBlockId}" is not an implementation block`);
+    }
+    const paired = reviewDef.reviewsBlockId
+      ? reviewDef.reviewsBlockId === targetDef.id
+      : reviewDef.taskId === targetDef.taskId;
+    if (!paired) {
+      throw new Error(`Review block "${reviewBlockId}" is not paired with "${targetImplBlockId}"`);
+    }
+    if (targetState.status === "passed" || targetState.status === "escalated") {
+      throw new Error(`Implementation block "${targetImplBlockId}" is already finalized (${targetState.status})`);
+    }
+    if (targetState.status === "pending" || targetState.status === "needs_changes") {
+      throw new Error(`Implementation block "${targetImplBlockId}" has not been submitted for review`);
+    }
 
     if (verdict === "passed") {
       reviewState.status = "passed";

@@ -877,6 +877,50 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       created_at  TEXT NOT NULL,
       UNIQUE (platform, external_id)
     );
+    CREATE TABLE IF NOT EXISTS thread_briefs (
+      channel_id TEXT PRIMARY KEY,
+      summary    TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS skill_candidates (
+      id              TEXT PRIMARY KEY,
+      channel_id      TEXT NOT NULL,
+      bot_id          TEXT,
+      name            TEXT NOT NULL,
+      description     TEXT NOT NULL,
+      markdown        TEXT NOT NULL,
+      tool_call_count INTEGER NOT NULL,
+      status          TEXT NOT NULL DEFAULT 'pending',
+      created_at      TEXT NOT NULL,
+      resolved_at     TEXT,
+      skill_path      TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_skill_candidates_status ON skill_candidates(status, created_at);
+    CREATE TABLE IF NOT EXISTS after_turn_counters (
+      channel_id     TEXT PRIMARY KEY,
+      total_count    INTEGER NOT NULL DEFAULT 0,
+      last_extracted INTEGER NOT NULL DEFAULT 0,
+      updated_at     TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS im_telegram_state (
+      key        TEXT PRIMARY KEY,
+      value      TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS im_sent_messages (
+      ref_key     TEXT PRIMARY KEY,
+      platform    TEXT NOT NULL,
+      external_id TEXT NOT NULL,
+      message_id  TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      ref_id      TEXT NOT NULL,
+      created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_im_sent_messages_ref ON im_sent_messages(kind, ref_id);
   `);
+  const mcpCols = db.prepare("PRAGMA table_info(global_mcp_servers)").all() as Array<{ name: string }>;
+  if (!mcpCols.some((c) => c.name === "oauth_json")) {
+    db.exec("ALTER TABLE global_mcp_servers ADD COLUMN oauth_json TEXT NOT NULL DEFAULT ''");
+  }
   return db;
 }

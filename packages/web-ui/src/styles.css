@@ -5611,6 +5611,14 @@ body,
   background: var(--green-soft);
   color: var(--green);
 }
+.status-pill.warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+.status-pill.error {
+  background: var(--color-error-soft);
+  color: var(--color-error);
+}
 .status-pill.muted {
   background: var(--bg-input);
   color: var(--muted);
@@ -6044,16 +6052,24 @@ textarea.input {
 
 .settings-nav-badge {
   margin-left: auto;
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--bg-active);
-  color: var(--text-2);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: var(--space-2xs) var(--space-sm);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-hover);
+  color: var(--color-secondary);
+  font-size: var(--font-label-xs-size);
+  font-weight: var(--font-label-xs-weight);
+  line-height: var(--font-label-xs-line-height);
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-nav-item.active .settings-nav-badge {
-  background: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.14);
-  color: var(--blue);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .settings-content {

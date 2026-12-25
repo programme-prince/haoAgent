@@ -234,6 +234,7 @@ import { ComposerSuggestions } from "./components/ComposerSuggestions.js";
 import { EnhancePreview } from "./components/EnhancePreview.js";
 import { NeedsYouStrip } from "./components/NeedsYouStrip.js";
 import { BoardView } from "./components/BoardView.js";
+import { PlanWeaveView } from "./components/PlanWeaveView.js";
 import { BrowserPip } from "./components/BrowserPip.js";
 import {
   archiveTimestamp,
@@ -309,7 +310,7 @@ import {
   ShellBrandIcon,
 } from "./icons.js";
 
-type WorkspaceView = "chat" | "items" | "boards" | "automations" | "skills";
+type WorkspaceView = "chat" | "items" | "boards" | "plan" | "automations" | "skills";
 
 export interface PendingAttachment extends AttachmentRecord {
   id: string;
@@ -1475,6 +1476,8 @@ export function App() {
     if (!ownsSession(channelId)) return host?.focus(channelId);
     if (channelId) void openChannelEnsured(channelId, approvalId);
   };
+  const openNotificationChannelRef = useRef(openNotificationChannel);
+  openNotificationChannelRef.current = openNotificationChannel;
   const openNotification = (notification: NotificationRecord) => {
     const approvalId = notification.kind === "approval_requested" && !notification.resolvedAt ? notification.refId : undefined;
     openNotificationChannel(notification.channelId, approvalId);
@@ -4702,7 +4705,9 @@ export function App() {
   }, [approvals, pendingActionableList]);
 
   useEffect(() => {
-    return onDesktopNotificationClick(openNotificationChannel);
+    return onDesktopNotificationClick((channelId, approvalId) =>
+      openNotificationChannelRef.current(channelId, approvalId)
+    );
   }, []);
 
   const visibleChatUnreadCount = channelUnreadMap[visibleChatId] ?? 0;
@@ -5615,6 +5620,16 @@ export function App() {
               }}
             >
               <IconGitFork size={16} />
+            </button>
+            <button
+              className={`rail-btn ${!showSettings && workspaceView === "plan" ? "active" : ""}`}
+              title={tc("topbar.viewPlan")}
+              onClick={() => {
+                closeSettings();
+                setWorkspaceView((v) => (v === "plan" ? "chat" : "plan"));
+              }}
+            >
+              <IconSubSession size={16} />
             </button>
             <button
               className={`rail-btn ${!showSettings && workspaceView === "automations" ? "active" : ""}`}
@@ -6647,6 +6662,11 @@ export function App() {
                 void openChannelEnsured(targetId);
               }}
               onNotify={(msg) => showToastMsg(msg)}
+            />
+          ) : workspaceView === "plan" ? (
+            <PlanWeaveView
+              initialWorkspaceRoot={activeChannel?.workspaceRoot || undefined}
+              onToast={showToastMsg}
             />
           ) : workspaceView === "skills" ? (
             <SkillsPage

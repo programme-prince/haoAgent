@@ -629,7 +629,7 @@ export interface AttachmentRecord {
 
 export type MessageStatus = "queued" | "streaming" | "done" | "cancelled" | "error" | "blocked";
 export type SenderType = "user" | "bot" | "system";
-export type GatewaySource = "desktop" | "mobile" | "feishu" | "wechat" | "api";
+export type GatewaySource = "desktop" | "mobile" | "feishu" | "telegram" | "wechat" | "api";
 
 const GroupReplyInputSchema = z.object({
   mode: z.enum(["parallel", "sequential"]),
@@ -757,7 +757,7 @@ export const SendMessageInputSchema = z.object({
     )
     .optional()
     .default([]),
-  sourceGateway: z.enum(["desktop", "mobile", "feishu", "wechat", "api"]).optional().default("desktop"),
+  sourceGateway: z.enum(["desktop", "mobile", "feishu", "telegram", "wechat", "api"]).optional().default("desktop"),
   mode: z.enum(["normal", "queue", "steer"]).optional().default("normal"),
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;

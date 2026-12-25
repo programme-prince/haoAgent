@@ -175,15 +175,29 @@ import { NeedsYouHub } from "./core/needs-you-hub.js";
 import { PrCiWatcher } from "./core/pr-ci-watcher.js";
 import { BoardEngine } from "./core/board-engine.js";
 import { ReferenceService } from "./core/reference-service.js";
+import { createDaemonReferenceResolver } from "./core/reference-resolver.js";
 import { ChromeRelayHub } from "./core/chrome-relay.js";
 import { RearviewLedger } from "./core/rearview-ledger.js";
 import { OutboundSecretGuard } from "./core/outbound-secret-guard.js";
 import { McpOAuthManager } from "./core/mcp-oauth-manager.js";
 import { UserHooksRunner } from "./core/user-hooks.js";
 import { AfterTurnPipeline } from "./core/after-turn-pipeline.js";
-import { PlanWeaveStore } from "./core/plan-weave.js";
 import { ImGatewayManager } from "./gateways/gateway-manager.js";
-import { SwarmStallSentinel } from "./core/swarm-guard.js";
+import { TelegramGatewayAdapter } from "./gateways/telegram-adapter.js";
+import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
+import { SwarmStallSentinel, evaluateBudgetBreaker } from "./core/swarm-guard.js";
+import { runToolFree } from "./core/tool-free.js";
+import { maskImGatewayPreferences, sideChatEngine as sideChatRuntimePicker, type AppSettings } from "@haoagent/shared";
+import { handleHooksRoute } from "./routes/hooks.js";
+import { handleSkillCandidatesRoute } from "./routes/skill-candidates.js";
+import { handlePlanWeaveRoute } from "./routes/plan-weave.js";
+import { handleMcpOAuthRoute } from "./routes/mcp-oauth.js";
+import { handleImGatewaysRoute } from "./routes/im-gateways.js";
+import { handleChromeRelayRoute } from "./routes/chrome-relay.js";
+import { handleReferencesRoute } from "./routes/references.js";
+import { handleRearviewRoute } from "./routes/rearview.js";
+import { computeTodaySpendUsd, handleSwarmRoute } from "./routes/swarm.js";
+import type { AlmaRouteContext } from "./routes/types.js";
 import {
   mergeGitHubPull,
   parseGitHub,
@@ -349,14 +363,30 @@ export interface DaemonInstance {
   close(): Promise<void>;
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+class HttpBodyError extends Error {
+  constructor(message: string, readonly statusCode: number) {
+    super(message);
+  }
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<unknown> {
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > maxBytes) {
+      throw new HttpBodyError("Request body too large", 413);
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString("utf-8").trim();
   if (!raw) return {};
-  return JSON.parse(raw);
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpBodyError("Invalid JSON body", 400);
+  }
 }
 
 /**
@@ -1033,9 +1063,25 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const githubReader = options.githubReader ?? readGitHub;
   const pulls = new GitHubPulls(db, githubReader, notificationService);
   const needsYouHub = new NeedsYouHub(db, approvalHub);
+  const initialSettings = settingsStore.getSettings();
+  const userHooksRunner = new UserHooksRunner({
+    globalHooksPath: path.join(dataDir, "hooks.json"),
+    trustedWorkspaces: initialSettings.hooks?.trustedWorkspaces ?? [],
+    onEmit: (_event, channelId, failed) => {
+      collabEngine.recordRearviewWaypoint(channelId, "hook", failed);
+    },
+  });
   const boardEngine = new BoardEngine({
     db,
     startCardRun: async (board, card, contextText) => {
+      const swarm = settingsStore.getSettings().swarm;
+      if (swarm?.budgetEnabled && swarm.budgetLimitUsd) {
+        const spent = computeTodaySpendUsd(db);
+        const breaker = evaluateBudgetBreaker(spent, swarm.budgetLimitUsd);
+        if (breaker.tripped) {
+          throw new Error(`Daily budget limit reached ($${spent.toFixed(2)} / $${swarm.budgetLimitUsd.toFixed(2)})`);
+        }
+      }
       const botId = board.defaultBotId || botRegistry.listBots()[0]?.id || "";
       const created = collabEngine.createChannel({
         name: `[Board] ${card.title}`,
@@ -1057,26 +1103,239 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         attachments: [],
         sourceGateway: "api",
       });
+      collabEngine.recordRearviewWaypoint(created.id, "board", false);
       return { channelId: created.id };
     },
+    onCardMoved: (board, card, fromColumn, toColumn) => {
+      void userHooksRunner
+        .emit(
+          "board.card_moved",
+          {
+            boardId: board.id,
+            cardId: card.id,
+            fromColumn,
+            toColumn,
+            ...(card.channelId ? { channelId: card.channelId } : {}),
+          },
+          { workspaceRoot: board.workspaceRoot || undefined }
+        )
+        .catch(() => {});
+      if (card.channelId) {
+        collabEngine.recordRearviewWaypoint(card.channelId, "board", false);
+      }
+    },
   });
-  const referenceService = new ReferenceService(db);
-  const chromeRelayHub = new ChromeRelayHub();
+  const referenceService = new ReferenceService(
+    db,
+    createDaemonReferenceResolver({
+      db,
+      dataDir,
+      botRegistry,
+      collabEngine,
+      settingsStore,
+      listProjects,
+    })
+  );
+  let persistedRelayToken = initialSettings.browser?.chromeRelayToken?.trim();
+  const chromeRelayHub = new ChromeRelayHub({ token: persistedRelayToken });
+  if (!persistedRelayToken) {
+    persistedRelayToken = chromeRelayHub.getToken();
+    settingsStore.setChromeRelayToken(persistedRelayToken);
+  }
   const rearviewLedger = new RearviewLedger(path.join(dataDir, "rearview"));
   const outboundSecretGuard = new OutboundSecretGuard();
   const mcpOAuthManager = new McpOAuthManager(db);
-  const userHooksRunner = new UserHooksRunner({
-    globalHooksPath: path.join(dataDir, "hooks.json"),
+  const runAfterTurnPrompt = async (
+    channelId: string,
+    systemPrompt: string,
+    prompt: string
+  ): Promise<string | null> => {
+    if (dbPath === ":memory:") return null;
+    const channel = collabEngine.getChannel(channelId);
+    const bot = channel?.memberBotIds?.[0] ? botRegistry.getBot(channel.memberBotIds[0]) : botRegistry.listBots()[0];
+    if (!bot) return null;
+    const rt = sideChatRuntimePicker(channel?.session?.runtimeType ?? bot.runtimeType);
+    if (!rt) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    timer.unref?.();
+    try {
+      return await runToolFree(
+        runtimeManager,
+        channelId,
+        {
+          ...(bot.runtimeType === rt ? bot.runtimeConfig : {}),
+          binary: settingsStore.getSettings().runtimeBinaryOverrides?.[rt] || (bot.runtimeType === rt ? bot.runtimeConfig.binary : undefined),
+        },
+        systemPrompt,
+        prompt,
+        controller.signal,
+        rt
+      );
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const afterTurnPipeline = new AfterTurnPipeline({
+    db,
+    isEnabled: () => Boolean(settingsStore.getSettings().afterTurn?.enabled),
+    getThreshold: () => settingsStore.getSettings().afterTurn?.toolCallThreshold ?? 8,
+    summarize: async ({ channelId, userPrompt, reply }) => {
+      if (!reply.trim()) return null;
+      const out = await runAfterTurnPrompt(
+        channelId,
+        "Summarize this conversation turn in ONE concise sentence (max 120 characters). Match the language of the user message. Output only the summary.",
+        `User: ${userPrompt.slice(0, 1000)}\n\nAssistant: ${reply.slice(0, 3000)}`
+      );
+      return out?.trim() ? out.trim().slice(0, 240) : null;
+    },
+    extractSkill: async ({ channelId, userPrompt, reply }) => {
+      if (!reply.trim()) return null;
+      const raw = await runAfterTurnPrompt(
+        channelId,
+        "You extract reusable workflow skills. If this turn shows a repeatable multi-step technique worth saving as a SKILL.md, return ONLY strict JSON: {\"name\":\"slug-name\",\"description\":\"short description\",\"markdown\":\"---\\nname: ...\\ndescription: ...\\n---\\n\\n...\"}. Otherwise return null.",
+        `User: ${userPrompt.slice(0, 1500)}\n\nAssistant: ${reply.slice(0, 6000)}`
+      );
+      if (!raw) return null;
+      const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "").trim();
+      if (!trimmed || trimmed === "null") return null;
+      try {
+        const parsed = JSON.parse(trimmed) as { name?: string; description?: string; markdown?: string };
+        if (!parsed?.name?.trim() || !parsed?.markdown?.trim()) return null;
+        return {
+          name: parsed.name.trim(),
+          description: (parsed.description ?? "").trim(),
+          markdown: parsed.markdown,
+        };
+      } catch {
+        return null;
+      }
+    },
+    onCandidateUpdated: (candidate) => {
+      eventBus.emit("*", "skill-candidates", {
+        type: "skill_candidate.updated",
+        candidate,
+      });
+    },
   });
-  const afterTurnPipeline = new AfterTurnPipeline();
   const imGatewayManager = new ImGatewayManager(db, outboundSecretGuard);
-  const swarmStallSentinel = new SwarmStallSentinel();
+  const swarmPrefsInit = initialSettings.swarm;
+  const swarmStallSentinel = new SwarmStallSentinel({
+    stallThresholdMs: (swarmPrefsInit?.stallThresholdMinutes ?? 3) * 60_000,
+    cooldownMs: (swarmPrefsInit?.cooldownMinutes ?? 10) * 60_000,
+    maxWakes: swarmPrefsInit?.maxWakes ?? 3,
+  });
+  const maskSettingsForApi = (s: AppSettings): AppSettings => {
+    const browser = s.browser ? { ...s.browser } : undefined;
+    if (browser) delete browser.chromeRelayToken;
+    return {
+      ...s,
+      ...(browser ? { browser } : {}),
+      ...(s.imGateways ? { imGateways: maskImGatewayPreferences(s.imGateways) } : {}),
+    };
+  };
+  let imConfigGeneration = 0;
+  const reconfigureImGateways = async (): Promise<void> => {
+    const gen = ++imConfigGeneration;
+    await imGatewayManager.stopAll().catch(() => {});
+    if (gen !== imConfigGeneration) return;
+    const prefs = settingsStore.getSettings().imGateways;
+    if (!prefs) return;
+    if (prefs.telegram.enabled && prefs.telegram.botToken) {
+      imGatewayManager.registerAdapter(
+        new TelegramGatewayAdapter({
+          botToken: prefs.telegram.botToken,
+          loadOffset: () => Number(imGatewayManager.getKvState("telegram_offset") ?? "0") || 0,
+          saveOffset: (offset) => imGatewayManager.setKvState("telegram_offset", String(offset)),
+          onInboundMessage: async (ev) => {
+            const mapping = imGatewayManager.getMapping("telegram", ev.externalId);
+            if (!mapping) return;
+            await collabEngine.handleUserMessage(mapping.channelId, {
+              content: ev.text,
+              mode: "normal",
+              attachments: [],
+              sourceGateway: "telegram",
+            });
+          },
+          onApprovalDecision: async (ev) => {
+            const mapping = imGatewayManager.getMapping("telegram", ev.externalId);
+            if (!mapping) return { ok: false, message: "Unmapped chat" };
+            const pending = approvalHub.listPending().find((a) => a.id === ev.approvalId);
+            if (!pending || pending.channelId !== mapping.channelId) {
+              return { ok: false, message: "Not found in this channel" };
+            }
+            const decided = await approvalHub.decide(ev.approvalId, ev.decision, "telegram", "");
+            if (!decided) return { ok: false, message: "Already resolved" };
+            return { ok: true, message: ev.decision === "allow" ? "Approved" : "Denied" };
+          },
+        })
+      );
+    }
+    if (prefs.feishu.enabled && prefs.feishu.appId && prefs.feishu.appSecret) {
+      imGatewayManager.registerAdapter(
+        new FeishuGatewayAdapter({
+          appId: prefs.feishu.appId,
+          appSecret: prefs.feishu.appSecret,
+        })
+      );
+    }
+    if (gen === imConfigGeneration) {
+      await imGatewayManager.startAll().catch(() => {});
+    }
+  };
+  const stallInFlight = new Set<string>();
+  const runSwarmStallTick = () => {
+    const swarm = settingsStore.getSettings().swarm;
+    if (swarm?.stallEnabled === false) return;
+    swarmStallSentinel.setOptions({
+      stallThresholdMs: (swarm?.stallThresholdMinutes ?? 3) * 60_000,
+      cooldownMs: (swarm?.cooldownMinutes ?? 10) * 60_000,
+      maxWakes: swarm?.maxWakes ?? 3,
+    });
+    if (swarm?.budgetEnabled && swarm.budgetLimitUsd) {
+      const breaker = evaluateBudgetBreaker(computeTodaySpendUsd(db), swarm.budgetLimitUsd);
+      if (breaker.tripped) return;
+    }
+    for (const ch of collabEngine.listChannels()) {
+      if (ch.type !== "group" || ch.archived || stallInFlight.has(ch.id)) continue;
+      const anyBusy = Boolean(ch.session?.busy) || collabEngine.hasOpenSubsession(ch.id);
+      const pendingDeliveries = collabEngine.getPendingDeliveryCount(ch.id);
+      const openItems = workItemStore
+        .listItems({ channelId: ch.id })
+        .some((item) => item.status !== "done" && item.status !== "cancelled");
+      const hasOpenWork = openItems;
+      const res = swarmStallSentinel.evaluate(ch.id, { anyBusy, pendingDeliveries, hasOpenWork });
+      if (!res.shouldWake) continue;
+      const masterBot = ch.memberBotIds
+        .map((id) => botRegistry.getBot(id))
+        .find((b) => b?.isMaster);
+      if (!masterBot) continue;
+      stallInFlight.add(ch.id);
+      const thresholdMin = swarm?.stallThresholdMinutes ?? 3;
+      const prompt = `[Swarm Sentinel] 检测到群聊已连续空闲约 ${thresholdMin} 分钟且仍有未完成工作项/子任务。请检查待办进展并推进下一步（第 ${res.wakeCount} 次提醒）。`;
+      void collabEngine
+        .handleUserMessage(ch.id, {
+          content: prompt,
+          mode: "normal",
+          attachments: [],
+          sourceGateway: "api",
+        })
+        .catch(() => {})
+        .finally(() => stallInFlight.delete(ch.id));
+    }
+  };
+  const swarmStallTimer = setInterval(runSwarmStallTick, 30_000);
+  swarmStallTimer.unref();
   collabEngine.setAlmaExtensions({
     boardEngine,
     referenceService,
     afterTurnPipeline,
     rearviewLedger,
     userHooksRunner,
+    mcpOAuthManager,
+    listProjects,
   });
   const prCiWatcher = new PrCiWatcher({
     db,
@@ -1703,15 +1962,35 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           groupsDir: getGroupsDir(dataDir),
           hubMcpUrl: `http://${host}:${actualPort}/mcp`,
           daemonUrl: `http://${host}:${actualPort}`,
-          settings: settingsStore.getSettings(),
+          settings: maskSettingsForApi(settingsStore.getSettings()),
         });
         return;
       }
 
       if (pathname === "/api/v1/settings" && req.method === "PATCH") {
-        const patch = UpdateAppSettingsInputSchema.parse(await readJsonBody(req));
+        const rawPatch = (await readJsonBody(req)) as Record<string, unknown> | null;
+        const touchesSensitive =
+          rawPatch &&
+          typeof rawPatch === "object" &&
+          ("imGateways" in rawPatch || "hooks" in rawPatch || "swarm" in rawPatch || "afterTurn" in rawPatch ||
+            (rawPatch.browser && typeof rawPatch.browser === "object" && "chromeRelayToken" in (rawPatch.browser as Record<string, unknown>)));
+        if (touchesSensitive && !ssh.authorized(req)) {
+          sendJson(res, 403, { error: "Forbidden" });
+          return;
+        }
+        const patch = UpdateAppSettingsInputSchema.parse(rawPatch);
         const settings = settingsStore.updateSettings(patch);
-        sendJson(res, 200, { settings });
+        if (patch.imGateways) {
+          void reconfigureImGateways().catch(() => {});
+        }
+        if (patch.swarm) {
+          swarmStallSentinel.setOptions({
+            stallThresholdMs: (settings.swarm?.stallThresholdMinutes ?? 3) * 60_000,
+            cooldownMs: (settings.swarm?.cooldownMinutes ?? 10) * 60_000,
+            maxWakes: settings.swarm?.maxWakes ?? 3,
+          });
+        }
+        sendJson(res, 200, { settings: maskSettingsForApi(settings) });
         return;
       }
 
@@ -4742,136 +5021,74 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 200, { ok: boardEngine.deleteCard(decodeURIComponent(cardMatch[1])) });
       }
 
-      // ── Unified References API (P0-2) ──
-      if (pathname === "/api/v1/references/resolve" && req.method === "GET") {
-        const uri = url.searchParams.get("uri") || "";
-        const full = url.searchParams.get("full") === "1";
-        return sendJson(res, 200, { card: referenceService.resolveReference(uri, full) });
-      }
-      if (pathname === "/api/v1/references/backlinks" && req.method === "GET") {
-        const uri = url.searchParams.get("uri") || "";
-        return sendJson(res, 200, { backlinks: referenceService.listBacklinks(uri) });
-      }
-      const pinnedRefsMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/pinned-refs$/);
-      if (pinnedRefsMatch && req.method === "GET") {
-        return sendJson(res, 200, { refs: referenceService.listPinnedReferences(decodeURIComponent(pinnedRefsMatch[1])) });
-      }
-      if (pinnedRefsMatch && req.method === "POST") {
-        const body = (await readJsonBody(req)) as { uri?: string; label?: string; sortOrder?: number } | null;
-        if (!body?.uri) return sendJson(res, 400, { error: "uri is required" });
-        const ref = referenceService.pinReference(decodeURIComponent(pinnedRefsMatch[1]), body.uri, body.label, body.sortOrder);
-        return sendJson(res, 200, { ref });
-      }
-      if (pinnedRefsMatch && req.method === "DELETE") {
-        const uri = url.searchParams.get("uri") || "";
-        return sendJson(res, 200, { ok: referenceService.unpinReference(decodeURIComponent(pinnedRefsMatch[1]), uri) });
-      }
-
-      // ── Chrome Relay, Rearview, OAuth, Hooks, Plan Weave & Skill Candidates ──
+      // ── Alma Modular Routes (P1–P9) ──
+      const isLoopbackRemote = (r: http.IncomingMessage): boolean =>
+        ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(r.socket.remoteAddress ?? "");
       const isTrustedLocalOrigin = (r: http.IncomingMessage): boolean => {
         const origin = r.headers.origin;
-        if (!origin || origin === "null") return true;
+        if (!origin || origin === "null" || origin === "file://") return true;
         if (origin === getPreviewOrigin()) return false;
         return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
       };
-      const escapeHtml = (value: string): string =>
-        value
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;")
-          .replace(/'/g, "&#39;");
-      if (pathname === "/api/v1/chrome-relay/status" && req.method === "GET") {
-        if (!localRequest(req) || !isTrustedLocalOrigin(req)) {
-          return sendJson(res, 403, { error: "Forbidden" });
-        }
-        const status = chromeRelayHub.getStatus();
-        const exposeToken = ssh.authorized(req) && req.headers.origin !== "null";
-        res.writeHead(200, {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "no-store",
-          ...(req.headers.origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.origin)
-            ? { "Access-Control-Allow-Origin": req.headers.origin }
-            : {}),
-        });
-        res.end(JSON.stringify(exposeToken ? { status, token: chromeRelayHub.getToken() } : { status }));
-        return;
-      }
-      if (pathname === "/api/v1/rearview/recent" && req.method === "GET") {
-        const rawLimit = Number(url.searchParams.get("limit") || 20);
-        const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.floor(rawLimit))) : 20;
-        return sendJson(res, 200, { lines: rearviewLedger.exportRecentPublicLines(limit) });
-      }
-      if (pathname === "/api/v1/mcp/oauth/servers" && req.method === "GET") {
-        return sendJson(res, 200, { servers: mcpOAuthManager.listServers() });
-      }
-      if (pathname === "/api/v1/mcp/oauth/callback" && req.method === "GET") {
-        const state = url.searchParams.get("state") || "";
-        const oauthError = url.searchParams.get("error");
-        const { page } = mcpOAuthManager.consumeCallback(state, {
-          status: oauthError ? "error" : "success",
-          message: oauthError ? `Authorization failed: ${oauthError}` : "Authorization received. You may close this tab.",
-        });
-        res.writeHead(page.status === "success" ? 200 : 400, {
-          "content-type": "text/html; charset=utf-8",
-          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
-          "x-content-type-options": "nosniff",
-          "cache-control": "no-store",
-        });
-        res.end(`<!doctype html><html><body style="font-family:system-ui;padding:32px"><h2>${page.status === "success" ? "Connected" : "OAuth Error"}</h2><p>${escapeHtml(page.message)}</p></body></html>`);
-        return;
-      }
-      if (pathname === "/api/v1/hooks" && req.method === "GET") {
-        return sendJson(res, 200, { rules: userHooksRunner.listRules() });
-      }
-      if (pathname === "/api/v1/hooks/reload" && req.method === "POST") {
-        if (!localRequest(req) || !isTrustedLocalOrigin(req) || !ssh.authorized(req)) {
-          return sendJson(res, 403, { error: "Forbidden" });
-        }
-        return sendJson(res, 200, { count: userHooksRunner.reload() });
-      }
-      if (pathname === "/api/v1/hooks/trust-workspace" && req.method === "POST") {
-        if (!localRequest(req) || !isTrustedLocalOrigin(req) || !ssh.authorized(req)) {
-          return sendJson(res, 403, { error: "Forbidden" });
-        }
-        const body = (await readJsonBody(req)) as { workspaceRoot?: string } | null;
-        if (!body?.workspaceRoot?.trim()) return sendJson(res, 400, { error: "workspaceRoot is required" });
-        userHooksRunner.trustWorkspace(body.workspaceRoot);
-        return sendJson(res, 200, { ok: true });
-      }
-      if (pathname === "/api/v1/plan-weave" && req.method === "GET") {
-        if (!localRequest(req) || !isTrustedLocalOrigin(req)) {
-          return sendJson(res, 403, { error: "Forbidden" });
-        }
-        const ws = url.searchParams.get("workspaceRoot") || "";
-        if (!ws) return sendJson(res, 400, { error: "workspaceRoot is required" });
-        const norm = (p: string) => {
-          const resolved = path.resolve(p);
-          return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-        };
-        const target = norm(ws);
-        const known =
-          listProjects().some((p) => p.root && norm(p.root) === target) ||
-          collabEngine.listChannels().some((c) => c.workspaceRoot && norm(c.workspaceRoot) === target);
-        if (!known) return sendJson(res, 403, { error: "Workspace not registered" });
-        return sendJson(res, 200, { plan: new PlanWeaveStore(ws).getStatus() });
-      }
-      if (pathname === "/api/v1/skill-candidates" && req.method === "GET") {
-        return sendJson(res, 200, { candidates: afterTurnPipeline.listCandidates() });
-      }
-      const skcMatch = pathname.match(/^\/api\/v1\/skill-candidates\/([^/]+)\/resolve$/);
-      if (skcMatch && req.method === "POST") {
-        const body = (await readJsonBody(req)) as { status?: "accepted" | "dismissed" } | null;
-        if (body?.status !== "accepted" && body?.status !== "dismissed") {
-          return sendJson(res, 400, { error: "Invalid status" });
-        }
-        const candidate = afterTurnPipeline.resolveCandidate(decodeURIComponent(skcMatch[1]), body.status);
-        if (!candidate) return sendJson(res, 404, { error: "Skill candidate not found" });
-        return sendJson(res, 200, { candidate });
+      const formatLoopbackHost = (h: string): string => {
+        if (h === "0.0.0.0" || h === "" || h === "::") return h === "::" ? "[::1]" : "127.0.0.1";
+        return h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;
+      };
+      const formattedHost = formatLoopbackHost(host);
+      const almaRouteCtx: AlmaRouteContext = {
+        db,
+        dataDir,
+        eventBus,
+        settingsStore,
+        botRegistry,
+        collabEngine,
+        boardEngine,
+        referenceService,
+        userHooksRunner,
+        afterTurnPipeline,
+        mcpOAuthManager,
+        imGatewayManager,
+        chromeRelayHub,
+        rearviewLedger,
+        listProjects,
+        getDaemonBaseUrl: () => `http://${formattedHost}:${actualPort}`,
+        getChromeRelayWsUrl: () => `ws://${formattedHost}:${actualPort}/ws/chrome-relay`,
+        reconfigureImGateways,
+        rotateChromeRelayToken: () => {
+          const next = chromeRelayHub.rotateToken();
+          settingsStore.setChromeRelayToken(next);
+          return next;
+        },
+        recordRearviewWaypoint: (channelId, waypoint, failed) => {
+          collabEngine.recordRearviewWaypoint(channelId, waypoint, failed);
+        },
+        localRequest: isLoopbackRemote,
+        isTrustedLocalOrigin,
+        isSshAuthorized: (r) => ssh.authorized(r),
+        sendJson,
+        readJsonBody,
+        resolveLocale: (r) => resolveRequestLocale(r),
+      };
+      for (const handler of [
+        handleReferencesRoute,
+        handleHooksRoute,
+        handleSkillCandidatesRoute,
+        handlePlanWeaveRoute,
+        handleMcpOAuthRoute,
+        handleImGatewaysRoute,
+        handleChromeRelayRoute,
+        handleRearviewRoute,
+        handleSwarmRoute,
+      ]) {
+        if (await handler(almaRouteCtx, req, res, url, pathname)) return;
       }
 
       sendError(res, req, 404, "server.routeNotFound", { method: req.method || "GET", path: pathname }, resolveRequestLocale(req));
     } catch (err) {
+      if (err instanceof HttpBodyError) {
+        sendJson(res, err.statusCode, { error: err.message });
+        return;
+      }
       if (err instanceof CodedError) {
         sendError(res, req, err.statusCode, err.code, err.params, resolveRequestLocale(req));
         return;
@@ -4896,8 +5113,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         !origin ||
         origin.startsWith("chrome-extension://") ||
         /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+      const isRelayLoopback = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
       const reqUrl = new URL(req.url || "/", "http://localhost");
-      if (!localRequest(req) || !validOrigin || !chromeRelayHub.verifyToken(reqUrl.searchParams.get("token"))) {
+      if (!isRelayLoopback || !validOrigin || !chromeRelayHub.verifyToken(reqUrl.searchParams.get("token"))) {
         socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
         socket.destroy();
         return;
@@ -4940,11 +5158,56 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const unsubscribeBus = eventBus.subscribe((envelope) => {
     if (envelope.event.type === "approval.requested") {
       boardEngine.setNeedsYou(envelope.channelId, true);
+      collabEngine.recordRearviewWaypoint(envelope.channelId, "approval", false);
+      const apr = envelope.event.approval;
+      const wsRoot = collabEngine.getChannel(envelope.channelId)?.workspaceRoot || undefined;
+      void userHooksRunner
+        .emit(
+          "approval.requested",
+          {
+            channelId: envelope.channelId,
+            approvalId: apr.id,
+            actionType: apr.actionType,
+            title: apr.summary.slice(0, 120),
+          },
+          { workspaceRoot: wsRoot }
+        )
+        .catch(() => {});
+      if (settingsStore.getSettings().imGateways?.notifyOnApproval !== false) {
+        void imGatewayManager
+          .broadcastApproval(envelope.channelId, {
+            approvalId: apr.id,
+            summary: apr.summary.slice(0, 240),
+            danger: apr.actionType === "command",
+          })
+          .catch(() => {});
+      }
     } else if (envelope.event.type === "approval.resolved") {
       const stillPending = approvalHub
         .listPending()
         .some((a) => a.channelId === envelope.channelId);
       if (!stillPending) boardEngine.setNeedsYou(envelope.channelId, false);
+      void imGatewayManager
+        .updateApprovalStatus(
+          envelope.event.approvalId,
+          `[Approval ${envelope.event.status}]`
+        )
+        .catch(() => {});
+    } else if (envelope.event.type === "browser.op_requested") {
+      collabEngine.recordRearviewWaypoint(envelope.channelId, "browser", false);
+    } else if (
+      envelope.event.type === "message.done" &&
+      envelope.event.status === "done" &&
+      envelope.event.finalContent?.trim() &&
+      settingsStore.getSettings().imGateways?.notifyOnBotReply !== false
+    ) {
+      void imGatewayManager
+        .sendToChannel(
+          envelope.channelId,
+          envelope.event.finalContent.trim(),
+          `reply:${envelope.event.messageId}`
+        )
+        .catch(() => {});
     }
     if (envelope.event.type === "terminal.op_requested" && envelope.event.op.hostId) {
       ssh.send({ type: "ssh.terminal_op_requested", op: envelope.event.op });
@@ -5056,6 +5319,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   automationEngine.recoverInterruptedRuns();
   pulls.start();
   prCiWatcher.start();
+  if (dbPath !== ":memory:") {
+    void reconfigureImGateways().catch(() => {});
+  }
   let warmupTimer: NodeJS.Timeout | undefined;
   if (options.warmupRuntimes === true) {
     const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
@@ -5116,6 +5382,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     notificationService,
     async close() {
       clearInterval(checkpointCleanup);
+      clearInterval(swarmStallTimer);
       clearTimeout(autoArchiveInitialTimer);
       clearInterval(autoArchiveTimer);
       if (warmupTimer) clearTimeout(warmupTimer);
@@ -5126,6 +5393,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       chromeRelayHub.detach();
       for (const socket of chromeRelaySockets.clients) socket.terminate();
       await new Promise<void>(resolve => chromeRelaySockets.close(() => resolve()));
+      imConfigGeneration++;
       await imGatewayManager.stopAll().catch(() => {});
       ssh.dispose();
       for (const socket of sshSockets.clients) socket.terminate();

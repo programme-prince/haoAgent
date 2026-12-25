@@ -51,3 +51,5 @@ export declare function scanIconButtonSource(tsxText: string, relPath?: string):
 export declare function validateIconButtonLabels(webUiSrcDir?: string): ValidationErrors;
 export declare function scanNativeSelectSource(tsxText: string, relPath?: string): string[];
 export declare function validateNoNativeSelects(webUiSrcDir?: string): ValidationErrors;
+export declare function scanNativeDateInputSource(tsxText: string, relPath?: string): string[];
+export declare function validateNoNativeDateInputs(webUiSrcDir?: string): ValidationErrors;

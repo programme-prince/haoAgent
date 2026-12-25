@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { ApprovalPolicySchema, McpServerConfigSchema, type ApprovalPolicy } from "./bot.js";
+import { ApprovalPolicySchema, McpServerConfigSchema, type ApprovalPolicy, type MaskedMcpOAuthConfig } from "./bot.js";
+import { HooksPreferencesPatchSchema, type HooksPreferences } from "./hooks-settings.js";
+import { AfterTurnPreferencesPatchSchema, type AfterTurnPreferences } from "./after-turn.js";
+import { ImGatewayPreferencesPatchSchema, type ImGatewayPreferences } from "./im-gateways.js";
+import { SwarmPreferencesPatchSchema, type SwarmPreferences } from "./swarm-settings.js";
 import {
   NotificationPreferencesPatchSchema,
   type NotificationPreferences,
@@ -38,6 +42,7 @@ export interface GlobalMcpServerRecord {
   command?: string;
   args?: string[];
   env?: Record<string, string>;
+  oauth?: MaskedMcpOAuthConfig;
   description: string;
   enabled: boolean;
   createdAt: string;
@@ -106,6 +111,10 @@ export interface AppSettings {
   browser?: BrowserPreferences;
   terminal?: TerminalPreferencesConfig;
   git?: GitPreferences;
+  hooks?: HooksPreferences;
+  afterTurn?: AfterTurnPreferences;
+  imGateways?: ImGatewayPreferences;
+  swarm?: SwarmPreferences;
   uiLocale?: UiLocalePref;
 }
 
@@ -121,6 +130,10 @@ export const UpdateAppSettingsInputSchema = z.object({
   browser: BrowserPreferencesPatchSchema.optional(),
   terminal: TerminalPreferencesPatchSchema.optional(),
   git: GitPreferencesPatchSchema.optional(),
+  hooks: HooksPreferencesPatchSchema.optional(),
+  afterTurn: AfterTurnPreferencesPatchSchema.optional(),
+  imGateways: ImGatewayPreferencesPatchSchema.optional(),
+  swarm: SwarmPreferencesPatchSchema.optional(),
   uiLocale: UiLocalePrefSchema.optional(),
 });
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;

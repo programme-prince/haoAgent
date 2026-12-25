@@ -8,10 +8,12 @@ import {
   parseCssAlpha,
   scanCssSource,
   scanIconButtonSource,
+  scanNativeDateInputSource,
   scanNativeSelectSource,
   validateCssDesign,
   validateDesignMd,
   validateIconButtonLabels,
+  validateNoNativeDateInputs,
   validateNoNativeSelects,
 } from "../../../scripts/design-tokens.mjs";
 
@@ -273,5 +275,39 @@ describe("DESIGN.md token sync & guardrails", () => {
     fs.writeFileSync(path.join(dir, "Form.tsx"), dirtyTsx);
     fs.writeFileSync(path.join(dir, "Form.test.tsx"), dirtyTsx);
     expect(validateNoNativeSelects(dir).errors).toHaveLength(2);
+  });
+
+  it("blocks native date inputs while ignoring comments and string mentions", () => {
+    const cleanTsx = `
+      // <input type="date" />
+      /** Replaces native <input type="date"> */
+      export function Clean() {
+        return <DateRangePicker start="2026-12-10" end="2026-12-18" onChange={() => {}} />;
+      }
+    `;
+    expect(scanNativeDateInputSource(cleanTsx, "Clean.tsx")).toEqual([]);
+
+    const dirtyTsx = `
+      export function Dirty() {
+        return (
+          <div>
+            <input type="date" value="2026-12-10" />
+            <input type='datetime-local' value="2026-12-10T00:00" />
+            <input type={"date"} value="2026-12-10" />
+            <input type="text" value="ok" />
+          </div>
+        );
+      }
+    `;
+    expect(scanNativeDateInputSource(dirtyTsx, "Dirty.tsx")).toEqual([
+      "Forbidden native date <input> in Dirty.tsx:5 (use DateRangePicker)",
+      "Forbidden native date <input> in Dirty.tsx:6 (use DateRangePicker)",
+      "Forbidden native date <input> in Dirty.tsx:7 (use DateRangePicker)",
+    ]);
+
+    const dir = makeTempDir("hao-date-guard-");
+    fs.writeFileSync(path.join(dir, "Dates.tsx"), dirtyTsx);
+    fs.writeFileSync(path.join(dir, "Dates.test.tsx"), dirtyTsx);
+    expect(validateNoNativeDateInputs(dir).errors).toHaveLength(3);
   });
 });

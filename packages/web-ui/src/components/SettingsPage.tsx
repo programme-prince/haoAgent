@@ -7,6 +7,11 @@ import { ShortcutsSettings } from "./ShortcutsSettings.js";
 import { GitSettings } from "./GitSettings.js";
 import { TerminalSettingsPanel } from "./TerminalSettingsPanel.js";
 import { BrowserSettings } from "./BrowserSettings.js";
+import { HooksSettings } from "./HooksSettings.js";
+import { McpOAuthSection } from "./McpOAuthSection.js";
+import { IntegrationsSettings } from "./IntegrationsSettings.js";
+import { RearviewSettings } from "./RearviewSettings.js";
+import { SwarmSettings } from "./SwarmSettings.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { i18n } from "../i18n/index.js";
@@ -23,6 +28,8 @@ import {
   type BrowserPreferencesPatch,
   type ComposerAssistPreferencesPatch,
   type GitPreferencesPatch,
+  type ImGatewayPreferencesPatch,
+  type SwarmPreferencesPatch,
   type KeyboardShortcutPreferencesPatch,
   type TerminalPreferencesPatch,
   type AutomationRecord,
@@ -147,7 +154,7 @@ import { LanguageSettings } from "./LanguageSettings.js";
 import { ThemeAccentSettings } from "./ThemeAccentSettings.js";
 
 export const SETTINGS_TABS = [
-  "usage", "runtimes", "accounts", "routing", "mcp", "hosts", "bots", "notifications", "appearance", "shortcuts", "browser", "terminal", "git", "storage",
+  "usage", "runtimes", "accounts", "routing", "mcp", "hooks", "integrations", "swarm", "hosts", "bots", "notifications", "appearance", "shortcuts", "browser", "terminal", "git", "rearview", "storage",
 ] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
@@ -398,6 +405,16 @@ export function SettingsPage(props: {
 
   const updateBrowserSettingsPrefs = async (patch: BrowserPreferencesPatch) => {
     await api.updateSettings({ browser: patch });
+    await props.onRefresh();
+  };
+
+  const updateImGatewayPrefs = async (patch: ImGatewayPreferencesPatch) => {
+    await api.updateSettings({ imGateways: patch });
+    await props.onRefresh();
+  };
+
+  const updateSwarmPrefs = async (patch: SwarmPreferencesPatch) => {
+    await api.updateSettings({ swarm: patch });
     await props.onRefresh();
   };
 
@@ -1675,6 +1692,34 @@ export function SettingsPage(props: {
             <IconGitFork size={15} />
             <span>{ts("nav.tabs.git")}</span>
           </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "hooks" ? "active" : ""}`}
+            onClick={() => props.onTabChange("hooks")}
+          >
+            <IconZap size={15} />
+            <span>{ts("nav.tabs.hooks")}</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "integrations" ? "active" : ""}`}
+            onClick={() => props.onTabChange("integrations")}
+          >
+            <IconLink size={15} />
+            <span>{ts("nav.tabs.integrations")}</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "swarm" ? "active" : ""}`}
+            onClick={() => props.onTabChange("swarm")}
+          >
+            <IconBot size={15} />
+            <span>{ts("nav.tabs.swarm")}</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "rearview" ? "active" : ""}`}
+            onClick={() => props.onTabChange("rearview")}
+          >
+            <IconPulse size={15} />
+            <span>{ts("nav.tabs.rearview")}</span>
+          </button>
           <button className={`settings-nav-item ${props.activeTab === "usage" ? "active" : ""}`} onClick={() => props.onTabChange("usage")}>
             <IconPulse size={15} /><span>{ts("nav.tabs.usage")}</span>
           </button>
@@ -2018,7 +2063,30 @@ export function SettingsPage(props: {
                   </button>
                 </div>
               </div>
+              <McpOAuthSection onToast={props.onToast} />
             </div>
+          )}
+          {props.activeTab === "hooks" && (
+            <HooksSettings onToast={props.onToast} />
+          )}
+          {props.activeTab === "integrations" && (
+            <IntegrationsSettings
+              preferences={props.systemInfo?.settings.imGateways}
+              bots={props.bots}
+              channels={props.channels ?? []}
+              onSave={updateImGatewayPrefs}
+              onToast={props.onToast}
+            />
+          )}
+          {props.activeTab === "swarm" && (
+            <SwarmSettings
+              preferences={props.systemInfo?.settings.swarm}
+              onSave={updateSwarmPrefs}
+              onToast={props.onToast}
+            />
+          )}
+          {props.activeTab === "rearview" && (
+            <RearviewSettings onToast={props.onToast} />
           )}
 
           {/* ── Tab 3: Bots Settings ── */}

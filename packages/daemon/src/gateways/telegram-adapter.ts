@@ -1,43 +1,245 @@
-import type { ImApprovalCardPayload, ImGatewayAdapter } from "./types.js";
+import type {
+  ImApprovalCardPayload,
+  ImApprovalDecisionEvent,
+  ImGatewayAdapter,
+  ImInboundMessageEvent,
+} from "./types.js";
 
 export interface TelegramAdapterOptions {
   botToken: string;
   fetchImpl?: typeof fetch;
+  enablePolling?: boolean;
+  loadOffset?: () => number;
+  saveOffset?: (offset: number) => void;
+  onInboundMessage?: (event: ImInboundMessageEvent) => Promise<void> | void;
+  onApprovalDecision?: (event: ImApprovalDecisionEvent) => Promise<{ ok: boolean; message?: string }>;
+}
+
+interface TelegramUpdate {
+  update_id: number;
+  message?: {
+    message_id: number;
+    chat?: { id: number };
+    message_thread_id?: number;
+    text?: string;
+    from?: { first_name?: string; username?: string; is_bot?: boolean };
+  };
+  callback_query?: {
+    id: string;
+    data?: string;
+    from?: { id?: number; username?: string; first_name?: string };
+    message?: { message_id: number; chat?: { id: number }; message_thread_id?: number };
+  };
+}
+
+function parseTargetChatId(externalId: string): { chatId: string; threadId?: number } {
+  const [chatId, threadPart] = externalId.split(":");
+  const numThread = threadPart ? Number(threadPart) : NaN;
+  return {
+    chatId: chatId.trim(),
+    ...(Number.isInteger(numThread) && numThread > 0 ? { threadId: numThread } : {}),
+  };
 }
 
 /**
- * Outbound long-polling Telegram Bot adapter (no public domain or inbound port required).
+ * Bidirectional Telegram Bot adapter using long polling (`getUpdates`),
+ * requiring no public domain or inbound webhook port.
  */
 export class TelegramGatewayAdapter implements ImGatewayAdapter {
   readonly platform = "telegram" as const;
+  readonly mode = "bidirectional" as const;
   private readonly apiBase: string;
   private readonly fetchImpl: typeof fetch;
-  private running = false;
-
   private readonly botToken: string;
+  private readonly enablePolling: boolean;
+  private running = false;
+  private lastError?: string;
+  private pollAbort: AbortController | null = null;
+  private pollLoopPromise: Promise<void> | null = null;
+  private offset = 0;
 
-  constructor(options: TelegramAdapterOptions) {
+  constructor(private readonly options: TelegramAdapterOptions) {
     this.botToken = options.botToken;
     this.apiBase = `https://api.telegram.org/bot${options.botToken}`;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.enablePolling = options.enablePolling ?? true;
+    this.offset = options.loadOffset?.() ?? 0;
   }
 
   private redactError(err: unknown): Error {
-    const msg = err instanceof Error ? err.message : String(err);
-    const safe = this.botToken ? msg.split(this.botToken).join("[REDACTED]") : msg;
-    return new Error(safe);
+    let msg = err instanceof Error ? err.message : String(err);
+    if (this.botToken) {
+      msg = msg.split(this.botToken).join("[REDACTED]");
+      const encoded = encodeURIComponent(this.botToken);
+      if (encoded !== this.botToken) msg = msg.split(encoded).join("[REDACTED]");
+    }
+    return new Error(msg);
   }
 
-  async start(): Promise<void> {
-    this.running = true;
-  }
-
-  async stop(): Promise<void> {
-    this.running = false;
+  getLastError(): string | undefined {
+    return this.lastError;
   }
 
   isRunning(): boolean {
     return this.running;
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.lastError = undefined;
+    if (this.enablePolling) {
+      this.pollAbort = new AbortController();
+      this.pollLoopPromise = this.runPollLoop(this.pollAbort.signal);
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    if (this.pollAbort) {
+      this.pollAbort.abort();
+      this.pollAbort = null;
+    }
+    if (this.pollLoopPromise) {
+      await this.pollLoopPromise.catch(() => {});
+      this.pollLoopPromise = null;
+    }
+  }
+
+  private async runPollLoop(signal: AbortSignal): Promise<void> {
+    let backoffMs = 1000;
+    while (this.running && !signal.aborted) {
+      try {
+        const res = await this.fetchImpl(
+          `${this.apiBase}/getUpdates`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            signal: AbortSignal.any([signal, AbortSignal.timeout(35_000)]),
+            body: JSON.stringify({
+              offset: this.offset,
+              timeout: 25,
+              allowed_updates: ["message", "callback_query"],
+            }),
+          }
+        );
+        if (!res.ok) {
+          throw new Error(`Telegram getUpdates HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as { ok?: boolean; description?: string; result?: TelegramUpdate[] };
+        if (data.ok === false) {
+          throw new Error(`Telegram getUpdates error: ${data.description || "request failed"}`);
+        }
+        backoffMs = 1000;
+        this.lastError = undefined;
+        for (const update of data.result ?? []) {
+          await this.processUpdate(update);
+        }
+      } catch (err) {
+        if (signal.aborted || !this.running) break;
+        const safe = this.redactError(err);
+        this.lastError = safe.message;
+        await new Promise<void>((resolve) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, backoffMs);
+          timer.unref?.();
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+        backoffMs = Math.min(30_000, backoffMs * 2);
+      }
+    }
+  }
+
+  /** Exposed for deterministic unit testing of update handling. */
+  async processUpdate(update: TelegramUpdate): Promise<void> {
+    const advanceOffset = () => {
+      if (update.update_id >= this.offset) {
+        this.offset = update.update_id + 1;
+        try {
+          this.options.saveOffset?.(this.offset);
+        } catch {
+          // Non-fatal persistence error.
+        }
+      }
+    };
+
+    if (update.message && update.message.chat && typeof update.message.text === "string") {
+      if (update.message.from?.is_bot) {
+        advanceOffset();
+        return;
+      }
+      const text = update.message.text.trim();
+      if (!text) {
+        advanceOffset();
+        return;
+      }
+      const externalId = update.message.message_thread_id
+        ? `${update.message.chat.id}:${update.message.message_thread_id}`
+        : String(update.message.chat.id);
+      const senderName = update.message.from?.first_name || update.message.from?.username;
+      await this.options.onInboundMessage?.({
+        platform: "telegram",
+        externalId,
+        externalMessageId: String(update.message.message_id),
+        text: text.slice(0, 8000),
+        ...(senderName ? { senderName } : {}),
+      });
+      advanceOffset();
+      return;
+    }
+
+    if (update.callback_query?.data && update.callback_query.message?.chat) {
+      const match = update.callback_query.data.match(/^apr:(allow|deny):(.+)$/);
+      if (!match) {
+        advanceOffset();
+        return;
+      }
+      const decision = match[1] as "allow" | "deny";
+      const approvalId = match[2];
+      const msg = update.callback_query.message;
+      const externalId = msg.message_thread_id
+        ? `${msg.chat!.id}:${msg.message_thread_id}`
+        : String(msg.chat!.id);
+      const fromUser = update.callback_query.from;
+      let feedback = decision === "allow" ? "Approved" : "Denied";
+      let settled = true;
+      if (this.options.onApprovalDecision) {
+        try {
+          const outcome = await this.options.onApprovalDecision({
+            platform: "telegram",
+            externalId,
+            approvalId,
+            decision,
+            messageId: String(msg.message_id),
+            ...(fromUser?.id !== undefined ? { senderId: String(fromUser.id) } : {}),
+            ...(fromUser?.username || fromUser?.first_name
+              ? { senderName: fromUser.username || fromUser.first_name }
+              : {}),
+          });
+          feedback = outcome.message || (outcome.ok ? feedback : "Already resolved");
+        } catch (err) {
+          settled = false;
+          feedback = this.redactError(err).message;
+        }
+      }
+      await this.postJson("answerCallbackQuery", {
+        callback_query_id: update.callback_query.id,
+        text: feedback.slice(0, 180),
+      }).catch(() => {});
+      if (settled) {
+        await this.editMessage(externalId, String(msg.message_id), `[Approval ${feedback}]`).catch(() => {});
+        advanceOffset();
+      }
+      return;
+    }
+
+    advanceOffset();
   }
 
   private async postJson<T>(method: string, payload: Record<string, unknown>): Promise<T> {
@@ -50,25 +252,36 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
         body: JSON.stringify(payload),
       });
     } catch (err) {
-      throw this.redactError(err);
+      const safe = this.redactError(err);
+      this.lastError = safe.message;
+      throw safe;
     }
-    if (!res.ok) throw new Error(`Telegram ${method} HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(`Telegram ${method} HTTP ${res.status}`);
+      this.lastError = err.message;
+      throw err;
+    }
     const data = (await res.json()) as { ok?: boolean; description?: string } & T;
     if (data.ok === false) {
-      throw new Error(`Telegram ${method} error: ${data.description || "request failed"}`);
+      const err = this.redactError(new Error(`Telegram ${method} error: ${data.description || "request failed"}`));
+      this.lastError = err.message;
+      throw err;
     }
     return data;
   }
 
-  async sendMessage(chatId: string, text: string): Promise<{ messageId: string }> {
+  async sendMessage(externalId: string, text: string): Promise<{ messageId: string }> {
+    const { chatId, threadId } = parseTargetChatId(externalId);
     const data = await this.postJson<{ result?: { message_id?: number } }>("sendMessage", {
       chat_id: chatId,
+      ...(threadId ? { message_thread_id: threadId } : {}),
       text,
     });
     return { messageId: String(data.result?.message_id ?? "") };
   }
 
-  async editMessage(chatId: string, messageId: string, text: string): Promise<void> {
+  async editMessage(externalId: string, messageId: string, text: string): Promise<void> {
+    const { chatId } = parseTargetChatId(externalId);
     const numId = Number(messageId);
     if (!Number.isInteger(numId) || numId <= 0) {
       throw new Error("Invalid Telegram messageId");
@@ -76,14 +289,16 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
     await this.postJson("editMessageText", { chat_id: chatId, message_id: numId, text });
   }
 
-  async sendApprovalCard(chatId: string, card: ImApprovalCardPayload): Promise<void> {
+  async sendApprovalCard(externalId: string, card: ImApprovalCardPayload): Promise<{ messageId: string }> {
+    const { chatId, threadId } = parseTargetChatId(externalId);
     const allowData = `apr:allow:${card.approvalId}`;
     const denyData = `apr:deny:${card.approvalId}`;
     if (Buffer.byteLength(allowData, "utf8") > 64 || Buffer.byteLength(denyData, "utf8") > 64) {
       throw new Error("Telegram callback_data exceeds 64-byte limit");
     }
-    await this.postJson("sendMessage", {
+    const data = await this.postJson<{ result?: { message_id?: number } }>("sendMessage", {
       chat_id: chatId,
+      ...(threadId ? { message_thread_id: threadId } : {}),
       text: `[Needs Approval] ${card.summary}`,
       reply_markup: {
         inline_keyboard: [
@@ -94,5 +309,6 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
         ],
       },
     });
+    return { messageId: String(data.result?.message_id ?? "") };
   }
 }

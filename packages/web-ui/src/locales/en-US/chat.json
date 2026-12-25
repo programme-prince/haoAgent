@@ -221,6 +221,7 @@
     "viewChat": "Chat workbench",
     "viewItems": "Work items board",
     "viewBoards": "Project Kanban boards",
+    "viewPlan": "Plan-Weave Orchestration",
     "viewAutomations": "Automations & schedules",
     "viewSkills": "Local skills library (Skills)",
     "notifications": "Notifications ({{count}})",

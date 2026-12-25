@@ -221,6 +221,7 @@
     "viewChat": "对话工作台",
     "viewItems": "工作事项看板",
     "viewBoards": "项目任务看板（Board）",
+    "viewPlan": "计划编排（Plan-Weave）",
     "viewAutomations": "自动化与定时巡检",
     "viewSkills": "本机技能库（Skills）",
     "notifications": "通知 ({{count}})",

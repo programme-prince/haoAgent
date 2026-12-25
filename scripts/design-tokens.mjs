@@ -628,6 +628,43 @@ export function validateNoNativeSelects(webUiSrcDir = WEB_UI_SRC_DIR) {
   return { errors };
 }
 
+/**
+ * Guard against native HTML date inputs in Web UI TSX: the Chromium/Windows
+ * native picker popup ignores the design tokens and breaks popover consistency.
+ * Use DateRangePicker instead.
+ */
+export function scanNativeDateInputSource(tsxText, relPath = "component.tsx") {
+  const errors = [];
+  const rawLines = tsxText.replace(/\r\n/g, "\n").split("\n");
+  const stripped = tsxText
+    .replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "))
+    .replace(/(^|[^:])\/\/[^\n]*/g, (match, prefix) => `${prefix}${" ".repeat(match.length - prefix.length)}`);
+  const re =
+    /<input\b(?=[^>]*\btype\s*=\s*(?:"(?:date|datetime-local)"|'(?:date|datetime-local)'|\{\s*["'](?:date|datetime-local)["']\s*\}))/g;
+  let m;
+  while ((m = re.exec(stripped)) !== null) {
+    const lineIndex = stripped.slice(0, m.index).split("\n").length - 1;
+    if (hasGuardIgnoreComment(rawLines, lineIndex)) continue;
+    errors.push(
+      `Forbidden native date <input> in ${relPath}:${lineIndex + 1} (use DateRangePicker)`
+    );
+  }
+  return errors;
+}
+
+export function validateNoNativeDateInputs(webUiSrcDir = WEB_UI_SRC_DIR) {
+  const errors = [];
+  const tsxFiles = walkFilesByExt(webUiSrcDir, ".tsx")
+    .filter((f) => !f.endsWith(".test.tsx"))
+    .sort();
+  for (const filePath of tsxFiles) {
+    const rel = path.relative(webUiSrcDir, filePath).replace(/\\/g, "/");
+    const content = fs.readFileSync(filePath, "utf8");
+    errors.push(...scanNativeDateInputSource(content, rel));
+  }
+  return { errors };
+}
+
 export function renderTokensCss(tokens) {
   const lines = [
     "/* AUTO-GENERATED FROM DESIGN.md — DO NOT EDIT DIRECTLY. */",
@@ -721,12 +758,13 @@ function main() {
     const cssCheck = validateCssDesign(WEB_UI_SRC_DIR);
     const a11yCheck = validateIconButtonLabels(WEB_UI_SRC_DIR);
     const nativeSelectCheck = validateNoNativeSelects(WEB_UI_SRC_DIR);
-    const guardErrors = [...cssCheck.errors, ...a11yCheck.errors, ...nativeSelectCheck.errors];
+    const nativeDateCheck = validateNoNativeDateInputs(WEB_UI_SRC_DIR);
+    const guardErrors = [...cssCheck.errors, ...a11yCheck.errors, ...nativeSelectCheck.errors, ...nativeDateCheck.errors];
     if (guardErrors.length > 0) {
       for (const e of guardErrors) console.error(`[design-tokens] ERROR: ${e}`);
       process.exit(1);
     }
-    console.log(`[design-tokens] OK: DESIGN.md valid (${warnings.length} warnings), tokens.css in sync, CSS, a11y & custom-select guards passed`);
+    console.log(`[design-tokens] OK: DESIGN.md valid (${warnings.length} warnings), tokens.css in sync, CSS, a11y, custom-select & date-input guards passed`);
     return;
   }
 
