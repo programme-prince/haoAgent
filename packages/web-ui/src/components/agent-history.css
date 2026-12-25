@@ -36,6 +36,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-secondary);
+  line-height: 1.45;
+  min-height: 1.45em;
 }
 
 .agent-history-refresh {
@@ -134,6 +136,7 @@
 
 .inspector.ins-v2 .agent-history-search input:focus-visible {
   outline: none;
+  box-shadow: none;
 }
 
 .agent-history-agent {
@@ -196,15 +199,16 @@
 }
 
 .agent-history-card-head {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 0;
+  position: relative;
+  min-width: 0;
 }
 
 .agent-history-menu-btn {
-  flex-shrink: 0;
-  margin: var(--space-sm) var(--space-sm) 0 0;
+  position: absolute;
+  top: var(--space-sm);
+  right: var(--space-sm);
+  z-index: 1;
+  margin: 0;
   color: var(--color-secondary);
 }
 
@@ -237,13 +241,18 @@
   display: flex;
   align-items: center;
   gap: var(--space-xs);
+  min-width: 0;
+  padding-right: 26px;
 }
 
 .agent-history-row-title strong {
+  flex: 1;
   min-width: 0;
   font-size: var(--font-label-md-size);
   font-weight: var(--font-label-md-weight);
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-history-meta {
@@ -252,6 +261,12 @@
   align-items: center;
   gap: var(--space-xs) var(--space-md);
   color: var(--color-secondary);
+}
+
+.agent-history-agent-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
 }
 
 .agent-history-badge {
@@ -284,6 +299,8 @@
   overflow: hidden;
   overflow-wrap: anywhere;
   color: var(--color-secondary);
+  line-height: 1.45;
+  height: calc(1.45em * 2);
 }
 
 .agent-history-detail {

@@ -139,10 +139,10 @@ export function GitHubIssuesBrowser(props: {
                 aria-expanded={isOpen}
                 onClick={() => void toggleIssue(issue.number)}
               >
-                <span className="gh-wb-head-left" style={{ minWidth: 0 }}>
+                <span className="gh-wb-head-left">
                   {isOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
                   <span className={`gh-pill ${issue.state === "OPEN" ? "pass" : "pend"}`}>#{issue.number}</span>
-                  <span className="gh-wb-issue-title">{issue.title}</span>
+                  <span className="gh-wb-issue-title" title={issue.title}>{issue.title}</span>
                 </span>
               </button>
               <div className="gh-wb-issue-meta">

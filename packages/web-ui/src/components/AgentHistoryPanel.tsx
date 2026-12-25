@@ -23,6 +23,7 @@ import {
   IconSearch,
   IconTerminal,
   IconTrash,
+  RuntimeBrandIcon,
 } from "../icons.js";
 import { FormSelect } from "./InspectorSelect.js";
 import "./agent-history.css";
@@ -34,6 +35,15 @@ const AGENT_LABELS: Record<ExternalAgentName, string> = {
   pi: "Pi",
   dsh: "DeepSeek Harness",
   antigravity: "Antigravity CLI",
+};
+
+const AGENT_BRAND_ICONS: Record<ExternalAgentName, string> = {
+  codex: "codex-app",
+  claude: "claude-sdk",
+  opencode: "opencode",
+  pi: "pi",
+  dsh: "dsh",
+  antigravity: "antigravity",
 };
 
 type SessionAction = "restore" | "open" | "cache" | null;
@@ -451,14 +461,17 @@ function SessionCard({ session, props, expanded, onToggle, onCacheCleared, onLin
         <button type="button" className="agent-history-row" aria-expanded={expanded} aria-controls={expanded ? id : undefined} onClick={onToggle}>
           <span className="agent-history-row-title">
             {expanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
-            <strong>{session.title || t("agentHistory.untitled")}</strong>
+            <strong title={session.title || t("agentHistory.untitled")}>{session.title || t("agentHistory.untitled")}</strong>
           </span>
           <span className="agent-history-meta">
-            <span>{AGENT_LABELS[session.agent]}</span>
+            <span className="agent-history-agent-label">
+              <RuntimeBrandIcon type={AGENT_BRAND_ICONS[session.agent]} size={13} />
+              <span>{AGENT_LABELS[session.agent]}</span>
+            </span>
             <span className={`agent-history-badge is-${status}`}>{t(`agentHistory.state.${status}`)}</span>
             {session.linkedChannelId && <span className="agent-history-badge is-linked">{t("agentHistory.state.linked")}</span>}
           </span>
-          {messagePreview && <span className="agent-history-summary">{messagePreview}</span>}
+          <span className="agent-history-summary">{messagePreview || "\u00A0"}</span>
           <span className="agent-history-meta">
             <span>{t("agentHistory.messages", { count: session.messageCount })}</span>
             {session.totalTokens !== undefined && (
@@ -466,7 +479,7 @@ function SessionCard({ session, props, expanded, onToggle, onCacheCleared, onLin
             )}
             {updatedAt && <time dateTime={session.updatedAt}>{updatedAt}</time>}
           </span>
-          {place && <span className="agent-history-path" title={place}>{place}</span>}
+          <span className="agent-history-path" title={place}>{place || "\u00A0"}</span>
         </button>
         <button
           ref={triggerRef}
