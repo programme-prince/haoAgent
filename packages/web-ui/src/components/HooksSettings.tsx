@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   HOOK_EVENTS,
@@ -12,9 +12,14 @@ import { IconPlus, IconRefresh, IconTrash } from "../icons.js";
 import { formatTime } from "../i18n/format.js";
 import { resolveLocale, readLanguagePref } from "../i18n/index.js";
 import { InspectorCompactSelect } from "./InspectorSelect.js";
+import "./hooks-settings.css";
 
 export function HooksSettings(props: { onToast: (msg: string) => void }) {
   const { t } = useTranslation("settings");
+  const fieldIdPrefix = useId();
+  const commandId = `${fieldIdPrefix}-command`;
+  const timeoutId = `${fieldIdPrefix}-timeout`;
+  const argsId = `${fieldIdPrefix}-args`;
   const onToastRef = useRef(props.onToast);
   onToastRef.current = props.onToast;
   const loadSeqRef = useRef(0);
@@ -154,190 +159,240 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
 
   return (
     <div className="settings-section">
-      <div className="mcp-page-header">
-        <h3>{t("hooks.title")}</h3>
-        <p>{t("hooks.description")}</p>
-      </div>
-      <div className="settings-kv-row" style={{ marginBottom: 12 }}>
-        <span style={{ fontSize: 12, color: "var(--color-secondary)" }}>{t("hooks.securityHint")}</span>
+      <div className="settings-section-head">
+        <div>
+          <h3>{t("hooks.title")}</h3>
+          <p>{t("hooks.description")}</p>
+        </div>
         <button type="button" className="btn sm" onClick={() => void handleReload()}>
           <IconRefresh size={14} />
           <span>{t("hooks.reload")}</span>
         </button>
       </div>
 
+      <div className="hooks-security-note">{t("hooks.securityHint")}</div>
+
       {/* Global hooks */}
-      <div className="mcp-block">
-        <div className="mcp-block-head">
+      <div className="settings-card">
+        <div className="settings-card-head">
           <div>
-            <h4>{t("hooks.globalTitle")}</h4>
-            <p>{t("hooks.globalDesc")}</p>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("hooks.globalTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("hooks.globalDesc")}</p>
           </div>
         </div>
-        {loading && rules.length === 0 ? (
-          <div style={{ fontSize: 13, color: "var(--color-secondary)" }}>{t("hooks.loading")}</div>
-        ) : globalRules.length === 0 ? (
-          <div style={{ fontSize: 13, color: "var(--color-secondary)", marginBottom: 10 }}>{t("hooks.emptyGlobal")}</div>
-        ) : (
-          <div className="mcp-server-stack" style={{ marginBottom: 12 }}>
-            {globalRules.map((rule, idx) => (
-              <div key={`${rule.event}-${rule.command}-${idx}`} className="settings-kv-row">
-                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span className="status-pill">{t(`hooks.events.${rule.event}`)}</span>
-                    <code style={{ fontSize: 12 }}>{rule.command}{rule.args?.length ? ` ${rule.args.join(" ")}` : ""}</code>
-                  </div>
-                  <span style={{ fontSize: 11, color: "var(--color-secondary)" }}>
-                    {t("hooks.timeoutLabel", { seconds: Math.round((rule.timeoutMs ?? 30_000) / 1000) })}
-                  </span>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12 }}>
-                    <input
-                      type="checkbox"
-                      checked={rule.enabled !== false}
-                      disabled={saving}
-                      onChange={() => void handleToggleRule(idx)}
-                    />
-                    <span>{rule.enabled === false ? t("hooks.disabled") : t("hooks.enabled")}</span>
-                  </label>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    disabled={saving}
-                    title={t("hooks.delete")}
-                    onClick={() => void handleDeleteRule(idx)}
-                  >
-                    <IconTrash size={14} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
 
-        <form onSubmit={(e) => void handleAdd(e)} style={{ display: "grid", gap: 8 }}>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <InspectorCompactSelect
-              ariaLabel={t("hooks.eventLabel")}
-              value={newEvent}
-              options={HOOK_EVENTS.map((ev) => ({ value: ev, label: t(`hooks.events.${ev}`) }))}
-              onChange={(val) => setNewEvent(val as HookEventName)}
-            />
-            <input
-              type="text"
-              style={{ flex: 1, minWidth: 180 }}
-              placeholder={t("hooks.commandPlaceholder")}
-              value={newCommand}
-              onChange={(e) => setNewCommand(e.target.value)}
-            />
-            <input
-              type="number"
-              min={1}
-              max={120}
-              style={{ width: 88 }}
-              aria-label={t("hooks.timeoutSecLabel")}
-              value={newTimeoutSec}
-              onChange={(e) => setNewTimeoutSec(e.target.value)}
-            />
-          </div>
-          <textarea
-            rows={2}
-            placeholder={t("hooks.argsPlaceholder")}
-            value={newArgs}
-            onChange={(e) => setNewArgs(e.target.value)}
-          />
-          <div>
-            <button type="submit" className="btn primary sm" disabled={saving || !newCommand.trim()}>
-              <IconPlus size={14} />
-              <span>{t("hooks.addRule")}</span>
-            </button>
-          </div>
-        </form>
+        <div className="hooks-card-body">
+          {loading && rules.length === 0 ? (
+            <div className="hooks-state-text">{t("hooks.loading")}</div>
+          ) : globalRules.length === 0 ? (
+            <div className="hooks-state-text">{t("hooks.emptyGlobal")}</div>
+          ) : (
+            <div className="hooks-list">
+              {globalRules.map((rule, idx) => (
+                <div key={`${rule.event}-${rule.command}-${idx}`} className="hooks-row">
+                  <div className="hooks-row-main">
+                    <div className="hooks-row-line">
+                      <span className="pill-tag hooks-event-pill">{t(`hooks.events.${rule.event}`)}</span>
+                      <code className="hooks-code">
+                        {rule.command}
+                        {rule.args?.length ? ` ${rule.args.join(" ")}` : ""}
+                      </code>
+                    </div>
+                    <span className="hooks-meta">
+                      {t("hooks.timeoutLabel", { seconds: Math.round((rule.timeoutMs ?? 30_000) / 1000) })}
+                    </span>
+                  </div>
+                  <div className="hooks-row-actions">
+                    <label className="hooks-toggle-label">
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled !== false}
+                        disabled={saving}
+                        onChange={() => void handleToggleRule(idx)}
+                      />
+                      <span>{rule.enabled === false ? t("hooks.disabled") : t("hooks.enabled")}</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn sm hooks-delete-btn"
+                      disabled={saving}
+                      title={t("hooks.delete")}
+                      aria-label={t("hooks.delete")}
+                      onClick={() => void handleDeleteRule(idx)}
+                    >
+                      <IconTrash size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <form className="hooks-form" onSubmit={(e) => void handleAdd(e)}>
+            <div className="hooks-form-row">
+              <div className="hooks-field hooks-field-event">
+                <span className="hooks-field-label">{t("hooks.eventLabel")}</span>
+                <InspectorCompactSelect
+                  ariaLabel={t("hooks.eventLabel")}
+                  value={newEvent}
+                  options={HOOK_EVENTS.map((ev) => ({ value: ev, label: t(`hooks.events.${ev}`) }))}
+                  onChange={(val) => setNewEvent(val as HookEventName)}
+                />
+              </div>
+              <label className="hooks-field hooks-field-command" htmlFor={commandId}>
+                <span className="hooks-field-label">{t("hooks.commandLabel")}</span>
+                <input
+                  id={commandId}
+                  type="text"
+                  className="input"
+                  placeholder={t("hooks.commandPlaceholder")}
+                  value={newCommand}
+                  onChange={(e) => setNewCommand(e.target.value)}
+                />
+              </label>
+              <label className="hooks-field hooks-field-timeout" htmlFor={timeoutId}>
+                <span className="hooks-field-label">{t("hooks.timeoutSecLabel")}</span>
+                <input
+                  id={timeoutId}
+                  type="number"
+                  className="input"
+                  min={1}
+                  max={120}
+                  value={newTimeoutSec}
+                  onChange={(e) => setNewTimeoutSec(e.target.value)}
+                />
+              </label>
+            </div>
+            <label className="hooks-field" htmlFor={argsId}>
+              <span className="hooks-field-label">{t("hooks.argsLabel")}</span>
+              <textarea
+                id={argsId}
+                rows={2}
+                className="input hooks-args-input"
+                placeholder={t("hooks.argsPlaceholder")}
+                value={newArgs}
+                onChange={(e) => setNewArgs(e.target.value)}
+              />
+            </label>
+            <div className="hooks-form-actions">
+              <button type="submit" className="btn primary sm" disabled={saving || !newCommand.trim()}>
+                <IconPlus size={14} />
+                <span>{t("hooks.addRule")}</span>
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
 
       {/* Workspace hooks */}
-      <div className="mcp-block" style={{ marginTop: 18 }}>
-        <div className="mcp-block-head">
+      <div className="settings-card">
+        <div className="settings-card-head">
           <div>
-            <h4>{t("hooks.workspaceTitle")}</h4>
-            <p>{t("hooks.workspaceDesc")}</p>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("hooks.workspaceTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("hooks.workspaceDesc")}</p>
           </div>
         </div>
-        {workspaces.length === 0 ? (
-          <div style={{ fontSize: 13, color: "var(--color-secondary)" }}>{t("hooks.noWorkspaces")}</div>
-        ) : (
-          <>
-            <div className="settings-kv-row" style={{ marginBottom: 8, gap: 8 }}>
-              <InspectorCompactSelect
-                ariaLabel={t("hooks.workspaceTitle")}
-                value={selectedWs}
-                options={workspaces.map((ws) => ({ value: ws, label: ws }))}
-                onChange={(val) => setSelectedWs(val)}
-              />
-              <button
-                type="button"
-                className={`btn sm ${workspaceTrusted ? "" : "primary"}`}
-                onClick={() => void handleToggleTrust()}
-              >
-                {workspaceTrusted ? t("hooks.untrust") : t("hooks.trust")}
-              </button>
-            </div>
-            {!workspaceTrusted ? (
-              <div style={{ fontSize: 12, color: "var(--color-secondary)" }}>{t("hooks.untrustedHint")}</div>
-            ) : workspaceRules.length === 0 ? (
-              <div style={{ fontSize: 12, color: "var(--color-secondary)" }}>{t("hooks.emptyWorkspace")}</div>
-            ) : (
-              <div className="mcp-server-stack">
-                {workspaceRules.map((rule, idx) => (
-                  <div key={`${rule.event}-${idx}`} className="settings-kv-row">
-                    <span className="status-pill">{t(`hooks.events.${rule.event}`)}</span>
-                    <code style={{ fontSize: 12 }}>{rule.command}{rule.args?.length ? ` ${rule.args.join(" ")}` : ""}</code>
-                  </div>
-                ))}
+
+        <div className="hooks-card-body">
+          {workspaces.length === 0 ? (
+            <div className="hooks-state-text">{t("hooks.noWorkspaces")}</div>
+          ) : (
+            <>
+              <div className="hooks-workspace-bar">
+                <div className="hooks-workspace-select">
+                  <InspectorCompactSelect
+                    ariaLabel={t("hooks.workspaceTitle")}
+                    value={selectedWs}
+                    options={workspaces.map((ws) => ({ value: ws, label: ws }))}
+                    onChange={(val) => setSelectedWs(val)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => void handleToggleTrust()}
+                >
+                  {workspaceTrusted ? t("hooks.untrust") : t("hooks.trust")}
+                </button>
               </div>
-            )}
-          </>
-        )}
-        {trustedWorkspaces.length > 0 && (
-          <div style={{ fontSize: 11, color: "var(--color-secondary)", marginTop: 8 }}>
-            {t("hooks.trustedCount", { count: trustedWorkspaces.length })}
-          </div>
-        )}
+              {!workspaceTrusted ? (
+                <div className="hooks-hint-text">{t("hooks.untrustedHint")}</div>
+              ) : workspaceRules.length === 0 ? (
+                <div className="hooks-hint-text">{t("hooks.emptyWorkspace")}</div>
+              ) : (
+                <div className="hooks-list">
+                  {workspaceRules.map((rule, idx) => (
+                    <div key={`${rule.event}-${idx}`} className="hooks-row">
+                      <div className="hooks-row-line">
+                        <span className="pill-tag hooks-event-pill">{t(`hooks.events.${rule.event}`)}</span>
+                        <code className="hooks-code">
+                          {rule.command}
+                          {rule.args?.length ? ` ${rule.args.join(" ")}` : ""}
+                        </code>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+          {trustedWorkspaces.length > 0 && (
+            <div className="hooks-footnote">
+              {t("hooks.trustedCount", { count: trustedWorkspaces.length })}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Execution log */}
-      <div className="mcp-block" style={{ marginTop: 18 }}>
-        <div className="mcp-block-head">
+      <div className="settings-card">
+        <div className="settings-card-head">
           <div>
-            <h4>{t("hooks.logTitle")}</h4>
-            <p>{t("hooks.logDesc")}</p>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("hooks.logTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("hooks.logDesc")}</p>
           </div>
-          <button type="button" className="btn sm" onClick={() => void loadHooks(selectedWs)}>
-            <IconRefresh size={14} />
-          </button>
+          <div className="settings-card-actions">
+            <button
+              type="button"
+              className="btn sm"
+              title={t("hooks.refreshLog")}
+              aria-label={t("hooks.refreshLog")}
+              onClick={() => void loadHooks(selectedWs)}
+            >
+              <IconRefresh size={14} />
+            </button>
+          </div>
         </div>
-        {logs.length === 0 ? (
-          <div style={{ fontSize: 12, color: "var(--color-secondary)" }}>{t("hooks.emptyLog")}</div>
-        ) : (
-          <div className="mcp-server-stack">
-            {logs.map((entry, idx) => (
-              <div key={`${entry.at}-${idx}`} className="settings-kv-row">
-                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
-                  <span className={`status-pill ${entry.ok ? "ok" : "error"}`}>
-                    {entry.ok ? t("hooks.ok") : t("hooks.failed")}
+
+        <div className="hooks-card-body">
+          {logs.length === 0 ? (
+            <div className="hooks-hint-text">{t("hooks.emptyLog")}</div>
+          ) : (
+            <div className="hooks-list">
+              {logs.map((entry, idx) => (
+                <div key={`${entry.at}-${idx}`} className="hooks-row">
+                  <div className="hooks-row-line">
+                    <span className={`status-pill ${entry.ok ? "ok" : "error"}`}>
+                      {entry.ok ? t("hooks.ok") : t("hooks.failed")}
+                    </span>
+                    <span className="pill-tag hooks-event-pill">{entry.event}</span>
+                    <code className="hooks-code">{entry.command}</code>
+                    {entry.error && <span className="hooks-log-error">{entry.error}</span>}
+                  </div>
+                  <span className="hooks-log-time">
+                    {formatTime(entry.at, resolveLocale(readLanguagePref()))}
                   </span>
-                  <span className="status-pill">{entry.event}</span>
-                  <code style={{ fontSize: 12 }}>{entry.command}</code>
-                  {entry.error && <span style={{ fontSize: 11, color: "var(--color-error)" }}>{entry.error}</span>}
                 </div>
-                <span style={{ fontSize: 11, color: "var(--color-secondary)", whiteSpace: "nowrap" }}>
-                  {formatTime(entry.at, resolveLocale(readLanguagePref()))}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

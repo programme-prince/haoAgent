@@ -6017,6 +6017,9 @@ textarea.input {
 .settings-nav {
   width: 210px;
   flex-shrink: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-right: 1px solid var(--border);
   background: var(--color-surface-subtle);
   padding: 14px 10px;
@@ -6028,6 +6031,7 @@ textarea.input {
 .settings-nav-item {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 9px;
   padding: 8px 11px;
   border: none;
