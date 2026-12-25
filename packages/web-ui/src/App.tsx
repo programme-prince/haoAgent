@@ -1476,6 +1476,8 @@ export function App() {
     if (!ownsSession(channelId)) return host?.focus(channelId);
     if (channelId) void openChannelEnsured(channelId, approvalId);
   };
+  const openNotificationChannelRef = useRef(openNotificationChannel);
+  openNotificationChannelRef.current = openNotificationChannel;
   const openNotification = (notification: NotificationRecord) => {
     const approvalId = notification.kind === "approval_requested" && !notification.resolvedAt ? notification.refId : undefined;
     openNotificationChannel(notification.channelId, approvalId);
@@ -4703,7 +4705,9 @@ export function App() {
   }, [approvals, pendingActionableList]);
 
   useEffect(() => {
-    return onDesktopNotificationClick(openNotificationChannel);
+    return onDesktopNotificationClick((channelId, approvalId) =>
+      openNotificationChannelRef.current(channelId, approvalId)
+    );
   }, []);
 
   const visibleChatUnreadCount = channelUnreadMap[visibleChatId] ?? 0;

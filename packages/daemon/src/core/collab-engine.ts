@@ -5525,7 +5525,8 @@ export class CollabEngine implements HubBackendBridge {
 
   private isRegisteredPlanWorkspace(ws: string): boolean {
     const norm = (p: string) => {
-      const r = path.resolve(p).replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+      let r = path.resolve(p).replace(/[\\/]+/g, "/");
+      while (r.length > 1 && r.endsWith("/")) r = r.slice(0, -1);
       return process.platform === "win32" ? r.toLowerCase() : r;
     };
     let targetReal: string;

@@ -26,7 +26,7 @@ export interface AfterTurnPreferences {
 }
 
 export const DEFAULT_AFTER_TURN_PREFERENCES: AfterTurnPreferences = {
-  enabled: true,
+  enabled: false,
   toolCallThreshold: 8,
 };
 

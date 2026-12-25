@@ -1180,7 +1180,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   };
   const afterTurnPipeline = new AfterTurnPipeline({
     db,
-    isEnabled: () => settingsStore.getSettings().afterTurn?.enabled !== false,
+    isEnabled: () => Boolean(settingsStore.getSettings().afterTurn?.enabled),
     getThreshold: () => settingsStore.getSettings().afterTurn?.toolCallThreshold ?? 8,
     summarize: async ({ channelId, userPrompt, reply }) => {
       if (!reply.trim()) return null;

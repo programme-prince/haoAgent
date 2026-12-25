@@ -54,7 +54,8 @@ export type AlmaRouteHandler = (
 
 export function isKnownWorkspace(ctx: AlmaRouteContext, workspaceRoot: string): boolean {
   const norm = (p: string) => {
-    const resolved = path.resolve(p).replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+    let resolved = path.resolve(p).replace(/[\\/]+/g, "/");
+    while (resolved.length > 1 && resolved.endsWith("/")) resolved = resolved.slice(0, -1);
     return process.platform === "win32" ? resolved.toLowerCase() : resolved;
   };
   const resolved = norm(workspaceRoot);
