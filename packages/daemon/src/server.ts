@@ -1283,6 +1283,33 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         new FeishuGatewayAdapter({
           appId: prefs.feishu.appId,
           appSecret: prefs.feishu.appSecret,
+          onInboundMessage: async (ev) => {
+            const mapping = imGatewayManager.getMapping("feishu", ev.externalId);
+            if (!mapping) return;
+            await collabEngine.handleUserMessage(mapping.channelId, {
+              content: ev.text,
+              mode: "normal",
+              attachments: [],
+              sourceGateway: "feishu",
+            });
+          },
+          onApprovalDecision: async (ev) => {
+            const mapping = imGatewayManager.getMapping("feishu", ev.externalId);
+            if (!mapping) return { ok: false, message: "Unmapped chat" };
+            const pending = approvalHub.listPending().find((a) => a.id === ev.approvalId);
+            if (!pending || pending.channelId !== mapping.channelId) {
+              const row = db
+                .prepare("SELECT channel_id, status FROM approvals WHERE id = ?")
+                .get(ev.approvalId) as { channel_id: string; status: string } | undefined;
+              if (row && row.channel_id === mapping.channelId && row.status !== "pending") {
+                return { ok: false, message: "Already resolved" };
+              }
+              return { ok: false, message: "Not found in this channel" };
+            }
+            const decided = await approvalHub.decide(ev.approvalId, ev.decision, "feishu", "");
+            if (!decided) return { ok: false, message: "Already resolved" };
+            return { ok: true, message: ev.decision === "allow" ? "Approved" : "Denied" };
+          },
         })
       );
     }

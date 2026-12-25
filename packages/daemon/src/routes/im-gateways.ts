@@ -1,4 +1,5 @@
 import { ImPlatformSchema } from "@haoagent/shared";
+import { FeishuGatewayAdapter } from "../gateways/feishu-adapter.js";
 import type { AlmaRouteHandler } from "./types.js";
 
 export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url, pathname) => {
@@ -22,6 +23,31 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
         },
       }),
     });
+    return true;
+  }
+
+  if (pathname === "/api/v1/im-gateways/feishu/chats" && req.method === "GET") {
+    if (!ctx.localRequest(req) || !ctx.isTrustedLocalOrigin(req)) {
+      ctx.sendJson(res, 403, { error: "Forbidden" });
+      return true;
+    }
+    const adapter = ctx.imGatewayManager.getAdapter("feishu");
+    if (!adapter || !(adapter instanceof FeishuGatewayAdapter) || !adapter.isRunning()) {
+      ctx.sendJson(res, 200, {
+        chats: [],
+        error: adapter?.getLastError() || "Feishu adapter is not running",
+      });
+      return true;
+    }
+    try {
+      const chats = await adapter.listChats();
+      ctx.sendJson(res, 200, { chats });
+    } catch (err) {
+      ctx.sendJson(res, 200, {
+        chats: [],
+        error: err instanceof Error ? err.message : "Failed to load Feishu chats",
+      });
+    }
     return true;
   }
 

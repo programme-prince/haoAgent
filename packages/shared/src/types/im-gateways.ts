@@ -21,6 +21,15 @@ export interface ImGatewayPlatformStatus {
   mode: "bidirectional" | "outbound_only";
 }
 
+export interface FeishuChatSummary {
+  chatId: string;
+  name?: string;
+  description?: string;
+  kind: "group" | "p2p";
+  lastSeenAt?: string;
+  discovered?: boolean;
+}
+
 export interface ImGatewayPreferences {
   telegram: {
     enabled: boolean;
