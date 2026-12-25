@@ -14,7 +14,12 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
-import { killProcessTree as killChild, probeCliBinary, resolveDirectCli } from "../shared/process.js";
+import { killProcessTree as killChild, isTransientProbeError, probeCliBinary, resolveDirectCli } from "../shared/process.js";
+export {
+  readAntigravitySubagentTrace,
+  type AntigravitySubagentStep,
+  type AntigravitySubagentTrace,
+} from "./antigravity-subagent-trace.js";
 import { truncateToolPreview } from "../preview.js";
 import {
   isAntigravityOrchestrator,
@@ -38,13 +43,14 @@ import {
   type StartSessionOptions,
 } from "../interface.js";
 
-function resolveAntigravityBinary(binaryOverride?: string): string {
+function resolveAntigravityBinary(binaryOverride?: string, env?: NodeJS.ProcessEnv): string {
   const override = binaryOverride?.trim();
   if (override) return override;
+  const effectiveEnv = env ?? process.env;
   const extraDirs = process.platform === "win32"
-    ? [path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "agy", "bin")]
+    ? [path.join(effectiveEnv.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "agy", "bin")]
     : [];
-  return locateLocalExecutables("agy", { extraDirs })[0] ?? "agy";
+  return locateLocalExecutables("agy", { env: effectiveEnv, extraDirs })[0] ?? "agy";
 }
 
 const execFileAsync = promisify(execFile);
@@ -577,6 +583,87 @@ export function createAntigravityStreamParserState(
   };
 }
 
+function extractAntigravitySubagentArgs(
+  subagentInfo: Record<string, unknown>,
+  existingArgs?: Record<string, unknown>,
+  toolInfoArgs?: Record<string, unknown>
+): { args: Record<string, unknown>; summaryPreview?: string } {
+  const baseArgs =
+    existingArgs || toolInfoArgs ? { ...(toolInfoArgs ?? {}), ...(existingArgs ?? {}) } : undefined;
+  const existingList = Array.isArray(baseArgs?.subagents)
+    ? baseArgs.subagents.map((item) => asRecord(item) ?? {})
+    : [];
+  const rawList = Array.isArray(subagentInfo.subagents) ? subagentInfo.subagents : [];
+  const pickNonEmpty = (...values: unknown[]): string | undefined => {
+    for (const val of values) {
+      if (typeof val === "string" && val.trim()) return val;
+    }
+    return undefined;
+  };
+  const pickStringArray = (a: unknown, b: unknown): string[] | undefined => {
+    if (Array.isArray(a) && a.length > 0) {
+      const strs = a.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+      if (strs.length > 0) return strs;
+    }
+    if (Array.isArray(b) && b.length > 0) {
+      const strs = b.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+      if (strs.length > 0) return strs;
+    }
+    return undefined;
+  };
+
+  const normalized: Array<Record<string, unknown>> = rawList.map((entry, idx) => {
+    const rec = asRecord(entry) ?? {};
+    const prev =
+      existingList[idx] ??
+      (rawList.length === 1 && baseArgs ? baseArgs : {});
+    const role = pickNonEmpty(rec.role, rec.Role, prev.role, prev.Role);
+    const typeName = pickNonEmpty(rec.type_name, rec.typeName, rec.TypeName, prev.typeName, prev.type_name, prev.TypeName);
+    const prompt = pickNonEmpty(rec.initial_prompt, rec.prompt, rec.Prompt, prev.prompt, prev.initial_prompt, prev.Prompt);
+    const conversationId = pickNonEmpty(rec.conversation_id, rec.conversationId, prev.conversationId, prev.conversation_id);
+    const logUri = pickNonEmpty(rec.log_uri, rec.logUri, prev.logUri, prev.log_uri);
+    const workspaceUris = pickStringArray(rec.workspace_uris ?? rec.workspaceUris, prev.workspaceUris ?? prev.workspace_uris);
+    return {
+      ...(role ? { role } : {}),
+      ...(typeName ? { typeName } : {}),
+      ...(prompt ? { prompt } : {}),
+      ...(conversationId ? { conversationId } : {}),
+      ...(logUri ? { logUri } : {}),
+      ...(workspaceUris ? { workspaceUris } : {}),
+    };
+  });
+
+  if (normalized.length === 0) {
+    return { args: baseArgs ? { ...baseArgs } : {} };
+  }
+
+  const merged: Record<string, unknown> = { ...(baseArgs ?? {}) };
+  if (normalized.length === 1) {
+    Object.assign(merged, normalized[0]);
+    delete merged.subagents;
+  } else {
+    merged.subagents = normalized;
+    merged.count = normalized.length;
+  }
+
+  const previewParts = normalized
+    .map((sub) => {
+      const id = typeof sub.conversationId === "string" ? sub.conversationId : "";
+      if (!id) return "";
+      const label =
+        (typeof sub.role === "string" && sub.role) ||
+        (typeof sub.typeName === "string" && sub.typeName) ||
+        "subagent";
+      return `${label} (${id})`;
+    })
+    .filter(Boolean);
+
+  return {
+    args: merged,
+    summaryPreview: previewParts.length > 0 ? previewParts.join("\n") : undefined,
+  };
+}
+
 export function parseAntigravityStreamLine(
   rawLine: string,
   state: AntigravityStreamParserState
@@ -661,8 +748,13 @@ export function parseAntigravityStreamLine(
       }
 
       const toolInfo = asRecord(stepPayload.tool_info);
+      const subagentInfo = asRecord(stepPayload.subagent_info);
       const isToolStep =
-        stepType === "tool" || Boolean(toolInfo) || typeof stepPayload.tool_name === "string";
+        stepType === "tool" ||
+        stepType === "subagent" ||
+        Boolean(toolInfo) ||
+        Boolean(subagentInfo) ||
+        typeof stepPayload.tool_name === "string";
       if (isToolStep) {
         const callId = String(
           stepPayload.tool_call_id ||
@@ -687,7 +779,21 @@ export function parseAntigravityStreamLine(
           : stepState === "DONE" || stepState === "COMPLETED"
             ? "completed"
             : "running";
-        const previewSource = rawOutput !== undefined ? rawOutput : rawError;
+        const toolInfoArgs =
+          asRecord(toolInfo?.parameters) ??
+          asRecord(toolInfo?.args) ??
+          asRecord(toolInfo?.input);
+        const subagentExtracted = subagentInfo
+          ? extractAntigravitySubagentArgs(subagentInfo, existing?.args, toolInfoArgs)
+          : undefined;
+        const previewSource =
+          rawOutput !== undefined
+            ? rawOutput
+            : rawError !== undefined
+              ? rawError
+              : status === "completed" && subagentExtracted?.summaryPreview
+                ? subagentExtracted.summaryPreview
+                : undefined;
         const resultPreview =
           previewSource !== undefined
             ? truncateToolPreview(
@@ -699,14 +805,18 @@ export function parseAntigravityStreamLine(
             ? parseDurationMs(stepPayload.duration_seconds) ?? existing?.durationMs
             : existing?.durationMs;
         const toolName = String(
-          stepPayload.tool_name || toolInfo?.name || existing?.toolName || "tool"
+          stepPayload.tool_name ||
+            toolInfo?.name ||
+            existing?.toolName ||
+            (subagentInfo || stepType === "subagent" ? "invoke_subagent" : "tool")
         );
-        const args =
-          asRecord(toolInfo?.parameters) ??
-          asRecord(toolInfo?.args) ??
-          asRecord(toolInfo?.input) ??
-          existing?.args ??
-          {};
+        const args = subagentExtracted
+          ? subagentExtracted.args
+          : asRecord(toolInfo?.parameters) ??
+            asRecord(toolInfo?.args) ??
+            asRecord(toolInfo?.input) ??
+            existing?.args ??
+            {};
         let filePatch = existing?.filePatch;
         if (
           state.captureFilePatches &&
@@ -1084,8 +1194,8 @@ export class AntigravityAdapter implements AgentRuntimeAdapter {
   readonly capabilities = RUNTIME_METADATA.antigravity.capabilities;
 
   async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
-    const bin = resolveAntigravityBinary(binaryOverride);
     const probeEnv = env && Object.keys(env).length > 0 ? { ...process.env, ...env } : process.env;
+    const bin = resolveAntigravityBinary(binaryOverride, probeEnv);
     const installCommand =
       process.platform === "win32"
         ? 'powershell -NoProfile -Command "irm https://antigravity.google/cli/install.ps1 | iex"'
@@ -1105,11 +1215,33 @@ export class AntigravityAdapter implements AgentRuntimeAdapter {
       const { version, binaryPath: resolvedPath } = await probeCliBinary(bin, { env: probeEnv, directOnly: true });
       const effectiveBin = resolvedPath || bin;
       const [auth, models] = await Promise.all([
-        probeAntigravityAuthStatus(effectiveBin),
-        discoverAntigravityModels(effectiveBin, probeEnv),
+        probeAntigravityAuthStatus(effectiveBin, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
+        discoverAntigravityModels(effectiveBin, probeEnv).catch(() => []),
       ]);
       return { ...meta, available: true, version, binaryPath: resolvedPath, models, ...auth };
-    } catch {
+    } catch (error) {
+      const located = locateLocalExecutables(bin, { env: probeEnv })[0] ?? bin;
+      let existingPath: string | undefined;
+      if (path.isAbsolute(located)) {
+        try {
+          if (fs.statSync(located).isFile()) existingPath = located;
+        } catch {
+          // ignore
+        }
+      }
+      if (existingPath && isTransientProbeError(error)) {
+        const detail = error instanceof Error ? error.message : String(error);
+        console.warn(`[antigravity] health probe timed out for ${existingPath}: ${detail}`);
+        return {
+          ...meta,
+          available: false,
+          binaryPath: existingPath,
+          models: [],
+          hint: `检测到 Antigravity CLI (${existingPath})，但本次探测超时或暂时无响应，请稍后刷新重试`,
+          hintCode: "runtime.hint.antigravityProbeTimeout",
+          hintParams: { bin: existingPath },
+        };
+      }
       return {
         ...meta,
         available: false,

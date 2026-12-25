@@ -536,4 +536,31 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(parsed).toHaveLength(1);
     expect(parsed[0]).toMatchObject({ messageId: "msg_mcp_wrap", channelId: "ch_dm_wrap" });
   });
+
+  it("renders invoke_subagent with role summary and clickable toggle when subagent_info args exist", () => {
+    const html = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      blocks: [{ type: "tool", callId: "step-3" }],
+      toolCalls: [
+        {
+          callId: "step-3",
+          toolName: "invoke_subagent",
+          args: {
+            role: "Code Researcher",
+            typeName: "research",
+            prompt: "Inspect runtime adapters and report back.",
+            conversationId: "child-abc-123",
+          },
+          status: "completed",
+          resultPreview: "Code Researcher (child-abc-123)",
+        },
+      ],
+    });
+    expect(html).toContain("调用子智能体");
+    expect(html).toContain("Code Researcher (research)");
+    expect(html).toContain("trace-row clickable");
+    expect(html).toContain('aria-expanded="false"');
+  });
 });

@@ -765,4 +765,107 @@ describe("RuntimeManager registered CLI adapters", () => {
     });
     expect(proxyHint).toContain("VPN");
   });
+
+  it("uses short TTL for unavailable results, guards healthy cache against transient timeouts, and limits concurrency", async () => {
+    vi.useFakeTimers();
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "haoagent-mgr-guard-"));
+    const fakeBin = path.join(tmpDir, "agy.exe");
+    await writeFile(fakeBin, "");
+    try {
+      const manager = new RuntimeManager();
+      let active = 0;
+      let peak = 0;
+      for (const rt of ["claude-sdk", "codex-app", "opencode", "pi", "dsh", "acp", "pty", "mock"] as const) {
+        const base = manager.getAdapter(rt);
+        manager.register({
+          ...base,
+          checkHealth: async () => {
+            active += 1;
+            peak = Math.max(peak, active);
+            await Promise.resolve();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            active -= 1;
+            return {
+              type: rt,
+              displayName: rt,
+              description: "",
+              available: false,
+              models: [],
+              isDebug: false,
+            };
+          },
+        });
+      }
+
+      let agyCall = 0;
+      const agyBase = manager.getAdapter("antigravity");
+      manager.register({
+        ...agyBase,
+        checkHealth: vi.fn(async () => {
+          agyCall += 1;
+          if (agyCall === 1) {
+            return {
+              type: "antigravity" as const,
+              displayName: "Antigravity CLI",
+              description: "",
+              available: false,
+              binaryPath: fakeBin,
+              hintCode: "runtime.hint.antigravityProbeTimeout",
+              models: [],
+              isDebug: false,
+            };
+          }
+          if (agyCall === 2) {
+            return {
+              type: "antigravity" as const,
+              displayName: "Antigravity CLI",
+              description: "",
+              available: true,
+              version: "1.6.4",
+              binaryPath: fakeBin,
+              models: [],
+              isDebug: false,
+            };
+          }
+          return {
+            type: "antigravity" as const,
+            displayName: "Antigravity CLI",
+            description: "",
+            available: false,
+            binaryPath: fakeBin,
+            hintCode: "runtime.hint.antigravityProbeTimeout",
+            models: [],
+            isDebug: false,
+          };
+        }),
+      });
+
+      const firstPromise = manager.checkAllHealth(undefined, { checkUpdates: false });
+      await vi.runAllTimersAsync();
+      const first = await firstPromise;
+      expect(first.find((r) => r.type === "antigravity")?.available).toBe(false);
+      expect(peak).toBeLessThanOrEqual(2);
+
+      // Transient unavailable result expires after 5s (not 5 min).
+      vi.advanceTimersByTime(6_000);
+      const secondPromise = manager.checkAllHealth(undefined, { checkUpdates: false });
+      await vi.runAllTimersAsync();
+      const second = await secondPromise;
+      expect(second.find((r) => r.type === "antigravity")?.available).toBe(true);
+
+      // After 5 min healthy TTL, a background transient timeout must NOT overwrite healthy cache.
+      vi.advanceTimersByTime(6 * 60_000);
+      const thirdPromise = manager.checkAllHealth(undefined, {
+        checkUpdates: false,
+        allowStale: true,
+      });
+      await vi.runAllTimersAsync();
+      const third = await thirdPromise;
+      expect(third.find((r) => r.type === "antigravity")?.available).toBe(true);
+      expect(manager.getCachedHealth().find((r) => r.type === "antigravity")?.available).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

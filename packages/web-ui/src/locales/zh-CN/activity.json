@@ -83,6 +83,11 @@
       "defaultHistory": "历史会话",
       "historyHits": "命中 {{count}} 条",
       "performAction": "执行操作",
+      "invokeSubagent": "调用子智能体",
+      "defineSubagent": "定义子智能体",
+      "manageSubagents": "管理子智能体",
+      "sendMessage": "发送协作消息",
+      "subagentCount": "{{count}} 个子智能体",
       "hub": {
         "search_memory": "检索记忆",
         "save_memory": "保存记忆",
@@ -194,6 +199,23 @@
       "args": "参数",
       "inputArgs": "输入参数",
       "outputPreview": "输出预览"
+    },
+    "subagentDetail": {
+      "roleLabel": "角色 / 类型",
+      "promptLabel": "发送给子智能体的提示词",
+      "workspaceLabel": "工作区",
+      "conversationIdLabel": "子会话 ID",
+      "progressLabel": "工作进展",
+      "stepsLabel": "已执行工具（{{count}}）",
+      "thinkingLabel": "思考摘要",
+      "finalMessageLabel": "最终汇报",
+      "loading": "正在读取子智能体日志…",
+      "unavailable": "子智能体日志暂不可用（可能已被清理或不在当前主机）",
+      "statusRunning": "运行中",
+      "statusCompleted": "已完成",
+      "statusError": "执行异常",
+      "statusUnknown": "状态未知",
+      "stepCount": "{{count}} 步"
     },
     "convHits": {
       "aria": "历史会话命中来源",

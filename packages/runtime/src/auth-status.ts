@@ -709,20 +709,49 @@ export async function probeOpenCodeAuthStatus(
   return { authStatus: "unknown" };
 }
 
-export async function probeAntigravityAuthStatus(bin: string): Promise<RuntimeAuthProbeResult> {
+const unsupportedAntigravityAuthBins = new Set<string>();
+const UNSUPPORTED_AUTH_SUBCOMMAND_RE =
+  /unexpected\s+argument\s+["']?auth["']?|unknown\s+(?:sub)?command\s+["']?auth["']?|unrecognized\s+(?:sub)?command\s+["']?auth["']?/i;
+
+function antigravityAuthCacheKey(bin: string): string {
+  const trimmed = bin.trim();
+  return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+}
+
+export function clearAntigravityAuthProbeCache(): void {
+  unsupportedAntigravityAuthBins.clear();
+}
+
+export async function probeAntigravityAuthStatus(
+  bin: string,
+  env?: NodeJS.ProcessEnv
+): Promise<RuntimeAuthProbeResult> {
+  const key = antigravityAuthCacheKey(bin);
+  if (unsupportedAntigravityAuthBins.has(key)) {
+    return { authStatus: "unknown" };
+  }
   try {
     const { stdout, stderr } = await execCli(bin, ["auth", "status"], {
       timeout: 3500,
+      ...(env ? { env } : {}),
     });
     const text = stripAnsi(`${stdout || ""}\n${stderr || ""}`).trim();
+    if (UNSUPPORTED_AUTH_SUBCOMMAND_RE.test(text)) {
+      unsupportedAntigravityAuthBins.add(key);
+      return { authStatus: "unknown" };
+    }
     if (/logged\s+in|authenticated|signed\s+in/i.test(text) && !/not\s+(logged|signed)\s+in/i.test(text)) {
       return { authStatus: "authenticated", authLabel: "已登录", authDetail: "官方账号已登录" };
     }
     if (/not\s+(logged|signed)\s+in|unauthenticated/i.test(text)) {
       return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
     }
-  } catch {
-    // ignore unsupported subcommand
+  } catch (error) {
+    const err = error as { stdout?: string; stderr?: string; message?: string };
+    const text = stripAnsi(`${err?.stdout || ""}\n${err?.stderr || ""}\n${err?.message || ""}`);
+    if (UNSUPPORTED_AUTH_SUBCOMMAND_RE.test(text)) {
+      unsupportedAntigravityAuthBins.add(key);
+    }
   }
   return { authStatus: "unknown" };
 }

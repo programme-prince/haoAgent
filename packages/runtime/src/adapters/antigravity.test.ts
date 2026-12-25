@@ -9,6 +9,7 @@ import {
   discoverAntigravityModels,
   parseAntigravityModelsOutput,
   parseAntigravityStreamLine,
+  readAntigravitySubagentTrace,
   resolveAntigravityCliModelArgs,
 } from "./antigravity.js";
 
@@ -765,5 +766,282 @@ describe("antigravity model discovery", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("parses step_type=subagent with subagent_info and merges ACTIVE -> DONE fields", () => {
+    const state = createAntigravityStreamParserState();
+    const active = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "parent-1",
+          step_index: 3,
+          state: "ACTIVE",
+          step_type: "subagent",
+          tool_name: "invoke_subagent",
+          subagent_info: {
+            subagents: [
+              {
+                type_name: "research",
+                role: "Code Researcher",
+                initial_prompt: "Check all files in src/",
+              },
+            ],
+          },
+        },
+      }),
+      state
+    );
+    const activeToolCalls = active.filter((e) => e.type === "tool_call");
+    expect(activeToolCalls).toHaveLength(1);
+    expect(activeToolCalls[0]).toMatchObject({
+      type: "tool_call",
+      toolCall: {
+        callId: "step-3",
+        toolName: "invoke_subagent",
+        status: "running",
+        args: {
+          typeName: "research",
+          role: "Code Researcher",
+          prompt: "Check all files in src/",
+        },
+      },
+    });
+
+    // DONE event omits initial_prompt/role on purpose to verify merge preservation.
+    const done = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "parent-1",
+          step_index: 3,
+          state: "DONE",
+          step_type: "subagent",
+          tool_name: "invoke_subagent",
+          duration_seconds: 4.5,
+          subagent_info: {
+            subagents: [
+              {
+                conversation_id: "child-abc-123",
+                log_uri: "file:///tmp/brain/child-abc-123/.system_generated/logs/transcript.jsonl",
+                workspace_uris: ["file:///repo"],
+              },
+            ],
+          },
+        },
+      }),
+      state
+    );
+    const doneToolCalls = done.filter((e) => e.type === "tool_call");
+    expect(doneToolCalls).toHaveLength(1);
+    expect(doneToolCalls[0]).toMatchObject({
+      type: "tool_call",
+      toolCall: {
+        callId: "step-3",
+        toolName: "invoke_subagent",
+        status: "completed",
+        durationMs: 4500,
+        args: {
+          typeName: "research",
+          role: "Code Researcher",
+          prompt: "Check all files in src/",
+          conversationId: "child-abc-123",
+          logUri: "file:///tmp/brain/child-abc-123/.system_generated/logs/transcript.jsonl",
+          workspaceUris: ["file:///repo"],
+        },
+        resultPreview: "Code Researcher (child-abc-123)",
+      },
+    });
+  });
+
+  it("reads Antigravity subagent transcript safely with incremental updates and traversal guards", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-agy-subtrace-"));
+    try {
+      const convId = "child-trace-001";
+      const logDir = path.join(home, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs");
+      fs.mkdirSync(logDir, { recursive: true });
+      const logFile = path.join(logDir, "transcript.jsonl");
+      const lines = [
+        JSON.stringify({
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          model: "gemini-helium-high",
+          input_tokens: 100,
+          output_tokens: 20,
+          cache_read_tokens: 50,
+          thinking: "Let me inspect package.json",
+          tool_calls: [{ name: "read_file", args: { Path: "D:/repo/package.json" } }],
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: "GENERIC",
+          status: "DONE",
+          content: "Created At: 2026-12-25T10:00:00Z\nCompleted At: 2026-12-25T10:00:02Z\nOK",
+        }),
+      ];
+      fs.writeFileSync(logFile, lines.join("\n") + "\n", "utf8");
+
+      const first = await readAntigravitySubagentTrace(convId, { home, env: {} });
+      expect(first.available).toBe(true);
+      expect(first.model).toBe("gemini-helium-high");
+      expect(first.steps).toEqual([
+        {
+          stepIndex: 1,
+          toolName: "read_file",
+          summary: "D:/repo/package.json",
+          status: "completed",
+          durationMs: 2000,
+          thinking: "Let me inspect package.json",
+        },
+      ]);
+      expect(first.usage).toEqual({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 50 });
+
+      // Append final send_message + PLANNER_RESPONSE to verify incremental read.
+      const appended = [
+        JSON.stringify({
+          step_index: 3,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "send_message", args: { Message: "Detailed subagent report" } }],
+        }),
+        JSON.stringify({
+          step_index: 4,
+          type: "GENERIC",
+          status: "DONE",
+          content: "Sent",
+        }),
+        JSON.stringify({
+          step_index: 5,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Done.",
+        }),
+      ];
+      fs.appendFileSync(logFile, appended.join("\n") + "\n", "utf8");
+
+      const second = await readAntigravitySubagentTrace(convId, { home, env: {} });
+      expect(second.status).toBe("completed");
+      expect(second.finalMessage).toBe("Detailed subagent report");
+      expect(second.stepCount).toBe(5);
+
+      // Invalid conversationId and path traversal guards
+      const invalid = await readAntigravitySubagentTrace("../escape", { home, env: {} });
+      expect(invalid).toMatchObject({ available: false, reason: "invalid_conversation_id" });
+
+      const outsideFile = path.join(home, "secret.jsonl");
+      fs.writeFileSync(outsideFile, "{}\n", "utf8");
+      const outOfBounds = await readAntigravitySubagentTrace(convId, {
+        home,
+        env: {},
+        logUri: `file:///${outsideFile.replace(/\\/g, "/").replace(/^\/+/, "")}`,
+      });
+      expect(outOfBounds).toMatchObject({ available: false, reason: "path_out_of_bounds" });
+
+      const missing = await readAntigravitySubagentTrace("child-missing-999", { home, env: {} });
+      expect(missing).toMatchObject({ available: false, reason: "transcript_not_found" });
+
+      // Cross-conversation logUri and non-jsonl file under brain/ must be blocked
+      const otherConvDir = path.join(home, ".gemini", "antigravity-cli", "brain", "other-conv", ".system_generated", "logs");
+      fs.mkdirSync(otherConvDir, { recursive: true });
+      const otherTranscript = path.join(otherConvDir, "transcript.jsonl");
+      fs.writeFileSync(otherTranscript, "{}\n", "utf8");
+      const crossConv = await readAntigravitySubagentTrace(convId, {
+        home,
+        env: {},
+        logUri: `file:///${otherTranscript.replace(/\\/g, "/").replace(/^\/+/, "")}`,
+      });
+      expect(crossConv).toMatchObject({ available: false, reason: "path_out_of_bounds" });
+
+      const nonJsonl = path.join(logDir, "notes.txt");
+      fs.writeFileSync(nonJsonl, "secret\n", "utf8");
+      const badExt = await readAntigravitySubagentTrace(convId, {
+        home,
+        env: {},
+        logUri: `file:///${nonJsonl.replace(/\\/g, "/").replace(/^\/+/, "")}`,
+      });
+      expect(badExt).toMatchObject({ available: false, reason: "path_out_of_bounds" });
+
+      // Intermediate narration alongside tool_calls must not prematurely mark an active run completed
+      const activeConvId = "child-active-002";
+      const activeLogDir = path.join(home, ".gemini", "antigravity-cli", "brain", activeConvId, ".system_generated", "logs");
+      fs.mkdirSync(activeLogDir, { recursive: true });
+      const activeLogFile = path.join(activeLogDir, "transcript.jsonl");
+      fs.writeFileSync(
+        activeLogFile,
+        [
+          JSON.stringify({
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "Starting codebase scan...",
+            tool_calls: [{ name: "read_file", args: { Path: "README.md" } }],
+          }),
+          JSON.stringify({
+            step_index: 2,
+            type: "GENERIC",
+            status: "DONE",
+            content: "OK",
+          }),
+        ].join("\n") + "\n",
+        "utf8"
+      );
+      const activeTrace = await readAntigravitySubagentTrace(activeConvId, { home, env: {} });
+      expect(activeTrace.available).toBe(true);
+      expect(activeTrace.status).toBe("running");
+      expect(activeTrace.finalMessage).toBeUndefined();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves PascalCase tool_info.parameters when DONE arrives with subagent_info", () => {
+    const state = createAntigravityStreamParserState();
+    parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 7,
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "invoke_subagent",
+          tool_info: {
+            name: "invoke_subagent",
+            parameters: {
+              Role: "Security Auditor",
+              TypeName: "research",
+              Prompt: "Audit path handling",
+            },
+          },
+        },
+      }),
+      state
+    );
+    const done = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 7,
+          state: "DONE",
+          step_type: "subagent",
+          subagent_info: {
+            subagents: [{ conversation_id: "child-sec-7" }],
+          },
+        },
+      }),
+      state
+    );
+    expect(done.filter((e) => e.type === "tool_call")[0]).toMatchObject({
+      type: "tool_call",
+      toolCall: {
+        args: {
+          role: "Security Auditor",
+          typeName: "research",
+          prompt: "Audit path handling",
+          conversationId: "child-sec-7",
+        },
+        resultPreview: "Security Auditor (child-sec-7)",
+      },
+    });
   });
 });

@@ -191,26 +191,84 @@ function versionProbeInvocation(binaryPath: string, env: NodeJS.ProcessEnv, dire
   };
 }
 
+export const DEFAULT_CLI_PROBE_TIMEOUT_MS = 10_000;
+const CLI_PROBE_RETRY_DELAY_MS = 300;
+
+export function isProbeTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { killed?: boolean; code?: string | number; signal?: string | null; message?: string };
+  if (err.code === "ETIMEDOUT") return true;
+  if (err.killed === true && (!err.signal || err.signal === "SIGTERM" || err.signal === "SIGKILL")) return true;
+  if (typeof err.message === "string" && /\b(?:timed?\s*out|ETIMEDOUT)\b/i.test(err.message)) return true;
+  return false;
+}
+
+export function isBinaryMissingError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: string | number; message?: string };
+  if (err.code === "ENOENT") return true;
+  if (typeof err.message === "string" && /\bENOENT\b/i.test(err.message)) return true;
+  return false;
+}
+
+export function isTransientProbeError(error: unknown): boolean {
+  if (isProbeTimeoutError(error)) return true;
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: string | number };
+  return err.code === "EBUSY" || err.code === "EAGAIN" || err.code === "ETXTBSY";
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Probes a CLI binary's `--version` and returns the installed entry point, including shims.
+ * Retries once on transient errors (timeout or temporary file lock) when the binary exists.
  */
 export async function probeCliBinary(
   bin: string,
-  options?: { versionTimeoutMs?: number; firstLineOnly?: boolean; env?: NodeJS.ProcessEnv; directOnly?: boolean }
+  options?: {
+    versionTimeoutMs?: number;
+    firstLineOnly?: boolean;
+    env?: NodeJS.ProcessEnv;
+    directOnly?: boolean;
+    retries?: number;
+    retryDelayMs?: number;
+  }
 ): Promise<CliBinaryProbeResult> {
   const env = options?.env ?? process.env;
   const binaryPath = locateLocalExecutables(bin, { env })[0] ?? bin;
   const invocation = versionProbeInvocation(binaryPath, env, options?.directOnly ?? false);
-  const { stdout, stderr } = await execFileAsync(invocation.file, invocation.args, {
-    env: invocation.env,
-    timeout: options?.versionTimeoutMs ?? 4000,
-    windowsHide: true,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-  });
-  const combined = (stdout || stderr).trim();
-  const version =
-    options?.firstLineOnly === false
-      ? combined || "installed"
-      : combined.split(/\r?\n/)[0]?.trim() || "installed";
-  return { version, binaryPath, rawStdout: stdout };
+  const timeout = options?.versionTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS;
+  const maxRetries = options?.retries ?? 1;
+  const retryDelayMs = options?.retryDelayMs ?? CLI_PROBE_RETRY_DELAY_MS;
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const { stdout, stderr } = await execFileAsync(invocation.file, invocation.args, {
+        env: invocation.env,
+        timeout,
+        windowsHide: true,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      });
+      const combined = (stdout || stderr).trim();
+      const version =
+        options?.firstLineOnly === false
+          ? combined || "installed"
+          : combined.split(/\r?\n/)[0]?.trim() || "installed";
+      return { version, binaryPath, rawStdout: stdout };
+    } catch (error) {
+      lastError = error;
+      const canRetry =
+        attempt < maxRetries &&
+        !isBinaryMissingError(error) &&
+        isTransientProbeError(error) &&
+        isFile(binaryPath);
+      if (!canRetry) throw error;
+      if (retryDelayMs > 0) await sleep(retryDelayMs);
+    }
+  }
+  throw lastError;
 }

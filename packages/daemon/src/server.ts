@@ -125,7 +125,7 @@ import {
 } from "@haoagent/shared";
 import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoagent/hub-mcp";
 import { BotMemoryStore, MemoryFileWatcher } from "@haoagent/memory";
-import { launchDshDesktopApp, RuntimeManager } from "@haoagent/runtime";
+import { launchDshDesktopApp, readAntigravitySubagentTrace, RuntimeManager } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
 import { AiAccountStore } from "./core/ai-account-store.js";
 import type { AntigravityCredentialBackend } from "./core/antigravity-credential-bridge.js";
@@ -1662,6 +1662,42 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "refresh" });
         }
         sendJson(res, 200, { runtimes: enriched });
+        return;
+      }
+
+      const agySubagentTraceMatch = pathname.match(
+        /^\/api\/v1\/runtimes\/antigravity\/subagents\/([^/]+)\/trace$/
+      );
+      if (agySubagentTraceMatch && req.method === "GET") {
+        let conversationId: string;
+        try {
+          conversationId = decodeURIComponent(agySubagentTraceMatch[1]);
+        } catch {
+          sendJson(res, 400, {
+            available: false,
+            reason: "invalid_conversation_id",
+            conversationId: agySubagentTraceMatch[1],
+            status: "unknown",
+            steps: [],
+            stepCount: 0,
+          });
+          return;
+        }
+        const logUri = url.searchParams.get("logUri") || undefined;
+        const trace = await readAntigravitySubagentTrace(conversationId, { logUri });
+        if (!trace.available) {
+          const status =
+            trace.reason === "invalid_conversation_id"
+              ? 400
+              : trace.reason === "path_out_of_bounds"
+                ? 403
+                : trace.reason === "transcript_not_found"
+                  ? 404
+                  : 500;
+          sendJson(res, status, trace);
+          return;
+        }
+        sendJson(res, 200, trace);
         return;
       }
 
@@ -4933,20 +4969,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   automationEngine.recoverInterruptedRuns();
   pulls.start();
   prCiWatcher.start();
+  let warmupTimer: NodeJS.Timeout | undefined;
   if (options.warmupRuntimes === true) {
     const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
-    void runtimeManager
-      .checkAllHealth(overrides, { checkUpdates: false })
-      .then(() => {
-        // No WS client can be subscribed yet; connecting clients fetch fresh /health anyway.
-        return runtimeManager.refreshLatestVersions();
-      })
-      .then((changed) => {
-        if (changed) {
-          eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
-        }
-      })
-      .catch(() => {});
+    warmupTimer = setTimeout(() => {
+      void runtimeManager
+        .checkAllHealth(overrides, { checkUpdates: false })
+        .then(() => {
+          // No WS client can be subscribed yet; connecting clients fetch fresh /health anyway.
+          return runtimeManager.refreshLatestVersions();
+        })
+        .then((changed) => {
+          if (changed) {
+            eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
+          }
+        })
+        .catch(() => {});
+    }, 300);
+    warmupTimer.unref?.();
   }
   return {
     get port() {
@@ -4991,6 +5031,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       clearInterval(checkpointCleanup);
       clearTimeout(autoArchiveInitialTimer);
       clearInterval(autoArchiveTimer);
+      if (warmupTimer) clearTimeout(warmupTimer);
       if (walCheckpointTimer) clearInterval(walCheckpointTimer);
       pulls.close();
       prCiWatcher.close();

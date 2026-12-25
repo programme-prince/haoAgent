@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
-import { execCli, probeCliBinary } from "../shared/process.js";
+import { execCli, isTransientProbeError, probeCliBinary } from "../shared/process.js";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 import {
   RUNTIME_METADATA,
@@ -228,11 +228,11 @@ function executableToken(candidate: string): string {
 
 async function probeDshBinary(
   bin: string,
-  options?: { allowWindowsCmdFallback?: boolean }
+  options?: { allowWindowsCmdFallback?: boolean; env?: NodeJS.ProcessEnv }
 ): Promise<DshBinaryResolution> {
   const token = executableToken(bin);
   try {
-    const result = await probeCliBinary(stripQuotes(bin));
+    const result = await probeCliBinary(stripQuotes(bin), { env: options?.env });
     return { ...result, binaryPath: stripQuotes(result.binaryPath), probedBin: token };
   } catch (error) {
     // Windows PATH may expose dsh.cmd even when the shell-less probe cannot resolve `dsh`.
@@ -242,7 +242,7 @@ async function probeDshBinary(
       stripQuotes(bin).toLowerCase() === DSH_DEFAULT_BINARY
     ) {
       try {
-        const result = await probeCliBinary("dsh.cmd");
+        const result = await probeCliBinary("dsh.cmd", { env: options?.env });
         return { ...result, binaryPath: stripQuotes(result.binaryPath), probedBin: "dsh.cmd" };
       } catch {
         // fall through to the original error
@@ -709,15 +709,16 @@ async function findDshDesktopExecutableAsync(options?: {
  */
 export async function discoverDshCliCandidates(
   binaryOverride?: string,
-  env?: Record<string, string>
+  env?: Record<string, string>,
+  options?: { includeWindowsRegistry?: boolean }
 ): Promise<string[]> {
   const out: string[] = [];
   const seen = new Set<string>();
   const keyOf = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
-  const add = (value: string | undefined, options?: { requireExists?: boolean }): void => {
+  const add = (value: string | undefined, addOpts?: { requireExists?: boolean }): void => {
     const trimmed = stripQuotes(value ?? "");
     if (!trimmed) return;
-    if (options?.requireExists && path.isAbsolute(trimmed) && !isExistingFile(trimmed)) return;
+    if (addOpts?.requireExists && path.isAbsolute(trimmed) && !isExistingFile(trimmed)) return;
     const key = keyOf(trimmed);
     if (seen.has(key)) return;
     seen.add(key);
@@ -735,7 +736,9 @@ export async function discoverDshCliCandidates(
 
   const installDirs = new Set<string>();
   for (const dir of desktopInstallDirsFromEnvironment(effectiveEnv)) installDirs.add(dir);
-  for (const dir of await queryWindowsDshInstallDirs()) installDirs.add(dir);
+  if (options?.includeWindowsRegistry !== false) {
+    for (const dir of await queryWindowsDshInstallDirs()) installDirs.add(dir);
+  }
   for (const dir of installDirs) {
     for (const cand of desktopCandidatesInDir(dir)) add(cand, { requireExists: true });
     const desktop = desktopExecutableInInstallDir(dir);
@@ -752,6 +755,8 @@ export async function discoverDshCliCandidates(
 
 /**
  * Probes candidates in priority order and returns the first working `dsh`.
+ * Fast candidates (explicit, PATH, env-based desktop dirs, global dirs) run first;
+ * the slow Windows uninstall registry scan runs only if all fast candidates miss.
  * Results are cached briefly so health checks and session creation agree on the same binary;
  * `clearDshModelsCache()` clears the cache when the user explicitly re-detects.
  */
@@ -760,29 +765,90 @@ async function resolveDshBinary(
   env?: Record<string, string>
 ): Promise<DshBinaryResolution> {
   const hasCustomEnv = Boolean(env && Object.keys(env).length > 0);
+  const probeEnv = hasCustomEnv ? { ...process.env, ...env } : process.env;
   const key = `${process.platform}:${binaryOverride?.trim() ?? ""}`;
   const cached = dshBinaryResolutionCache;
   if (!hasCustomEnv && cached && cached.key === key && Date.now() - cached.resolvedAt < DSH_BINARY_CACHE_TTL_MS) {
     return cached.value;
   }
-  const candidates = await discoverDshCliCandidates(binaryOverride, env);
-  const hasSeparateCmdCandidate =
-    process.platform === "win32" && candidates.some((cand) => cand.toLowerCase() === "dsh.cmd");
-  let lastError: unknown;
-  for (const candidate of candidates) {
-    try {
-      const result = await probeDshBinary(candidate, {
-        allowWindowsCmdFallback: !hasSeparateCmdCandidate,
-      });
-      if (!hasCustomEnv) {
-        dshBinaryResolutionCache = { key, resolvedAt: Date.now(), value: result };
+  const fastCandidates = await discoverDshCliCandidates(binaryOverride, env, {
+    includeWindowsRegistry: false,
+  });
+  const probeList = async (
+    candidates: string[]
+  ): Promise<{ hit?: DshBinaryResolution; error?: unknown; existingCandidate?: string }> => {
+    const hasSeparateCmdCandidate =
+      process.platform === "win32" && candidates.some((cand) => cand.toLowerCase() === "dsh.cmd");
+    let lastError: unknown;
+    let existingCandidate: string | undefined;
+    for (const candidate of candidates) {
+      const located = locateLocalExecutables(stripQuotes(candidate), { env: probeEnv })[0] ?? stripQuotes(candidate);
+      const candidateFile = path.isAbsolute(located) && isExistingFile(located) ? located : undefined;
+      try {
+        const result = await probeDshBinary(candidate, {
+          allowWindowsCmdFallback: !hasSeparateCmdCandidate,
+          env: probeEnv,
+        });
+        if (!hasCustomEnv) {
+          dshBinaryResolutionCache = { key, resolvedAt: Date.now(), value: result };
+        }
+        return { hit: result };
+      } catch (error) {
+        if (candidateFile && isTransientProbeError(error)) {
+          lastError = error;
+          existingCandidate = candidateFile;
+        } else if (!lastError || isTransientProbeError(error)) {
+          lastError = error;
+          if (candidateFile) existingCandidate = candidateFile;
+        }
       }
-      return result;
-    } catch (error) {
-      lastError = error;
+    }
+    return { error: lastError, existingCandidate };
+  };
+
+  const fastResult = await probeList(fastCandidates);
+  if (fastResult.hit) return fastResult.hit;
+  let lastError = fastResult.error;
+  let existingCandidate = fastResult.existingCandidate;
+
+  const explicit = stripQuotes(binaryOverride?.trim() ?? "");
+  if (!explicit && process.platform === "win32") {
+    const seen = new Set(fastCandidates.map((c) => c.toLowerCase()));
+    const regCandidates: string[] = [];
+    for (const dir of await queryWindowsDshInstallDirs()) {
+      for (const cand of desktopCandidatesInDir(dir)) {
+        const norm = stripQuotes(cand);
+        if (norm && isExistingFile(norm) && !seen.has(norm.toLowerCase())) {
+          seen.add(norm.toLowerCase());
+          regCandidates.push(norm);
+        }
+      }
+      const desktop = desktopExecutableInInstallDir(dir);
+      if (desktop) {
+        for (const cand of desktopCandidatesInDir(desktopDirOfExecutable(desktop))) {
+          const norm = stripQuotes(cand);
+          if (norm && isExistingFile(norm) && !seen.has(norm.toLowerCase())) {
+            seen.add(norm.toLowerCase());
+            regCandidates.push(norm);
+          }
+        }
+      }
+    }
+    if (regCandidates.length > 0) {
+      const regResult = await probeList(regCandidates);
+      if (regResult.hit) return regResult.hit;
+      if (regResult.error && (!lastError || isTransientProbeError(regResult.error))) {
+        lastError = regResult.error;
+        if (regResult.existingCandidate) existingCandidate = regResult.existingCandidate;
+      }
     }
   }
-  throw lastError ?? new Error(`未找到可用的 DeepSeek Harness CLI (${binaryOverride?.trim() || DSH_DEFAULT_BINARY})`);
+  const finalError =
+    lastError ?? new Error(`未找到可用的 DeepSeek Harness CLI (${binaryOverride?.trim() || DSH_DEFAULT_BINARY})`);
+  if (existingCandidate && finalError && typeof finalError === "object") {
+    (finalError as { dshExistingPath?: string }).dshExistingPath = existingCandidate;
+  }
+  throw finalError;
 }
 
 export async function launchDshDesktopApp(options?: {
@@ -842,7 +908,29 @@ export class DshAdapter implements AgentRuntimeAdapter {
     let probe: DshBinaryResolution;
     try {
       probe = await resolveDshBinary(explicit, env);
-    } catch {
+    } catch (error) {
+      const existingPath =
+        error && typeof error === "object" && typeof (error as { dshExistingPath?: unknown }).dshExistingPath === "string"
+          ? (error as { dshExistingPath: string }).dshExistingPath
+          : undefined;
+      if (existingPath && isTransientProbeError(error)) {
+        const detail = error instanceof Error ? error.message : String(error);
+        console.warn(`[dsh] health probe timed out for ${existingPath}: ${detail}`);
+        return {
+          type: "dsh" as const,
+          displayName: "DeepSeek Harness",
+          description:
+            "DeepSeek Harness ACP 服务（dsh --profile acp）。凭据由 DSH 自行管理，仅支持一次性权限确认；自动安装与登录由 DSH 官方渠道负责。",
+          docsUrl: DSH_DOCS_URL,
+          isDebug: false,
+          models: getCachedDshModels(explicit),
+          available: false,
+          binaryPath: existingPath,
+          hint: `检测到 DeepSeek Harness CLI (${existingPath})，但本次探测超时或暂时无响应，请稍后刷新重试`,
+          hintCode: "runtime.hint.dshProbeTimeout",
+          hintParams: { bin: existingPath },
+        };
+      }
       return {
         type: "dsh" as const,
         displayName: "DeepSeek Harness",
@@ -867,41 +955,69 @@ export class DshAdapter implements AgentRuntimeAdapter {
       models: getCachedDshModels(probe.probedBin),
     };
 
-    try {
-      const { stdout, stderr } = await execCli(probe.probedBin, [...DSH_DEFAULT_ARGS, "--help"], {
-        timeout: 5000,
-        maxBuffer: 1024 * 1024,
-        env: env ? { ...process.env, ...env } : process.env,
-      });
-      const helpText = `${stdout ?? ""}\n${stderr ?? ""}`;
-      if (!/agent client protocol|profile acp/i.test(helpText)) {
-        return {
-          ...meta,
-          available: false,
-          version: probe.version,
-          binaryPath: probe.binaryPath,
-          hint: "检测到 dsh 命令，但 --profile acp 帮助信息与预期不符，请升级 DeepSeek Harness。",
-          hintCode: "runtime.hint.dshAcpHelpMismatch",
-        };
+    const probeEnv = env ? { ...process.env, ...env } : process.env;
+    const acpHelpTimeoutMs = 15_000;
+    let acpHelpOutput: { stdout: string; stderr: string } | undefined;
+    let acpHelpError: unknown;
+    for (let attempt = 0; attempt <= 1; attempt++) {
+      try {
+        acpHelpOutput = await execCli(probe.probedBin, [...DSH_DEFAULT_ARGS, "--help"], {
+          timeout: acpHelpTimeoutMs,
+          maxBuffer: 1024 * 1024,
+          env: probeEnv,
+        });
+        acpHelpError = undefined;
+        break;
+      } catch (error) {
+        acpHelpError = error;
+        if (attempt === 0 && isTransientProbeError(error)) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          continue;
+        }
+        break;
       }
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+    }
+    if (acpHelpError !== undefined || !acpHelpOutput) {
+      const detail = acpHelpError instanceof Error ? acpHelpError.message : String(acpHelpError);
+      const isTimeout = isTransientProbeError(acpHelpError);
+      console.warn(
+        `[dsh] ACP help probe ${isTimeout ? "timed out" : "failed"} for ${probe.binaryPath}: ${detail}`
+      );
       return {
         ...meta,
         available: false,
         version: probe.version,
         binaryPath: probe.binaryPath,
-        hint: `检测到 dsh (${probe.version})，但 ACP 服务不可用（${stripQuotes(probe.probedBin)} --profile acp --help 失败）：${detail}`,
-        hintCode: "runtime.hint.dshAcpUnavailable",
+        hint: isTimeout
+          ? `检测到 dsh (${probe.version})，但 ACP 服务探测超时，请稍后刷新重试`
+          : `检测到 dsh (${probe.version})，但 ACP 服务不可用（${stripQuotes(probe.probedBin)} --profile acp --help 失败）：${detail}`,
+        hintCode: isTimeout ? "runtime.hint.dshAcpTimeout" : "runtime.hint.dshAcpUnavailable",
         hintParams: { version: probe.version ?? "", bin: stripQuotes(probe.probedBin), detail },
       };
     }
+    const helpText = `${acpHelpOutput.stdout ?? ""}\n${acpHelpOutput.stderr ?? ""}`;
+    if (!/agent client protocol|profile acp/i.test(helpText)) {
+      return {
+        ...meta,
+        available: false,
+        version: probe.version,
+        binaryPath: probe.binaryPath,
+        hint: "检测到 dsh 命令，但 --profile acp 帮助信息与预期不符，请升级 DeepSeek Harness。",
+        hintCode: "runtime.hint.dshAcpHelpMismatch",
+      };
+    }
 
-    return this.healthWithModels(
-      { ...meta, available: true, version: probe.version, binaryPath: probe.binaryPath },
-      probe.probedBin,
-      env
-    );
+    try {
+      return await this.healthWithModels(
+        { ...meta, available: true, version: probe.version, binaryPath: probe.binaryPath },
+        probe.probedBin,
+        env
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`[dsh] model catalog probe failed for ${probe.binaryPath}: ${detail}`);
+      return { ...meta, available: true, version: probe.version, binaryPath: probe.binaryPath };
+    }
   }
 
   private async healthWithModels(

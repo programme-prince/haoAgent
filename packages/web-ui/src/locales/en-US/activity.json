@@ -83,6 +83,11 @@
       "defaultHistory": "conversation history",
       "historyHits": "{{count}} hits",
       "performAction": "Run action",
+      "invokeSubagent": "Invoke subagent",
+      "defineSubagent": "Define subagent",
+      "manageSubagents": "Manage subagents",
+      "sendMessage": "Send message",
+      "subagentCount": "{{count}} subagents",
       "hub": {
         "search_memory": "Search memory",
         "save_memory": "Save memory",
@@ -194,6 +199,23 @@
       "args": "Arguments",
       "inputArgs": "Input arguments",
       "outputPreview": "Output preview"
+    },
+    "subagentDetail": {
+      "roleLabel": "Role / Type",
+      "promptLabel": "Prompt sent to subagent",
+      "workspaceLabel": "Workspace",
+      "conversationIdLabel": "Conversation ID",
+      "progressLabel": "Progress",
+      "stepsLabel": "Tool calls ({{count}})",
+      "thinkingLabel": "Thinking summary",
+      "finalMessageLabel": "Final report",
+      "loading": "Loading subagent transcript…",
+      "unavailable": "Subagent transcript unavailable (it may have been removed or belongs to another host)",
+      "statusRunning": "Running",
+      "statusCompleted": "Completed",
+      "statusError": "Error",
+      "statusUnknown": "Unknown",
+      "stepCount": "{{count}} steps"
     },
     "convHits": {
       "aria": "Conversation history matches",
