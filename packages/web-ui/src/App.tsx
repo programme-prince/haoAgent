@@ -7352,8 +7352,9 @@ export function App() {
                                 return (
                                   <button
                                     type="button"
-                                    className="msg-action-btn"
+                                    className="msg-action-btn msg-action-text"
                                     title={tc("message.viewGroupOriginal")}
+                                    aria-label={tc("message.viewGroupOriginal")}
                                     onClick={() =>
                                       dispatchBlock.originMessageId
                                         ? void jumpToMessage(dispatchBlock.sourceGroupId!, dispatchBlock.originMessageId)
