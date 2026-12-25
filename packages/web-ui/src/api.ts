@@ -248,7 +248,7 @@ export async function sshControlAccess() {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?))/.test(path)
+  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path)
     ? await sshControlAccess() : null;
   const resolvedLocale = resolveLocale(readLanguagePref());
   const res = await fetch(`${getApiBase()}${path}`, {
