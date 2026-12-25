@@ -538,9 +538,17 @@ export function buildFileTree(
   return rootNodes;
 }
 
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(start, end);
+}
+
 /** 请求单个目录（含子树）的内容，供前端懒加载展开 lazy 目录。 */
 export function buildLazySubtree(rootDir: string, dirRel: string): { dir: string; tree: BotFileNode[] } | null {
-  const cleaned = dirRel.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+  const cleaned = trimSlashes(dirRel.replace(/\\/g, "/"));
   if (!cleaned || cleaned.split("/").some(part => part === "." || part === "..")) return null;
   const absDir = path.join(rootDir, cleaned);
   const resolvedRoot = path.resolve(rootDir);
