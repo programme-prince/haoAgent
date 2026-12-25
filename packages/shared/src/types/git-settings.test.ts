@@ -46,4 +46,26 @@ describe("git-settings", () => {
     expect(merged.reviewDefaults.diffLayout).toBe("side-by-side");
     expect(normalizeGitPreferences(null).defaultCompareBase).toBe("repo-default");
   });
+
+  it("trims repeated edge separators in linear time without backtracking stalls", () => {
+    const longPrefix = "a" + "-".repeat(50_000) + "a";
+    expect(slugifyBranchPrefix("...---Jane/Doe---...")).toBe("jane-doe");
+    expect(slugifyBranchPrefix(longPrefix)).toBe("a" + "-".repeat(31));
+
+    expect(
+      formatBranchSuggestion("///---feat/login---///", {
+        branchPrefixMode: "none",
+        branchPrefixCustom: "",
+        issueKeyCase: "lower",
+      })
+    ).toBe("feat/login");
+
+    expect(
+      formatBranchSuggestion("a" + "-".repeat(50_000) + "a", {
+        branchPrefixMode: "none",
+        branchPrefixCustom: "",
+        issueKeyCase: "lower",
+      })
+    ).toBe("a-a");
+  });
 });

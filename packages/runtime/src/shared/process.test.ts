@@ -53,7 +53,11 @@ describe("resolveCliCommand", () => {
     const shim = path.join(binDir, "custom.cmd");
     fs.writeFileSync(shim, `@ECHO off\r\nECHO opaque\r\n`);
 
-    const res = resolveCliCommand(shim, ["val with & | < > ^ ()"], process.env);
+    const res = resolveCliCommand(shim, ["val with & | < > ^ ()"], {
+      ...process.env,
+      ComSpec: path.join(tmp, "evil-comspec.exe"),
+    });
+    expect(res.file).toBe("cmd.exe");
     expect(res.windowsVerbatimArguments).toBe(true);
     expect(res.env.HAOAGENT_CLI_CMD).toBe(shim);
     expect(res.env.HAOAGENT_CLI_ARG_0).toBe("val with & | < > ^ ()");

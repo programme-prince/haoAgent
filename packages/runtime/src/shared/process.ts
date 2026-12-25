@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcess, type ExecFileOptions, type SpawnOpt
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { executableEnvValue, locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 
 const execFileAsync = promisify(execFile);
 
@@ -90,22 +90,21 @@ export interface ResolvedCliInvocation {
   windowsVerbatimArguments?: boolean;
 }
 
-/**
- * Resolves a CLI binary + args for execution without passing raw paths or user arguments
- * through `shell: true`. On Windows, `.cmd`/`.bat` shims are unwrapped to native `.exe` or
- * `node.exe + script` whenever possible; opaque third-party wrappers fall back to
- * `cmd.exe /d /v:off /s /c` with environment-variable argument indirection.
- */
-export function resolveCliCommand(
+type CliExecutionPlan =
+  | { kind: "direct"; file: string; args: string[]; env: NodeJS.ProcessEnv }
+  | { kind: "win-cmd"; cmdLine: string; env: NodeJS.ProcessEnv };
+
+function resolveCliPlan(
   binary: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
   cwd?: string,
   options?: { directOnly?: boolean }
-): ResolvedCliInvocation {
+): CliExecutionPlan {
   const located = locateLocalExecutables(binary, { env, cwd })[0];
   if (!located) {
     return {
+      kind: "direct",
       file: binary,
       args: [...args],
       env,
@@ -114,6 +113,7 @@ export function resolveCliCommand(
   const direct = directCliInvocation(located, env);
   if (direct) {
     return {
+      kind: "direct",
       file: direct.file,
       args: [...direct.args, ...args],
       env: direct.env,
@@ -129,16 +129,45 @@ export function resolveCliCommand(
     throw new Error(`Cannot launch Windows CLI wrapper safely: ${located}`);
   }
   const envWithArgs: NodeJS.ProcessEnv = { ...env, HAOAGENT_CLI_CMD: located };
-  const argRefs = args.map((arg, index) => {
+  const argRefs: string[] = [];
+  for (let index = 0; index < args.length; index++) {
     const key = `HAOAGENT_CLI_ARG_${index}`;
-    envWithArgs[key] = arg;
-    return `"%${key}%"`;
-  });
+    envWithArgs[key] = args[index]!;
+    argRefs.push(`"%${key}%"`);
+  }
   const cmdLine = `""%HAOAGENT_CLI_CMD%"${argRefs.length ? ` ${argRefs.join(" ")}` : ""}"`;
   return {
-    file: executableEnvValue(env, "ComSpec", true) || "cmd.exe",
-    args: ["/d", "/v:off", "/s", "/c", cmdLine],
+    kind: "win-cmd",
+    cmdLine,
     env: envWithArgs,
+  };
+}
+
+/**
+ * Resolves a CLI binary + args for execution without passing raw paths or user arguments
+ * through `shell: true`. On Windows, `.cmd`/`.bat` shims are unwrapped to native `.exe` or
+ * `node.exe + script` whenever possible; opaque third-party wrappers fall back to
+ * `cmd.exe /d /v:off /s /c` with environment-variable argument indirection.
+ */
+export function resolveCliCommand(
+  binary: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  cwd?: string,
+  options?: { directOnly?: boolean }
+): ResolvedCliInvocation {
+  const plan = resolveCliPlan(binary, args, env, cwd, options);
+  if (plan.kind === "direct") {
+    return {
+      file: plan.file,
+      args: plan.args,
+      env: plan.env,
+    };
+  }
+  return {
+    file: "cmd.exe",
+    args: ["/d", "/v:off", "/s", "/c", plan.cmdLine],
+    env: plan.env,
     windowsVerbatimArguments: true,
   };
 }
@@ -150,13 +179,21 @@ export function execCli(
 ): Promise<{ stdout: string; stderr: string }> {
   const env = (options?.env as NodeJS.ProcessEnv | undefined) ?? process.env;
   const cwd = typeof options?.cwd === "string" ? options.cwd : undefined;
-  const invocation = resolveCliCommand(binary, args, env, cwd, { directOnly: options?.directOnly });
-  return execFileAsync(invocation.file, invocation.args, {
+  const plan = resolveCliPlan(binary, args, env, cwd, { directOnly: options?.directOnly });
+  if (plan.kind === "win-cmd") {
+    return execFileAsync("cmd.exe", ["/d", "/v:off", "/s", "/c", plan.cmdLine], {
+      ...options,
+      env: plan.env,
+      encoding: "utf8",
+      windowsHide: options?.windowsHide ?? true,
+      windowsVerbatimArguments: true,
+    }) as Promise<{ stdout: string; stderr: string }>;
+  }
+  return execFileAsync(plan.file, plan.args, {
     ...options,
-    env: invocation.env,
+    env: plan.env,
     encoding: "utf8",
     windowsHide: options?.windowsHide ?? true,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
   }) as Promise<{ stdout: string; stderr: string }>;
 }
 
@@ -167,27 +204,37 @@ export function spawnCli(
 ): ChildProcess {
   const env = (options?.env as NodeJS.ProcessEnv | undefined) ?? process.env;
   const cwd = typeof options?.cwd === "string" ? options.cwd : undefined;
-  const invocation = resolveCliCommand(binary, args, env, cwd, { directOnly: options?.directOnly });
-  return spawn(invocation.file, invocation.args, {
+  const plan = resolveCliPlan(binary, args, env, cwd, { directOnly: options?.directOnly });
+  if (plan.kind === "win-cmd") {
+    return spawn("cmd.exe", ["/d", "/v:off", "/s", "/c", plan.cmdLine], {
+      ...options,
+      env: plan.env,
+      windowsHide: options?.windowsHide ?? true,
+      windowsVerbatimArguments: true,
+    });
+  }
+  return spawn(plan.file, plan.args, {
     ...options,
-    env: invocation.env,
+    env: plan.env,
     windowsHide: options?.windowsHide ?? true,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
   });
 }
 
-function versionProbeInvocation(binaryPath: string, env: NodeJS.ProcessEnv, directOnly: boolean) {
+function versionProbePlan(
+  binaryPath: string,
+  env: NodeJS.ProcessEnv,
+  directOnly: boolean
+): CliExecutionPlan {
   const direct = directCliInvocation(binaryPath, env);
-  if (direct) return { ...direct, args: [...direct.args, "--version"] };
+  if (direct) return { kind: "direct", ...direct, args: [...direct.args, "--version"] };
   if (directOnly || !path.isAbsolute(binaryPath) || /[\0"\r\n]/.test(binaryPath)) {
     throw new Error(`Cannot launch Windows CLI wrapper directly: ${binaryPath}`);
   }
   // Some vendor launchers require setup in their batch file. This fallback is limited to the fixed probe.
   return {
-    file: executableEnvValue(env, "ComSpec", true) || "cmd.exe",
-    args: ["/d", "/v:off", "/s", "/c", '""%HAOAGENT_CLI_VERSION_PATH%" --version"'],
+    kind: "win-cmd",
+    cmdLine: '""%HAOAGENT_CLI_VERSION_PATH%" --version"',
     env: { ...env, HAOAGENT_CLI_VERSION_PATH: binaryPath },
-    windowsVerbatimArguments: true,
   };
 }
 
@@ -239,7 +286,7 @@ export async function probeCliBinary(
 ): Promise<CliBinaryProbeResult> {
   const env = options?.env ?? process.env;
   const binaryPath = locateLocalExecutables(bin, { env })[0] ?? bin;
-  const invocation = versionProbeInvocation(binaryPath, env, options?.directOnly ?? false);
+  const plan = versionProbePlan(binaryPath, env, options?.directOnly ?? false);
   const timeout = options?.versionTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS;
   const maxRetries = options?.retries ?? 1;
   const retryDelayMs = options?.retryDelayMs ?? CLI_PROBE_RETRY_DELAY_MS;
@@ -247,12 +294,19 @@ export async function probeCliBinary(
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const { stdout, stderr } = await execFileAsync(invocation.file, invocation.args, {
-        env: invocation.env,
-        timeout,
-        windowsHide: true,
-        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-      });
+      const { stdout, stderr } =
+        plan.kind === "win-cmd"
+          ? await execFileAsync("cmd.exe", ["/d", "/v:off", "/s", "/c", '""%HAOAGENT_CLI_VERSION_PATH%" --version"'], {
+              env: plan.env,
+              timeout,
+              windowsHide: true,
+              windowsVerbatimArguments: true,
+            })
+          : await execFileAsync(plan.file, plan.args, {
+              env: plan.env,
+              timeout,
+              windowsHide: true,
+            });
       const combined = (stdout || stderr).trim();
       const version =
         options?.firstLineOnly === false
