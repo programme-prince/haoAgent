@@ -1045,6 +1045,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         maxHops: 4,
         ...(board.projectId ? { projectId: board.projectId } : {}),
       });
+      // 看板在后台创建会话，需广播 channel.created，否则前端频道列表与标签栏
+      // 不会出现该会话，卡片“打开会话”和通知均无法跳转。
+      eventBus.emit(created.id, "channel-create", {
+        type: "channel.created",
+        channel: created,
+      });
       await collabEngine.handleUserMessage(created.id, {
         content: contextText,
         mode: "normal",

@@ -5,6 +5,7 @@ import { IconChevronRight, IconClose, IconEdit, IconListTree, IconMoreHorizontal
 import { confirmDialog } from "../app-dialog.js";
 import { GROUPS_KEY, orderGroups, readGroups, sessionSource, toggleMember, visibleMembers, type SessionGroup } from "../session-groups.js";
 import { SidebarMenu } from "./SidebarActions.js";
+import { Collapsible } from "./Collapsible.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./session-groups.css";
 
@@ -37,12 +38,19 @@ export function SessionGroups({ model, channels, bots, projects, activeId, onOpe
   activeId: string; onOpen: (id: string) => void; query: string;
 }) {
   const { t } = useTranslation("projects");
+  const [open, setOpen] = useState(true);
   const projectMap = new Map(projects.map(p => [p.id, p]));
+  const isOpen = open || !!query;
   return <section className="session-groups" aria-label={t("sessionGroups.title")}>
-    <div className="sec-header"><span>{t("sessionGroups.title")}</span>
+    <div className="sec-header">
+      <button type="button" className="sec-toggle" aria-expanded={isOpen} onClick={() => setOpen(v => !v)}>
+        <IconChevronRight size={12} className={`disclosure-chevron ${isOpen ? "open" : ""}`} />
+        <span>{t("sessionGroups.title")}</span>
+      </button>
       <button className="sec-add-btn" title={t("sessionGroups.newGroup")} aria-label={t("sessionGroups.newGroup")} onClick={() => model.edit({})}><IconPlus /></button>
     </div>
-    {model.groups.map(group => {
+    <Collapsible open={isOpen} className="sec-collapsible">
+      {model.groups.map(group => {
       const members = visibleMembers(group, channels);
       const match = group.name.toLowerCase().includes(query);
       const shown = match ? members : members.filter(c => (c.name + " " + sessionSource(c, bots, projectMap)).toLowerCase().includes(query));
@@ -83,6 +91,7 @@ export function SessionGroups({ model, channels, bots, projects, activeId, onOpe
         })}
       </div>;
     })}
+    </Collapsible>
   </section>;
 }
 
