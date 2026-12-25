@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import type {
   BotConfig,
   ChannelRecord,
@@ -19,7 +20,7 @@ import {
 import type { CostCurrency } from "@haoagent/shared";
 import "./usage.css";
 
-const format = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format;
+const format = (n: number) => new Intl.NumberFormat(i18n.language, { notation: "compact", maximumFractionDigits: 1 }).format(n);
 const total = (r: UsageRow) => r.input + r.output;
 const day = (d: Date) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const shift = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
@@ -87,8 +88,8 @@ function ModelBreakdown({ rows, ranks, sum, last, span, animKey, currency, usdTo
     <div className="usage-trend" aria-label={t("usage.trend.dailyAria", { days: bars.length })}>
       <div className="usage-scale">{[4,3,2,1,0].map(i => <small key={i}>{format(max * i / 4)}</small>)}</div>
       <div className="usage-columns" key={animKey}>{bars.map(({ date, sum, values }, i) =>
-        <div key={day(date)} title={[`${day(date)} · ${sum.toLocaleString()} Token`,
-          ...[...values].map(([name, n]) => `${name}: ${n.toLocaleString()}`)].join("\n")}>
+        <div key={day(date)} title={[`${day(date)} · ${sum.toLocaleString(i18n.language)} Token`,
+          ...[...values].map(([name, n]) => `${name}: ${n.toLocaleString(i18n.language)}`)].join("\n")}>
           <span
             className="usage-bar-stack"
             style={{ "--usage-delay": `${Math.round(i * stagger)}ms` } as CSSProperties}
@@ -107,14 +108,14 @@ function ModelBreakdown({ rows, ranks, sum, last, span, animKey, currency, usdTo
           const title = costLabel
             ? t("usage.models.tooltipWithCost", {
                 name,
-                input: (value - output).toLocaleString(),
-                output: output.toLocaleString(),
+                input: (value - output).toLocaleString(i18n.language),
+                output: output.toLocaleString(i18n.language),
                 cost: costLabel,
               })
             : t("usage.models.tooltip", {
                 name,
-                input: (value - output).toLocaleString(),
-                output: output.toLocaleString(),
+                input: (value - output).toLocaleString(i18n.language),
+                output: output.toLocaleString(i18n.language),
               });
           return <div key={name} title={title}>
             <i style={{ background: color }} /><span>{name}</span>
@@ -263,17 +264,17 @@ export function UsagePanel({
   const costsByDim = { botId: costSums(rows, "botId"), model: costSums(rows, "model") };
   const label = (key: Dimension, value: string) => key === "model" ? value : bots.find(b => b.id === value)?.name ?? value;
   const metrics: Array<{ label: string; value: string | number; title?: string; isCost?: boolean }> = compact ? [
-    { label: t("usage.metrics.sessions"), value: new Set(rows.map(r => r.channelId)).size.toLocaleString() },
+    { label: t("usage.metrics.sessions"), value: new Set(rows.map(r => r.channelId)).size.toLocaleString(i18n.language) },
     { label: t("usage.metrics.officialCost"), value: formattedTotalCost, title: costTooltip, isCost: true },
-    { label: t("usage.metrics.totalTokens"), value: format(sum), title: sum.toLocaleString() },
+    { label: t("usage.metrics.totalTokens"), value: format(sum), title: sum.toLocaleString(i18n.language) },
     { label: t("usage.metrics.activeDays"), value: days.size },
     { label: t("usage.metrics.peakHour"), value: peakLabel },
     { label: t("usage.metrics.topModel"), value: ranks.model[0]?.[0] ?? "—" },
   ] : [
-    { label: t("usage.metrics.totalTokens"), value: format(sum), title: sum.toLocaleString() },
+    { label: t("usage.metrics.totalTokens"), value: format(sum), title: sum.toLocaleString(i18n.language) },
     { label: t("usage.metrics.officialCost"), value: formattedTotalCost, title: costTooltip, isCost: true },
     { label: t("usage.metrics.cacheHitRate"), value: known ? `${(100*hits/known).toFixed(1)}%` : "—" },
-    { label: t("usage.metrics.output"), value: format(output), title: output.toLocaleString() },
+    { label: t("usage.metrics.output"), value: format(output), title: output.toLocaleString(i18n.language) },
     { label: t("usage.metrics.records"), value: count },
   ];
   const renderRank = (key: Dimension) => <div className="usage-ranking" key={key}>
@@ -282,8 +283,8 @@ export function UsagePanel({
       const costEntry = costsByDim[key].get(name);
       const costStr = costEntry?.hasPriced ? formatCostAmount(costEntry.costUsd, currency, usdToCnyRate) : null;
       const rankTitle = costStr
-        ? t("usage.ranking.tooltipWithCost", { name, tokens: n.toLocaleString(), cost: costStr })
-        : t("usage.ranking.tooltip", { name, tokens: n.toLocaleString() });
+        ? t("usage.ranking.tooltipWithCost", { name, tokens: n.toLocaleString(i18n.language), cost: costStr })
+        : t("usage.ranking.tooltip", { name, tokens: n.toLocaleString(i18n.language) });
       return <div key={name} className="usage-rank" title={rankTitle}>
         <span>{label(key, name)}</span>
         <b className="usage-rank-val">
@@ -405,7 +406,7 @@ export function UsagePanel({
               background: `color-mix(in srgb, var(--color-usage-heat) ${20+80*Math.sqrt(n/dailyMax)}%, var(--usage-cell))`,
             } : null),
           } as CSSProperties;
-          return <i key={key} title={`${key} · ${n.toLocaleString()} Token`} style={cellStyle} />;
+          return <i key={key} title={`${key} · ${n.toLocaleString(i18n.language)} Token`} style={cellStyle} />;
         })}
       </div> : <>
         <div className="usage-line"><strong>{t("usage.trend.title", { unit: trendUnit })}</strong>
@@ -419,8 +420,8 @@ export function UsagePanel({
               : monthly
                 ? t("usage.axis.month", { value: date.getMonth() + 1 })
                 : t("usage.axis.monthDay", { month: date.getMonth() + 1, day: date.getDate() });
-          const tooltip = values.map((value,j) => value ? `${j === 4 ? t("usage.ranking.other") : label(by,top[j])}: ${value.toLocaleString()}` : "").filter(Boolean);
-          return <div key={i} title={[`${hourly ? date.toLocaleString(i18n.language) : bucket(date)} · ${n.toLocaleString()} Token`,...tooltip].join("\n")}>
+          const tooltip = values.map((value,j) => value ? `${j === 4 ? t("usage.ranking.other") : label(by,top[j])}: ${value.toLocaleString(i18n.language)}` : "").filter(Boolean);
+          return <div key={i} title={[`${hourly ? date.toLocaleString(i18n.language) : bucket(date)} · ${n.toLocaleString(i18n.language)} Token`,...tooltip].join("\n")}>
             <span
               className="usage-bar-stack"
               style={{ "--usage-delay": `${Math.round(i * chartStagger)}ms` } as CSSProperties}
@@ -438,7 +439,7 @@ export function UsagePanel({
         </div></div>
         <div className={`usage-table${loading ? " is-loading" : ""}`} aria-busy={loading}><table><thead><tr>{tableColumns.map((h, idx) => <th key={idx}>{h}</th>)}</tr></thead>
           <tbody>{result.details.map((r,i) => <tr key={i}><td>{new Date(r.at).toLocaleString(i18n.language)}</td><td title={r.channelId}>{label("botId",r.botId)}<small>{channels?.find(c => c.id === r.channelId)?.name ?? r.channelId}</small></td>
-            <td title={r.model}>{r.model}<small>{r.runtime}</small></td><td>{r.input.toLocaleString()}</td><td>{r.cached?.toLocaleString() ?? "—"}</td><td>{r.output.toLocaleString()}</td><td>{total(r).toLocaleString()}</td><td title={r.costUsd != null ? t("usage.cost.tablePricedTitle") : t("usage.cost.tableUnpricedTitle")}>{r.costUsd != null ? formatCostAmount(r.costUsd, currency, usdToCnyRate) : "—"}</td></tr>)}</tbody>
+            <td title={r.model}>{r.model}<small>{r.runtime}</small></td><td>{r.input.toLocaleString(i18n.language)}</td><td>{r.cached?.toLocaleString(i18n.language) ?? "—"}</td><td>{r.output.toLocaleString(i18n.language)}</td><td>{total(r).toLocaleString(i18n.language)}</td><td title={r.costUsd != null ? t("usage.cost.tablePricedTitle") : t("usage.cost.tableUnpricedTitle")}>{r.costUsd != null ? formatCostAmount(r.costUsd, currency, usdToCnyRate) : "—"}</td></tr>)}</tbody>
         </table></div>
         <small>{t("usage.footnote")}</small>
       </>}

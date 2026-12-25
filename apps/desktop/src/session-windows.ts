@@ -5,6 +5,8 @@ import { BrowserWindow, shell } from "electron";
 import type { SshDesktopAccess, WindowEvent, WindowHandoff, WindowInventory, WindowWorkspace } from "@haoagent/shared";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerTerminalBridge, type TerminalBridgePersistenceOptions } from "./terminal-bridge.js";
+import { getDesktopLocale } from "./application-menu.js";
+import { dt } from "./desktop-locale.js";
 
 type Host = {
   win: BrowserWindow;
@@ -152,7 +154,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
       if (terminals.hasRemote(data.channelId)) throw new Error("请先关闭此会话的 SSH 终端，再打开独立窗口");
       const child = new BrowserWindow({
         width: 1200, height: 820, minWidth: 850, minHeight: 590, show: false, icon: options.icon,
-        autoHideMenuBar: true, title: "独立会话 · haoAgent",
+        autoHideMenuBar: true, title: dt(getDesktopLocale(), "window.sessionTitle"),
         webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
           additionalArguments: ["--hao-session-host"], contextIsolation: true, nodeIntegration: false,
           backgroundThrottling: false, webviewTag: true },

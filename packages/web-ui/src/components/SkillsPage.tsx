@@ -42,6 +42,11 @@ function uniqueSkills(skills: LocalSkillInfo[]): LocalSkillInfo[] {
   });
 }
 
+function formatSkillSource(source: string, t: TFunction<"accounts">): string {
+  if (source === "antigravity:builtin") return t("skills.antigravityBuiltin");
+  return source;
+}
+
 function formatRelativeDate(iso: string, t: TFunction<"accounts">): string {
   const time = Date.parse(iso);
   if (Number.isNaN(time)) return "";
@@ -147,7 +152,8 @@ export function SkillsPage(props: {
         return (
           s.name.toLowerCase().includes(q) ||
           s.description.toLowerCase().includes(q) ||
-          s.source.toLowerCase().includes(q)
+          s.source.toLowerCase().includes(q) ||
+          formatSkillSource(s.source, t).toLowerCase().includes(q)
         );
       })
     );
@@ -155,7 +161,7 @@ export function SkillsPage(props: {
       return [...list].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     }
     return list;
-  }, [skills, filter, sourceFilter, search, sortBy]);
+  }, [skills, filter, sourceFilter, search, sortBy, t]);
 
   const selected = useMemo(
     () => filtered.find((s) => skillKey(s) === selectedKey) ?? filtered[0] ?? null,
@@ -310,7 +316,7 @@ export function SkillsPage(props: {
                   className={`skills-source-chip ${active ? "active" : ""}`}
                   onClick={() => setSourceFilter(active ? "" : src)}
                 >
-                  <span>{src}</span>
+                  <span>{formatSkillSource(src, t)}</span>
                   <span className="skills-source-chip-count">{count}</span>
                 </button>
               );
@@ -344,7 +350,7 @@ export function SkillsPage(props: {
               onClick={() => setSourceFilter("")}
             >
               <IconFolder size={12} />
-              <span>{sourceFilter}</span>
+              <span>{formatSkillSource(sourceFilter, t)}</span>
               <IconClose size={11} />
             </button>
           )}
@@ -458,7 +464,7 @@ export function SkillsPage(props: {
                     </div>
                     <div className="skill-row-foot">
                       <span className={`skill-source-badge type-${skill.sourceType}`}>
-                        {skill.source}
+                        {formatSkillSource(skill.source, t)}
                       </span>
                     </div>
                   </button>
@@ -483,7 +489,7 @@ export function SkillsPage(props: {
                   <div className="skill-detail-title-group">
                     <h3>{selected.name}</h3>
                     <span className={`skill-source-badge type-${selected.sourceType}`}>
-                      {selected.source}
+                      {formatSkillSource(selected.source, t)}
                     </span>
                     {selected.updatedAt && (
                       <span className="skill-detail-updated" title={selected.updatedAt}>

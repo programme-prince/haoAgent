@@ -363,6 +363,42 @@
     "justNow": "Just now",
     "minutesAgo": "{{count}} min ago",
     "monthDay": "{{month}}/{{day}}",
+    "events": {
+      "githubPull": {
+        "title": "PR updated · {{repo}}#{{number}}",
+        "body": "Checks, reviews, or activity updated. Open the session for details."
+      },
+      "questionRequested": {
+        "title": "{{botName}} is waiting for your answer"
+      },
+      "approvalRequested": {
+        "title": "{{botName}} requested approval"
+      },
+      "offerRequested": {
+        "title": "{{botName}} submitted a proposal: {{title}}"
+      },
+      "automationCompleted": {
+        "title": "Automation \"{{name}}\" completed"
+      },
+      "automationFailed": {
+        "title": "Automation \"{{name}}\" failed"
+      },
+      "itemCommented": {
+        "title": "{{botName}} commented on \"{{itemTitle}}\""
+      },
+      "groupTurnCompleted": {
+        "title": "{{channelName}}: {{count}} Bots replied"
+      },
+      "groupTurnFailed": {
+        "title": "{{channelName}}: {{count}} Bots replied (with errors)"
+      },
+      "turnCompleted": {
+        "title": "{{botName}} finished"
+      },
+      "turnFailed": {
+        "title": "{{botName}} encountered an error"
+      }
+    },
     "allowedToast": "Action allowed",
     "deniedToast": "Action denied",
     "acceptedOfferToast": "Proposal accepted and executed",

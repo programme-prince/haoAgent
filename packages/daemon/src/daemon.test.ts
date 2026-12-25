@@ -453,9 +453,12 @@ describe("haoAgent Daemon end-to-end", () => {
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
     const engine = daemon.collabEngine;
     const channel = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
-    expect(channel.name).toBe("Codex 新会话");
+    expect(channel.name).toMatch(/^Codex (新会话|new session)$/);
     engine.updateChannel(channel.id, { name: "Codex 会话 11" });
-    expect(engine.createBotSession(bot.id, { runtimeType: "codex-app", reuseEmpty: true })).toMatchObject({ id: channel.id, name: "Codex 新会话" });
+    expect(engine.createBotSession(bot.id, { runtimeType: "codex-app", reuseEmpty: true })).toMatchObject({
+      id: channel.id,
+      name: expect.stringMatching(/^Codex (新会话|new session)$/),
+    });
     let resume!: () => void;
     let finish!: () => void;
     const retry = new Promise<void>(resolve => { resume = resolve; });
@@ -1983,7 +1986,7 @@ describe("haoAgent Daemon end-to-end", () => {
 
     // 1. Default-named subsession should auto-rename on first user message
     const sub = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app", parentSessionId: primaryId });
-    expect(sub.name).toBe("Codex 新会话");
+    expect(sub.name).toMatch(/^Codex (新会话|new session)$/);
     await daemon.collabEngine.handleUserMessage(sub.id, {
       content: "帮我重构用户登录鉴权模块，顺便补一下单元测试",
       attachments: [],

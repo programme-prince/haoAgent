@@ -1,4 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { execCli, spawnCli } from "./shared/process.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -381,6 +383,46 @@ export function buildWindowsLoginScript(title: string, fullCmd: string): string 
   ].join("\r\n");
 }
 
+const LINUX_TERMINALS: Array<{ bin: string; buildArgs: (title: string, command: string, args: string[]) => string[] }> = [
+  { bin: "xdg-terminal-exec", buildArgs: (_title, command, args) => [command, ...args] },
+  { bin: "gnome-terminal", buildArgs: (title, command, args) => [`--title=${title}`, "--", command, ...args] },
+  { bin: "konsole", buildArgs: (title, command, args) => ["-p", `tabtitle=${title}`, "-e", command, ...args] },
+  { bin: "xfce4-terminal", buildArgs: (title, command, args) => [`--title=${title}`, "-x", command, ...args] },
+  { bin: "kitty", buildArgs: (title, command, args) => ["--title", title, command, ...args] },
+  { bin: "alacritty", buildArgs: (title, command, args) => ["--title", title, "-e", command, ...args] },
+  { bin: "wezterm", buildArgs: (_title, command, args) => ["start", "--", command, ...args] },
+  { bin: "x-terminal-emulator", buildArgs: (_title, command, args) => ["-e", command, ...args] },
+];
+
+export async function launchLinuxVisibleTerminal(
+  title: string,
+  command: string,
+  args: string[],
+  extraEnv?: Record<string, string>,
+  locator: (bin: string) => string | undefined = (bin) => locateLocalExecutables(bin)[0],
+): Promise<boolean> {
+  for (const candidate of LINUX_TERMINALS) {
+    const resolved = locator(candidate.bin);
+    if (!resolved) continue;
+    try {
+      const child = spawn(resolved, candidate.buildArgs(title, command, args), {
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, ...extraEnv },
+      });
+      await new Promise<void>((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
+      });
+      child.unref();
+      return true;
+    } catch {
+      // Try next terminal emulator candidate.
+    }
+  }
+  return false;
+}
+
 function launchWindowsVisibleTerminal(
   title: string,
   fullCmd: string,
@@ -562,10 +604,8 @@ export class RuntimeManager {
     }
     const result = { registry: DEFAULT_NPM_REGISTRY, scoped: {} as Record<string, string> };
     try {
-      const { stdout } = await execFileAsync("npm", ["config", "list", "--json"], {
-        shell: process.platform === "win32",
+      const { stdout } = await execCli("npm", ["config", "list", "--json"], {
         timeout: 4000,
-        windowsHide: true,
         maxBuffer: 1024 * 1024,
       });
       const parsed = JSON.parse(stdout) as Record<string, unknown>;
@@ -1147,12 +1187,18 @@ export class RuntimeManager {
           );
           child.unref();
         } else {
-          const child = spawn(resolvedBin, args, {
-            detached: true,
-            stdio: "ignore",
-            env: { ...process.env, ...extraEnv },
-          });
-          child.unref();
+          const launched = await launchLinuxVisibleTerminal(spec.title, resolvedBin, args, extraEnv);
+          if (!launched) {
+            return {
+              ok: false,
+              launched: false,
+              mode: "terminal",
+              accountId: options?.accountId,
+              status: "failed",
+              command: copyableCmd,
+              message: `未检测到可用的 Linux 终端模拟器（已尝试 xdg-terminal-exec / gnome-terminal / konsole / xfce4-terminal / kitty / alacritty / wezterm / x-terminal-emulator）。请复制下方命令在终端中手动执行。`,
+            };
+          }
         }
         return {
           ok: true,
@@ -1181,9 +1227,7 @@ export class RuntimeManager {
 
     let child: ChildProcess;
     try {
-      child = spawn(resolvedBin, args, {
-        shell: useShell,
-        windowsHide: true,
+      child = spawnCli(resolvedBin, args, {
         stdio: ["pipe", "pipe", "pipe"],
         env: {
           ...process.env,

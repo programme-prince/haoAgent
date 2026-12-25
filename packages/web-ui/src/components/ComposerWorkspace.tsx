@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import type { ChannelSessionStats, CostCurrency, GitWorkspace } from "@haoagent/shared";
 import { IconBot, IconFolder, IconGitFork } from "../icons.js";
 import {
@@ -91,7 +92,7 @@ export function ComposerWorkspace({
           )}
           <span
             className="composer-stat-tok"
-            title={t("workspace.inputTokensTitle", { count: stats.totalInputTokens.toLocaleString() })}
+            title={t("workspace.inputTokensTitle", { count: stats.totalInputTokens.toLocaleString(i18n.language) })}
           >
             <span className="composer-stat-arrow" aria-hidden="true">↑</span>
             {formatCompactTokens(stats.totalInputTokens)}
@@ -99,7 +100,7 @@ export function ComposerWorkspace({
           </span>
           <span
             className="composer-stat-tok"
-            title={t("workspace.outputTokensTitle", { count: stats.totalOutputTokens.toLocaleString() })}
+            title={t("workspace.outputTokensTitle", { count: stats.totalOutputTokens.toLocaleString(i18n.language) })}
           >
             <span className="composer-stat-arrow" aria-hidden="true">↓</span>
             {formatCompactTokens(stats.totalOutputTokens)}
@@ -109,8 +110,8 @@ export function ComposerWorkspace({
             <span
               className={`composer-stat-cache${highCacheHit ? " is-good" : ""}`}
               title={t("workspace.cacheHitTitle", {
-                cached: stats.totalCachedTokens?.toLocaleString() ?? 0,
-                input: stats.totalInputTokens.toLocaleString(),
+                cached: stats.totalCachedTokens?.toLocaleString(i18n.language) ?? 0,
+                input: stats.totalInputTokens.toLocaleString(i18n.language),
               })}
             >
               {cacheRateText}

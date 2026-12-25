@@ -2,14 +2,15 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type {
-  DshMigrationSourceInfo,
-  MemoryBackupPayload,
-  MemoryCategory,
-  MemoryExperience,
-  MemoryFact,
-  MemoryHistoryEvent,
-  MemoryCandidate,
+import {
+  resolveAgentHome,
+  type DshMigrationSourceInfo,
+  type MemoryBackupPayload,
+  type MemoryCategory,
+  type MemoryExperience,
+  type MemoryFact,
+  type MemoryHistoryEvent,
+  type MemoryCandidate,
 } from "@haoagent/shared";
 
 const VALID_CATEGORIES = new Set<MemoryCategory>([
@@ -48,7 +49,7 @@ export function formatDshTimestamp(iso: string): string {
 
 export function resolveDefaultDshMemoryPath(): string {
   const customDir = process.env.DSH_MEMORY_DATA_DIR?.trim();
-  const baseDir = customDir || path.join(os.homedir(), ".dsh", "memory");
+  const baseDir = customDir || path.join(resolveAgentHome("dsh"), "memory");
   return path.join(baseDir, "memory_custom.json");
 }
 

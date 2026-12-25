@@ -165,7 +165,8 @@
     }
   ],
   "errors": [
-    { "pattern": "^Cannot launch Windows CLI wrapper directly: (.+)$", "key": "errors:notice.unsupportedWindowsCliWrapper", "captures": ["path"] },
+    { "pattern": "^Cannot launch Windows CLI wrapper (?:directly|safely): (.+)$", "key": "errors:notice.unsupportedWindowsCliWrapper", "captures": ["path"] },
+    { "match": "未检测到可用的 Linux 终端模拟器（已尝试 xdg-terminal-exec / gnome-terminal / konsole / xfce4-terminal / kitty / alacritty / wezterm / x-terminal-emulator）。请复制下方命令在终端中手动执行。", "key": "errors:notice.noLinuxTerminalEmulator" },
     { "match": "请在本机桌面主窗口查看智能体会话历史。", "key": "errors:agentHistory.desktopOnly" },
     { "match": "项目已移除，请刷新。", "key": "errors:agentHistory.projectRemoved" },
     { "match": "当前版本只能扫描本机项目的历史。", "key": "errors:agentHistory.localScanOnly" },

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import { sideChatEngine, type RuntimeType, type SideChat, type SideChatTurn } from "@haoagent/shared";
 import { api } from "../api.js";
 import {
@@ -28,11 +29,11 @@ function formatShortTime(iso: string): string {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return date.toLocaleTimeString(i18n.language, { hour: "2-digit", minute: "2-digit" });
   }
-  return date.toLocaleDateString([], { month: "numeric", day: "numeric" }) +
+  return date.toLocaleDateString(i18n.language, { month: "numeric", day: "numeric" }) +
     " " +
-    date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    date.toLocaleTimeString(i18n.language, { hour: "2-digit", minute: "2-digit" });
 }
 
 function getThreadTriggerLabel(chat: SideChat | undefined, selectLabel: string, quotedLabel: string): string {
@@ -173,7 +174,7 @@ function QuoteBlock({
 
   const locateTitle = [
     t("sideChat.locateMain"),
-    new Date(chat.sourceTime).toLocaleString(),
+    new Date(chat.sourceTime).toLocaleString(i18n.language),
     chat.worktreeBranch ? t("sideChat.branchLabel", { branch: chat.worktreeBranch }) : "",
   ]
     .filter(Boolean)

@@ -27,6 +27,15 @@ export interface AcpConfigItem {
   description?: string;
   group?: string;
   groupName?: string;
+  contextWindow?: number;
+}
+
+function parsePositiveContextWindow(raw: Record<string, unknown>): number | undefined {
+  for (const key of ["contextWindow", "context_window", "maxContextTokens", "max_context_tokens"]) {
+    const val = raw[key];
+    if (typeof val === "number" && Number.isSafeInteger(val) && val > 0) return val;
+  }
+  return undefined;
 }
 
 export interface AcpConfigOption {
@@ -68,11 +77,13 @@ export function flattenAcpConfigItems(entries: unknown): AcpConfigItem[] {
         });
       }
     } else if (typeof raw.value === "string") {
+      const contextWindow = parsePositiveContextWindow(raw);
       items.push({
         value: raw.value,
         ...(typeof raw.name === "string" ? { name: raw.name } : {}),
         ...(typeof raw.description === "string" ? { description: raw.description } : {}),
         ...(typeof raw.group === "string" ? { group: raw.group } : {}),
+        ...(contextWindow ? { contextWindow } : {}),
       });
     }
   }
@@ -142,6 +153,7 @@ export function parseAcpConfigOptions(input: unknown, _runtimeType?: string): Ac
       ...(item.description?.trim() ? { description: item.description.trim() } : {}),
       ...(item.group ? { providerId: item.group } : {}),
       ...(item.groupName ? { providerLabel: item.groupName } : {}),
+      ...(item.contextWindow ? { contextWindow: item.contextWindow } : {}),
       ...(effortOption ? { reasoningEffortOptions } : { reasoningEffortOptions: [] }),
       ...(currentReasoningEffort ? { defaultReasoningEffort: currentReasoningEffort as ReasoningEffort } : {}),
       ...(currentModel !== undefined && item.value === currentModel ? { isDefault: true } : {}),

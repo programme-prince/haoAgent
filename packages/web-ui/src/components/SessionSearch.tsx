@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import type { BotConfig, ChannelRecord, MessageHit, ProjectRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconChat, IconClose, IconSearch } from "../icons.js";
@@ -124,7 +125,7 @@ export function SidebarMessageSearch({
             const project = channel.projectId ? projectMap.get(channel.projectId) : undefined;
             const sender =
               hit.senderType === "user" ? t("search.me") : bots.get(hit.senderBotId ?? "")?.name ?? t("search.botFallback");
-            const dateLabel = new Date(hit.createdAt).toLocaleDateString();
+            const dateLabel = new Date(hit.createdAt).toLocaleDateString(i18n.language);
             return (
               <button
                 key={hit.id}
@@ -226,7 +227,7 @@ export function SessionSearch({ initialQuery = "", channels, projects, bots, act
       <span className="finder-copy">
         <span className="finder-title"><strong className="project-text"><Highlight text={c.name} query={query} /></strong>
           {c.archived && <span className="archived-badge">{t("search.archivedBadge")}</span>}
-          <small className="project-text">{source(c)}</small><time>{new Date(hit?.createdAt ?? c.updatedAt).toLocaleDateString()}</time></span>
+          <small className="project-text">{source(c)}</small><time>{new Date(hit?.createdAt ?? c.updatedAt).toLocaleDateString(i18n.language)}</time></span>
         {hit && <span className="finder-snippet">{sender}{t("search.senderSep")}<Highlight text={hit.snippet} query={query} /></span>}
       </span>
     </button>;

@@ -13,10 +13,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 import { killProcessTree as killChild, probeCliBinary, resolveDirectCli } from "../shared/process.js";
 import { truncateToolPreview } from "../preview.js";
 import {
   isAntigravityOrchestrator,
+  resolveAgentHome,
   type AntigravityOrchestrator,
   normalizeReasoningEffort,
   resolveReasoningEffortForModel,
@@ -39,26 +41,10 @@ import {
 function resolveAntigravityBinary(binaryOverride?: string): string {
   const override = binaryOverride?.trim();
   if (override) return override;
-  if (process.platform === "win32") {
-    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-    const candidates = [
-      path.join(localAppData, "agy", "bin", "agy.exe"),
-      path.join(os.homedir(), ".local", "bin", "agy.exe"),
-    ];
-    for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  } else {
-    const candidates = [
-      path.join(os.homedir(), ".local", "bin", "agy"),
-      "/usr/local/bin/agy",
-      "/opt/homebrew/bin/agy",
-    ];
-    for (const candidate of candidates) {
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  }
-  return "agy";
+  const extraDirs = process.platform === "win32"
+    ? [path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "agy", "bin")]
+    : [];
+  return locateLocalExecutables("agy", { extraDirs })[0] ?? "agy";
 }
 
 const execFileAsync = promisify(execFile);
@@ -138,9 +124,12 @@ function inferAntigravityProvider(modelId: string): { providerId: string; provid
   return { providerId: "antigravity", providerLabel: "Antigravity" };
 }
 
-function readAntigravityDefaultModel(homeDir = os.homedir()): string {
+function readAntigravityDefaultModel(
+  homeDir = os.homedir(),
+  env: NodeJS.ProcessEnv = homeDir === os.homedir() ? process.env : {}
+): string {
   try {
-    const cfgPath = path.join(homeDir, ".gemini", "antigravity-cli", "settings.json");
+    const cfgPath = path.join(resolveAgentHome("antigravity", { home: homeDir, env }), "settings.json");
     if (!fs.existsSync(cfgPath)) return "";
     const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf-8")) as {
       model?: string | { name?: string };

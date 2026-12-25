@@ -3,6 +3,9 @@ export type TerminalLayoutSize = {
   height: number;
 };
 
+export const MIN_AGENT_TERMINAL_WIDTH = 400;
+export const AGENT_TERMINAL_WIDTH_WAIT_MS = 1500;
+
 export function isStableTerminalLayout(
   previous: TerminalLayoutSize | null,
   current: TerminalLayoutSize,
@@ -16,4 +19,12 @@ export function isStableTerminalLayout(
       previous.width === current.width &&
       previous.height === current.height,
   );
+}
+
+export function shouldWaitForAgentWidth(
+  current: TerminalLayoutSize,
+  isAgent: boolean,
+  elapsedMs: number,
+): boolean {
+  return isAgent && current.width > 0 && current.width < MIN_AGENT_TERMINAL_WIDTH && elapsedMs < AGENT_TERMINAL_WIDTH_WAIT_MS;
 }

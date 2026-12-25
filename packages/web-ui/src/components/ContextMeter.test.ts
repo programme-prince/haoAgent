@@ -32,9 +32,46 @@ function makeMsg(content: string): MessageRecord {
 }
 
 describe("ContextMeter", () => {
-  it("uses the DeepSeek 128K fallback for DSH models", () => {
+  it("uses the DeepSeek 128K fallback for DSH models and common non-Claude families", () => {
     expect(getContextLimit('["deepseek-account","deepseek-flash"]', "dsh")).toBe(128_000);
     expect(getContextLimit(undefined, "dsh")).toBe(128_000);
+    expect(getContextLimit("glm-5.3-flash", "claude-sdk")).toBe(128_000);
+    expect(getContextLimit("qwen3-coder", "opencode")).toBe(128_000);
+    expect(getContextLimit("kimi-k2", "opencode")).toBe(128_000);
+  });
+
+  it("explains missing TPS for turn-aggregated runtimes like DSH", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ContextMeter, {
+        channelId: "ch1",
+        busy: false,
+        messages: [makeMsg("hello")],
+        runtimeType: "dsh",
+        modelId: '["deepseek-account","deepseek-flash"]',
+        stats: {
+          channelId: "ch1",
+          totalDurationMs: 5000,
+          activeTurnStartedAtMs: null,
+          activeTurnPaused: false,
+          genMs: 4000,
+          toolMs: 1000,
+          approvalWaitMs: 0,
+          avgTtftMs: null,
+          outputTps: null,
+          totalInputTokens: 1000,
+          totalOutputTokens: 200,
+          totalCachedTokens: 0,
+          cacheHitRate: 0,
+          totalCostUsd: 0.01,
+          hasUnpricedModels: false,
+          unpricedModels: [],
+          usdToCnyRate: 7.25,
+          byModel: [],
+          usageRecords: 1,
+        },
+      })
+    );
+    expect(html).toContain("按轮次汇总");
   });
 
   it("honors the selected local DSH model's declared context window", () => {

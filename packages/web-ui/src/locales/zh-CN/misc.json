@@ -236,6 +236,8 @@
     "bucketAmountTitle": "{{name}} · {{value}}",
     "triggerAria": "{{engine}} {{label}} 剩余 {{pct}}%",
     "triggerTitle": "{{engine}} · {{label}} 剩余 {{pct}}%{{reset}}\n点击查看全部引擎用量",
+    "triggerAmountAria": "{{engine}} {{label}} {{value}}",
+    "triggerAmountTitle": "{{engine}} · {{details}}\n点击查看全部引擎用量",
     "popoverAria": "各引擎用量",
     "popoverTitle": "用量 · 所有智能体",
     "refreshQuota": "刷新额度",

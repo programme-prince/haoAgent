@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api.js";
 import {
+  isTurnAggregatedUsageRuntime,
   supportsRuntimeNativeContext,
+  supportsRuntimePerRequestTps,
   type ChannelSessionStats,
   type CostCurrency,
   type MessageRecord,
@@ -42,6 +44,7 @@ export function getContextLimit(modelId?: string, runtimeType?: string): number 
   const key = `${modelId || ""} ${runtimeType || ""}`.toLowerCase();
   if (key.includes("[1m]") || /\b1m\b/.test(key) || key.includes("gemini")) return 1_000_000;
   if (key.includes("deepseek") || (!modelId && runtimeType === "dsh")) return 128_000;
+  if (key.includes("glm-") || key.includes("qwen") || key.includes("kimi") || key.includes("moonshot")) return 128_000;
   if (key.includes("gpt-5") || key.includes("gpt-6")) return 400_000;
   if (key.includes("codex") || key.includes("o3") || key.includes("o4")) return 272_000;
   if (key.includes("claude") || key.includes("opus") || key.includes("sonnet") || key.includes("haiku")) {
@@ -450,7 +453,18 @@ export function ContextMeter(props: MeterProps) {
             </div>
             <div className="ctx-tip-metric">
               <span className="ctx-tip-metric-label">{t("contextMeter.tps")}</span>
-              <span className="ctx-tip-metric-val">{formatTps(stats.outputTps)}</span>
+              <span
+                className="ctx-tip-metric-val"
+                title={
+                  stats.outputTps == null &&
+                  !supportsRuntimePerRequestTps(props.runtimeType, props.runtime?.capabilities) &&
+                  isTurnAggregatedUsageRuntime(props.runtimeType, props.runtime?.capabilities)
+                    ? t("contextMeter.tpsTurnAggregatedHint")
+                    : undefined
+                }
+              >
+                {formatTps(stats.outputTps)}
+              </span>
             </div>
             <div className="ctx-tip-metric">
               <span className="ctx-tip-metric-label">{t("contextMeter.cost")}</span>
@@ -488,6 +502,22 @@ export function ContextMeter(props: MeterProps) {
             )}
           </div>
         )}
+
+        {hasSessionStats &&
+          stats &&
+          stats.usageRecords === 0 &&
+          props.messages.some((m) => m.senderType === "bot") &&
+          !props.remoteCli && (
+            <div className="ctx-tip-hint">{t("contextMeter.usageNotReportedHint")}</div>
+          )}
+        {hasSessionStats &&
+          stats &&
+          stats.usageRecords > 0 &&
+          stats.outputTps == null &&
+          !supportsRuntimePerRequestTps(props.runtimeType, props.runtime?.capabilities) &&
+          isTurnAggregatedUsageRuntime(props.runtimeType, props.runtime?.capabilities) && (
+            <div className="ctx-tip-hint">{t("contextMeter.tpsTurnAggregatedHint")}</div>
+          )}
 
         {usage?.lastCompaction && (
           <div className="ctx-tip-foot">

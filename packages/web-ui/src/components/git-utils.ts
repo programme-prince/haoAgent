@@ -1,4 +1,5 @@
 import type { GitChange } from "@haoagent/shared";
+import { i18n } from "../i18n/index.js";
 
 export interface GitFileTreeFolder {
   kind: "folder";
@@ -24,7 +25,7 @@ export function splitFilePath(relPath: string): { name: string; dir: string } {
 }
 
 export function formatDiffCount(value: number): string {
-  return value.toLocaleString("en-US");
+  return value.toLocaleString(i18n.language);
 }
 
 function compactFolder(folder: GitFileTreeFolder): GitFileTreeFolder {

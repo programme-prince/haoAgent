@@ -266,8 +266,12 @@ describe("send_artifact workspace delivery E2E", () => {
     });
     for (const badRel of ["/group.json", "\\GROUP.JSON", "/transcript.jsonl"]) {
       const getRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${defaultGroup.id}/file?path=${encodeURIComponent(badRel)}`);
-      expect(getRes.status).toBe(200);
-      expect(((await getRes.json()) as { readonly: boolean }).readonly).toBe(true);
+      if (process.platform === "linux" && badRel.includes("GROUP.JSON")) {
+        expect(getRes.status).toBe(404);
+      } else {
+        expect(getRes.status).toBe(200);
+        expect(((await getRes.json()) as { readonly: boolean }).readonly).toBe(true);
+      }
 
       const putRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${defaultGroup.id}/file?path=${encodeURIComponent(badRel)}`, {
         method: "PUT",

@@ -280,6 +280,8 @@
     "ttft": "Avg TTFT",
     "ttftTitle": "Average time from request start to first token per step (TTFT)",
     "tps": "Output speed (TPS)",
+    "tpsTurnAggregatedHint": "This engine reports turn-aggregated usage without per-request stream timings, so TPS is unavailable.",
+    "usageNotReportedHint": "This engine has not reported billing usage for this session yet.",
     "cost": "Cost",
     "cacheHit": "Cache hit",
     "modelsInvolved": "Models used",

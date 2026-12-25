@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isAntigravityOrchestrator } from "@haoagent/shared";
+import { isAntigravityOrchestrator, resolveAgentHome } from "@haoagent/shared";
 
 export interface AntigravityTranscriptStepUsage {
   stepIndex: number;
@@ -35,7 +35,7 @@ const STEP_EVENT_KEY_RE = /^(?:live:)?(?:id:)?(?:agy:)?step:(\d+)$/;
 const MAX_CACHED_SESSIONS = 128;
 
 export function defaultAntigravityBrainDir(): string {
-  return path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
+  return path.join(resolveAgentHome("antigravity"), "brain");
 }
 
 function nonNegInt(v: unknown): number | null {

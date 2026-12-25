@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { probeCliBinary } from "../shared/process.js";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { execCli, probeCliBinary } from "../shared/process.js";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 import {
   RUNTIME_METADATA,
@@ -325,6 +326,10 @@ function desktopExecutableInInstallDir(dir: string): string | undefined {
     if (fs.existsSync(app)) return app;
     return undefined;
   }
+  for (const name of ["deepseek-harness", "DeepSeek Harness", "DeepSeekHarness.AppImage", "deepseek-harness.AppImage"]) {
+    const candidate = path.join(dir, name);
+    if (isExistingFile(candidate)) return candidate;
+  }
   return undefined;
 }
 
@@ -512,22 +517,10 @@ async function toAbsoluteMcpCommand(command: string): Promise<string> {
   if (path.isAbsolute(trimmed)) return trimmed;
   const cached = commandPathCache.get(trimmed);
   if (cached) return cached;
-  try {
-    const locateCmd = process.platform === "win32" ? "where" : "which";
-    const { stdout } = await execFileAsync(locateCmd, [trimmed], {
-      shell: process.platform === "win32",
-      timeout: 5000,
-      windowsHide: true,
-    });
-    const candidates = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const winner =
-      candidates.find((line) => /\.(exe|cmd|bat)$/i.test(line)) ?? candidates[0];
-    if (winner && fs.existsSync(winner)) {
-      commandPathCache.set(trimmed, winner);
-      return winner;
-    }
-  } catch {
-    // Fall through: keep the original command; DSH will surface its own validation error.
+  const winner = locateLocalExecutables(trimmed)[0];
+  if (winner) {
+    commandPathCache.set(trimmed, winner);
+    return winner;
   }
   return command;
 }
@@ -846,10 +839,8 @@ export class DshAdapter implements AgentRuntimeAdapter {
     };
 
     try {
-      const { stdout, stderr } = await execFileAsync(probe.probedBin, [...DSH_DEFAULT_ARGS, "--help"], {
-        shell: process.platform === "win32",
+      const { stdout, stderr } = await execCli(probe.probedBin, [...DSH_DEFAULT_ARGS, "--help"], {
         timeout: 5000,
-        windowsHide: true,
         maxBuffer: 1024 * 1024,
         env: env ? { ...process.env, ...env } : process.env,
       });

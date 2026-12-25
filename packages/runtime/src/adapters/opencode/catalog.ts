@@ -1,17 +1,16 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import {
   normalizeReasoningEffort,
+  resolveOpenCodeDirs,
   sortReasoningEfforts,
   type ReasoningEffort,
   type RuntimeModelOption,
 } from "@haoagent/shared";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 import { DEFAULT_ROUTING_GROUP_LABEL, detectGatewayLabel } from "../../routing-gateway.js";
-
-const execFileAsync = promisify(execFile);
+import { execCli } from "../../shared/process.js";
 
 export interface OpenCodeCatalogModelEntry {
   name?: string;
@@ -298,11 +297,9 @@ function parseApiStdout(stdout: string): unknown {
 
 async function requestOpenCodeApi(bin: string, apiPath: string): Promise<unknown> {
   try {
-    const { stdout } = await execFileAsync(bin, ["api", "GET", apiPath], {
-      shell: process.platform === "win32",
+    const { stdout } = await execCli(bin, ["api", "GET", apiPath], {
       timeout: 8000,
       maxBuffer: 8 * 1024 * 1024,
-      windowsHide: true,
     });
     return parseApiStdout(stdout);
   } catch {
@@ -418,16 +415,16 @@ function readCachedModelsCatalog(cacheDir: string): {
   }
 }
 
-export function readOpenCodeLocalMetadata(homeDir = os.homedir()): OpenCodeLocalMetadata {
-  const configDir = process.env.XDG_CONFIG_HOME
-    ? path.join(process.env.XDG_CONFIG_HOME, "opencode")
-    : path.join(homeDir, ".config", "opencode");
-  const stateDir = process.env.XDG_STATE_HOME
-    ? path.join(process.env.XDG_STATE_HOME, "opencode")
-    : path.join(homeDir, ".local", "state", "opencode");
-  const cacheDir = process.env.XDG_CACHE_HOME
-    ? path.join(process.env.XDG_CACHE_HOME, "opencode")
-    : path.join(homeDir, ".cache", "opencode");
+export function readOpenCodeLocalMetadata(
+  homeDir = os.homedir(),
+  env: NodeJS.ProcessEnv = homeDir === os.homedir() ? process.env : {}
+): OpenCodeLocalMetadata {
+  const { configDirCandidates, stateDir, cacheDirCandidates } = resolveOpenCodeDirs({ home: homeDir, env });
+  const cacheDir = cacheDirCandidates.find((dir) => fs.existsSync(path.join(dir, "models.json"))) ?? cacheDirCandidates[0];
+  const configDir =
+    configDirCandidates.find(
+      (dir) => fs.existsSync(path.join(dir, "opencode.json")) || fs.existsSync(path.join(dir, "opencode.jsonc"))
+    ) ?? configDirCandidates[0];
 
   const { providerNames, catalogModels } = readCachedModelsCatalog(cacheDir);
   const mergedProviderNames: Record<string, string> = { ...providerNames };
@@ -732,11 +729,9 @@ export async function discoverOpenCodeModels(bin: string): Promise<RuntimeModelO
   }
 
   const [idsResult, liveResult] = await Promise.allSettled([
-    execFileAsync(bin, ["models"], {
-      shell: process.platform === "win32",
+    execCli(bin, ["models"], {
       timeout: 8000,
       maxBuffer: 2 * 1024 * 1024,
-      windowsHide: true,
     }),
     fetchOpenCodeLiveCatalog(bin),
   ]);
@@ -782,23 +777,12 @@ export async function resolveOpenCodeExecutable(
     const native = checkNpmNative(trimmed);
     if (native) return { executable: native, useShell: false };
   }
-  try {
-    const { stdout } = await execFileAsync("where.exe", [trimmed], {
-      timeout: 3000,
-      windowsHide: true,
-    });
-    const candidates = stdout
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const directExe = candidates.find((c) => /\.exe$/i.test(c) && fs.existsSync(c));
-    if (directExe) return { executable: directExe, useShell: false };
-    for (const c of candidates) {
-      const native = checkNpmNative(c);
-      if (native) return { executable: native, useShell: false };
-    }
-  } catch {
-    // Fall back to shell execution if `where.exe` fails
+  const candidates = locateLocalExecutables(trimmed);
+  const directExe = candidates.find((c) => /\.exe$/i.test(c) && fs.existsSync(c));
+  if (directExe) return { executable: directExe, useShell: false };
+  for (const c of candidates) {
+    const native = checkNpmNative(c);
+    if (native) return { executable: native, useShell: false };
   }
-  return { executable: trimmed, useShell: true };
+  return { executable: candidates[0] ?? trimmed, useShell: false };
 }

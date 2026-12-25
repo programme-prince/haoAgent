@@ -236,6 +236,8 @@
     "bucketAmountTitle": "{{name}} · {{value}}",
     "triggerAria": "{{engine}} {{label}} {{pct}}% remaining",
     "triggerTitle": "{{engine}} · {{label}} {{pct}}% left{{reset}}\nClick to view all engines",
+    "triggerAmountAria": "{{engine}} {{label}} {{value}}",
+    "triggerAmountTitle": "{{engine}} · {{details}}\nClick to view all engines",
     "popoverAria": "Usage across engines",
     "popoverTitle": "Usage · All agents",
     "refreshQuota": "Refresh quotas",

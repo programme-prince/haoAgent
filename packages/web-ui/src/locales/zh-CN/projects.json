@@ -363,6 +363,42 @@
     "justNow": "刚刚",
     "minutesAgo": "{{count}} 分钟前",
     "monthDay": "{{month}}月{{day}}日",
+    "events": {
+      "githubPull": {
+        "title": "PR 有新动态 · {{repo}}#{{number}}",
+        "body": "检查、审查或活动已更新。打开原会话查看详情。"
+      },
+      "questionRequested": {
+        "title": "{{botName}} 等你回答"
+      },
+      "approvalRequested": {
+        "title": "{{botName}} 请求审批"
+      },
+      "offerRequested": {
+        "title": "{{botName}} 提交了提议：{{title}}"
+      },
+      "automationCompleted": {
+        "title": "自动化「{{name}}」已完成"
+      },
+      "automationFailed": {
+        "title": "自动化「{{name}}」运行失败"
+      },
+      "itemCommented": {
+        "title": "{{botName}} 评论了「{{itemTitle}}」"
+      },
+      "groupTurnCompleted": {
+        "title": "{{channelName}}：{{count}} 个 Bot 已回复"
+      },
+      "groupTurnFailed": {
+        "title": "{{channelName}}：{{count}} 个 Bot 已回复（含出错）"
+      },
+      "turnCompleted": {
+        "title": "{{botName}} 已完成"
+      },
+      "turnFailed": {
+        "title": "{{botName}} 运行出错"
+      }
+    },
     "allowedToast": "已允许该操作",
     "deniedToast": "已拒绝该操作",
     "acceptedOfferToast": "已接受并执行提议",

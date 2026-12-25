@@ -24,6 +24,9 @@ export interface NotificationRecord {
   botId: string;
   title: string;
   body: string;
+  titleCode?: string;
+  bodyCode?: string;
+  params?: Record<string, string | number>;
   refId: string;
   actionable: boolean;
   meta: Record<string, unknown>;

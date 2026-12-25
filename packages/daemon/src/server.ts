@@ -1605,6 +1605,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           force: body?.force === true,
           binaryOverrides: overrides,
         });
+        eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "quota" });
         sendJson(res, 200, snapshot);
         return;
       }
@@ -1678,6 +1679,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             force: parsedBody.force !== false,
             binaryOverrides: overrides,
           });
+          eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "quota" });
           sendJson(res, 200, snapshot);
           return;
         }

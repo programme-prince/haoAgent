@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import {
+  pathDedupeKey,
+  resolveAgentHome,
+  resolveAgentSkillDirs,
+  resolveOpenCodeDirs,
+} from "./agent-paths.js";
+
+describe("agent-paths", () => {
+  it("honors environment overrides across agents", () => {
+    const env = {
+      CODEX_HOME: "/custom/codex",
+      CLAUDE_CONFIG_DIR: "/custom/claude",
+      DSH_HOME: "/custom/dsh",
+      PI_CODING_AGENT_DIR: "/custom/pi",
+      ANTIGRAVITY_APP_DATA_DIR: "/custom/agy-app",
+      ANTIGRAVITY_CLI_HOME: "/custom/agy-cli",
+    };
+    expect(resolveAgentHome("codex", { platform: "linux", home: "/home/u", env })).toBe("/custom/codex");
+    expect(resolveAgentHome("claude", { platform: "linux", home: "/home/u", env })).toBe("/custom/claude");
+    expect(resolveAgentHome("dsh", { platform: "linux", home: "/home/u", env })).toBe("/custom/dsh");
+    expect(resolveAgentHome("pi", { platform: "linux", home: "/home/u", env })).toBe("/custom/pi");
+    expect(resolveAgentHome("antigravity", { platform: "linux", home: "/home/u", env })).toBe("/custom/agy-cli");
+    expect(
+      resolveAgentHome("antigravity", {
+        platform: "linux",
+        home: "/home/u",
+        env: { ANTIGRAVITY_APP_DATA_DIR: "/custom/agy-app" },
+      }),
+    ).toBe("/custom/agy-app");
+  });
+
+  it("provides Windows APPDATA/LOCALAPPDATA candidates for OpenCode", () => {
+    const dirs = resolveOpenCodeDirs({
+      platform: "win32",
+      home: "C:\\Users\\demo",
+      env: {
+        LOCALAPPDATA: "C:\\Users\\demo\\AppData\\Local",
+        APPDATA: "C:\\Users\\demo\\AppData\\Roaming",
+      },
+    });
+    expect(dirs.dataDir).toBe("C:\\Users\\demo\\AppData\\Local\\opencode");
+    expect(dirs.dataDirCandidates).toContain("C:\\Users\\demo\\AppData\\Roaming\\opencode");
+    expect(dirs.dataDirCandidates).toContain("C:\\Users\\demo\\.local\\share\\opencode");
+    expect(dirs.configDir).toBe("C:\\Users\\demo\\AppData\\Roaming\\opencode");
+  });
+
+  it("preserves case sensitivity on POSIX deduplication keys", () => {
+    expect(pathDedupeKey("/home/u/Skills/A", "linux")).not.toBe(pathDedupeKey("/home/u/skills/a", "linux"));
+    expect(pathDedupeKey("C:\\Users\\U\\Skills\\A", "win32")).toBe(pathDedupeKey("C:\\users\\u\\skills\\a", "win32"));
+  });
+
+  it("resolves opencode parent dir using the requested target platform", () => {
+    expect(
+      resolveAgentHome("opencode", {
+        platform: "linux",
+        home: "/home/u",
+        env: {},
+      }),
+    ).toBe("/home/u/.local/share");
+    expect(
+      resolveAgentHome("opencode", {
+        platform: "win32",
+        home: "C:\\Users\\demo",
+        env: { LOCALAPPDATA: "C:\\Users\\demo\\AppData\\Local" },
+      }),
+    ).toBe("C:\\Users\\demo\\AppData\\Local");
+  });
+
+  it("includes both antigravity-cli and antigravity skill dirs", () => {
+    const ids = resolveAgentSkillDirs({ platform: "linux", home: "/home/u", env: {} }).map((d) => d.id);
+    expect(ids).toContain("antigravity-cli");
+    expect(ids).toContain("antigravity");
+  });
+});
