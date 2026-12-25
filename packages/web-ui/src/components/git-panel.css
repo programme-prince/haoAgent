@@ -120,6 +120,11 @@
   color: var(--muted);
 }
 
+.inspector.ins-v2 .git-commit-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 .git-suggest-btn {
   position: absolute;
   top: var(--space-xs);

@@ -48,6 +48,7 @@
 
 .gh-wb-subtab {
   flex: 1;
+  min-width: 0;
   border: none;
   background: transparent;
   color: var(--color-secondary);
@@ -60,6 +61,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
+  white-space: nowrap;
 }
 
 .gh-wb-subtab.active {
@@ -83,17 +85,24 @@
   min-width: 0;
 }
 
+.gh-wb-head-left > svg {
+  flex-shrink: 0;
+}
+
 .gh-wb-head-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .gh-wb-pr-title {
+  min-width: 0;
   font-weight: 600;
   color: var(--color-primary);
   text-decoration: none;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .gh-wb-muted {
@@ -110,6 +119,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   border-top: 1px solid var(--color-border);
   padding-top: 10px;
 }
@@ -118,7 +128,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
   padding: 8px 10px;
   border-radius: var(--radius-md);
   border: 1px solid var(--color-error);
@@ -138,12 +150,14 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
   color: var(--color-accent);
   border-color: var(--color-accent);
 }
 
 .gh-wb-collapse-head {
   width: 100%;
+  min-width: 0;
   border: none;
   background: transparent;
   padding: 2px 0;
@@ -166,10 +180,12 @@
 .gh-pill {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 1px 6px;
   border-radius: var(--radius-full);
   font-size: 10px;
   font-weight: 500;
+  white-space: nowrap;
   background: var(--color-surface-chrome);
   color: var(--color-secondary);
 }
@@ -183,6 +199,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .gh-wb-check-item {
@@ -190,12 +207,14 @@
   border-radius: var(--radius-sm);
   background: var(--color-surface-chrome);
   overflow: hidden;
+  min-width: 0;
 }
 
 .gh-wb-check-row {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   padding: 5px 8px;
 }
 
@@ -235,6 +254,7 @@
   padding: 2px;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .gh-wb-icon-link:hover { color: var(--color-primary); }
@@ -243,6 +263,14 @@
   padding: 6px 8px 8px;
   border-top: 1px solid var(--color-border);
   background: var(--color-surface-elevated);
+}
+
+.gh-wb-check-subtitle {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-primary);
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
 }
 
 .gh-wb-log-pre {
@@ -290,6 +318,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .gh-wb-group-label {
@@ -306,6 +335,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .gh-wb-comment-head {
@@ -321,6 +351,8 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 12px;
 }
 
@@ -398,7 +430,10 @@
 }
 
 .gh-wb-issue-head {
+  display: flex;
+  align-items: center;
   width: 100%;
+  min-width: 0;
   border: none;
   background: transparent;
   padding: 0;
@@ -407,18 +442,47 @@
   color: var(--color-primary);
 }
 
+.gh-wb-issue-head > .gh-wb-head-left {
+  display: flex;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.gh-wb-issue-head[aria-expanded="true"] > .gh-wb-head-left {
+  align-items: flex-start;
+}
+
+.gh-wb-issue-head[aria-expanded="true"] > .gh-wb-head-left > svg {
+  margin-top: 2px;
+}
+
+.gh-wb-issue-head[aria-expanded="true"] > .gh-wb-head-left > .gh-pill {
+  margin-top: 1px;
+}
+
 .gh-wb-issue-title {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.gh-wb-issue-head[aria-expanded="true"] .gh-wb-issue-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .gh-wb-issue-meta {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--color-muted);
   flex-wrap: wrap;

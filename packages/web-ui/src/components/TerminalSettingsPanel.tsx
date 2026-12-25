@@ -719,17 +719,19 @@ export function TerminalSettingsPanel(props: {
             placeholder={t("terminal.quickCommands.searchPlaceholder")}
             style={{ flex: "1 1 180px" }}
           />
-          <InspectorCompactSelect
-            ariaLabel={t("terminal.quickCommands.scopes.all")}
-            value={cmdScopeFilter}
-            options={[
-              { value: "all", label: t("terminal.quickCommands.scopes.all") },
-              { value: "global", label: t("terminal.quickCommands.scopes.global") },
-              { value: "project", label: t("terminal.quickCommands.scopes.project") },
-              { value: "host", label: t("terminal.quickCommands.scopes.host") },
-            ]}
-            onChange={(v) => setCmdScopeFilter(v as "all" | TerminalQuickCommandScope)}
-          />
+          <div className="settings-inline-select">
+            <InspectorCompactSelect
+              ariaLabel={t("terminal.quickCommands.scopes.all")}
+              value={cmdScopeFilter}
+              options={[
+                { value: "all", label: t("terminal.quickCommands.scopes.all") },
+                { value: "global", label: t("terminal.quickCommands.scopes.global") },
+                { value: "project", label: t("terminal.quickCommands.scopes.project") },
+                { value: "host", label: t("terminal.quickCommands.scopes.host") },
+              ]}
+              onChange={(v) => setCmdScopeFilter(v as "all" | TerminalQuickCommandScope)}
+            />
+          </div>
         </div>
 
         {showAddCmd && (
@@ -743,16 +745,18 @@ export function TerminalSettingsPanel(props: {
                 onChange={(e) => setNewCmdLabel(e.target.value)}
                 style={{ flex: "1 1 160px" }}
               />
-              <InspectorCompactSelect
-                ariaLabel={t("terminal.quickCommands.scopes.global")}
-                value={newCmdScope}
-                options={[
-                  { value: "global", label: t("terminal.quickCommands.scopes.global") },
-                  { value: "project", label: t("terminal.quickCommands.scopes.project") },
-                  { value: "host", label: t("terminal.quickCommands.scopes.host") },
-                ]}
-                onChange={(v) => setNewCmdScope(v as TerminalQuickCommandScope)}
-              />
+              <div className="settings-inline-select">
+                <InspectorCompactSelect
+                  ariaLabel={t("terminal.quickCommands.scopes.global")}
+                  value={newCmdScope}
+                  options={[
+                    { value: "global", label: t("terminal.quickCommands.scopes.global") },
+                    { value: "project", label: t("terminal.quickCommands.scopes.project") },
+                    { value: "host", label: t("terminal.quickCommands.scopes.host") },
+                  ]}
+                  onChange={(v) => setNewCmdScope(v as TerminalQuickCommandScope)}
+                />
+              </div>
             </div>
             <input
               type="text"
