@@ -363,17 +363,21 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
     }
   }
 
-  return <section className="mcp-block">
-    <header className="mcp-block-head row-between rh-heading">
+  return <section className="settings-card">
+    <header className="settings-card-head">
       <div>
-        <h4>{t("remoteHosts.import.title")}</h4>
-        <p>{t("remoteHosts.import.fromPrefix")} <code className="rh-code">~/.ssh/config</code> {busy === "reading" ? t("remoteHosts.import.reading") :
+        <div className="settings-card-title-row">
+          <span className="settings-card-title">{t("remoteHosts.import.title")}</span>
+        </div>
+        <p className="settings-card-desc">{t("remoteHosts.import.fromPrefix")} <code className="rh-code">~/.ssh/config</code> {busy === "reading" ? t("remoteHosts.import.reading") :
           error && !rows.length ? t("remoteHosts.import.readFailed") :
           t("remoteHosts.import.found", { count: rows.length })}</p>
       </div>
-      <button type="button" className="btn-ghost sm" disabled={!!busy} onClick={() => setVersion(v => v + 1)}>
-        <IconRefresh size={13} />{t("remoteHosts.import.refresh")}
-      </button>
+      <div className="settings-card-actions">
+        <button type="button" className="btn-ghost sm" disabled={!!busy} onClick={() => setVersion(v => v + 1)}>
+          <IconRefresh size={13} />{t("remoteHosts.import.refresh")}
+        </button>
+      </div>
     </header>
     {error && <div role="alert" className="rh-error">{error}</div>}
     {rows.length > 0 && <>
@@ -446,14 +450,13 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
     setEditor("new");
   }}><IconPlus size={14} />{t("remoteHosts.list.addHost")}</button>;
   return <div className="remote-hosts">
-    <header className="mcp-page-header rh-heading">
+    <header className="settings-section-head rh-heading">
       <div>
         <h3>{t("remoteHosts.title")}</h3>
         <p>{t("remoteHosts.subtitle")}</p>
       </div>
       {ready && remoteHosts.length > 0 && add}
     </header>
-    <div className="mcp-divider" />
     {(!ready || error) && <div className="rh-heading rh-unavailable">
       <span role="status">{error || t("remoteHosts.list.connectingDesktop")}</span>
       <button type="button" className="btn sm" onClick={onRetry}>{t("remoteHosts.list.retry")}</button>
@@ -466,7 +469,7 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
         <strong>{t("remoteHosts.list.emptyTitle")}</strong>
         <span className="rh-hint">{t("remoteHosts.list.emptyHint")}</span>
         {add}
-      </div> : <section className="mcp-block mcp-server-stack" aria-label={t("remoteHosts.list.sectionAria")}>
+      </div> : <section className="settings-row-stack" aria-label={t("remoteHosts.list.sectionAria")}>
         {remoteHosts.map(host => {
           const connected = host.state === "connected";
           const connecting = host.state === "connecting" || host.state === "reconnecting";

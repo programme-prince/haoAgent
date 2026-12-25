@@ -131,6 +131,10 @@
   .rh-heading { flex-wrap: wrap; }
 }
 
+/* Row cards now live inside the shared settings-row-stack; the import card
+   follows the stack, so give the list breathing room via the shared rule in
+   settings-panels.css (.remote-hosts .settings-card + .settings-card). */
+
 @media (max-width: 410px) {
   .rh-auth.mode-segmented { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

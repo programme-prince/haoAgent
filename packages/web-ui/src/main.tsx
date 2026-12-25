@@ -12,6 +12,7 @@ import "@fontsource-variable/noto-sans-sc/wght.css";
 import "./fonts.css";
 import "./tokens.css";
 import "./styles.css";
+import "./settings-panels.css";
 import "./bgfx/bgfx.css";
 import "./claude-theme.css";
 

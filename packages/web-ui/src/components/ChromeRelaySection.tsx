@@ -63,100 +63,104 @@ export function ChromeRelaySection(props: {
   };
 
   return (
-    <div className="mcp-block" style={{ marginTop: 20 }}>
-      <div className="mcp-block-head">
+    <div className="settings-card">
+      <div className="settings-card-head">
         <div>
-          <h4>{t("chromeRelay.title")}</h4>
-          <p>{t("chromeRelay.description")}</p>
+          <div className="settings-card-title-row">
+            <span className="settings-card-title">{t("chromeRelay.title")}</span>
+          </div>
+          <p className="settings-card-desc">{t("chromeRelay.description")}</p>
         </div>
-        <button type="button" className="btn sm" onClick={() => void refresh()}>
-          <IconRefresh size={14} />
-          <span>{t("chromeRelay.refresh")}</span>
-        </button>
+        <div className="settings-card-actions">
+          <button type="button" className="btn sm" onClick={() => void refresh()}>
+            <IconRefresh size={14} />
+            <span>{t("chromeRelay.refresh")}</span>
+          </button>
+        </div>
       </div>
 
-      <div className="settings-kv-row" style={{ marginBottom: 8 }}>
-        <span>{t("chromeRelay.statusLabel")}</span>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span className={`status-pill ${status?.connected ? "ok" : ""}`}>
-            {status?.connected ? t("chromeRelay.connected") : t("chromeRelay.disconnected")}
-          </span>
-          {status?.extensionVersion && (
-            <span style={{ fontSize: 12, color: "var(--color-secondary)" }}>v{status.extensionVersion}</span>
-          )}
-          {status?.tabGroupId !== undefined && (
-            <span style={{ fontSize: 12, color: "var(--color-secondary)" }}>
-              {t("chromeRelay.groupLabel", { id: status.tabGroupId })}
+      <div className="settings-kv-list settings-card--mt">
+        <div className="settings-kv-row">
+          <span>{t("chromeRelay.statusLabel")}</span>
+          <div className="settings-hstack">
+            <span className={`status-pill ${status?.connected ? "ok" : ""}`}>
+              {status?.connected ? t("chromeRelay.connected") : t("chromeRelay.disconnected")}
             </span>
-          )}
-        </div>
-      </div>
-
-      <div className="settings-kv-row" style={{ marginBottom: 8 }}>
-        <span>{t("chromeRelay.backendLabel")}</span>
-        <div style={{ display: "flex", gap: 12 }}>
-          <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 13 }}>
-            <input
-              type="radio"
-              name="browser-backend"
-              checked={props.browserBackend === "embedded"}
-              onChange={() => {
-                void props.onSave({ browserBackend: "embedded" }).catch((err) => {
-                  props.onToast(err instanceof Error ? err.message : t("chromeRelay.rotateFailed"));
-                });
-              }}
-            />
-            <span>{t("chromeRelay.backendEmbedded")}</span>
-          </label>
-          <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 13 }}>
-            <input
-              type="radio"
-              name="browser-backend"
-              checked={props.browserBackend === "system-chrome"}
-              onChange={() => {
-                void props.onSave({ browserBackend: "system-chrome", chromeRelayEnabled: true }).catch((err) => {
-                  props.onToast(err instanceof Error ? err.message : t("chromeRelay.rotateFailed"));
-                });
-              }}
-            />
-            <span>{t("chromeRelay.backendSystemChrome")}</span>
-          </label>
-        </div>
-      </div>
-
-      {status?.wsUrl && (
-        <div className="settings-kv-row" style={{ marginBottom: 8 }}>
-          <span>{t("chromeRelay.wsUrlLabel")}</span>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <code style={{ fontSize: 12 }}>{status.wsUrl}</code>
-            <button type="button" className="btn sm" onClick={() => void copyText(status.wsUrl!)}>
-              <IconCopy size={13} />
-            </button>
+            {status?.extensionVersion && (
+              <span className="settings-page-note">v{status.extensionVersion}</span>
+            )}
+            {status?.tabGroupId !== undefined && (
+              <span className="settings-page-note">
+                {t("chromeRelay.groupLabel", { id: status.tabGroupId })}
+              </span>
+            )}
           </div>
         </div>
-      )}
 
-      {token && (
-        <div className="settings-kv-row" style={{ marginBottom: 8 }}>
-          <span>{t("chromeRelay.tokenLabel")}</span>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <code style={{ fontSize: 12 }}>{showToken ? token : "••••••••••••••••"}</code>
-            <button type="button" className="btn sm" onClick={() => setShowToken((v) => !v)}>
-              {showToken ? t("chromeRelay.hide") : t("chromeRelay.show")}
-            </button>
-            <button type="button" className="btn sm" onClick={() => void copyText(token)}>
-              <IconCopy size={13} />
-            </button>
-            <button type="button" className="btn sm" disabled={rotating} onClick={() => void handleRotate()}>
-              {t("chromeRelay.rotate")}
-            </button>
+        <div className="settings-kv-row">
+          <span>{t("chromeRelay.backendLabel")}</span>
+          <div className="settings-hstack">
+            <label className="settings-check">
+              <input
+                type="radio"
+                name="browser-backend"
+                checked={props.browserBackend === "embedded"}
+                onChange={() => {
+                  void props.onSave({ browserBackend: "embedded" }).catch((err) => {
+                    props.onToast(err instanceof Error ? err.message : t("chromeRelay.rotateFailed"));
+                  });
+                }}
+              />
+              <span>{t("chromeRelay.backendEmbedded")}</span>
+            </label>
+            <label className="settings-check">
+              <input
+                type="radio"
+                name="browser-backend"
+                checked={props.browserBackend === "system-chrome"}
+                onChange={() => {
+                  void props.onSave({ browserBackend: "system-chrome", chromeRelayEnabled: true }).catch((err) => {
+                    props.onToast(err instanceof Error ? err.message : t("chromeRelay.rotateFailed"));
+                  });
+                }}
+              />
+              <span>{t("chromeRelay.backendSystemChrome")}</span>
+            </label>
           </div>
         </div>
-      )}
 
-      <p style={{ fontSize: 12, color: "var(--color-secondary)", marginTop: 8 }}>
-        {t("chromeRelay.installGuide")}
-      </p>
+        {status?.wsUrl && (
+          <div className="settings-kv-row">
+            <span>{t("chromeRelay.wsUrlLabel")}</span>
+            <div className="settings-hstack">
+              <code className="settings-code-inline">{status.wsUrl}</code>
+              <button type="button" className="btn sm" onClick={() => void copyText(status.wsUrl!)}>
+                <IconCopy size={13} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {token && (
+          <div className="settings-kv-row">
+            <span>{t("chromeRelay.tokenLabel")}</span>
+            <div className="settings-hstack">
+              <code className="settings-code-inline">{showToken ? token : "••••••••••••••••"}</code>
+              <button type="button" className="btn sm" onClick={() => setShowToken((v) => !v)}>
+                {showToken ? t("chromeRelay.hide") : t("chromeRelay.show")}
+              </button>
+              <button type="button" className="btn sm" onClick={() => void copyText(token)}>
+                <IconCopy size={13} />
+              </button>
+              <button type="button" className="btn sm" disabled={rotating} onClick={() => void handleRotate()}>
+                {t("chromeRelay.rotate")}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <p className="settings-page-note settings-page-note--mt">{t("chromeRelay.installGuide")}</p>
     </div>
   );
 }

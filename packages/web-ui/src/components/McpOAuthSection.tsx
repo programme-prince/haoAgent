@@ -95,25 +95,29 @@ export function McpOAuthSection(props: { onToast: (msg: string) => void }) {
   if (statuses.length === 0 && !loading && !loadError) return null;
 
   return (
-    <div className="mcp-block" style={{ marginTop: 18 }}>
-      <div className="mcp-block-head">
+    <div className="settings-card">
+      <div className="settings-card-head">
         <div>
-          <h4>{t("mcpOAuth.title")}</h4>
-          <p>{t("mcpOAuth.description")}</p>
+          <div className="settings-card-title-row">
+            <span className="settings-card-title">{t("mcpOAuth.title")}</span>
+          </div>
+          <p className="settings-card-desc">{t("mcpOAuth.description")}</p>
         </div>
-        <button type="button" className="btn sm" onClick={() => void refresh()} disabled={loading}>
-          <IconRefresh size={14} />
-          <span>{t("mcpOAuth.refresh")}</span>
-        </button>
+        <div className="settings-card-actions">
+          <button type="button" className="btn sm" onClick={() => void refresh()} disabled={loading}>
+            <IconRefresh size={14} />
+            <span>{t("mcpOAuth.refresh")}</span>
+          </button>
+        </div>
       </div>
-      <div className="mcp-server-stack">
+      <div className="settings-kv-list settings-card--mt">
         {loadError && statuses.length === 0 && (
-          <div style={{ fontSize: 12, color: "var(--color-error)" }}>{loadError}</div>
+          <p className="settings-error-note">{loadError}</p>
         )}
         {statuses.map((row) => (
-          <div key={row.id} className="settings-kv-row" style={{ gap: 8, flexWrap: "wrap" }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div key={row.id} className="settings-kv-row settings-kv-row--loose">
+            <div className="settings-vstack settings-vstack--tight">
+              <div className="settings-hstack">
                 <strong>{row.serverName}</strong>
                 <span className={`status-pill ${row.authorized && !row.expired ? "ok" : row.expired ? "warn" : ""}`}>
                   {row.authorized
@@ -124,20 +128,20 @@ export function McpOAuthSection(props: { onToast: (msg: string) => void }) {
                 </span>
               </div>
               {row.expiresAt && (
-                <span style={{ fontSize: 11, color: "var(--color-secondary)" }}>
+                <span className="settings-page-note">
                   {t("mcpOAuth.expiresAt", { time: formatDateTime(row.expiresAt, resolveLocale(readLanguagePref())) })}
                 </span>
               )}
               {row.lastRefreshError && (
-                <span style={{ fontSize: 11, color: "var(--color-error)" }}>
+                <span className="settings-error-note">
                   {row.lastRefreshError}
                 </span>
               )}
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div className="settings-hstack">
               <button
                 type="button"
-                className="btn sm primary"
+                className="btn sm"
                 disabled={busyServer === row.serverName}
                 onClick={() => void handleStart(row)}
               >

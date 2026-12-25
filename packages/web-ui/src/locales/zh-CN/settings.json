@@ -1187,6 +1187,7 @@
     "outcomePending": "待定",
     "outcomeError": "异常",
     "allWaypoints": "全部环节",
+    "limit": "条数上限",
     "refresh": "刷新",
     "copy": "复制文本",
     "showRaw": "显示原始行",
