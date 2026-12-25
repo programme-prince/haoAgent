@@ -167,6 +167,13 @@ export interface HubBackendBridge {
       refresh?: boolean;
     }
   ): Promise<string>;
+  listAgentQuotas(
+    ctx: HubCallerContext,
+    params: {
+      provider?: "codex-app" | "claude-sdk" | "antigravity" | "opencode" | "dsh";
+      refresh?: boolean;
+    }
+  ): Promise<string>;
   reportSubsessionBlocker(ctx: HubCallerContext, summary: string): Promise<Record<string, unknown>>;
   waitSubsessions(
     ctx: HubCallerContext,
@@ -178,6 +185,14 @@ export interface HubBackendBridge {
   listSubsessions(
     ctx: HubCallerContext,
     params: { includeLastReply: boolean }
+  ): Promise<Record<string, unknown>>;
+  cancelDispatch(
+    ctx: HubCallerContext,
+    params: { dispatchId: string; groupId?: string }
+  ): Promise<Record<string, unknown>>;
+  listActiveDispatches(
+    ctx: HubCallerContext,
+    params: { limit: number }
   ): Promise<Record<string, unknown>>;
   postToChannel(
     ctx: HubCallerContext,
@@ -631,6 +646,26 @@ export const HUB_MCP_TOOLS = [
     },
   },
   {
+    name: "list_agent_quotas",
+    description:
+      "查询本机各 AI 账户（Agent 引擎：codex-app / claude-sdk / antigravity / opencode / dsh）的登录状态与剩余额度，按引擎分组返回紧凑中文文本。用于派活前判断哪个引擎/账号还有额度、是否暂停或冷却中。只读查询，不返回任何 API key/token/本机路径等敏感字段。默认读取本地缓存快照（不访问上游，可能不是实时数据）；refresh=true 强制重新查询额度（传 provider 时仅刷新该引擎，否则刷新全部；逐账号调用上游 CLI/API，可能耗时数十秒，请勿频繁调用）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        provider: {
+          type: "string",
+          enum: ["codex-app", "claude-sdk", "antigravity", "opencode", "dsh"],
+          description: "可选：只查看某个引擎的账户与额度；不传时返回全部引擎",
+        },
+        refresh: {
+          type: "boolean",
+          default: false,
+          description: "可选：true 时强制刷新额度（绕过缓存，逐账号查询上游，可能耗时数十秒；传 provider 时仅刷新该引擎）",
+        },
+      },
+    },
+  },
+  {
     name: "dispatch_subsession",
     description:
       "【仅主会话可用】在当前 Bot 下新建（或复用）一个分会话并派发独立子任务。派发前应先调用 list_available_models 确认目标 Agent 及其实时模型池，再根据任务难度与性价比动态选定 runtime_type、model（同系优先新版）、reasoning_effort 并说明 selection_reason。",
@@ -721,6 +756,34 @@ export const HUB_MCP_TOOLS = [
       type: "object",
       properties: {
         include_last_reply: { type: "boolean", default: true },
+      },
+    },
+  },
+  {
+    name: "list_active_dispatches",
+    description:
+      "列出仍在运行或待审批（未终态）的派活任务及其 dispatch_id、目标 Bot、标题、开始时间，用于在取消前查询要终止的 dispatch_id。全局主控 Bot 可见全部；所属群聊的主控协调 Bot 可见本群全部；普通成员 Bot 仅能看到自己发起的派活。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", default: 50, description: "最多返回条数（默认 50，上限 200）" },
+      },
+    },
+  },
+  {
+    name: "cancel_dispatch",
+    description:
+      "终止一条进行中的派活任务（send_to_bot 派出的协作任务）。【仅全局主控 Bot、所属群聊的主控协调 Bot 或该派活的发起 Bot 可调用】幂等：重复取消或派活已结束时不报错，返回 already_terminal 与最终状态；若另一取消/结算正在进行中，会返回 cancelled=false、already_terminal=false，可稍后重试。会终止目标 Bot 正在执行的回合，项目会话派活会在群聊写入取消回执，且不会误杀复用同一会话的新任务。dispatch_id 可先用 list_active_dispatches 查询。",
+    inputSchema: {
+      type: "object",
+      required: ["dispatch_id"],
+      properties: {
+        dispatch_id: { type: "string", description: "要取消的派活任务 ID（如 dsp_xxx）" },
+        group_id: {
+          type: "string",
+          description:
+            "可选：派活所属的群聊频道 ID，用于校验归属；通常无需传入——系统会按 dispatch 记录自动解析所属频道，传入不匹配的 group_id 会返回未找到派活记录。",
+        },
       },
     },
   },
@@ -2003,6 +2066,24 @@ export class HubMcpHandler {
           refresh: args.refresh === true,
         });
       }
+      case "list_agent_quotas": {
+        const providerRaw = typeof args.provider === "string" ? args.provider.trim() : "";
+        const provider =
+          providerRaw === "codex-app" ||
+          providerRaw === "claude-sdk" ||
+          providerRaw === "antigravity" ||
+          providerRaw === "opencode" ||
+          providerRaw === "dsh"
+            ? providerRaw
+            : undefined;
+        if (providerRaw && !provider) {
+          throw new Error(`不支持的 provider: ${providerRaw}`);
+        }
+        return this.bridge.listAgentQuotas(ctx, {
+          provider,
+          refresh: args.refresh === true,
+        });
+      }
       case "dispatch_subsession": {
         const title = String(args.title || "").trim();
         const task = String(args.task || "").trim();
@@ -2070,6 +2151,20 @@ export class HubMcpHandler {
       case "list_subsessions": {
         return this.bridge.listSubsessions(ctx, {
           includeLastReply: args.include_last_reply !== false,
+        });
+      }
+      case "list_active_dispatches": {
+        const limitNum = Number(args.limit);
+        return this.bridge.listActiveDispatches(ctx, {
+          limit: Number.isFinite(limitNum) && limitNum >= 1 ? Math.min(200, Math.floor(limitNum)) : 50,
+        });
+      }
+      case "cancel_dispatch": {
+        const dispatchId = String(args.dispatch_id || "").trim();
+        if (!dispatchId) throw new Error("dispatch_id is required");
+        return this.bridge.cancelDispatch(ctx, {
+          dispatchId,
+          groupId: typeof args.group_id === "string" ? args.group_id.trim() || undefined : undefined,
         });
       }
       case "post_to_channel": {

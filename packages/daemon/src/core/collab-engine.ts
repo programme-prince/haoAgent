@@ -154,6 +154,8 @@ import { detectSensitiveMemory, inferPrivacyLabel, redactSensitiveText, type Bot
 import { ConversationSearchIndex, type ConversationSearchOptions } from "./conversation-search.js";
 import { detectRateLimitError, getCachedDshModels, type RuntimeManager, type RuntimeSession } from "@haoagent/runtime";
 import { isAiAccountProvider, type AiAccountStore, type FailoverResult } from "./ai-account-store.js";
+import { formatAgentQuotaToolOutput } from "./ai-account-quota-tool.js";
+import type { AiAccountProvider } from "@haoagent/shared";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
 import type { BotRegistry } from "./bot-registry.js";
@@ -6539,6 +6541,135 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
+  /**
+   * Hub MCP 侧取消派活：全局主控 Bot、所属群聊的主控协调 Bot 或发起 Bot 可取消。
+   * 与 cancelGroupDispatch 相比增加了调用方权限校验，并按 dispatch 记录自动解析所属频道；
+   * 已终态的派活返回幂等的结构化结果，不存在的派活仍返回 404。
+   */
+  async cancelDispatch(
+    ctx: HubCallerContext,
+    params: { dispatchId: string; groupId?: string }
+  ): Promise<Record<string, unknown>> {
+    const dispatchId = params.dispatchId;
+    const row = (
+      params.groupId
+        ? this.db
+            .prepare("SELECT * FROM bot_dispatches WHERE id = ? AND channel_id = ?")
+            .get(dispatchId, params.groupId)
+        : this.db.prepare("SELECT * FROM bot_dispatches WHERE id = ?").get(dispatchId)
+    ) as DispatchRow | undefined;
+    if (!row) throw new CodedError("collab.dispatchRecordNotFound", undefined, 404);
+
+    const caller = this.botRegistry.getBot(ctx.botId);
+    const group = this.getChannel(row.channel_id);
+    const isGroupCoordinator = group?.type === "group" && group.masterBotId === ctx.botId;
+    const canCancel = Boolean(caller?.isMaster || isGroupCoordinator || row.from_bot_id === ctx.botId);
+    if (!canCancel) {
+      throw new CodedError("collab.dispatchCancelNotAllowed", undefined, 403);
+    }
+
+    const terminalResult = (terminalRow: DispatchRow): Record<string, unknown> => {
+      let status: BotDispatchStatus = "completed";
+      if (terminalRow.terminal_json != null) {
+        try {
+          const terminal = JSON.parse(terminalRow.terminal_json) as BotDispatchTimelineBlock;
+          status = terminal.status ?? "completed";
+        } catch {
+          // Corrupted terminal payload: still report the dispatch as terminal.
+        }
+      }
+      return {
+        cancelled: false,
+        dispatch_id: dispatchId,
+        group_id: terminalRow.channel_id,
+        status,
+        already_terminal: true,
+      };
+    };
+
+    if (row.terminal_json != null) return terminalResult(row);
+
+    const result = await this.cancelGroupDispatch(row.channel_id, dispatchId);
+    if (result.cancelled) {
+      return {
+        cancelled: true,
+        already_terminal: false,
+        dispatch_id: dispatchId,
+        group_id: row.channel_id,
+        status: "cancelled",
+      };
+    }
+    // Another path (concurrent cancel or a finishing turn) may have settled in the meantime.
+    const latest = this.db
+      .prepare("SELECT * FROM bot_dispatches WHERE id = ? AND channel_id = ?")
+      .get(dispatchId, row.channel_id) as DispatchRow | undefined;
+    if (latest?.terminal_json != null) return terminalResult(latest);
+    return {
+      cancelled: false,
+      already_terminal: false,
+      dispatch_id: dispatchId,
+      group_id: row.channel_id,
+    };
+  }
+
+  /**
+   * 列出尚未进入终态（仍在运行/待审批）的派活任务。
+   * 全局主控 Bot 可看到全部；群聊主控协调 Bot 可看到本群全部；普通成员 Bot 仅能看到自己发起的派活
+   * （与其取消权限一致）。
+   */
+  async listActiveDispatches(ctx: HubCallerContext, params?: { limit?: number }): Promise<Record<string, unknown>> {
+    const caller = this.botRegistry.getBot(ctx.botId);
+    const isMaster = Boolean(caller?.isMaster);
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(params?.limit ?? 0) || 50));
+    const rows = (
+      isMaster
+        ? this.db
+            .prepare(
+              "SELECT * FROM bot_dispatches WHERE terminal_json IS NULL ORDER BY started_at_ms DESC LIMIT ?"
+            )
+            .all(safeLimit)
+        : this.db
+            .prepare(
+              `SELECT d.* FROM bot_dispatches d
+               JOIN channels c ON c.id = d.channel_id
+               WHERE d.terminal_json IS NULL
+                 AND (d.from_bot_id = ? OR (c.type = 'group' AND c.master_bot_id = ?))
+               ORDER BY d.started_at_ms DESC LIMIT ?`
+            )
+            .all(ctx.botId, ctx.botId, safeLimit)
+    ) as unknown as DispatchRow[];
+
+    const dispatches = rows.map((row) => {
+      let sent: BotDispatchTimelineBlock | undefined;
+      try {
+        sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
+      } catch {
+        sent = undefined;
+      }
+      const targetChannelId = row.target_channel_id ?? sent?.targetChannelId ?? null;
+      const pendingApprovals = targetChannelId
+        ? (
+            this.db
+              .prepare("SELECT COUNT(*) AS cnt FROM approvals WHERE channel_id = ? AND status = 'pending'")
+              .get(targetChannelId) as { cnt: number }
+          ).cnt
+        : 0;
+      return {
+        dispatch_id: row.id,
+        group_id: row.channel_id,
+        from_bot_id: row.from_bot_id,
+        target_bot_id: row.target_bot_id || sent?.targetBotId || "",
+        title: row.task_title || sent?.title || sent?.summary || "",
+        status: pendingApprovals > 0 ? ("waiting_approval" as const) : ("running" as const),
+        target_channel_id: targetChannelId,
+        session_mode: row.session_mode ?? sent?.sessionMode ?? "inline",
+        started_at: new Date(row.started_at_ms).toISOString(),
+      };
+    });
+
+    return { bot_id: ctx.botId, is_master: isMaster, active_dispatches: dispatches };
+  }
+
   async syncSessionToGroup(
     sessionId: string,
     options?: { wakeMaster?: boolean; messageId?: string }
@@ -7967,6 +8098,40 @@ export class CollabEngine implements HubBackendBridge {
         : undefined,
       unavailableRuntimes: remote ? {} : this.getUnavailableRuntimes(),
       query: params,
+    });
+  }
+
+  async listAgentQuotas(
+    ctx: HubCallerContext,
+    params: { provider?: AiAccountProvider; refresh?: boolean }
+  ): Promise<string> {
+    if (!this.aiAccountStore) {
+      return "当前 Daemon 未启用 AI 账户存储，无法查询额度。";
+    }
+    const remote = !!remoteCliHost(this.getChannel(ctx.channelId));
+    if (remote) {
+      return "远端会话不支持查询本机 AI 账户额度。";
+    }
+    let snapshot;
+    try {
+      if (params.refresh) {
+        const binaryOverrides = this.settingsStore?.getSettings().runtimeBinaryOverrides;
+        snapshot = params.provider
+          ? await this.aiAccountStore.refreshQuota(params.provider, { force: true, binaryOverrides })
+          : await this.aiAccountStore.refreshAllQuotas({ force: true, binaryOverrides });
+        this.eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "quota" });
+      } else {
+        snapshot = await this.aiAccountStore.getSnapshot();
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return `查询 AI 账户额度失败：${message}`;
+    }
+    return formatAgentQuotaToolOutput({
+      snapshot,
+      unavailableRuntimes: this.getUnavailableRuntimes(),
+      providerFilter: params.provider,
+      refreshed: params.refresh === true,
     });
   }
 

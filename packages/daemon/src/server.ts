@@ -316,6 +316,9 @@ export interface DaemonServerOptions {
   windowOccupancy?: WindowProbeProvider;
   conversationEmbedder?: TurnEmbedder;
   antigravityBridge?: AntigravityCredentialBackend;
+  /** Override the home directory / env used by AI account discovery (test isolation). */
+  aiAccountHomeDir?: string;
+  aiAccountEnv?: NodeJS.ProcessEnv;
   host?: string;
   port?: number;
   dataDir?: string;
@@ -1009,6 +1012,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     dataDir,
     db,
     antigravityBridge: options.antigravityBridge,
+    homeDir: options.aiAccountHomeDir,
+    env: options.aiAccountEnv,
   });
   const agentHistory = new AgentHistoryService(db, type => aiAccountStore.getLaunchEnvForRuntime(type));
   runtimeManager.setRuntimeEnvResolver((type) => aiAccountStore.getLaunchEnvForRuntime(type));
