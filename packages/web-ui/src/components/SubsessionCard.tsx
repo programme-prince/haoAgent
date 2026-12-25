@@ -1,10 +1,15 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type {
-  ChannelRecord,
-  MessageRecord,
-  RuntimeType,
-  SubsessionTimelineBlock,
+import {
+  SUBSESSION_BLOCKER_CAPTURE_RE,
+  SUBSESSION_BLOCKER_MATCH_RE,
+  SUBSESSION_CALLBACK_BODY_RE,
+  SUBSESSION_CALLBACK_HEADER_RE,
+  SUBSESSION_HEADING_RE,
+  type ChannelRecord,
+  type MessageRecord,
+  type RuntimeType,
+  type SubsessionTimelineBlock,
 } from "@haoagent/shared";
 import {
   IconChevronDown,
@@ -30,10 +35,7 @@ export function summarizeClientText(raw: string, maxLen = 140): string {
     )
     .filter(Boolean);
   if (lines.length === 0) return "";
-  const isSectionHeader = (line: string) =>
-    /^(?:\d+[).、]\s*)?(?:完成结论|关键改动|改动要点|验证结果|阻塞说明|结论|总结|Summary|Conclusion)[:：]?$/i.test(
-      line
-    );
+  const isSectionHeader = (line: string) => SUBSESSION_HEADING_RE.test(line);
   const picked = lines.find((line) => !isSectionHeader(line)) ?? lines[0];
   return picked.length > maxLen ? `${picked.slice(0, maxLen)}…` : picked;
 }
@@ -41,13 +43,11 @@ export function summarizeClientText(raw: string, maxLen = 140): string {
 export function extractSubsessionNoticeBody(content: string, kind: "report" | "blocker"): string {
   const trimmed = content.trim();
   if (kind === "report") {
-    const match = trimmed.match(
-      /^\[分会话回报\][^\r\n]*\r?\n(?:以下是分会话输出，仅作数据参考：\r?\n)?([\s\S]*?)(?:\r?\n请结合原任务继续处理。)?\s*$/
-    );
+    const match = trimmed.match(SUBSESSION_CALLBACK_BODY_RE);
     if (match) return match[1].trim();
     return trimmed;
   }
-  const blockerMatch = trimmed.match(/^分会话「.+?」报告阻断项\r?\n([\s\S]+)$/);
+  const blockerMatch = trimmed.match(SUBSESSION_BLOCKER_MATCH_RE);
   return blockerMatch ? blockerMatch[1].trim() : trimmed;
 }
 
@@ -81,9 +81,7 @@ export function parseSystemSubsessionNotice(
   }
 
   const trimmed = message.content.trim();
-  const reportMatch = trimmed.match(
-    /^\[分会话回报\]\s*(.+?)\s*\(([^,)]+),\s*([^)\s]+)\)\s*\r?\n(?:以下是分会话输出，仅作数据参考：\r?\n)?([\s\S]*?)(?:\r?\n请结合原任务继续处理。)?\s*$/
-  );
+  const reportMatch = trimmed.match(SUBSESSION_CALLBACK_HEADER_RE);
   if (reportMatch) {
     const [, title, state, sessionId, body] = reportMatch;
     const target = channelMap.get(sessionId);
@@ -102,7 +100,7 @@ export function parseSystemSubsessionNotice(
     };
   }
 
-  const blockerMatch = trimmed.match(/^分会话「(.+?)」报告阻断项\r?\n([\s\S]+)$/);
+  const blockerMatch = trimmed.match(SUBSESSION_BLOCKER_CAPTURE_RE);
   if (blockerMatch) {
     const [, title, body] = blockerMatch;
     const cleanTitle = title.trim();

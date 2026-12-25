@@ -90,27 +90,55 @@
       "reducedNote": "Reduced motion is enabled. The background will remain still.",
       "modeLabel": "Effect style",
       "modes": {
-        "code": { "label": "Code", "desc": "A koi school made from characters" },
-        "coins": { "label": "Coins", "desc": "Golden koi with coin-like scales" },
-        "koi": { "label": "Koi", "desc": "Realistic koi with water lilies and pebbles" },
-        "lollipops": { "label": "Lollipops", "desc": "A candy-colored school of lollipop fish" },
-        "text": { "label": "Text", "desc": "Fish formed from your own sentences" },
-        "hearts": { "label": "Hearts", "desc": "Glass-like hearts drifting upward on both sides" }
+        "code": {
+          "label": "Code",
+          "desc": "A koi school made from characters"
+        },
+        "coins": {
+          "label": "Coins",
+          "desc": "Golden koi with coin-like scales"
+        },
+        "koi": {
+          "label": "Koi",
+          "desc": "Realistic koi with water lilies and pebbles"
+        },
+        "lollipops": {
+          "label": "Lollipops",
+          "desc": "A candy-colored school of lollipop fish"
+        },
+        "text": {
+          "label": "Text",
+          "desc": "Fish formed from your own sentences"
+        },
+        "hearts": {
+          "label": "Hearts",
+          "desc": "Glass-like hearts drifting upward on both sides"
+        }
       },
       "customTextLabel": "Custom text",
       "scopeLabel": "Display scope",
       "scopeWorkbenchDesc": "Across the session rail, main canvas, and inspector for a wider effect area",
       "scopeChatDesc": "Only in the central chat area while sidebars keep solid backgrounds",
-      "scopes": { "workbench": "Whole workbench", "chat": "Chat only" },
+      "scopes": {
+        "workbench": "Whole workbench",
+        "chat": "Chat only"
+      },
       "fileViewLabel": "When opening files",
       "fileViewSidesWorkbenchDesc": "Keep the file panel clear while the fish move through the sidebars",
       "fileViewSidesChatDesc": "With Chat only selected, the effect hides automatically when a file opens",
       "fileViewTranslucentDesc": "Use a lightly translucent editor background so the effect shows through softly",
       "fileViewOffDesc": "Pause and hide effects on file tabs for focused reading and editing",
-      "fileViews": { "sides": "Side movement", "translucent": "Translucent", "off": "Auto-hide" },
+      "fileViews": {
+        "sides": "Side movement",
+        "translucent": "Translucent",
+        "off": "Auto-hide"
+      },
       "intensityLabel": "Intensity",
       "intensityDesc": "Soft is easier on focused reading while Normal gives clearer visual layers",
-      "intensities": { "soft": "Soft", "normal": "Normal" },
+      "intensities": {
+        "soft": "Soft",
+        "normal": "Normal"
+      },
       "dimLabel": "Dim reading area",
       "dimDesc": "Lower the effect contrast below the message reading column",
       "heartLabel": "Heart drift",
@@ -244,7 +272,9 @@
       "retrying": "Running...",
       "retry": "Retry",
       "closeLog": "Close execution log"
-    }
+    },
+    "agentCount_one": "{{count}} agent",
+    "agentCount_other": "{{count}} agents"
   },
   "mcp": {
     "title": "MCP Servers",
@@ -258,7 +288,9 @@
       "moreOptions": "More options",
       "importAndEdit": "Import and edit",
       "importedFrom": "Imported from {{sources}}",
-      "movedToast": "Moved \"{{name}}\" to haoAgent"
+      "movedToast": "Moved \"{{name}}\" to haoAgent",
+      "summary_one": "Found {{count}} server in {{sources}}",
+      "summary_other": "Found {{count}} servers in {{sources}}"
     },
     "servers": {
       "title": "Your servers",
@@ -365,7 +397,9 @@
       "saveFailed": "Failed to save workspace",
       "migrateTitle": "Also copy old workspace files to the new directory",
       "migrateHint": "Only copies files missing in the target directory; never overwrites or deletes originals; skips .git / node_modules",
-      "resetSessionTitle": "Reset the current Main session after saving so the new workspace takes effect immediately"
+      "resetSessionTitle": "Reset the current Main session after saving so the new workspace takes effect immediately",
+      "migrationCopied_one": "Copied {{count}} file{{skip}}",
+      "migrationCopied_other": "Copied {{count}} files{{skip}}"
     },
     "schedule": {
       "heading": "Schedule",
@@ -392,7 +426,9 @@
       "memoryManaged": "SQLite managed",
       "storageEngine": "Storage engine",
       "storageEngineVal": "SQLite dual-layer memory (global personal + Bot-specific)",
-      "memoryEmpty": "No Bot-specific memory yet. Manage global personal memory or import a DSH backup in the \"Long-term Memory\" inspector panel."
+      "memoryEmpty": "No Bot-specific memory yet. Manage global personal memory or import a DSH backup in the \"Long-term Memory\" inspector panel.",
+      "memoryCount_one": "{{count}} entry",
+      "memoryCount_other": "{{count}} entries"
     },
     "access": {
       "heading": "Access",
@@ -415,7 +451,9 @@
       "confirmText": "Permanently delete Bot \"{{name}}\"? This action cannot be undone.",
       "confirmDelete": "Confirm delete",
       "deletedToast": "Deleted Bot \"{{name}}\""
-    }
+    },
+    "count_one": "{{count}} Bot",
+    "count_other": "{{count}} Bots"
   },
   "notifications": {
     "title": "Notifications & Alerts",

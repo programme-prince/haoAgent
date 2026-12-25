@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { GitHubPullAction, GitHubPullView } from "@haoagent/shared";
@@ -64,13 +65,13 @@ export class GitHubPulls {
     const old = this.link(channel);
     if (background && !old?.watching) return {};
     if (input.action === "unlink") {
-      if (old && old.url !== input.url) throw new Error("PR 关联已变化，请刷新");
+      if (old && old.url !== input.url) throw new CodedError("core.prLinkChanged", undefined, 409);
       this.db.prepare("DELETE FROM github_pulls WHERE channel_id=? AND url=?").run(channel, input.url);
       return {};
     }
-    if (input.action === "bind" && old) throw new Error("请先解除此会话已有的 PR 关联");
+    if (input.action === "bind" && old) throw new CodedError("core.prUnlinkFirst", undefined, 409);
     if (!old && input.action !== "bind") return {};
-    if (input.action === "watch" && old?.url !== input.url) throw new Error("PR 关联已变化，请刷新");
+    if (input.action === "watch" && old?.url !== input.url) throw new CodedError("core.prLinkChanged", undefined, 409);
     if (input.action === "watch" && !input.enabled) {
       this.db.prepare("UPDATE github_pulls SET watching=0,revision=? WHERE channel_id=?").run(randomUUID(), channel);
       return { url: old!.url, watching: false };

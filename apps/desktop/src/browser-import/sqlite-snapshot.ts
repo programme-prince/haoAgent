@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -7,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 export class BrowserDbLockedError extends Error {
   readonly code = "BROWSER_DB_LOCKED";
   constructor(browserName: string) {
-    super(`无法读取 ${browserName} 数据文件（可能正在被浏览器占用）。请先完全退出 ${browserName}（含系统托盘后台进程）后重试。`);
+    super(dtCurrent("browserImport.dbLocked", { browser: browserName }));
   }
 }
 

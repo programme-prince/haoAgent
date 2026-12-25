@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -57,7 +58,7 @@ function upsertVaultEntries(items: Array<{ origin: string; username: string; pas
   skipped: number;
 } {
   if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error("当前系统安全存储（safeStorage）不可用，无法安全保存密码");
+    throw new Error(dtCurrent("browserImport.safeStorageUnavailable"));
   }
   const vault = readVault();
   const byKey = new Map<string, VaultEntry>();
@@ -133,7 +134,7 @@ export async function importPasswordsFromProfile(
 ): Promise<{ imported: number; skipped: number; failed: number; v20SkippedCount: number; locked?: boolean; error?: string }> {
   const resolved = resolveProfilePath(browserId, profileDir);
   if (!resolved) {
-    return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0, error: "未找到指定的浏览器配置文件" };
+    return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0, error: dtCurrent("browserImport.profileNotFound") };
   }
   if (resolved.kind !== "chromium") {
     return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0 };
@@ -146,7 +147,7 @@ export async function importPasswordsFromProfile(
   try {
     const masterKey = await readChromiumMasterKey(resolved.userDataDir);
     if (!masterKey) {
-      return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0, error: "无法读取浏览器加密密钥" };
+      return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0, error: dtCurrent("browserImport.keyUnreadable") };
     }
 
     const collected: Array<{ origin: string; username: string; password: string }> = [];
@@ -233,14 +234,14 @@ export function importPasswordsFromCsvFile(filePath: string): BrowserPasswordCsv
     const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
     const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
     if (lines.length < 2) {
-      return { ok: false, imported: 0, skipped: 0, error: "CSV 文件内容为空" };
+      return { ok: false, imported: 0, skipped: 0, error: dtCurrent("browserImport.csvEmpty") };
     }
     const header = parseCsvLine(lines[0]).map((h) => h.trim().toLowerCase());
     const urlIdx = header.indexOf("url");
     const userIdx = header.indexOf("username");
     const passIdx = header.indexOf("password");
     if (urlIdx < 0 || passIdx < 0) {
-      return { ok: false, imported: 0, skipped: 0, error: "CSV 缺少 url 或 password 列（支持 Chrome/Edge 导出格式）" };
+      return { ok: false, imported: 0, skipped: 0, error: dtCurrent("browserImport.csvMissingCols") };
     }
     const items: Array<{ origin: string; username: string; password: string }> = [];
     for (const line of lines.slice(1)) {

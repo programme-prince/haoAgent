@@ -1233,7 +1233,7 @@ export function InspectorBotSettingsSubview(props: {
         </button>
       </div>
 
-      {/* Group 1: 智能体 */}
+      {/* Group 1: Agent */}
       <div className="ins-settings-group">
         <div className="ins-section-label">{t("subviews.botSettings.sectionAgent")}</div>
         <div className="ins-group-box">
@@ -1327,7 +1327,7 @@ export function InspectorBotSettingsSubview(props: {
         </div>
       </div>
 
-      {/* Group 2: 灵魂与记忆 */}
+      {/* Group 2: Soul & Memory */}
       <div className="ins-settings-group">
         <div className="ins-section-label">{t("subviews.botSettings.sectionSoulMemory")}</div>
         <div className="ins-group-box">
@@ -1372,7 +1372,7 @@ export function InspectorBotSettingsSubview(props: {
         </div>
       </div>
 
-      {/* Group 3: 操作 */}
+      {/* Group 3: Actions */}
       <div className="ins-settings-group">
         <div className="ins-section-label">{t("subviews.botSettings.sectionMore")}</div>
         <div className="ins-group-box">
@@ -1517,7 +1517,7 @@ export function InspectorGroupSettingsSubview(props: {
         </div>
       </div>
 
-      {/* Group 1: 群聊配置 */}
+      {/* Group 1: Group Chat Config */}
       <div className="ins-settings-group">
         <div className="ins-section-label">{t("subviews.groupSettings.sectionConfig")}</div>
         <div className="ins-group-box">
@@ -1692,7 +1692,7 @@ export function InspectorGroupSettingsSubview(props: {
         </div>
       </div>
 
-      {/* Group 2: 成员 */}
+      {/* Group 2: Members */}
       <div className="ins-settings-group">
         <div className="ins-section-label">{t("subviews.groupSettings.sectionMembers")}</div>
         <div className="ins-group-box">
@@ -1711,7 +1711,7 @@ export function InspectorGroupSettingsSubview(props: {
         </div>
       </div>
 
-      {/* Group 3: 群记录 */}
+      {/* Group 3: Group History */}
       <div className="ins-settings-group">
         <div className="ins-section-label">{t("subviews.groupSettings.sectionFiles")}</div>
         <div className="ins-group-box">
@@ -1732,7 +1732,7 @@ export function InspectorGroupSettingsSubview(props: {
         </div>
       </div>
 
-      {/* Group 4: 更多 */}
+      {/* Group 4: More */}
       <div className="ins-settings-group">
         <div className="ins-section-label">{t("subviews.groupSettings.sectionMore")}</div>
         <div className="ins-group-box">

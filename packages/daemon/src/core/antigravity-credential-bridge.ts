@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import { execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -327,7 +328,7 @@ async function writeWindowsGenericCredential(
 ): Promise<void> {
   const buf = Buffer.from(contents, "utf8");
   if (buf.byteLength > MAX_WINDOWS_CREDENTIAL_BYTES) {
-    throw new Error("Antigravity 凭证体积超出 Windows 凭据管理器上限（2560 字节）");
+    throw new CodedError("core.antigravityCredentialTooLarge", undefined, 400);
   }
   const escapedTarget = target.replace(/'/g, "''");
   const escapedUser = user.replace(/'/g, "''");
@@ -469,7 +470,7 @@ export class NativeAntigravityCredentialBridge implements AntigravityCredentialB
   ): Promise<ParsedAntigravityCredential> {
     const parsed = parseAntigravityCredential(contents);
     if (!parsed) {
-      throw new Error("无效的 Antigravity 凭证格式，无法写入");
+      throw new CodedError("core.antigravityCredentialInvalid", undefined, 400);
     }
     const targetSlot: AntigravitySlot = parsed.unified ? "unified" : "legacy";
     const existing = await this.readSlot(targetSlot);

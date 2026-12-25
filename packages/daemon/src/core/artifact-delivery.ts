@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -46,7 +47,7 @@ export function dedupeExistingDirs(dirs: ReadonlyArray<string | undefined | null
 export function sanitizeArtifactFileName(name: string): string {
   const safeName = path.basename(name).replace(/[<>:"|?*\x00-\x1f]/g, "_").trim();
   if (!safeName || safeName === "." || safeName === ".." || WINDOWS_RESERVED_NAME_RE.test(safeName)) {
-    throw new Error("无效的 Artifact 文件名");
+    throw new CodedError("core.artifactInvalidFilename", undefined, 400);
   }
   return safeName;
 }
@@ -68,7 +69,7 @@ function allocateArtifactTargetPath(artifactsDir: string, safeName: string, atte
     const candidate = path.join(artifactsDir, buildSuffixedFileName(safeName, suffix));
     if (!fs.existsSync(candidate)) return candidate;
   }
-  throw new Error("无法为 Artifact 分配唯一文件名");
+  throw new CodedError("core.artifactUniqueNameFailed", undefined, 500);
 }
 
 function writeArtifactExclusively(artifactsDir: string, safeName: string, content: string): string {
@@ -82,7 +83,7 @@ function writeArtifactExclusively(artifactsDir: string, safeName: string, conten
       throw error;
     }
   }
-  throw new Error("无法写入 Artifact 文件");
+  throw new CodedError("core.artifactWriteFailed", undefined, 500);
 }
 
 function copyArtifactExclusively(artifactsDir: string, safeName: string, sourceAbs: string): string {
@@ -96,7 +97,7 @@ function copyArtifactExclusively(artifactsDir: string, safeName: string, sourceA
       throw error;
     }
   }
-  throw new Error("无法复制 Artifact 文件到附件目录");
+  throw new CodedError("core.artifactCopyFailed", undefined, 500);
 }
 
 export interface DeliverArtifactInput {
@@ -131,7 +132,7 @@ export function deliverArtifactFile(input: DeliverArtifactInput): DeliverArtifac
     const safeName = sanitizeArtifactFileName(input.filename);
     const size = Buffer.byteLength(input.content, "utf-8");
     if (size > maxBytes) {
-      throw new Error(`Artifact 文件过大（超过 ${maxMb} MB 上限）`);
+      throw new CodedError("core.artifactTooLarge", { maxMb }, 413);
     }
     fs.mkdirSync(artifactsDir, { recursive: true });
     const targetAbs = writeArtifactExclusively(artifactsDir, safeName, input.content);
@@ -144,15 +145,15 @@ export function deliverArtifactFile(input: DeliverArtifactInput): DeliverArtifac
   }
 
   if (typeof input.path !== "string" || !input.path.trim()) {
-    throw new Error("请提供 path，或同时提供 filename 与 content");
+    throw new CodedError("core.artifactInputRequired", undefined, 400);
   }
 
   const rawPath = input.path.trim();
   if (rawPath.includes("\0")) {
-    throw new Error("非法的 Artifact 路径");
+    throw new CodedError("core.artifactInvalidPath", undefined, 400);
   }
   if (/^[a-zA-Z]:(?![\\/])/.test(rawPath)) {
-    throw new Error("非法的 Artifact 路径");
+    throw new CodedError("core.artifactInvalidPath", undefined, 400);
   }
 
   const roots = dedupeExistingDirs(input.allowedRoots);
@@ -166,26 +167,26 @@ export function deliverArtifactFile(input: DeliverArtifactInput): DeliverArtifac
     const lstat = fs.lstatSync(resolved, { throwIfNoEntry: false });
     if (!lstat) {
       if (!roots.some((root) => isLexicallyWithinDir(root, resolved))) {
-        throw new Error("Artifact 文件位于允许目录之外");
+        throw new CodedError("core.artifactOutsideAllowed", undefined, 403);
       }
-      throw new Error(`找不到指定文件: ${input.path}`);
+      throw new CodedError("core.artifactFileNotFound", { path: input.path }, 404);
     }
     const stat = fs.statSync(resolved, { throwIfNoEntry: false });
     if (!stat) {
-      throw new Error(`找不到指定文件: ${input.path}`);
+      throw new CodedError("core.artifactFileNotFound", { path: input.path }, 404);
     }
     if (!stat.isFile()) {
-      throw new Error("Artifact 路径必须是文件");
+      throw new CodedError("core.artifactNotAFile", undefined, 400);
     }
     if (!roots.some((root) => isWithinRealDir(root, resolved, stat))) {
-      throw new Error("Artifact 文件位于允许目录之外");
+      throw new CodedError("core.artifactOutsideAllowed", undefined, 403);
     }
     sourceAbs = resolved;
     sourceStat = stat;
   } else {
     const segments = rawPath.split(/[\\/]/);
     if (segments.some((segment) => segment === "..")) {
-      throw new Error("非法的 Artifact 相对路径");
+      throw new CodedError("core.artifactInvalidRelativePath", undefined, 400);
     }
     // Windows-style relative paths must keep resolving on POSIX hosts too.
     const normalizedRel = segments.join("/");
@@ -197,22 +198,22 @@ export function deliverArtifactFile(input: DeliverArtifactInput): DeliverArtifac
       const stat = fs.statSync(candidate, { throwIfNoEntry: false });
       if (!stat) continue;
       if (!stat.isFile()) {
-        throw new Error("Artifact 路径必须是文件");
+        throw new CodedError("core.artifactNotAFile", undefined, 400);
       }
       if (!isWithinRealDir(root, candidate, stat)) {
-        throw new Error("Artifact 文件位于允许目录之外");
+        throw new CodedError("core.artifactOutsideAllowed", undefined, 403);
       }
       sourceAbs = candidate;
       sourceStat = stat;
       break;
     }
     if (!sourceAbs || !sourceStat) {
-      throw new Error(`找不到指定文件: ${input.path}`);
+      throw new CodedError("core.artifactFileNotFound", { path: input.path }, 404);
     }
   }
 
   if (sourceStat.size > maxBytes) {
-    throw new Error(`Artifact 文件过大（超过 ${maxMb} MB 上限）`);
+    throw new CodedError("core.artifactTooLarge", { maxMb }, 413);
   }
 
   // 优先直连当前频道工作区内的原文件（零复制，避免把项目文件反复拷进 botDir/groupDir 撑爆磁盘）。

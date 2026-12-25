@@ -33,6 +33,7 @@ function shortSessionId(id: string): string {
 function resumeCommandLabel(agent: TerminalAgentId): string {
   if (agent === "codex") return "codex resume";
   if (agent === "claude") return "claude --resume";
+  if (agent === "antigravity") return "agy --resume";
   return `${agent} --session`;
 }
 
@@ -91,6 +92,8 @@ export function TerminalAgentLauncher({
   const claudeOverride = context?.binaryOverrides?.claude || "";
   const opencodeOverride = context?.binaryOverrides?.opencode || "";
   const piOverride = context?.binaryOverrides?.pi || "";
+  const dshOverride = context?.binaryOverrides?.dsh || "";
+  const antigravityOverride = context?.binaryOverrides?.antigravity || "";
 
   const probe = useCallback(async () => {
     const bridge = window.__HAOAGENT_TERMINAL__;
@@ -103,6 +106,8 @@ export function TerminalAgentLauncher({
       if (claudeOverride) overrides.claude = claudeOverride;
       if (opencodeOverride) overrides.opencode = opencodeOverride;
       if (piOverride) overrides.pi = piOverride;
+      if (dshOverride) overrides.dsh = dshOverride;
+      if (antigravityOverride) overrides.antigravity = antigravityOverride;
       const result = await bridge.agents(overrides);
       setAgents(result);
     } catch (err) {
@@ -111,7 +116,7 @@ export function TerminalAgentLauncher({
     } finally {
       setLoading(false);
     }
-  }, [codexOverride, claudeOverride, opencodeOverride, piOverride, t]);
+  }, [codexOverride, claudeOverride, opencodeOverride, piOverride, dshOverride, antigravityOverride, t]);
 
   useEffect(() => {
     void probe();
@@ -139,6 +144,10 @@ export function TerminalAgentLauncher({
         return opencodeOverride;
       case "pi":
         return piOverride;
+      case "dsh":
+        return dshOverride;
+      case "antigravity":
+        return antigravityOverride;
     }
   }
 

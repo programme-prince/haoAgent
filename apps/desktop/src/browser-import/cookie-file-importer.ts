@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import fs from "node:fs";
 import type { BrowserCookieFileImportResult } from "@haoagent/shared";
 import { writeCookiesViaCdp, type CdpCookieInput } from "./cookie-writer-cdp.js";
@@ -123,7 +124,7 @@ export async function importCookieFileToPartition(
         imported: 0,
         skipped: parsed.skipped,
         failed: 0,
-        error: "文件中未找到有效的 Cookie 记录",
+        error: dtCurrent("browserImport.noValidCookies"),
       };
     }
     const written = await writeCookiesViaCdp(partition, parsed.cookies);

@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
@@ -40,7 +41,7 @@ async function git(cwd: string, args: string[]) {
   for (const key of ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR"]) delete (env as NodeJS.ProcessEnv)[key];
   const { stdout } = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
     { cwd, env, timeout: 5000, windowsHide: true, encoding: "buffer", maxBuffer: 2 * 1024 * 1024 });
-  if (!isUtf8(stdout)) throw new Error("文件名编码异常");
+  if (!isUtf8(stdout)) throw new CodedError("core.filenameEncodingInvalid", undefined, 400);
   return stdout.toString("utf8");
 }
 
@@ -48,12 +49,12 @@ async function metadata(cwd: string) {
   const output = await git(cwd, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir",
     "--git-common-dir", "HEAD", "--abbrev-ref", "HEAD"]);
   const [repo, dir, base, head, branch] = output.trimEnd().split(/\r?\n/);
-  if (!branch || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) throw new Error("HEAD 不可用");
+  if (!branch || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) throw new CodedError("core.headUnavailable", undefined, 409);
   const root = localDirectory(repo), gitDir = localDirectory(dir), common = localDirectory(base);
-  if (!containsDirectory(root, cwd)) throw new Error("仓库范围异常");
+  if (!containsDirectory(root, cwd)) throw new CodedError("core.repoScopeInvalid", undefined, 403);
   const indexPath = path.join(gitDir, "index");
   const stat = await fs.lstat(indexPath);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > READ_LIMIT) throw new Error("索引异常");
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > READ_LIMIT) throw new CodedError("core.indexInvalid", undefined, 409);
   const index = digest(await fs.readFile(indexPath));
   const identity = digest(JSON.stringify([cwd, root, gitDir, common, ...(await Promise.all([cwd, gitDir].map(async p => {
     const s = await fs.stat(p, { bigint: true });
@@ -143,7 +144,7 @@ export async function captureDisk(cwd: string, projectRoot?: string): Promise<Sn
     const files = new Map<string, Entry>();
     for (const item of tracked.split("\0").filter(Boolean)) {
       const sep = item.indexOf("\t");
-      if (sep < 0) throw new Error("索引条目异常");
+      if (sep < 0) throw new CodedError("core.indexEntryInvalid", undefined, 409);
       const name = item.slice(sep + 1);
       files.set(name, { path: name, stage: item.slice(0, sep) });
     }

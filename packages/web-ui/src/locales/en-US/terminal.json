@@ -62,7 +62,9 @@
       "unread": "{{count}} unread",
       "starting": "{{count}} starting",
       "completed": "{{count}} completed",
-      "total": "{{count}} terminals"
+      "total": "{{count}} terminals",
+      "total_one": "{{count}} terminal",
+      "total_other": "{{count}} terminals"
     },
     "triggerAria": "Background terminals and tasks: {{summary}}",
     "triggerTitle": "View terminal and agent task statuses across all workspaces (background completion won't steal focus)",

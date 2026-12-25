@@ -141,6 +141,7 @@ import {
   type WorkItemComment,
   type WorkItemRecord,
   type WorkItemStatus,
+  CodedError,
 } from "@haoagent/shared";
 import { isMentionAllToken, parseGroupMentions } from "@haoagent/shared/mentions";
 import type {
@@ -374,16 +375,16 @@ function remoteCliHost(channel?: ChannelRecord | null) {
 
 function assertRemoteSelection(type: RuntimeType, model?: string, health?: RuntimeHealthInfo[]) {
   if (!["claude-sdk", "codex-app", "pi"].includes(type)) {
-    throw new Error(`引擎 ${type} 不支持远端 CLI，请切换引擎或使用本地代理`);
+    throw new CodedError("collab.remoteCliUnsupported", { type }, 400);
   }
   if (model && isRoutingGroupModel(model)) {
-    throw new Error("远端 CLI 不能使用本机 group/ 路由别名，请选择远端实际模型或 CLI 默认模型");
+    throw new CodedError("collab.remoteGroupAliasUnsupported", undefined, 400);
   }
   if (!health) return;
   const runtime = health.find(r => r.type === type);
   if (!runtime?.available) throw new Error(runtime?.hint || `远端引擎 ${type} 不可用，请检查安装与凭据配置`);
   if (model && !runtime.models?.some(m => m.id === model)) {
-    throw new Error(`远端引擎 ${type} 未检测到模型「${model}」，请重新选择远端模型或使用 CLI 默认模型`);
+    throw new CodedError("collab.remoteModelNotFound", { type, model }, 400);
   }
 }
 
@@ -901,7 +902,7 @@ export class CollabEngine implements HubBackendBridge {
     if (link) {
       const channel = this.getChannel(String(link.channel_id));
       if (!channel || channel.projectId !== projectId || channel.hostId) {
-        throw new Error("历史会话已有其他项目关联。");
+        throw new CodedError("agentHistory.conflict", undefined, 409);
       }
       if (!channel.archived) return channel;
       this.restoreChannel(channel.id);
@@ -921,7 +922,7 @@ export class CollabEngine implements HubBackendBridge {
       | undefined;
     if (nativeMatch) {
       if (nativeMatch.project_id && nativeMatch.project_id !== projectId) {
-        throw new Error("该底层会话已关联到其他项目的 haoAgent 会话，无法重复恢复。");
+        throw new CodedError("collab.historyAlreadyLinkedOtherProject", undefined, 409);
       }
       if (nativeMatch.archived === 1) this.restoreChannel(nativeMatch.channel_id);
       const existing = this.getChannel(nativeMatch.channel_id);
@@ -947,10 +948,10 @@ export class CollabEngine implements HubBackendBridge {
     }
   ): ChannelRecord {
     const bot = this.botRegistry.getBot(botId);
-    if (!bot?.enabled) throw new Error("Bot 不可用");
+    if (!bot?.enabled) throw new CodedError("collab.botUnavailable", undefined, 409);
     const parent = input.parentSessionId ? this.getChannel(input.parentSessionId) : null;
     if (input.parentSessionId && (!parent?.session?.primary || parent.archived || parent.memberBotIds[0] !== botId)) {
-      throw new Error("请选择当前 Bot 的主会话作为父会话");
+      throw new CodedError("collab.selectPrimaryAsParent", undefined, 400);
     }
     const projectId = parent?.projectId ?? internalOptions?.projectId ?? input.projectId;
     const project = projectId
@@ -958,14 +959,14 @@ export class CollabEngine implements HubBackendBridge {
           | { root: string; host_id: string | null }
           | undefined)
       : null;
-    if (projectId && !project) throw new Error("项目已移除，请刷新");
+    if (projectId && !project) throw new CodedError("agentHistory.projectRemoved", undefined, 404);
     const projectHostId = project?.host_id ?? parent?.hostId ?? null;
     const workspaceRoot = internalOptions?.workspaceRoot ?? (parent?.workspaceRoot || String(project?.root ?? "") ||
       bot.workspaceRoot || this.settingsStore?.getSettings().defaultWorkspaceRoot || "");
     if (projectHostId) {
-      if (!validRemoteCwd(workspaceRoot)) throw new Error("远程项目工作目录无效");
+      if (!validRemoteCwd(workspaceRoot)) throw new CodedError("collab.remoteProjectCwdInvalid", undefined, 400);
     } else if (projectId && !fs.statSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory()) {
-      throw new Error("项目工作目录不存在");
+      throw new CodedError("collab.projectCwdMissing", undefined, 400);
     }
     const effectiveRemoteExecMode = projectHostId
       ? input.remoteExecutionMode ?? parent?.session?.remoteExecutionMode ?? "local-proxy" : null;
@@ -1014,7 +1015,7 @@ export class CollabEngine implements HubBackendBridge {
         .run(channel.id, effectiveRuntimeType, effectiveRemoteExecMode, effectivePolicy, effectiveModel, effectiveEffort);
       const history = internalOptions?.externalHistory;
       if (history) {
-        if (projectHostId) throw new Error("本机会话只能恢复到本机项目。");
+        if (projectHostId) throw new CodedError("agentHistory.localRestoreOnly", undefined, 409);
         this.saveRuntimeSession(botId, channel.id, history.runtimeType, history.providerSessionId, history.cwd);
         this.db.prepare(`INSERT INTO external_agent_session_links
           (external_session_id, channel_id, provider_session_id, runtime_type, storage_home, canonical_cwd, linked_at, cutoff_message_count)
@@ -1046,7 +1047,7 @@ export class CollabEngine implements HubBackendBridge {
     const sender = source?.sender_type === "bot" && typeof source.sender_bot_id === "string" && source.sender_bot_id;
     const botId = channel.type === "dm" ? channel.memberBotIds[0] : sender || channel.masterBotId || channel.memberBotIds[0];
     const bot = botId && this.botRegistry.getBot(botId);
-    if (!bot || !bot.enabled) throw new Error("对应的 Bot 当前不可用");
+    if (!bot || !bot.enabled) throw new CodedError("server.botUnavailable", undefined, 409);
     const parentType = channel.session?.runtimeType ?? bot.runtimeType;
     const runtimeType = sideChatEngine(parentType);
     const base = runtimeType === bot.runtimeType ? bot.runtimeConfig : {};
@@ -1060,9 +1061,9 @@ export class CollabEngine implements HubBackendBridge {
 
   openSideChat(channelId: string, workspaceRoot: string, messageId: string, selection?: string) {
     const parent = this.getChannel(channelId);
-    if (!parent) throw new Error("找不到父会话");
+    if (!parent) throw new CodedError("collab.parentSessionNotFound", undefined, 404);
     const row = this.branchPoint(channelId, messageId);
-    if (row.sender_type !== "user" && row.sender_type !== "bot") throw new Error("请选择用户消息或 Bot 回复");
+    if (row.sender_type !== "user" && row.sender_type !== "bot") throw new CodedError("collab.selectUserOrBotMessage", undefined, 400);
     return this.sideChats.open(parent, workspaceRoot, {
       id: messageId, content: String(row.content), createdAt: String(row.created_at),
     }, selection);
@@ -1093,7 +1094,7 @@ export class CollabEngine implements HubBackendBridge {
       if (source.type === "dm") {
         const botId = source.memberBotIds[0];
         const bot = botId ? this.botRegistry.getBot(botId) : null;
-        if (!bot?.enabled) throw new Error("Bot 不可用");
+        if (!bot?.enabled) throw new CodedError("collab.botUnavailable", undefined, 409);
         const runtimeType = source.session?.runtimeType ?? bot.runtimeType;
         const label = RUNTIME_DISPLAY_LABELS[runtimeType] ?? bot.name;
         const existingCount = this.listChannels().filter(
@@ -1187,7 +1188,7 @@ export class CollabEngine implements HubBackendBridge {
 
   async updateSessionPermissions(channelId: string, policy: ApprovalPolicy): Promise<ChannelRecord> {
     const channel = this.getChannel(channelId);
-    if (!channel?.session) throw new Error("只能为 Bot 私聊设置会话权限");
+    if (!channel?.session) throw new CodedError("collab.dmOnlySessionPermissions", undefined, 400);
     if (policy === "auto-safe") {
       const bot = this.botRegistry.getBot(channel.memberBotIds[0]);
       const type = channel.session.runtimeType;
@@ -1206,7 +1207,7 @@ export class CollabEngine implements HubBackendBridge {
         this.runtimeManager.getCapabilities(channel.session.runtimeType)
       )
     ) {
-      throw new Error("此代理不支持完全权限");
+      throw new CodedError("collab.fullAutoUnsupported", undefined, 400);
     }
     this.db.prepare(`INSERT INTO dm_session_settings (channel_id, approval_policy) VALUES (?, ?)
       ON CONFLICT(channel_id) DO UPDATE SET approval_policy = excluded.approval_policy`).run(channelId, policy);
@@ -1220,10 +1221,10 @@ export class CollabEngine implements HubBackendBridge {
     patch: UpdateSessionConfigInput
   ): Promise<ChannelRecord> {
     let channel = this.getChannel(channelId);
-    if (!channel?.session) throw new Error("只能为 Bot 私聊设置会话配置");
+    if (!channel?.session) throw new CodedError("collab.dmOnlySessionConfig", undefined, 400);
     const nextRuntime = patch.runtimeType ?? channel.session.runtimeType;
     if (nextRuntime !== channel.session.runtimeType && channel.session.busy) {
-      throw new Error("当前会话正在运行，请等待或停止后再切换智能体引擎");
+      throw new CodedError("collab.runningCannotSwitchRuntime", undefined, 409);
     }
 
     if (patch.approvalPolicy === "auto-safe") {
@@ -1236,9 +1237,9 @@ export class CollabEngine implements HubBackendBridge {
         throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
       }
       channel = this.getChannel(channelId);
-      if (!channel?.session) throw new Error("只能为 Bot 私聊设置会话配置");
+      if (!channel?.session) throw new CodedError("collab.dmOnlySessionConfig", undefined, 400);
       if (!patch.runtimeType && channel.session.runtimeType !== nextRuntime) {
-        throw new Error("审批校验期间会话引擎已变更，请重试");
+        throw new CodedError("collab.runtimeChangedDuringApproval", undefined, 409);
       }
     } else if (
       patch.approvalPolicy === "full-auto" &&
@@ -1248,14 +1249,14 @@ export class CollabEngine implements HubBackendBridge {
         this.runtimeManager.getCapabilities(nextRuntime)
       )
     ) {
-      throw new Error("此代理不支持完全权限");
+      throw new CodedError("collab.fullAutoUnsupported", undefined, 400);
     }
 
     const modeChanged = !!channel.hostId && patch.remoteExecutionMode !== undefined &&
       (patch.remoteExecutionMode ?? "local-proxy") !== channel.session.remoteExecutionMode;
     const runtimeChanged = nextRuntime !== channel.session.runtimeType || modeChanged;
     if (runtimeChanged && channel.session.busy) {
-      throw new Error("当前会话正在运行，请等待或停止后再切换智能体引擎");
+      throw new CodedError("collab.runningCannotSwitchRuntime", undefined, 409);
     }
     const existingRow = this.db
       .prepare("SELECT runtime_type, remote_execution_mode, approval_policy, model, reasoning_effort FROM dm_session_settings WHERE channel_id = ?")
@@ -1282,7 +1283,7 @@ export class CollabEngine implements HubBackendBridge {
           : existingRow?.model ?? null;
     const isOrchestrator = nextRuntime === "antigravity" && isAntigravityOrchestrator(storedModel);
     if (patch.orchestrator && !isOrchestrator) {
-      throw new Error("双模型配置仅适用于 Antigravity Orchestrator");
+      throw new CodedError("collab.dualModelOrchestratorOnly", undefined, 400);
     }
     const pair = patch.orchestrator !== undefined ? patch.orchestrator
       : isOrchestrator && !runtimeChanged && storedModel === existingRow?.model
@@ -1369,11 +1370,11 @@ export class CollabEngine implements HubBackendBridge {
       const project = this.db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(requestedProjectId) as
         | { root: string; host_id: string | null }
         | undefined;
-      if (!project) throw new Error(`项目不存在: ${requestedProjectId}`);
+      if (!project) throw new CodedError("collab.projectNotFoundById", { id: requestedProjectId }, 404);
       if (project.host_id) {
         resolvedHostId = project.host_id;
       } else if (!fs.statSync(project.root, { throwIfNoEntry: false })?.isDirectory()) {
-        throw new Error(`项目目录不存在: ${project.root}`);
+        throw new CodedError("collab.projectDirNotFound", { path: project.root }, 404);
       }
       resolvedWorkspaceRoot = project.root;
     }
@@ -1519,7 +1520,7 @@ export class CollabEngine implements HubBackendBridge {
     const existing = this.getChannel(channelId);
     if (!existing) return null;
     if (existing.type !== "group" && (existing.projectId || existing.worktreeBranch) && patch.workspaceRoot !== undefined && patch.workspaceRoot !== existing.workspaceRoot) {
-      throw new Error("项目会话不能更换工作目录，请新建会话");
+      throw new CodedError("collab.projectSessionCannotChangeCwd", undefined, 400);
     }
     const now = new Date().toISOString();
     let nextProjectId: string | null = existing.projectId ?? null;
@@ -1532,12 +1533,12 @@ export class CollabEngine implements HubBackendBridge {
         const project = this.db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(normalizedProjectId) as
           | { root: string; host_id: string | null }
           | undefined;
-        if (!project) throw new Error(`项目不存在: ${normalizedProjectId}`);
+        if (!project) throw new CodedError("collab.projectNotFoundById", { id: normalizedProjectId }, 404);
         if (project.host_id) {
           nextHostId = project.host_id;
         } else {
           if (!fs.statSync(project.root, { throwIfNoEntry: false })?.isDirectory()) {
-            throw new Error(`项目目录不存在: ${project.root}`);
+            throw new CodedError("collab.projectDirNotFound", { path: project.root }, 404);
           }
           nextHostId = null;
         }
@@ -1563,7 +1564,7 @@ export class CollabEngine implements HubBackendBridge {
         | { root: string }
         | undefined;
       if (project && patch.workspaceRoot !== project.root) {
-        throw new Error("已绑定项目的群聊不能更换工作目录，请先解绑项目");
+        throw new CodedError("collab.boundGroupCannotChangeCwd", undefined, 400);
       }
     }
 
@@ -1654,7 +1655,7 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   deleteChannel(channelId: string): boolean {
-    if (this.projectRuns.protectsChannel(channelId)) throw new Error("请先结束项目动作或跳过初始化");
+    if (this.projectRuns.protectsChannel(channelId)) throw new CodedError("collab.finishProjectActionFirst", undefined, 409);
     if (this.isSessionBusy(channelId)) void this.cancelChannel(channelId, { drainQueue: false });
     const children = this.db.prepare("SELECT id FROM channels WHERE parent_session_id = ?").all(channelId) as { id: string }[];
     const deleted = this.db.prepare("DELETE FROM channels WHERE id = ? RETURNING parent_session_id").get(channelId);
@@ -1738,9 +1739,9 @@ export class CollabEngine implements HubBackendBridge {
   archiveChannel(channelId: string): boolean {
     const channel = this.getChannel(channelId);
     if (!channel || channel.archived) return false;
-    if (channel.type !== "dm" && channel.type !== "group") throw new Error("当前只支持归档 Bot 会话或群聊");
+    if (channel.type !== "dm" && channel.type !== "group") throw new CodedError("collab.archiveOnlyDmOrGroup", undefined, 400);
     if (channel.type === "dm" && channelId === `ch_dm_${channel.memberBotIds[0]}`) {
-      throw new Error("默认主会话不能归档，请归档其他主会话或分会话");
+      throw new CodedError("collab.cannotArchiveDefaultPrimary", undefined, 400);
     }
 
     const ids = channel.type === "group" ? [channelId] : this.channelSubtreeIds(channelId);
@@ -1761,11 +1762,11 @@ export class CollabEngine implements HubBackendBridge {
       const activeDispatch = this.db
         .prepare("SELECT 1 FROM bot_dispatches WHERE channel_id = ? AND terminal_json IS NULL LIMIT 1")
         .get(channelId);
-      if (activeDispatch) throw new Error("该群聊仍有未结算的派活任务，请等待完成或取消后再归档");
+      if (activeDispatch) throw new CodedError("collab.groupHasActiveDispatch", undefined, 409);
       const activeAutomation = this.db
         .prepare("SELECT 1 FROM automations WHERE channel_id = ? AND enabled = 1 LIMIT 1")
         .get(channelId);
-      if (activeAutomation) throw new Error("该群聊仍有启用中的自动化任务，请先停用后再归档");
+      if (activeAutomation) throw new CodedError("collab.groupHasActiveAutomation", undefined, 409);
     }
 
     const now = new Date().toISOString();
@@ -1997,7 +1998,7 @@ export class CollabEngine implements HubBackendBridge {
   }> {
     const channel = this.getChannel(groupId);
     if (!channel || channel.type !== "group") {
-      throw new Error(`群聊不存在: ${groupId}`);
+      throw new CodedError("collab.groupNotFound", { id: groupId }, 404);
     }
     return {
       digest: this.groupCompactor.getDigest(groupId),
@@ -2018,7 +2019,7 @@ export class CollabEngine implements HubBackendBridge {
   ): GroupContextDigest {
     const channel = this.getChannel(groupId);
     if (!channel || channel.type !== "group") {
-      throw new Error(`群聊不存在: ${groupId}`);
+      throw new CodedError("collab.groupNotFound", { id: groupId }, 404);
     }
     return this.groupCompactor.updateDigestByUser(groupId, patch);
   }
@@ -2070,7 +2071,7 @@ export class CollabEngine implements HubBackendBridge {
   ): Promise<{ archive: GroupEpochArchive; digest: GroupContextDigest; dividerMessageId: string }> {
     const channel = this.getChannel(groupId);
     if (!channel || channel.type !== "group") {
-      throw new Error(`群聊不存在: ${groupId}`);
+      throw new CodedError("collab.groupNotFound", { id: groupId }, 404);
     }
     const { archive, digest, archivedMessageCount } = await this.groupCompactor.performEpochRollover(groupId, {
       reason: "manual_milestone",
@@ -2209,34 +2210,34 @@ export class CollabEngine implements HubBackendBridge {
     messageId: string,
     input: ReviseMessageInput
   ): Promise<ReviseMessageResult> {
-    if (this.deliveryStopped) throw new Error("服务正在关闭");
+    if (this.deliveryStopped) throw new CodedError("collab.serviceStopping", undefined, 503);
     const channel = this.getChannel(channelId);
-    if (!channel) throw new Error("会话不存在");
+    if (!channel) throw new CodedError("server.sessionMissing", undefined, 404);
     if (channel.hostId) {
       // Remote workspaces resolve cwd on the SSH host; in-place revision spawns a local CLI
       // which cannot open that path. Reject explicitly instead of failing mid-turn.
-      throw new Error("远程 SSH 会话暂不支持原位修订，请直接发送消息进行追问");
+      throw new CodedError("collab.remoteReviseUnsupported", undefined, 400);
     }
     this.assertWorkspaceAvailable(channel.workspaceRoot);
 
     if (this.isSessionBusy(channelId)) {
-      throw new Error("当前会话正在处理中，请等待本轮完成后再修订");
+      throw new CodedError("collab.sessionBusyCannotRevise", undefined, 409);
     }
 
     const msgRow = this.db
       .prepare("SELECT * FROM messages WHERE id = ? AND channel_id = ?")
       .get(messageId, channelId) as unknown as MessageRow | undefined;
-    if (!msgRow) throw new Error("目标消息不存在");
-    if (msgRow.sender_type !== "bot") throw new Error("仅支持对智能体回复发起原位提问或修订");
-    if (msgRow.status !== "done") throw new Error("仅支持对已完成的回复发起原位提问或修订");
-    if (!msgRow.content.trim()) throw new Error("目标消息没有可修订的文本内容");
+    if (!msgRow) throw new CodedError("collab.targetMessageNotFound", undefined, 404);
+    if (msgRow.sender_type !== "bot") throw new CodedError("collab.reviseBotRepliesOnly", undefined, 400);
+    if (msgRow.status !== "done") throw new CodedError("collab.reviseDoneRepliesOnly", undefined, 400);
+    if (!msgRow.content.trim()) throw new CodedError("collab.reviseEmptyMessage", undefined, 400);
 
     const botId = msgRow.sender_bot_id || channel.memberBotIds[0] || channel.masterBotId;
     const bot = botId ? this.botRegistry.getBot(botId) : null;
-    if (!bot || !bot.enabled) throw new Error("对应的 Bot 当前不可用");
+    if (!bot || !bot.enabled) throw new CodedError("server.botUnavailable", undefined, 409);
 
     const key = JSON.stringify([channel.id, bot.id]);
-    if (this.activeTurns.has(key)) throw new Error("此代理在该会话已有活动轮次");
+    if (this.activeTurns.has(key)) throw new CodedError("collab.agentHasActiveTurn", undefined, 409);
 
     const traceId = makeSortableId("rev");
     const controller = new AbortController();
@@ -2480,21 +2481,21 @@ export class CollabEngine implements HubBackendBridge {
     revisionId: string
   ): { message: MessageRecord; revision: MessageRevisionRecord } {
     const channel = this.getChannel(channelId);
-    if (!channel) throw new Error("会话不存在");
+    if (!channel) throw new CodedError("server.sessionMissing", undefined, 404);
     if (this.isSessionBusy(channelId)) {
-      throw new Error("当前会话正在处理中，请稍候再撤销修订");
+      throw new CodedError("collab.sessionBusyCannotRevert", undefined, 409);
     }
 
     const msgRow = this.db
       .prepare("SELECT * FROM messages WHERE id = ? AND channel_id = ?")
       .get(messageId, channelId) as unknown as MessageRow | undefined;
-    if (!msgRow) throw new Error("目标消息不存在");
+    if (!msgRow) throw new CodedError("collab.targetMessageNotFound", undefined, 404);
 
     const revRow = this.db
       .prepare("SELECT * FROM message_revisions WHERE id = ? AND message_id = ? AND channel_id = ?")
       .get(revisionId, messageId, channelId) as unknown as MessageRevisionRow | undefined;
-    if (!revRow) throw new Error("修订记录不存在");
-    if (revRow.status === "reverted") throw new Error("该修订已撤销");
+    if (!revRow) throw new CodedError("collab.revisionNotFound", undefined, 404);
+    if (revRow.status === "reverted") throw new CodedError("collab.revisionAlreadyReverted", undefined, 409);
 
     const revisionRecord = this.rowToRevision(revRow);
     const currentMsg = this.rowToMessage(msgRow);
@@ -2504,7 +2505,7 @@ export class CollabEngine implements HubBackendBridge {
       revisionRecord.patches
     );
     if (reverted.revertedCount === 0) {
-      throw new Error("原文已被后续修订覆盖，请先撤销更新的修订记录");
+      throw new CodedError("collab.revisionSuperseded", undefined, 409);
     }
 
     const now = new Date().toISOString();
@@ -2605,10 +2606,10 @@ export class CollabEngine implements HubBackendBridge {
     botMessageId?: string;
   }> {
     const queue = this.channelQueues.get(channelId);
-    if (this.waitingForInitialization(channelId)) throw new Error("请先完成或跳过 Worktree 初始化");
+    if (this.waitingForInitialization(channelId)) throw new CodedError("collab.finishWorktreeInitFirst", undefined, 409);
     const idx = queue ? queue.findIndex((item) => item.id === queueId) : -1;
     if (!queue || idx < 0) {
-      throw new Error("排队消息不存在或已开始执行");
+      throw new CodedError("collab.queuedMessageNotFound", undefined, 409);
     }
     const item = queue[idx];
     this.steeringQueueChannels.set(channelId, (this.steeringQueueChannels.get(channelId) ?? 0) + 1);
@@ -2722,7 +2723,7 @@ export class CollabEngine implements HubBackendBridge {
           await this.cancelChannel(channelId, { drainQueue: false });
           const becameIdle = await this.waitForChannelIdle(channelId, 8_000);
           if (!becameIdle) {
-            throw new Error("当前轮次尚未完全停止，请稍后再试");
+            throw new CodedError("collab.turnStillStopping", undefined, 409);
           }
         }
       } else {
@@ -3022,7 +3023,7 @@ export class CollabEngine implements HubBackendBridge {
     itemId: string,
     input: AnswerWorkItemInput
   ): { item: WorkItemRecord; comment: WorkItemComment; allAnswered: boolean; wokeBotId: string | null } {
-    if (!this.workItemStore) throw new Error("WorkItemStore 未初始化");
+    if (!this.workItemStore) throw new CodedError("collab.workItemStoreNotReady", undefined, 500);
     const res = this.workItemStore.answerQuestion(itemId, input);
     let wokeBotId: string | null = null;
 
@@ -3057,11 +3058,11 @@ export class CollabEngine implements HubBackendBridge {
    * 用户在前端确认/拒绝提议卡片（Offer Card）时执行实际动作并回传结果
    */
   decideOffer(offerId: string, input: DecideOfferInput): OfferRecord {
-    if (!this.offerHub) throw new Error("OfferHub 未初始化");
+    if (!this.offerHub) throw new CodedError("collab.offerHubNotReady", undefined, 500);
     const offer = this.offerHub.getOffer(offerId);
-    if (!offer) throw new Error(`提议卡片不存在: ${offerId}`);
+    if (!offer) throw new CodedError("core.offerNotFound", { id: offerId }, 404);
     if (offer.status !== "pending") {
-      throw new Error(`提议卡片已处理（当前状态: ${offer.status}）`);
+      throw new CodedError("core.offerAlreadyHandled", { id: offerId, status: offer.status }, 409);
     }
 
     if (input.decision === "reject") {
@@ -3111,7 +3112,7 @@ export class CollabEngine implements HubBackendBridge {
       const createdChannel = this.createChannel(parsed);
       result = { channelId: createdChannel.id, channelName: createdChannel.name };
     } else if (offer.kind === "add_mcp_server") {
-      if (!this.settingsStore) throw new Error("SettingsStore 未初始化");
+      if (!this.settingsStore) throw new CodedError("collab.settingsStoreNotReady", undefined, 500);
       const servers = normalizeMcpServerPayload(payload);
       const existingByName = new Map(
         this.settingsStore.listMcpServers().map((s) => [s.name.trim().toLowerCase(), s])
@@ -3138,7 +3139,7 @@ export class CollabEngine implements HubBackendBridge {
         name: applied[0]?.name ?? "",
       };
     } else if (offer.kind === "create_automation") {
-      if (!this.automationEngine) throw new Error("AutomationEngine 未初始化");
+      if (!this.automationEngine) throw new CodedError("collab.automationEngineNotReady", undefined, 500);
       const parsed = CreateAutomationInputSchema.parse(payload);
       const createdAuto = this.automationEngine.createAutomation({
         ...parsed,
@@ -3350,19 +3351,19 @@ export class CollabEngine implements HubBackendBridge {
   // ── 核心 Bot 执行单轮任务 ───────────────────────────────────────
 
   async runBotTurn(params: BotTurnParams): Promise<BotTurnResult> {
-    if (this.deliveryStopped) throw new Error("服务正在关闭");
+    if (this.deliveryStopped) throw new CodedError("collab.serviceStopping", undefined, 503);
     const channel = this.getChannel(params.channel.id);
-    if (!channel) throw new Error("会话不存在");
+    if (!channel) throw new CodedError("server.sessionMissing", undefined, 404);
     this.assertWorkspaceAvailable(channel.workspaceRoot);
     const group = this.activeGroupReplies.get(channel.id);
     if (params.reservedReply) {
       group?.controller.signal.throwIfAborted();
-      if (!channel.memberBotIds.includes(params.botId)) throw new Error("该 Bot 已退出群聊");
+      if (!channel.memberBotIds.includes(params.botId)) throw new CodedError("collab.botLeftGroup", undefined, 409);
     } else if (group?.botIds.has(params.botId)) {
-      throw new Error("该 Bot 已安排在本轮群聊回复中");
+      throw new CodedError("collab.botAlreadyQueuedInGroup", undefined, 409);
     }
     const key = JSON.stringify([channel.id, params.botId]);
-    if (this.activeTurns.has(key)) throw new Error("此代理在该会话已有活动轮次");
+    if (this.activeTurns.has(key)) throw new CodedError("collab.agentHasActiveTurn", undefined, 409);
     const controller = new AbortController();
     this.activeTurns.set(key, { botId: params.botId, channelId: channel.id, controller, dispatchId: params.dispatchId });
     this.botRegistry.setBusy(params.botId, true);
@@ -3414,7 +3415,7 @@ export class CollabEngine implements HubBackendBridge {
 
   assertWorkspaceAvailable(cwd: string): void {
     if (cwd && [...this.removingWorktrees].some(root => containsDirectory(root, cwd))) {
-      throw new Error("此 Worktree 正在移除，请稍后再试");
+      throw new CodedError("collab.worktreeRemoving", undefined, 409);
     }
   }
 
@@ -3429,7 +3430,7 @@ export class CollabEngine implements HubBackendBridge {
       ...[...activeChannels].map(id => this.getChannel(id)?.workspaceRoot),
     ];
     if (this.projectRuns.protects(cwd) || activePaths.some(directory => directory && containsDirectory(cwd, directory))) {
-      throw new Error("此 Worktree 有正在运行或排队的会话，请等待结束后再移除");
+      throw new CodedError("collab.worktreeHasActiveSessions", undefined, 409);
     }
     this.removingWorktrees.add(cwd);
     try { await remove(); } finally { this.removingWorktrees.delete(cwd); }
@@ -3442,13 +3443,13 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     if (params.hopDepth > params.channel.maxHops) {
-      throw new Error(`已达到频道最大协作深度限制 (${params.channel.maxHops})`);
+      throw new CodedError("collab.maxHopsReached", { maxHops: params.channel.maxHops }, 429);
     }
 
     if (!params.reservedReply) {
       const usedTurns = this.traceTurnCounts.get(params.traceId) ?? 0;
       if (usedTurns >= DEFAULT_MAX_BOT_TURNS) {
-        throw new Error(`单次请求协作调用次数达到上限 (${DEFAULT_MAX_BOT_TURNS})`);
+        throw new CodedError("collab.maxBotTurnsReached", { maxTurns: DEFAULT_MAX_BOT_TURNS }, 429);
       }
       this.traceTurnCounts.set(params.traceId, usedTurns + 1);
     }
@@ -3581,14 +3582,14 @@ export class CollabEngine implements HubBackendBridge {
     if (isRemoteChannel) {
       cwd = explicitWorkspaceOverride || existingSession?.cwd || params.channel.workspaceRoot;
       if (!validRemoteCwd(cwd)) {
-        throw new Error(`无效的远程工作目录：${cwd}`);
+        throw new CodedError("collab.invalidRemoteCwd", { cwd }, 400);
       }
       this.assertWorkspaceAvailable(cwd);
     } else if (explicitWorkspaceOverride) {
       cwd = explicitWorkspaceOverride;
       this.assertWorkspaceAvailable(cwd);
       if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
-        throw new Error(`指定的工作目录不存在：${cwd}`);
+        throw new CodedError("collab.cwdMissing", { cwd }, 404);
       }
     } else if (params.channel.type === "group") {
       this.ensureGroupScaffold(params.channel.id);
@@ -3900,20 +3901,20 @@ export class CollabEngine implements HubBackendBridge {
       if (historyLink && (params.channel.hostId || !shouldReuseExistingSession
         || runtimeType !== historyLink.runtime_type || existingSession?.external_session_id !== historyLink.provider_session_id
         || await canonicalDirectory(cwd) !== historyLink.canonical_cwd)) {
-        throw new Error("原生会话的工作目录或运行时已变化，请从智能体历史重新恢复。");
+        throw new CodedError("collab.nativeSessionChanged", undefined, 409);
       }
       if (params.channel.hostId) {
         const hostId = params.channel.hostId;
         const remoteExecMode = params.channel.session?.remoteExecutionMode ?? "local-proxy";
         if (runtimeType !== "mock") {
           if (!this.sshGateway) {
-            throw new Error("SSH 远程网关未就绪，无法启动远程会话");
+            throw new CodedError("collab.sshGatewayNotReady", undefined, 503);
           }
           const st = await this.sshGateway.withSftp(hostId, (sftp) =>
             createRemoteWorkspaceFs(sftp).stat(cwd)
           );
           if (!st.isDirectory) {
-            throw new Error(`远程工作目录不存在：${cwd}`);
+            throw new CodedError("collab.remoteCwdMissing", { cwd }, 404);
           }
           if (remoteExecMode === "remote-cli") {
             assertRemoteSelection(runtimeType, sessionModel);
@@ -3974,7 +3975,7 @@ export class CollabEngine implements HubBackendBridge {
           }
         }
       } else if ((params.channel.projectId || params.channel.worktreeBranch) && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
-        throw new Error(`工作目录不存在，请检查项目或 Worktree：${cwd}`);
+        throw new CodedError("collab.worktreeCwdMissing", { cwd }, 404);
       }
       if (remoteHost && !remoteTunnel) delete effectiveRuntimeConfig.env;
       const systemPrompt = await this.assembleSystemPrompt(
@@ -4008,7 +4009,7 @@ export class CollabEngine implements HubBackendBridge {
           validateResumeEnvironment: async (env?: Record<string, string>) => {
             const agent = runtimeHistoryAgent(runtimeType);
             if (agent && await resolveHistoryHome(agent, env) !== historyLink.storage_home) {
-              throw new Error("当前 Harness 账户使用了不同的会话存储目录，请切回原账户后重试。");
+              throw new CodedError("collab.differentHarnessStorageHome", undefined, 409);
             }
           },
         }),
@@ -4082,7 +4083,7 @@ export class CollabEngine implements HubBackendBridge {
               traceId: params.traceId,
               steer: async (steerInput: SendMessageInput) => {
                 if (steerClosed || signal.aborted || !session?.steerTurn) {
-                  throw new Error("当前轮次已结束");
+                  throw new CodedError("collab.turnEnded", undefined, 409);
                 }
                 const steeredPrompt = formatPromptWithAttachments(
                   steerInput.content,
@@ -4530,7 +4531,7 @@ export class CollabEngine implements HubBackendBridge {
         }
         if (ev.type === "session_ready" && ev.externalSessionId) {
           if (historyLink && ev.externalSessionId !== historyLink.provider_session_id) {
-            throw new Error("运行时返回了不同的会话 ID，原生恢复已停止。");
+            throw new CodedError("collab.runtimeSessionIdMismatch", undefined, 409);
           }
           currentExternalSessionId = ev.externalSessionId;
           if (shouldPersistRuntimeSession) {
@@ -5122,14 +5123,14 @@ export class CollabEngine implements HubBackendBridge {
     const channel = this.getChannel(ctx.channelId);
     const canManage = Boolean(caller?.isMaster || (channel?.type === "group" && channel.masterBotId === ctx.botId));
     if (!canManage) {
-      throw new Error("只有主控 Bot 可以修改其他 Bot 的设定");
+      throw new CodedError("collab.masterOnlyUpdateBot", undefined, 403);
     }
     const target = this.botRegistry.getBot(params.targetBotId);
     if (!target) {
-      throw new Error(`目标 Bot 不存在: ${params.targetBotId}`);
+      throw new CodedError("collab.targetBotNotFound", { id: params.targetBotId }, 404);
     }
     if (channel && !channel.memberBotIds.includes(target.id)) {
-      throw new Error(`目标 Bot ${params.targetBotId} 不是当前会话成员，不能从本会话修改其配置`);
+      throw new CodedError("collab.targetBotNotMember", { id: params.targetBotId }, 403);
     }
 
     const hasPatch =
@@ -5141,7 +5142,7 @@ export class CollabEngine implements HubBackendBridge {
       params.reasoningEffort !== undefined ||
       params.approvalPolicy !== undefined;
     if (!hasPatch) {
-      throw new Error("至少提供一个需要修改的字段（name / role / persona / runtime_type / model / reasoning_effort / approval_policy）");
+      throw new CodedError("collab.updateBotFieldRequired", undefined, 400);
     }
 
     const runtimeChanged = Boolean(params.runtimeType && params.runtimeType !== target.runtimeType);
@@ -5173,7 +5174,7 @@ export class CollabEngine implements HubBackendBridge {
         : {}),
     });
     if (!updated) {
-      throw new Error(`更新 Bot 失败: ${params.targetBotId}`);
+      throw new CodedError("collab.updateBotFailed", { id: params.targetBotId }, 500);
     }
     if (channel) {
       this.eventBus.emit(channel.id, ctx.traceId, { type: "bot.updated", bot: updated });
@@ -5203,7 +5204,7 @@ export class CollabEngine implements HubBackendBridge {
       bot?.workspaceRoot ||
       "";
     if (!baseDirectory || !fs.statSync(baseDirectory, { throwIfNoEntry: false })?.isDirectory()) {
-      throw new Error(`找不到可用的项目或 Git 工作目录：${baseDirectory || "(未绑定项目或工作目录)"}`);
+      throw new CodedError("collab.gitWorkspaceNotFound", { dir: baseDirectory || "(unbound)" }, 404);
     }
     const projectDirectory =
       projectRow?.root && (!explicit || containsDirectory(projectRow.root, explicit))
@@ -5221,7 +5222,7 @@ export class CollabEngine implements HubBackendBridge {
     params: { branch: string; baseDirectory?: string }
   ): Promise<Record<string, unknown>> {
     const branch = params.branch.trim();
-    if (!branch) throw new Error("branch 不能为空");
+    if (!branch) throw new CodedError("collab.branchRequired", undefined, 400);
     const { baseDirectory, projectDirectory, projectId } = this.resolveWorktreeBase(ctx, params.baseDirectory);
     const tree = await resolveWorktree(
       baseDirectory,
@@ -5264,13 +5265,13 @@ export class CollabEngine implements HubBackendBridge {
   ): Promise<Record<string, unknown>> {
     const targetPath = params.path.trim();
     if (!targetPath || !path.isAbsolute(targetPath)) {
-      throw new Error("path 必须是绝对路径");
+      throw new CodedError("collab.pathMustBeAbsolute", undefined, 400);
     }
     const { baseDirectory, projectId } = this.resolveWorktreeBase(ctx);
     const { worktrees } = await listRegisteredWorktrees(baseDirectory);
     const matched = worktrees.find((w) => !path.relative(w.path, targetPath));
     if (!matched) {
-      throw new Error(`找不到属于当前仓库的 Worktree：${targetPath}`);
+      throw new CodedError("collab.worktreeNotInRepo", { path: targetPath }, 404);
     }
     await removeWorktree(baseDirectory, matched.path, matched.missing, (dir, fn) =>
       this.withWorkspaceRemoval(dir, fn)
@@ -5347,7 +5348,7 @@ export class CollabEngine implements HubBackendBridge {
     options?: { aroundMessageId?: string; window?: number }
   ): Promise<MessageRecord[]> {
     const target = this.getChannel(channelId);
-    if (!target) throw new Error(`频道不存在: ${channelId}`);
+    if (!target) throw new CodedError("collab.channelNotFoundById", { id: channelId }, 404);
     const bot = this.botRegistry.getBot(ctx.botId);
     const currentChannel = this.getChannel(ctx.channelId);
     if (
@@ -5356,7 +5357,7 @@ export class CollabEngine implements HubBackendBridge {
       target.id !== ctx.channelId &&
       currentChannel?.sourceGroupId !== target.id
     ) {
-      throw new Error(`无权读取未参与的频道: ${channelId}`);
+      throw new CodedError("collab.channelAccessDenied", { id: channelId }, 403);
     }
     const rawMessages = options?.aroundMessageId
       ? this.messageContext(channelId, options.aroundMessageId, options.window ?? 4)
@@ -5862,19 +5863,19 @@ export class CollabEngine implements HubBackendBridge {
 
     const validateReusable = (candidate: ChannelRecord | null, strict: boolean): boolean => {
       if (!candidate || candidate.archived || candidate.type !== "dm") {
-        if (strict) throw new Error(`指定的目标会话不存在或已归档: ${targetSessionId}`);
+        if (strict) throw new CodedError("collab.targetSessionMissingOrArchived", { id: targetSessionId ?? "" }, 404);
         return false;
       }
       if (!candidate.sourceGroupId || candidate.sourceGroupId !== groupChannel.id) {
-        if (strict) throw new Error(`目标会话「${candidate.name}」不属于当前群聊，不能复用`);
+        if (strict) throw new CodedError("collab.targetSessionWrongGroup", { name: candidate.name }, 400);
         return false;
       }
       if (candidate.memberBotIds[0] !== targetBot.id) {
-        if (strict) throw new Error(`目标会话「${candidate.name}」不属于 Bot「${targetBot.name}」`);
+        if (strict) throw new CodedError("collab.targetSessionWrongBot", { name: candidate.name, bot: targetBot.name }, 400);
         return false;
       }
       if (candidate.projectId !== groupChannel.projectId) {
-        if (strict) throw new Error(`目标会话「${candidate.name}」不属于当前群绑定的项目`);
+        if (strict) throw new CodedError("collab.targetSessionWrongProject", { name: candidate.name }, 400);
         return false;
       }
       if (strict && explicitWorkspaceRoot && normalizeWorkspacePath(candidate.workspaceRoot) !== normalizedTargetWs) {
@@ -5886,7 +5887,7 @@ export class CollabEngine implements HubBackendBridge {
         return false;
       }
       if (this.activeTurns.has(JSON.stringify([candidate.id, targetBot.id])) || this.isSessionBusy(candidate.id)) {
-        if (strict) throw new Error(`目标会话「${candidate.name}」当前正在执行其他任务，请稍后再试或新开独立会话`);
+        if (strict) throw new CodedError("collab.targetSessionBusy", { name: candidate.name }, 409);
         return false;
       }
       return true;
@@ -6117,7 +6118,7 @@ export class CollabEngine implements HubBackendBridge {
     const row = this.db
       .prepare("SELECT * FROM bot_dispatches WHERE id = ? AND channel_id = ?")
       .get(dispatchId, groupId) as DispatchRow | undefined;
-    if (!row) throw new Error("未找到对应的派活记录");
+    if (!row) throw new CodedError("collab.dispatchRecordNotFound", undefined, 404);
     if (row.terminal_json != null) return { cancelled: false };
     if (!this.beginDispatchSettlement(dispatchId)) return { cancelled: false };
     try {
@@ -6209,10 +6210,10 @@ export class CollabEngine implements HubBackendBridge {
     options?: { wakeMaster?: boolean; messageId?: string }
   ): Promise<{ groupId: string; receiptMessageId: string; summary: string; wokeMaster: boolean }> {
     const session = this.getChannel(sessionId);
-    if (!session || session.type !== "dm") throw new Error("只能从项目主会话同步结果回群聊");
-    if (!session.sourceGroupId) throw new Error("当前会话不是由群聊派发创建的");
+    if (!session || session.type !== "dm") throw new CodedError("collab.syncFromPrimaryOnly", undefined, 400);
+    if (!session.sourceGroupId) throw new CodedError("collab.notDispatchedFromGroup", undefined, 400);
     const group = this.getChannel(session.sourceGroupId);
-    if (!group || group.archived) throw new Error("来源群聊不存在或已归档");
+    if (!group || group.archived) throw new CodedError("collab.sourceGroupMissingOrArchived", undefined, 404);
 
     const botId = session.memberBotIds[0];
     const bot = this.botRegistry.getBot(botId);
@@ -6224,7 +6225,7 @@ export class CollabEngine implements HubBackendBridge {
           .prepare("SELECT id, content, trace_id FROM messages WHERE channel_id = ? AND sender_type = 'bot' AND status = 'done' AND content != '' ORDER BY id DESC LIMIT 1")
           .get(sessionId) as { id: string; content: string; trace_id: string } | undefined);
     if (!botMsg || !botMsg.content.trim()) {
-      throw new Error("当前会话中暂无可同步的 Bot 完成回复");
+      throw new CodedError("collab.noCompletedReplyToSync", undefined, 409);
     }
 
     const summary = extractGroupResultSummary(botMsg.content);
@@ -6936,7 +6937,7 @@ export class CollabEngine implements HubBackendBridge {
 
   async reportSubsessionBlocker(ctx: HubCallerContext, summary: string): Promise<Record<string, unknown>> {
     const task = this.db.prepare("SELECT parent_id, title FROM subsession_tasks WHERE id = ? AND child_id = ? AND state = 'running'").get(ctx.traceId, ctx.channelId);
-    if (!task || !summary.trim()) throw new Error("需要在派发任务的执行轮次中提供阻断原因");
+    if (!task || !summary.trim()) throw new CodedError("collab.blockerReasonRequired", undefined, 400);
     const childChannel = this.getChannel(ctx.channelId);
     const trimmedSummary = summary.trim().slice(0, 2000);
     const blockerBlock: SubsessionTimelineBlock = {
@@ -7114,7 +7115,7 @@ export class CollabEngine implements HubBackendBridge {
   private async runtimePool(channel?: ChannelRecord | null, refresh = false) {
     const hostId = remoteCliHost(channel);
     if (!hostId) return this.runtimeManager.getCachedHealth();
-    if (!this.sshGateway) throw new Error("SSH 远程网关未就绪，无法探测远端引擎");
+    if (!this.sshGateway) throw new CodedError("collab.sshProbeNotReady", undefined, 503);
     return (await this.sshGateway.probeRuntimes(hostId, refresh)).runtimes;
   }
 
@@ -7145,7 +7146,7 @@ export class CollabEngine implements HubBackendBridge {
 
     const bot = this.botRegistry.getBot(ctx.botId);
     if (!bot || !bot.enabled) {
-      throw new Error(`Bot 不可用: ${ctx.botId}`);
+      throw new CodedError("collab.botUnavailableById", { id: ctx.botId }, 409);
     }
 
     const appender = this.getTurnBlockAppender(ctx);
@@ -7186,9 +7187,9 @@ export class CollabEngine implements HubBackendBridge {
     const bound = callerChannel.hostId || callerChannel.projectId || callerChannel.worktreeBranch;
     const project = params.workspaceRoot?.trim() || (bound ? callerChannel.workspaceRoot : taskProject(params.task));
     if (bound && project && workspacePath.relative(callerChannel.workspaceRoot, project)) {
-      throw new Error("请在当前项目或 Worktree 目录派发分会话，其他目录请另开主会话");
+      throw new CodedError("collab.subsessionOutsideProject", undefined, 400);
     }
-    if (callerChannel.hostId && project && !validRemoteCwd(project)) throw new Error("远程分会话目录无效");
+    if (callerChannel.hostId && project && !validRemoteCwd(project)) throw new CodedError("collab.remoteSubsessionCwdInvalid", undefined, 400);
     if (project && !callerChannel.hostId) {
       // On Windows a lone "\" or "/" prefix depends on the daemon's current drive, so require a drive or UNC path.
       const complete = process.platform === "win32" ? /^(?:[a-z]:[\\/]|\\\\)/i.test(project) : path.isAbsolute(project);
@@ -7196,7 +7197,7 @@ export class CollabEngine implements HubBackendBridge {
       if (complete && path.isAbsolute(project)) {
         try { exists = Boolean(fs.statSync(project, { throwIfNoEntry: false })?.isDirectory()); } catch { exists = false; }
       }
-      if (!exists) throw new Error(`分会话工作目录必须是存在的绝对目录：${project}`);
+      if (!exists) throw new CodedError("collab.subsessionCwdMustExist", { dir: project }, 400);
     }
     if (params.sessionId) {
       const existing = this.getChannel(params.sessionId);
@@ -7207,16 +7208,16 @@ export class CollabEngine implements HubBackendBridge {
         existing.memberBotIds[0] !== ctx.botId ||
         existing.session?.parentSessionId !== callerChannel.id
       ) {
-        throw new Error(`找不到属于当前主会话的可复用分会话: ${params.sessionId}`);
+        throw new CodedError("collab.reusableSubsessionNotFound", { id: params.sessionId }, 404);
       }
       if (existing.hostId !== callerChannel.hostId || remoteCliHost(existing) !== remote) {
-        throw new Error("该分会话的执行主机或模式与主会话不一致，请新建分会话");
+        throw new CodedError("collab.subsessionModeMismatch", undefined, 400);
       }
       if (existing.session?.busy) {
-        throw new Error(`分会话「${existing.name}」正在运行中，请先等待其完成或新建另一个分会话`);
+        throw new CodedError("collab.subsessionRunning", { name: existing.name }, 409);
       }
       if (project && workspacePath.relative(existing.workspaceRoot, project) !== "") {
-        throw new Error(`该分会话绑定 ${existing.workspaceRoot}，请为 ${project} 新建分会话`);
+        throw new CodedError("collab.subsessionBoundOtherDir", { bound: existing.workspaceRoot, target: project }, 409);
       }
       const reusePolicy = clampApprovalPolicy(params.approvalPolicy ?? existing.session.approvalPolicy, callerChannel.session.approvalPolicy);
       const resolved = resolveSubsessionDispatchConfig({
@@ -7437,7 +7438,7 @@ export class CollabEngine implements HubBackendBridge {
   ): Promise<Record<string, unknown>> {
     const callerChannel = this.getChannel(ctx.channelId);
     if (!callerChannel?.session?.primary || callerChannel.memberBotIds[0] !== ctx.botId) {
-      throw new Error("只有 Bot 的主会话可以调用 wait_subsessions 回收分会话结果");
+      throw new CodedError("collab.waitSubsessionsPrimaryOnly", undefined, 403);
     }
 
     const uniqueIds = Array.from(new Set(params.sessionIds));
@@ -8123,7 +8124,7 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   async proposeAction(ctx: HubCallerContext, input: CreateOfferInput): Promise<OfferRecord> {
-    if (!this.offerHub) throw new Error("OfferHub 未初始化");
+    if (!this.offerHub) throw new CodedError("collab.offerHubNotReady", undefined, 500);
     let normalizedPayload = input.payload;
     let summary = input.summary;
     if (input.kind === "add_mcp_server") {
@@ -8290,7 +8291,7 @@ export class CollabEngine implements HubBackendBridge {
     ctx: HubCallerContext,
     params: { channelOnly: boolean; status?: WorkItemStatus; includeClosed: boolean; limit: number }
   ): Promise<WorkItemRecord[]> {
-    if (!this.workItemStore) throw new Error("WorkItemStore 未初始化");
+    if (!this.workItemStore) throw new CodedError("collab.workItemStoreNotReady", undefined, 500);
     return this.workItemStore.listItems({
       channelId: params.channelOnly ? ctx.channelId : undefined,
       status: params.status,
@@ -8300,12 +8301,12 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   async getItem(_ctx: HubCallerContext, itemId: string): Promise<WorkItemRecord | null> {
-    if (!this.workItemStore) throw new Error("WorkItemStore 未初始化");
+    if (!this.workItemStore) throw new CodedError("collab.workItemStoreNotReady", undefined, 500);
     return this.workItemStore.getItem(itemId, true);
   }
 
   async createItem(ctx: HubCallerContext, input: CreateWorkItemInput): Promise<WorkItemRecord> {
-    if (!this.workItemStore) throw new Error("WorkItemStore 未初始化");
+    if (!this.workItemStore) throw new CodedError("collab.workItemStoreNotReady", undefined, 500);
     return this.workItemStore.createItem({
       ...input,
       channelId: input.channelId || ctx.channelId,
@@ -8318,7 +8319,7 @@ export class CollabEngine implements HubBackendBridge {
     itemId: string,
     input: UpdateWorkItemInput
   ): Promise<WorkItemRecord> {
-    if (!this.workItemStore) throw new Error("WorkItemStore 未初始化");
+    if (!this.workItemStore) throw new CodedError("collab.workItemStoreNotReady", undefined, 500);
     return this.workItemStore.updateItem(itemId, input, {
       authorType: "bot",
       authorId: ctx.botId,
@@ -8330,7 +8331,7 @@ export class CollabEngine implements HubBackendBridge {
     itemId: string,
     content: string
   ): Promise<WorkItemComment> {
-    if (!this.workItemStore) throw new Error("WorkItemStore 未初始化");
+    if (!this.workItemStore) throw new CodedError("collab.workItemStoreNotReady", undefined, 500);
     return this.workItemStore.addComment(itemId, {
       content,
       authorType: "bot",
@@ -8344,7 +8345,7 @@ export class CollabEngine implements HubBackendBridge {
     itemId: string,
     input: CloseWorkItemInput
   ): Promise<WorkItemRecord> {
-    if (!this.workItemStore) throw new Error("WorkItemStore 未初始化");
+    if (!this.workItemStore) throw new CodedError("collab.workItemStoreNotReady", undefined, 500);
     return this.workItemStore.closeItem(itemId, input, {
       authorType: "bot",
       authorId: ctx.botId,
@@ -8352,7 +8353,7 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   async listAutomations(ctx: HubCallerContext, allBots: boolean): Promise<AutomationRecord[]> {
-    if (!this.automationEngine) throw new Error("AutomationEngine 未初始化");
+    if (!this.automationEngine) throw new CodedError("collab.automationEngineNotReady", undefined, 500);
     return this.automationEngine.listAutomations(allBots ? undefined : { botId: ctx.botId });
   }
 
@@ -8360,7 +8361,7 @@ export class CollabEngine implements HubBackendBridge {
     ctx: HubCallerContext,
     input: CreateAutomationInput
   ): Promise<AutomationRecord> {
-    if (!this.automationEngine) throw new Error("AutomationEngine 未初始化");
+    if (!this.automationEngine) throw new CodedError("collab.automationEngineNotReady", undefined, 500);
     return this.automationEngine.createAutomation({
       ...input,
       botId: input.botId || ctx.botId,
@@ -8373,7 +8374,7 @@ export class CollabEngine implements HubBackendBridge {
     automationId: string,
     input: UpdateAutomationInput
   ): Promise<AutomationRecord | null> {
-    if (!this.automationEngine) throw new Error("AutomationEngine 未初始化");
+    if (!this.automationEngine) throw new CodedError("collab.automationEngineNotReady", undefined, 500);
     return this.automationEngine.updateAutomation(automationId, input);
   }
 
@@ -8381,7 +8382,7 @@ export class CollabEngine implements HubBackendBridge {
     _ctx: HubCallerContext,
     automationId: string
   ): Promise<{ deleted: boolean }> {
-    if (!this.automationEngine) throw new Error("AutomationEngine 未初始化");
+    if (!this.automationEngine) throw new CodedError("collab.automationEngineNotReady", undefined, 500);
     return { deleted: this.automationEngine.deleteAutomation(automationId) };
   }
 
@@ -8424,15 +8425,15 @@ export class CollabEngine implements HubBackendBridge {
   ): Promise<Record<string, unknown>> {
     const channel = this.getChannel(ctx.channelId);
     if (!channel || !channel.hostId || !channel.memberBotIds.includes(ctx.botId)) {
-      throw new Error("当前会话未绑定远程 SSH 工作区或无访问权限");
+      throw new CodedError("collab.noRemoteWorkspaceAccess", undefined, 403);
     }
     if (!this.sshGateway) {
-      throw new Error("SSH 远程网关未就绪");
+      throw new CodedError("collab.sshGatewayUnavailable", undefined, 503);
     }
     const hostId = channel.hostId;
     const rootDir = channel.workspaceRoot;
     if (!validRemoteCwd(rootDir)) {
-      throw new Error("远程工作区根目录路径无效");
+      throw new CodedError("collab.remoteRootInvalid", undefined, 400);
     }
     const bot = this.botRegistry.getBot(ctx.botId);
     const runtimeType = channel.session?.runtimeType ?? bot?.runtimeType;
@@ -8458,14 +8459,14 @@ export class CollabEngine implements HubBackendBridge {
       });
       const res = await promise;
       if (res.status !== "allowed") {
-        throw new Error(`用户未批准本次远程操作（${res.status}，审批单 ${record.id}）`);
+        throw new CodedError("collab.remoteOpNotApproved", { status: res.status, id: record.id }, 403);
       }
     };
 
     if (op.action === "list_files") {
       const rel = (op.path ? stripEdgeSlashes(op.path.trim()) : "") || "";
       const dir = rel ? resolveSafeRemotePath(rootDir, rel) : rootDir;
-      if (!dir) throw new Error("目标路径超出远程工作区范围");
+      if (!dir) throw new CodedError("collab.remotePathOutOfBounds", undefined, 403);
       const nodes = await this.sshGateway.withSftp(hostId, async (sftp) => {
         const rfs = createRemoteWorkspaceFs(sftp);
         if (rel) await assertRemotePathWithinRoot(rfs, rootDir, dir);
@@ -8476,25 +8477,25 @@ export class CollabEngine implements HubBackendBridge {
 
     if (op.action === "read_file") {
       const target = resolveSafeRemotePath(rootDir, op.path);
-      if (!target) throw new Error("文件路径超出远程工作区范围");
+      if (!target) throw new CodedError("collab.remoteFileOutOfBounds", undefined, 403);
       const content = await this.sshGateway.withSftp(hostId, async (sftp) => {
         const rfs = createRemoteWorkspaceFs(sftp);
         await assertRemotePathWithinRoot(rfs, rootDir, target);
         const st = await rfs.stat(target);
-        if (st.isDirectory) throw new Error("目标是目录，请使用 remote_list_files");
-        if (st.size > 512 * 1024) throw new Error(`远程文件过大（${st.size} 字节，上限 512 KB）`);
+        if (st.isDirectory) throw new CodedError("collab.remoteTargetIsDir", undefined, 400);
+        if (st.size > 512 * 1024) throw new CodedError("collab.remoteFileTooLarge", { size: st.size }, 413);
         return (await rfs.readFile(target)).toString("utf8");
       });
       const lines = content.split(/\r?\n/);
       const rawStart = Math.floor(op.startLine ?? 1);
-      if (!Number.isFinite(rawStart)) throw new Error("startLine 必须是数字");
+      if (!Number.isFinite(rawStart)) throw new CodedError("collab.startLineMustBeNumber", undefined, 400);
       const rawEnd = op.endLine === undefined ? undefined : Math.floor(op.endLine);
       if (rawEnd !== undefined && (!Number.isFinite(rawEnd) || rawEnd < 1)) {
-        throw new Error(`endLine 必须是正整数，收到 ${op.endLine}`);
+        throw new CodedError("collab.endLineMustBePositiveInt", { value: String(op.endLine) }, 400);
       }
       const start = Math.max(1, Math.min(rawStart, lines.length));
       const end = Math.min(lines.length, rawEnd ?? Math.min(lines.length, start + 399));
-      if (start > end) throw new Error(`行范围无效：startLine ${start} 大于 endLine ${end}（文件共 ${lines.length} 行）`);
+      if (start > end) throw new CodedError("collab.lineRangeInvalid", { start, end, total: lines.length }, 400);
       const sliced = lines.slice(start - 1, end).map((line, idx) => `${start + idx}: ${line}`).join("\n");
       return {
         path: op.path,
@@ -8508,9 +8509,9 @@ export class CollabEngine implements HubBackendBridge {
 
     if (op.action === "write_file") {
       const target = resolveSafeRemotePath(rootDir, op.path);
-      if (!target) throw new Error("文件路径超出远程工作区范围");
+      if (!target) throw new CodedError("collab.remoteFileOutOfBounds", undefined, 403);
       if (Buffer.byteLength(op.content, "utf8") > 1024 * 1024) {
-        throw new Error("写入内容过大（上限 1 MB）");
+        throw new CodedError("collab.remoteWriteTooLarge", undefined, 413);
       }
       if (policy === "ask-all") {
         await requestOpApproval("file_write", `写入远程文件 ${op.path}（${hostLabel}）`, {
@@ -8529,7 +8530,7 @@ export class CollabEngine implements HubBackendBridge {
             acc = `${acc}/${seg}`;
             try {
               const st = await rfs.lstat(acc);
-              if (!st.isDirectory) throw new Error(`父路径不是目录: ${acc}`);
+              if (!st.isDirectory) throw new CodedError("collab.remoteParentNotDir", { path: acc }, 400);
             } catch (err) {
               if (err instanceof Error && err.message.includes("不存在")) {
                 await rfs.mkdir(acc);
@@ -8547,7 +8548,7 @@ export class CollabEngine implements HubBackendBridge {
 
     if (op.action === "edit_file") {
       const target = resolveSafeRemotePath(rootDir, op.path);
-      if (!target) throw new Error("文件路径超出远程工作区范围");
+      if (!target) throw new CodedError("collab.remoteFileOutOfBounds", undefined, 403);
       if (policy === "ask-all") {
         await requestOpApproval("file_write", `编辑远程文件 ${op.path}（${hostLabel}）`, {
           hostId,
@@ -8560,7 +8561,7 @@ export class CollabEngine implements HubBackendBridge {
         await assertRemotePathWithinRoot(rfs, rootDir, target);
         const raw = (await rfs.readFile(target)).toString("utf8");
         if (!raw.includes(op.target)) {
-          throw new Error("未在远程文件中找到精确匹配的 target 片段");
+          throw new CodedError("collab.remoteTargetNotFound", undefined, 404);
         }
         let count = 0;
         let updated: string;
@@ -8583,7 +8584,7 @@ export class CollabEngine implements HubBackendBridge {
       const subRel = op.path ? stripEdgeSlashes(op.path.trim()) : undefined;
       if (subRel) {
         const safeSub = resolveSafeRemotePath(rootDir, subRel);
-        if (!safeSub) throw new Error("搜索路径超出远程工作区范围");
+        if (!safeSub) throw new CodedError("collab.remoteSearchPathOutOfBounds", undefined, 403);
       }
       const found = await this.sshGateway.searchFiles(hostId, rootDir, op.query, subRel || undefined, op.maxResults);
       return { root: rootDir, query: op.query, ...found };
@@ -8592,7 +8593,7 @@ export class CollabEngine implements HubBackendBridge {
     // exec_command
     const subCwd = op.cwd ? stripEdgeSlashes(op.cwd.trim()) : undefined;
     const execDir = subCwd ? resolveSafeRemotePath(rootDir, subCwd) : rootDir;
-    if (!execDir) throw new Error("命令执行目录超出远程工作区范围");
+    if (!execDir) throw new CodedError("collab.remoteExecDirOutOfBounds", undefined, 403);
     if (policy !== "full-auto") {
       await requestOpApproval(
         "command",
@@ -8619,7 +8620,7 @@ export class CollabEngine implements HubBackendBridge {
   ): Promise<Record<string, unknown>> {
     const channel = this.getChannel(ctx.channelId);
     if (!channel || !channel.memberBotIds.includes(ctx.botId)) {
-      throw new Error("当前 Bot 不属于目标会话，拒绝访问终端");
+      throw new CodedError("collab.terminalBotNotInSession", undefined, 403);
     }
 
     const preview =

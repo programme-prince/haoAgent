@@ -5,10 +5,14 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 const port = process.env.HAOAGENT_PORT || "18790";
 const host = process.env.HAOAGENT_HOST || "127.0.0.1";
 
+const isZh = () => (navigator.language || "zh-CN").toLowerCase().startsWith("zh");
+
 contextBridge.exposeInMainWorld("__HAOAGENT_API__", `http://${host}:${port}`);
 contextBridge.exposeInMainWorld("__HAOAGENT_CHOOSE_PROJECT__", () => ipcRenderer.invoke("haoagent:choose-project"));
 contextBridge.exposeInMainWorld("__HAOAGENT_REVEAL_FILE__", async (filePath: string) => {
-  if (!navigator.userActivation.isActive) throw new Error("请点击文件名定位文件");
+  if (!navigator.userActivation.isActive) {
+    throw new Error(isZh() ? "请点击文件名定位文件" : "Click a filename to reveal it");
+  }
   return ipcRenderer.invoke("haoagent:reveal-file", filePath);
 });
 
@@ -40,7 +44,9 @@ contextBridge.exposeInMainWorld("__HAOAGENT_SET_BADGE__", (count: number) =>
 contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
   supported: true,
   openExternal: async (url: string) => {
-    if (!navigator.userActivation.isActive) throw new Error("请通过点击按钮打开外部链接");
+    if (!navigator.userActivation.isActive) {
+      throw new Error(isZh() ? "请通过点击按钮打开外部链接" : "Click a button to open an external link");
+    }
     return ipcRenderer.invoke("haoagent:browser-open-external", url);
   },
   openDevTools: (guestId: number) => ipcRenderer.invoke("haoagent:browser-open-devtools", guestId),
@@ -137,7 +143,9 @@ if (process.isMainFrame && location.protocol === "file:") {
     windows: process.platform === "win32",
     sshControl: () => ipcRenderer.invoke("haoagent:ssh-control"),
     chooseIdentityFile: async () => {
-      if (!navigator.userActivation.isActive) throw new Error("请点击按钮选择私钥文件");
+      if (!navigator.userActivation.isActive) {
+        throw new Error(isZh() ? "请点击按钮选择私钥文件" : "Click the button to choose a private key file");
+      }
       return ipcRenderer.invoke("haoagent:ssh-identity-file");
     },
     shells: () => ipcRenderer.invoke("haoagent:terminal-shells"),

@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,6 +15,26 @@ import {
 
 const MAX_EVAL_RESULT_CHARS = 32_000;
 const MAX_WAIT_MS = 30_000;
+
+/**
+ * In-page injected scripts return stable ASCII codes (so they never carry
+ * untranslated text into the guest), which are mapped back to localized
+ * messages here before reaching the UI / tool result.
+ */
+function localizeGuestError(code: string | undefined, fallback: string): string {
+  switch (code) {
+    case "input_not_found":
+      return dtCurrent("browser.inputNotFound");
+    case "not_editable":
+      return dtCurrent("browser.notEditable");
+    case "password_input_not_found":
+      return dtCurrent("browser.passwordInputNotFound");
+    case "not_select_or_checkbox":
+      return dtCurrent("browser.notSelectOrCheckbox");
+    default:
+      return code || fallback;
+  }
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -53,7 +74,7 @@ async function resolveNodeCenter(
   target: string
 ): Promise<{ x: number; y: number; backendDOMNodeId?: number; objectId?: string; label?: string }> {
   const trimmed = target.trim();
-  if (!trimmed) throw new Error("必须指定 target（如 @e3 或 CSS 选择器）");
+  if (!trimmed) throw new Error(dtCurrent("browser.targetRequired"));
 
   let backendDOMNodeId: number | undefined;
   let objectId: string | undefined;
@@ -62,7 +83,7 @@ async function resolveNodeCenter(
   if (trimmed.startsWith("@e")) {
     const ref = session.getRefs().get(trimmed);
     if (!ref) {
-      throw new Error(`未找到元素引用 ${trimmed}，请先调用 browser_snapshot 获取最新页面快照`);
+      throw new Error(dtCurrent("browser.refNotFound", { ref: trimmed }));
     }
     label = ref.name || ref.role;
     if (ref.backendDOMNodeId) {
@@ -77,7 +98,7 @@ async function resolveNodeCenter(
         nodeId: doc.root.nodeId,
         selector: ref.selector,
       });
-      if (!found.nodeId) throw new Error(`页面上未找到元素：${trimmed} (${ref.selector})`);
+      if (!found.nodeId) throw new Error(dtCurrent("browser.elementNotFound", { ref: trimmed, selector: ref.selector }));
       const described = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", {
         nodeId: found.nodeId,
       });
@@ -87,7 +108,7 @@ async function resolveNodeCenter(
       });
       objectId = resolved.object?.objectId;
     } else {
-      throw new Error(`元素引用 ${trimmed} 缺少可定位节点，请重新 snapshot`);
+      throw new Error(dtCurrent("browser.refMissingNode", { ref: trimmed }));
     }
   } else {
     const doc = await session.send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 1 });
@@ -96,7 +117,7 @@ async function resolveNodeCenter(
       selector: trimmed,
     });
     if (!found.nodeId) {
-      throw new Error(`未找到匹配选择器 "${trimmed}" 的元素`);
+      throw new Error(dtCurrent("browser.selectorNotFound", { selector: trimmed }));
     }
     const described = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", {
       nodeId: found.nodeId,
@@ -137,7 +158,7 @@ async function resolveNodeCenter(
     return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label };
   }
 
-  throw new Error(`无法计算元素 "${trimmed}" 的可见坐标（可能被隐藏或尺寸为 0）`);
+  throw new Error(dtCurrent("browser.boundsUnavailable", { target: trimmed }));
 }
 
 async function captureSnapshot(
@@ -159,7 +180,7 @@ async function captureSnapshot(
       selector: trimmedSelector,
     });
     if (!found.nodeId) {
-      throw new Error(`未找到匹配选择器 "${trimmedSelector}" 的元素`);
+      throw new Error(dtCurrent("browser.selectorNotFound", { selector: trimmedSelector }));
     }
     const described = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", {
       nodeId: found.nodeId,
@@ -197,7 +218,7 @@ async function captureSnapshot(
         extraLines.push(`[${refKey}] clickable "${item.text}" (${item.selector})`);
       }
       if (extraLines.length > 0) {
-        finalText = `${finalText}\n\n# 额外可点击元素（DOM 兜底）\n${extraLines.join("\n")}`;
+        finalText = `${finalText}\n\n${dtCurrent("browser.extraClickableHeading")}\n${extraLines.join("\n")}`;
       }
     }
   }
@@ -289,7 +310,7 @@ const KEY_CODE_MAP: Record<string, { key: string; code: string; windowsVirtualKe
 
 const GUEST_SET_TEXT_FN = `function(text, clear) {
   const el = this || document.activeElement;
-  if (!el) return { ok: false, error: '未找到可输入元素' };
+  if (!el) return { ok: false, error: "input_not_found" };
   if (typeof el.focus === 'function') {
     try { el.focus({ preventScroll: true }); } catch { el.focus(); }
   }
@@ -320,7 +341,7 @@ const GUEST_SET_TEXT_FN = `function(text, clear) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return { ok: true, contentEditable: true };
   }
-  return { ok: false, error: '目标元素不可输入' };
+  return { ok: false, error: "not_editable" };
 }`;
 
 /**
@@ -403,7 +424,7 @@ export async function fillCredentialsViaCdp(
   username: string,
   password: string
 ): Promise<{ ok: boolean; error?: string }> {
-  if (guest.isDestroyed()) return { ok: false, error: "浏览器视图已关闭" };
+  if (guest.isDestroyed()) return { ok: false, error: dtCurrent("browser.viewClosed") };
   const session = getOrCreateCdpSession(guest);
   try {
     // Strictly guest-DOM-scoped injection so credentials can NEVER leak into the host window.
@@ -413,7 +434,7 @@ export async function fillCredentialsViaCdp(
         expression: `(() => {
           const setVal = ${GUEST_SET_TEXT_FN};
           const pass = document.querySelector('input[type="password"]');
-          if (!pass) return { ok: false, error: '当前页面未检测到密码输入框' };
+          if (!pass) return { ok: false, error: "password_input_not_found" };
           const form = pass.closest('form') || document;
           const user = form.querySelector('input[type="email"], input[type="text"], input[name*="user" i], input[name*="mail" i], input[autocomplete="username"]');
           if (user && ${JSON.stringify(username)}) {
@@ -427,7 +448,9 @@ export async function fillCredentialsViaCdp(
         returnByValue: true,
       }
     );
-    return res.result?.value ?? { ok: false, error: "填充失败" };
+    const value = res.result?.value;
+    if (!value || value.ok) return value ?? { ok: false, error: dtCurrent("browser.fillFailed") };
+    return { ok: false, error: localizeGuestError(value.error, dtCurrent("browser.fillFailed")) };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -438,7 +461,7 @@ export async function executeBrowserAgentOp(
   op: BrowserAgentOpPayload
 ): Promise<BrowserAgentOpResult> {
   if (guest.isDestroyed()) {
-    return { ok: false, code: "tab_closed", error: "浏览器视图已关闭" };
+    return { ok: false, code: "tab_closed", error: dtCurrent("browser.viewClosed") };
   }
   const session = getOrCreateCdpSession(guest);
   const prevUrl = guest.getURL();
@@ -451,7 +474,7 @@ export async function executeBrowserAgentOp(
         if (navAction === "goto") {
           const rawUrl = (op.url ?? "").trim();
           if (!rawUrl || !isSafeNavigateUrl(rawUrl)) {
-            return { ok: false, error: `无效或不允许的 URL：${rawUrl}` };
+            return { ok: false, error: dtCurrent("browser.invalidUrl", { url: rawUrl }) };
           }
           await guest.loadURL(rawUrl).catch(() => {});
           await waitForLoadComplete(guest, 15_000);
@@ -514,11 +537,11 @@ export async function executeBrowserAgentOp(
           }
         }
         const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
-        const verb = clickAction === "hover" ? "悬停" : clickAction === "dblclick" ? "双击" : "点击";
+        const verb = dtCurrent(clickAction === "hover" ? "browser.verbHover" : clickAction === "dblclick" ? "browser.verbDblclick" : "browser.verbClick");
         return {
           ok: true,
           data: { clicked: op.target, x: pos.x, y: pos.y },
-          cursor: { x: pos.x, y: pos.y, kind: clickAction, label: `Bot 正在${verb}：${pos.label || op.target}` },
+          cursor: { x: pos.x, y: pos.y, kind: clickAction, label: dtCurrent("browser.botAction", { verb, target: pos.label || op.target || "" }) },
           effects,
         };
       }
@@ -529,7 +552,7 @@ export async function executeBrowserAgentOp(
         if (op.target) {
           const pos = await resolveNodeCenter(session, op.target);
           targetObjectId = pos.objectId;
-          cursorPos = { x: pos.x, y: pos.y, label: `Bot 正在输入：${pos.label || op.target}` };
+          cursorPos = { x: pos.x, y: pos.y, label: dtCurrent("browser.botTyping", { target: pos.label || op.target || "" }) };
         }
         // Strictly guest-DOM-scoped text injection (native prototype setter + InputEvent/change).
         // NEVER uses CDP Input.insertText, which in Electron can leak into the host chat composer!
@@ -546,7 +569,7 @@ export async function executeBrowserAgentOp(
               }
             );
             if (setRes.result?.value && !setRes.result.value.ok) {
-              return { ok: false, error: setRes.result.value.error || "目标元素不可输入" };
+              return { ok: false, error: localizeGuestError(setRes.result.value.error, dtCurrent("browser.notEditable")) };
             }
           } else {
             const setRes = await session.send<{ result?: { value?: { ok: boolean; error?: string } } }>(
@@ -557,7 +580,7 @@ export async function executeBrowserAgentOp(
               }
             );
             if (setRes.result?.value && !setRes.result.value.ok) {
-              return { ok: false, error: setRes.result.value.error || "未找到当前聚焦的可输入元素" };
+              return { ok: false, error: localizeGuestError(setRes.result.value.error, dtCurrent("browser.focusedInputNotFound")) };
             }
           }
           // Let controlled React/Vue inputs commit state before Enter/Tab submits.
@@ -579,7 +602,7 @@ export async function executeBrowserAgentOp(
 
       case "select": {
         const pos = await resolveNodeCenter(session, op.target ?? "");
-        if (!pos.objectId) return { ok: false, error: "无法定位目标控件" };
+        if (!pos.objectId) return { ok: false, error: dtCurrent("browser.controlNotFound") };
         const selRes = await session.send<{
           exceptionDetails?: { text?: string; exception?: { description?: string } };
         }>("Runtime.callFunctionOn", {
@@ -598,17 +621,16 @@ export async function executeBrowserAgentOp(
               if (this.checked !== Boolean(checked)) this.click();
               return { checked: this.checked };
             }
-            throw new Error('目标元素不是 <select> 或复选框');
+            throw new Error("not_select_or_checkbox");
           }`,
           returnByValue: true,
         });
         if (selRes.exceptionDetails) {
+          const detail = selRes.exceptionDetails.exception?.description || selRes.exceptionDetails.text || "";
+          const code = detail.includes("not_select_or_checkbox") ? "not_select_or_checkbox" : detail;
           return {
             ok: false,
-            error:
-              selRes.exceptionDetails.exception?.description ||
-              selRes.exceptionDetails.text ||
-              "选择控件失败",
+            error: localizeGuestError(code, dtCurrent("browser.selectFailed")),
           };
         }
         const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
@@ -640,7 +662,7 @@ export async function executeBrowserAgentOp(
         }
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
-          if (guest.isDestroyed()) return { ok: false, error: "浏览器视图已关闭" };
+          if (guest.isDestroyed()) return { ok: false, error: dtCurrent("browser.viewClosed") };
           if (op.urlContains && guest.getURL().includes(op.urlContains)) {
             return { ok: true, data: { matched: "url", url: guest.getURL() } };
           }
@@ -668,7 +690,7 @@ export async function executeBrowserAgentOp(
           }
           await sleep(200);
         }
-        return { ok: false, code: "wait_timeout", error: `等待条件超时 (${timeoutMs}ms)` };
+        return { ok: false, code: "wait_timeout", error: dtCurrent("browser.waitTimeout", { ms: timeoutMs }) };
       }
 
       case "screenshot": {
@@ -699,7 +721,7 @@ export async function executeBrowserAgentOp(
         }
         const png = image.toPNG();
         if (!png || png.length === 0) {
-          return { ok: false, error: "当前页面暂无可截取的画面" };
+          return { ok: false, error: dtCurrent("browser.screenshotEmpty") };
         }
         const outDir = path.join(os.tmpdir(), "haoagent-browser-screenshots");
         fs.mkdirSync(outDir, { recursive: true });
@@ -722,7 +744,7 @@ export async function executeBrowserAgentOp(
 
       case "eval": {
         const expr = (op.expression ?? "").trim();
-        if (!expr) return { ok: false, error: "expression 不能为空" };
+        if (!expr) return { ok: false, error: dtCurrent("browser.expressionRequired") };
         const res = await session.send<{
           result?: { value?: unknown };
           exceptionDetails?: { text?: string; exception?: { description?: string } };
@@ -734,7 +756,7 @@ export async function executeBrowserAgentOp(
         if (res.exceptionDetails) {
           return {
             ok: false,
-            error: res.exceptionDetails.exception?.description || res.exceptionDetails.text || "JS 执行异常",
+            error: res.exceptionDetails.exception?.description || res.exceptionDetails.text || dtCurrent("browser.jsError"),
           };
         }
         let serialized = JSON.stringify(res.result?.value ?? null);
@@ -763,7 +785,7 @@ export async function executeBrowserAgentOp(
       }
 
       default:
-        return { ok: false, error: `不支持的浏览器操作：${op.action}` };
+        return { ok: false, error: dtCurrent("browser.unsupportedAction", { action: op.action }) };
     }
   } catch (err) {
     if (err instanceof BrowserDialogOpenedError) {

@@ -1,3 +1,4 @@
+import { DEFAULT_MAIN_SESSION_LEGACY } from "@haoagent/shared";
 import { host, child, ownsSession, useSessionWindow, type BufferState } from "./session-window.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -860,6 +861,8 @@ export function App() {
     claude: systemInfo?.settings.runtimeBinaryOverrides?.["claude-sdk"] || undefined,
     opencode: systemInfo?.settings.runtimeBinaryOverrides?.["opencode"] || undefined,
     pi: systemInfo?.settings.runtimeBinaryOverrides?.["pi"] || undefined,
+    dsh: systemInfo?.settings.runtimeBinaryOverrides?.["dsh"] || undefined,
+    antigravity: systemInfo?.settings.runtimeBinaryOverrides?.["antigravity"] || undefined,
   }), [systemInfo?.settings.runtimeBinaryOverrides]);
   const awaitingInitialization = waiting(useProjectRun(activeChannelId, activeChannel?.workspaceRoot ?? ""));
   const activeChannelProject = activeChannel?.projectId ? projects.find((p) => p.id === activeChannel.projectId) : undefined;
@@ -5694,7 +5697,7 @@ export function App() {
                           botDirectMatch ||
                           dmChildren.length > 0 ||
                           Boolean(dmChannel?.name.toLowerCase().includes(q)) ||
-                          (tc("sidebar.defaultMainSession").toLowerCase().includes(q) || "默认主会话".includes(q)));
+                          (tc("sidebar.defaultMainSession").toLowerCase().includes(q) || DEFAULT_MAIN_SESSION_LEGACY.includes(q)));
                       const primaryRoots = [
                         ...(showDmRoot && dmChannel ? [dmChannel] : []),
                         ...sessions.filter(

@@ -333,7 +333,7 @@ function safeErrorMessage(error: unknown): string {
   let message: string;
   if (error instanceof Error) message = error.message;
   else if (typeof error === "string") message = error;
-  else return "操作失败（未知错误类型）";
+  else return formatMessage("server.unknownErrorType", "zh-CN");
   // Defense in depth: drop stack-frame-looking lines ("    at ...") and control
   // characters so a stack accidentally embedded in .message never reaches an
   // API response. This codebase never composes .stack text into Error.message.
@@ -522,7 +522,7 @@ function documentFormat(filePath: string): string | undefined {
 
 function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, fullPath: string, stat: fs.Stats, format: string) {
   if (!isWithinRealDir(root, fullPath, stat)) return sendError(res, req, 403, "workspace.outsideRoot");
-  if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendJson(res, 413, { error: "文档超过 50 MB，请在桌面端定位查看" });
+  if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendError(res, req, 413, "server.documentTooLarge");
   const origin = req.headers.origin;
   if (origin === "null" || (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
     res.setHeader("Access-Control-Allow-Origin", origin);
@@ -533,7 +533,7 @@ function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, f
   res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(path.basename(fullPath))}`);
   const stream = fs.createReadStream(fullPath);
   res.on("close", () => stream.destroy());
-  stream.on("error", () => res.headersSent ? res.destroy() : sendJson(res, 409, { error: "文档读取失败，请重新加载" }));
+  stream.on("error", () => res.headersSent ? res.destroy() : sendError(res, req, 409, "server.documentReadFailed"));
   stream.pipe(res);
 }
 
@@ -701,6 +701,7 @@ function isGroupConfigRelPath(relPath: string): boolean {
 }
 
 function saveBotJson(
+  req: IncomingMessage,
   res: ServerResponse,
   botId: string,
   body: { content?: string; originalContent?: string } | null,
@@ -708,23 +709,23 @@ function saveBotJson(
   collabEngine: CollabEngine,
 ): void {
   const bot = botRegistry.getBot(botId);
-  if (!bot) return sendJson(res, 404, { error: "Bot not found" });
+  if (!bot) return sendError(res, req, 404, "bot.notFound");
   if (typeof body?.content !== "string") {
-    return sendJson(res, 400, { error: "请提供 JSON 文件内容。" });
+    return sendError(res, req, 400, "server.jsonContentRequired");
   }
   const currentContent = botRegistry.getBotJsonContent(bot);
   if (body.originalContent !== currentContent) {
-    return sendJson(res, 409, { error: "Bot 配置自打开后已更新。请复制你的修改，重新加载再保存。" });
+    return sendError(res, req, 409, "server.botConfigConflict");
   }
 
   let next: unknown;
   try {
     next = JSON.parse(body.content);
   } catch {
-    return sendJson(res, 400, { error: "JSON 格式无效，请检查括号、引号和逗号。" });
+    return sendError(res, req, 400, "server.jsonSyntaxInvalid");
   }
   if (!next || typeof next !== "object" || Array.isArray(next)) {
-    return sendJson(res, 400, { error: "Bot 配置必须是 JSON 对象。" });
+    return sendError(res, req, 400, "server.botConfigObjectRequired");
   }
 
   const current: Record<string, unknown> = JSON.parse(currentContent);
@@ -733,18 +734,17 @@ function saveBotJson(
   ));
   const removed = Object.keys(current).filter(key => !Object.hasOwn(next, key));
   if (removed.length) {
-    return sendJson(res, 400, { error: `请保留配置字段：${removed.join("、")}` });
+    return sendError(res, req, 400, "server.botConfigFieldsRemoved", { fields: removed.join(", ") });
   }
   const parsed = botJsonPatchSchema.safeParse(changes);
   if (!parsed.success) {
     const unsupported = Object.keys(changes).filter(key => !Object.hasOwn(botJsonPatchSchema.shape, key));
-    const error = unsupported.length
-      ? `以下字段由系统维护或无法识别：${unsupported.join("、")}`
-      : `配置值无效：${parsed.error.issues.map(issue => issue.path.join(".")).join("、")}`;
-    return sendJson(res, 400, { error });
+    return unsupported.length
+      ? sendError(res, req, 400, "server.botConfigUnsupportedFields", { fields: unsupported.join(", ") })
+      : sendError(res, req, 400, "server.botConfigInvalidValues", { fields: parsed.error.issues.map(issue => issue.path.join(".")).join(", ") });
   }
   if (!isDeepStrictEqual(parsed.data, changes)) {
-    return sendJson(res, 400, { error: "配置包含无法识别的子字段。" });
+    return sendError(res, req, 400, "server.botConfigUnknownFields");
   }
 
   const patch = parsed.data;
@@ -1055,6 +1055,34 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     );
   }
 
+  /**
+   * Respond to a caught error from a route-local try/catch. CodedError keeps its
+   * status code, structured code, params and request locale; plain Error strings
+   * retain the legacy `{ error: message }` shape.
+   */
+  function sendCaughtError(
+    res: ServerResponse,
+    req: IncomingMessage,
+    statusCode: number,
+    error: unknown,
+    fallbackMessage?: string
+  ): void {
+    const locale = resolveRequestLocale(req);
+    if (error instanceof CodedError) {
+      sendError(res, req, error.statusCode, error.code, error.params, locale);
+      return;
+    }
+    const message =
+      error instanceof Error && error.message
+        ? error.message
+        : fallbackMessage ?? formatMessage("server.unknownErrorType", locale);
+    const status =
+      error && typeof error === "object" && "statusCode" in error && typeof (error as { statusCode?: unknown }).statusCode === "number"
+        ? (error as { statusCode: number }).statusCode
+        : statusCode;
+    sendJson(res, status, { error: message });
+  }
+
   const server = http.createServer(async (req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
@@ -1080,7 +1108,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (req.method === "GET") return sendJson(res, 200, { chats: chats.list(id) });
         if (req.method !== "POST") return sendError(res, req, 405, "method.notAllowed", undefined, resolveRequestLocale(req));
         const input = await readJsonBody(req) as Record<string, unknown> | null;
-        if (!input || typeof input !== "object") return sendJson(res, 400, { error: "旁聊参数无效" });
+        if (!input || typeof input !== "object") return sendError(res, req, 400, "server.sideChatInvalidParams", undefined, resolveRequestLocale(req));
         try {
           const { action, id: child, messageId, selection, draft, revision, question, turnId } = input;
           if (action === "open" && typeof messageId === "string" && (selection === undefined || typeof selection === "string")) {
@@ -1096,33 +1124,33 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               return sendJson(res, 200, { chat: chats.draft(id, child, draft, revision) });
             }
             if (action === "ask" && typeof question === "string" && typeof revision === "number") {
-              if (req.headers["x-haoagent-review"] !== "confirm") return sendJson(res, 403, { error: "请确认发送旁聊问题" });
+              if (req.headers["x-haoagent-review"] !== "confirm") return sendError(res, req, 403, "server.sideChatConfirmRequired", undefined, resolveRequestLocale(req));
               return sendJson(res, 202, { chat: chats.ask(id, child, question, revision,
                 sourceId => collabEngine.sideChatRuntime(channel, sourceId)) });
             }
           }
-          return sendJson(res, 400, { error: "旁聊操作无效" });
+          return sendError(res, req, 400, "server.sideChatInvalidAction", undefined, resolveRequestLocale(req));
         } catch (error) {
-          return sendJson(res, 409, { error: error instanceof Error ? error.message : "旁聊操作失败" });
+          return sendCaughtError(res, req, 409, error, "旁聊操作失败");
         }
       }
       const checkpointRoute = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/checkpoints(?:\/([^/]+))?$/);
       if (checkpointRoute && (req.method === "GET" || req.method === "POST")) {
         const origin = req.headers.origin;
         if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
-          return sendJson(res, 403, { error: "仅允许本机工作台查看检查点" });
+          return sendError(res, req, 403, "server.checkpointLocalOnly", undefined, resolveRequestLocale(req));
         }
         const channelId = decodeURIComponent(checkpointRoute[1]);
         const id = checkpointRoute[2];
         res.setHeader("Cache-Control", "no-store");
         if (req.method === "POST") {
           if (!id || req.headers.authorization !== "Confirm-Checkpoint" || !req.headers["content-type"]?.startsWith("application/json")) {
-            return sendJson(res, 403, { error: "请在工作台确认文件操作" });
+            return sendError(res, req, 403, "server.checkpointConfirmRequired", undefined, resolveRequestLocale(req));
           }
           const body = await readJsonBody(req) as Record<string, unknown> | null;
           if (!body || (body.action !== "restore" && body.action !== "undo") ||
               typeof body.confirmation !== "string" || typeof body.previewVersion !== "string") {
-            return sendJson(res, 400, { error: "缺少预览版本或确认信息" });
+            return sendError(res, req, 400, "server.checkpointMissingVersion", undefined, resolveRequestLocale(req));
           }
           try {
             const record = await recovery.execute(channelId, decodeURIComponent(id), {
@@ -1130,22 +1158,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
             return sendJson(res, 200, { record });
           } catch (error) {
-            return sendJson(res, 409, { error: error instanceof Error ? error.message : "检查点已变化，请重新检查" });
+            return sendCaughtError(res, req, 409, error, "检查点已变化，请重新检查");
           }
         }
         if (!id) return sendJson(res, 200, { checkpoints: checkpoints.list(channelId, url.searchParams.get("turn") ?? "") });
         try { return sendJson(res, 200, await recovery.preview(channelId, decodeURIComponent(id))); }
-        catch { return sendJson(res, 404, { error: "检查点不存在、已过期或无法校验" }); }
+        catch { return sendError(res, req, 404, "server.checkpointNotFound", undefined, resolveRequestLocale(req)); }
       }
       const review = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/review-guide$/);
       if (review && req.method === "POST") {
         const id = decodeURIComponent(review[1]);
         const channel = collabEngine.getChannel(id);
-        if (!channel) return sendJson(res, 404, { error: "会话已不存在" });
-        if (req.headers["x-haoagent-review"] !== "confirm") return sendJson(res, 403, { error: "请确认所选片段" });
+        if (!channel) return sendError(res, req, 404, "server.sessionNotFound", undefined, resolveRequestLocale(req));
+        if (req.headers["x-haoagent-review"] !== "confirm") return sendError(res, req, 403, "server.reviewConfirmRequired", undefined, resolveRequestLocale(req));
         const files = reviewInput(await readJsonBody(req));
-        if (!files) return sendJson(res, 400, { error: "审查范围无效或超出限制" });
-        if (reviewing.has(id)) return sendJson(res, 409, { error: "上一份导览仍在结束，请稍后重试" });
+        if (!files) return sendError(res, req, 400, "server.reviewScopeInvalid", undefined, resolveRequestLocale(req));
+        if (reviewing.has(id)) return sendError(res, req, 409, "server.reviewBusy", undefined, resolveRequestLocale(req));
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 60000);
         res.once("close", () => controller.abort());
@@ -1167,13 +1195,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         // 这两个接口会把最近对话与文件路径发给模型，必须只允许本机工作台调用。
         const origin = req.headers.origin;
         if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
-          return sendJson(res, 403, { error: "仅允许本机工作台使用输入框辅助" });
+          return sendError(res, req, 403, "server.composerAssistLocalOnly", undefined, resolveRequestLocale(req));
         }
         const id = decodeURIComponent(assist[1]);
         const channel = collabEngine.getChannel(id);
-        if (!channel) return sendJson(res, 404, { error: "会话已不存在" });
+        if (!channel) return sendError(res, req, 404, "server.sessionNotFound", undefined, resolveRequestLocale(req));
         const runtime = composerAssistRuntime(channel);
-        if (!runtime) return sendJson(res, 409, { error: "对应的 Bot 当前不可用" });
+        if (!runtime) return sendError(res, req, 409, "server.botUnavailable", undefined, resolveRequestLocale(req));
         const enhance = assist[2] === "enhance";
         // 同一会话同一时间只跑一次同类请求：建议会在每轮结束后自动触发，并发只会白花钱。
         // 建议与增强分开计数，否则自动生成的建议会挡住用户手动按的 Ctrl+J。
@@ -1184,7 +1212,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         const body = await readJsonBody(req);
         const context = buildComposerContext(collabEngine.listMessages(id, 12));
-        if (enhance && !isEnhanceDraft(body)) return sendJson(res, 400, { error: "草稿为空或超过 4000 字" });
+        if (enhance && !isEnhanceDraft(body)) return sendError(res, req, 400, "server.draftInvalidLength", undefined, resolveRequestLocale(req));
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), enhance ? 60000 : 45000);
         res.once("close", () => controller.abort());
@@ -1210,14 +1238,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
       if (pathname === "/api/v1/thought-translation" && req.method === "POST") {
         const input = await readJsonBody(req);
-        if (!isTranslation(input)) return sendJson(res, 400, { error: "翻译参数无效" });
+        if (!isTranslation(input)) return sendError(res, req, 400, "server.translationInvalidParams", undefined, resolveRequestLocale(req));
         const controller = new AbortController();
         res.once("close", () => controller.abort());
         try {
           const text = await translateThought(input, controller.signal);
           if (!res.destroyed) sendJson(res, 200, { text });
         } catch {
-          if (!res.destroyed) sendJson(res, 502, { error: "翻译服务暂不可用或请求受限" });
+          if (!res.destroyed) sendError(res, req, 502, "server.translationUnavailable", undefined, resolveRequestLocale(req));
         }
         return;
       }
@@ -1225,8 +1253,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const from = normalizeAt(url.searchParams.get("from"), "");
         const to = normalizeAt(url.searchParams.get("to"), "9999");
         const page = Number(url.searchParams.get("page") ?? 0);
-        if (from === undefined || to === undefined) return sendJson(res, 400, { error: "时间范围无效" });
-        if (!Number.isSafeInteger(page) || page < 0 || page > 1e8) return sendJson(res, 400, { error: "页码无效" });
+        if (from === undefined || to === undefined) return sendError(res, req, 400, "server.invalidTimeRange", undefined, resolveRequestLocale(req));
+        if (!Number.isSafeInteger(page) || page < 0 || page > 1e8) return sendError(res, req, 400, "server.invalidPage", undefined, resolveRequestLocale(req));
         const dimensions = "bot_id AS botId, channel_id AS channelId, runtime, model";
         const range = "FROM token_usage WHERE at >= ? AND at < ?";
         const routedUsage =
@@ -1927,9 +1955,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const dispatchMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/dispatch-subsession$/);
       if (dispatchMatch && req.method === "POST") {
         const channel = collabEngine.getChannel(decodeURIComponent(dispatchMatch[1]));
-        if (!channel?.session?.primary) return sendJson(res, 400, { error: "请选择派发任务的主会话" });
+        if (!channel?.session?.primary) return sendError(res, req, 400, "server.dispatchPrimaryRequired", undefined, resolveRequestLocale(req));
         const caller = collabEngine.dispatchCaller(req.headers.authorization);
-        if (!caller || caller.channelId !== channel.id) return sendJson(res, 403, { error: "需要当前主会话的凭据" });
+        if (!caller || caller.channelId !== channel.id) return sendError(res, req, 403, "server.dispatchCredentialRequired", undefined, resolveRequestLocale(req));
         const input = DispatchTaskSchema.parse(await readJsonBody(req));
         const result = await collabEngine.dispatchSubsession(caller, { ...input, waitResult: false, notifyOnComplete: true, timeoutSec: 600 });
         return sendJson(res, 202, result);
@@ -1951,11 +1979,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const historySession = pathname.match(/^\/api\/v1\/agent-history\/(ahs_[0-9a-f]{64})(\/messages|\/restore)?$/);
       const historyCache = pathname.match(/^\/api\/v1\/agent-history\/cache\/(ahs_[0-9a-f]{64})$/);
       if (historyProject || historySession || historyCache) {
-        if (!ssh.authorized(req)) return sendJson(res, 403, { error: "请在本机桌面主窗口查看智能体会话历史。" });
+        if (!ssh.authorized(req)) return sendError(res, req, 403, "agentHistory.desktopOnly", undefined, resolveRequestLocale(req));
         res.setHeader("Cache-Control", "no-store");
         const param = (name: string, max: number) => {
           const value = url.searchParams.get(name) ?? undefined;
-          if (value && value.length > max) throw new AgentHistoryError(400, "历史查询参数过长。");
+          if (value && value.length > max) throw AgentHistoryError.coded(400, "agentHistory.queryTooLong");
           return value;
         };
         const integer = (name: string, max: number) => {
@@ -1963,17 +1991,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (raw === undefined) return;
           const value = Number(raw);
           if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1 || value > max) {
-            throw new AgentHistoryError(400, "历史分页参数无效。");
+            throw AgentHistoryError.coded(400, "agentHistory.invalidPage");
           }
           return value;
         };
         try {
           if (historyProject && !historyProject[2] && req.method === "GET") {
             const scope = param("scope", 16) ?? "project";
-            if (!["project", "worktree", "all"].includes(scope)) throw new AgentHistoryError(400, "历史范围无效。");
+            if (!["project", "worktree", "all"].includes(scope)) throw AgentHistoryError.coded(400, "agentHistory.invalidScope");
             const agents = param("agent", 80)?.split(",") ?? [];
             if (agents.some(agent => !LOCAL_HISTORY_AGENTS.some(known => known === agent))) {
-              throw new AgentHistoryError(400, "历史来源无效。");
+              throw AgentHistoryError.coded(400, "agentHistory.invalidAgent");
             }
             const projectId = decodeURIComponent(historyProject[1]);
             if (param("freshness", 30) === "wait-until-current") await agentHistory.waitForCurrent(projectId);
@@ -2002,13 +2030,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             const input = await readJsonBody(req) as Record<string, unknown> | null;
             if (typeof input?.projectId !== "string" || typeof input.botId !== "string"
               || (input.worktreePath !== undefined && (typeof input.worktreePath !== "string" || input.worktreePath.length > 4096))) {
-              throw new AgentHistoryError(400, "请选择要恢复的项目和 Bot。");
+              throw AgentHistoryError.coded(400, "agentHistory.selectTarget");
             }
             const history = await agentHistory.prepareRestore(historySession[1], input.projectId, input.worktreePath);
             try {
               const channel = collabEngine.linkAgentHistory(input.projectId, input.botId, history);
               return sendJson(res, 200, { channel });
             } catch (error) {
+              if (error instanceof CodedError) throw error;
               throw new AgentHistoryError(409, safeErrorMessage(error));
             }
           }
@@ -2016,12 +2045,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             agentHistory.clear(historyCache[1]);
             return sendJson(res, 200, { deleted: true });
           }
-          return sendJson(res, 405, { error: "不支持的历史操作。" });
+          return sendError(res, req, 405, "agentHistory.invalidOperation", undefined, resolveRequestLocale(req));
         } catch (error) {
           if (res.destroyed) return;
-          if (error instanceof AgentHistoryError) return sendJson(res, error.status, { error: error.message });
+          if (error instanceof CodedError) return sendError(res, req, error.statusCode, error.code, error.params, resolveRequestLocale(req));
+          if (error instanceof AgentHistoryError) return error.code ? sendError(res, req, error.status, error.code, error.params, resolveRequestLocale(req)) : sendJson(res, error.status, { error: error.message });
           console.warn("Agent history request failed", (error as NodeJS.ErrnoException).code ?? "unknown");
-          return sendJson(res, 500, { error: "智能体会话历史操作失败，请刷新重试。" });
+          return sendError(res, req, 500, "agentHistory.requestFailed", undefined, resolveRequestLocale(req));
         }
       }
 
@@ -2032,7 +2062,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const hostId = typeof body.hostId === "string" && body.hostId.trim() ? body.hostId.trim() : null;
           if (hostId) {
             if (!ssh.authorized(req)) {
-              return sendJson(res, 403, { error: "请通过本机桌面主窗口添加远程项目" });
+              return sendError(res, req, 403, "server.remoteProjectDesktopOnly", undefined, resolveRequestLocale(req));
             }
             const root = remoteProjectRoot(body.root);
             const createIfMissing = body.createIfMissing === true;
@@ -2061,7 +2091,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                 throw err;
               }
             });
-            if (!st.isDirectory) return sendJson(res, 400, { error: "远程路径不是目录" });
+            if (!st.isDirectory) return sendError(res, req, 400, "server.remotePathNotDirectory", undefined, resolveRequestLocale(req));
             const existing = db
               .prepare("SELECT * FROM projects WHERE COALESCE(host_id, '') = ? AND root = ?")
               .get(hostId, root);
@@ -2089,7 +2119,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/projects/reorder" && req.method === "POST") {
         const body = ReorderInputSchema.parse(await readJsonBody(req));
         const reordered = reorderProject(body.id, body.direction);
-        if (!reordered) return sendJson(res, 404, { error: "项目不存在" });
+        if (!reordered) return sendError(res, req, 404, "server.projectNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, { projects: reordered });
       }
       if (pathname === "/api/v1/projects/order" && req.method === "PUT") {
@@ -2101,7 +2131,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const input = UpdateProjectSchema.parse(await readJsonBody(req));
         const row = db.prepare("UPDATE projects SET name = ?, preferences = ? WHERE id = ? RETURNING *")
           .get(input.name, JSON.stringify(input.preferences), projectMatch[1]);
-        if (!row) return sendJson(res, 404, { error: "项目不存在" });
+        if (!row) return sendError(res, req, 404, "server.projectNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, { project: projectRecord(row) });
       }
       if (projectMatch && req.method === "DELETE") {
@@ -2120,7 +2150,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             | { root?: string; host_id?: string | null }
             | undefined;
           if (!project?.host_id || !project.root) throw new Error("仅远程项目支持此接口创建 Worktree");
-          if (!ssh.authorized(req)) return sendJson(res, 403, { error: "请通过本机桌面主窗口操作远程 Worktree" });
+          if (!ssh.authorized(req)) return sendError(res, req, 403, "server.remoteWorktreeDesktopOnly", undefined, resolveRequestLocale(req));
           const input = await readJsonBody(req) as { branch?: unknown } | null;
           if (typeof input?.branch !== "string" || !input.branch.trim()) throw new Error("请输入分支名称");
           const created = await ssh.withSftp(project.host_id, (sftp) =>
@@ -2133,7 +2163,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           );
           return sendJson(res, 201, { worktree: created });
         } catch (error) {
-          return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法创建远程 Worktree" });
+          return sendCaughtError(res, req, 400, error, "无法创建远程 Worktree");
         }
       }
       const removeWorktreeMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/git\/worktrees\/remove$/);
@@ -2143,7 +2173,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             | { root?: string; host_id?: string | null }
             | undefined;
           if (project?.host_id && project.root) {
-            if (!ssh.authorized(req)) return sendJson(res, 403, { error: "请通过本机桌面主窗口操作远程 Worktree" });
+            if (!ssh.authorized(req)) return sendError(res, req, 403, "server.remoteWorktreeDesktopOnly", undefined, resolveRequestLocale(req));
             const input = await readJsonBody(req) as { path?: unknown; missing?: unknown } | null;
             if (typeof input?.path !== "string" || typeof input.missing !== "boolean") throw new Error("请选择有效的 Worktree");
             const hostId = project.host_id;
@@ -2178,7 +2208,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           });
           return sendJson(res, 200, { removed: true });
         } catch (error) {
-          return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法移除 Worktree" });
+          return sendCaughtError(res, req, 400, error, "无法移除 Worktree");
         }
       }
       const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(?:\/(diff|refs|compare|log|stage|unstage|discard|commit|sync|suggest-message))?$/);
@@ -2209,7 +2239,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         if (remoteGitTarget) {
           if (!ssh.authorized(req)) {
-            return sendJson(res, 403, { error: "请通过本机桌面主窗口访问远程 Git" });
+            return sendError(res, req, 403, "server.remoteGitDesktopOnly", undefined, resolveRequestLocale(req));
           }
           const runGit = (args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }) =>
             ssh.execGit(remoteGitTarget.hostId, remoteGitTarget.root, args, options);
@@ -2282,9 +2312,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                 return sendJson(res, 200, { ...result, workspace });
               }
             }
-            return sendJson(res, 405, { error: "不支持的远程 Git 请求" });
+            return sendError(res, req, 405, "server.remoteGitMethodNotAllowed", undefined, resolveRequestLocale(req));
           } catch (error) {
-            return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法执行远程 Git 操作" });
+            return sendCaughtError(res, req, 400, error, "无法执行远程 Git 操作");
           }
         }
         try {
@@ -2341,9 +2371,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               return sendJson(res, 200, { message });
             }
           }
-          return sendJson(res, 405, { error: "不支持的 Git 请求" });
+          return sendError(res, req, 405, "server.gitMethodNotAllowed", undefined, resolveRequestLocale(req));
         } catch (error) {
-          return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法执行 Git 操作" });
+          return sendCaughtError(res, req, 400, error, "无法执行 Git 操作");
         }
       }
       const botSessionsMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/sessions$/);
@@ -2365,7 +2395,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           : undefined;
         if (projMeta?.host_id) {
           if (!ssh.authorized(req)) {
-            return sendJson(res, 403, { error: "请通过本机桌面主窗口为远程项目创建会话" });
+            return sendError(res, req, 403, "server.remoteSessionDesktopOnly", undefined, resolveRequestLocale(req));
           }
           const hostId = projMeta.host_id;
           const remoteRoot = remoteProjectRoot(projMeta.root);
@@ -2556,7 +2586,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             : USER_MEMORY_SCOPE;
         const parsed = UpdateFactQualityInputSchema.parse(body);
         const fact = memoryStore.updateFactQuality(scope, factId, parsed);
-        if (!fact) return sendJson(res, 404, { error: "事实不存在" });
+        if (!fact) return sendError(res, req, 404, "server.factNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, { fact });
       }
       if (pathname === "/api/v1/memory/facts/batch-privatize" && req.method === "POST") {
@@ -2572,21 +2602,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           isPrivate: parsed.isPrivate,
           privateLabel: parsed.privateLabel,
         });
-        if (!fact) return sendJson(res, 404, { error: "事实不存在" });
+        if (!fact) return sendError(res, req, 404, "server.factNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, { fact });
       }
       const memFactRevealMatch = pathname.match(/^\/api\/v1\/memory\/facts\/([^/]+)\/reveal$/);
       if (memFactRevealMatch && req.method === "POST") {
         const factId = decodeURIComponent(memFactRevealMatch[1]);
         const revealed = memoryStore.revealPrivateFact(factId);
-        if (!revealed) return sendJson(res, 404, { error: "隐私条目不存在" });
+        if (!revealed) return sendError(res, req, 404, "server.privateEntryNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, revealed);
       }
       const memCandRevealMatch = pathname.match(/^\/api\/v1\/memory\/candidates\/([^/]+)\/reveal$/);
       if (memCandRevealMatch && req.method === "POST") {
         const candId = decodeURIComponent(memCandRevealMatch[1]);
         const revealed = memoryStore.revealPrivateCandidate(candId);
-        if (!revealed) return sendJson(res, 404, { error: "隐私候选不存在" });
+        if (!revealed) return sendError(res, req, 404, "server.privateCandidateNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, revealed);
       }
       if (pathname === "/api/v1/memory/privacy/grants" && req.method === "GET") {
@@ -2637,13 +2667,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               : USER_MEMORY_SCOPE;
           const parsed = EditFactInputSchema.parse({ ...body, id: factId });
           const fact = await memoryStore.editFact(scope, parsed, { allowPrivate: true });
-          if (!fact) return sendJson(res, 404, { error: "事实不存在" });
+          if (!fact) return sendError(res, req, 404, "server.factNotFound", undefined, resolveRequestLocale(req));
           return sendJson(res, 200, { fact });
         }
         if (req.method === "DELETE") {
           const scope = url.searchParams.get("scope")?.trim() || USER_MEMORY_SCOPE;
           const deleted = memoryStore.deleteFact(scope, { id: factId }, { allowPrivate: true });
-          if (!deleted) return sendJson(res, 404, { error: "事实不存在" });
+          if (!deleted) return sendError(res, req, 404, "server.factNotFound", undefined, resolveRequestLocale(req));
           return sendJson(res, 200, { deleted: true, fact: deleted });
         }
       }
@@ -2690,7 +2720,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             : USER_MEMORY_SCOPE;
         const parsed = ResolveCandidateInputSchema.parse(body);
         const result = await memoryStore.resolveCandidate(scope, candId, parsed);
-        if (!result.resolved) return sendJson(res, 404, { error: "候选不存在" });
+        if (!result.resolved) return sendError(res, req, 404, "server.candidateNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, result);
       }
       if (pathname === "/api/v1/memory/delete-selected" && req.method === "POST") {
@@ -2707,7 +2737,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             ? body.scope.trim()
             : USER_MEMORY_SCOPE;
         const fact = memoryStore.restoreDeleted(scope, eventId);
-        if (!fact) return sendJson(res, 404, { error: "无法恢复该记录（可能已恢复或已存在同内容事实）" });
+        if (!fact) return sendError(res, req, 404, "server.factRestoreFailed", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, { restored: true, fact });
       }
       if (pathname === "/api/v1/memory/history" && req.method === "DELETE") {
@@ -2815,7 +2845,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const fileActionMatch = pathname.match(/^\/api\/v1\/(bots|channels)\/([^/]+)\/file-action$/);
       if (fileActionMatch && req.method === "POST") {
         if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
-          return sendJson(res, 415, { error: "请发送 JSON 请求" });
+          return sendError(res, req, 415, "server.jsonRequestRequired", undefined, resolveRequestLocale(req));
         }
         const id = decodeURIComponent(fileActionMatch[2]);
         const body = await readJsonBody(req);
@@ -2823,15 +2853,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         let dir: string;
         let managed: string[];
         if (fileActionMatch[1] === "bots") {
-          if (!botRegistry.getBot(id)) return sendJson(res, 404, { error: "Bot 不存在" });
+          if (!botRegistry.getBot(id)) return sendError(res, req, 404, "bot.notFound", undefined, resolveRequestLocale(req));
           dir = getBotDir(id, dataDir);
           managed = ["bot.json", "memory.md", "persona.md", "sessions", "memory"];
         } else {
           const channel = collabEngine.getChannel(id);
-          if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+          if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
           if (channel.hostId) {
             if (!ssh.authorized(req)) {
-              return sendJson(res, 403, { error: "请通过本机桌面主窗口操作远程项目文件" });
+              return sendError(res, req, 403, "server.remoteFilesDesktopOnly", undefined, resolveRequestLocale(req));
             }
             try {
               const result =
@@ -2844,15 +2874,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                     );
               return sendJson(res, 200, result);
             } catch (error) {
-              return sendJson(res, 400, { error: error instanceof Error ? error.message : "远程文件操作失败" });
+              return sendCaughtError(res, req, 400, error, "远程文件操作失败");
             }
           }
           if (channel.type === "dm") {
             // The inspector's "会话工作区" tree is a real project folder, not the bot dir.
-            if (!workspaceScope) return sendJson(res, 400, { error: "请指定会话工作区" });
+            if (!workspaceScope) return sendError(res, req, 400, "server.workspaceRequired", undefined, resolveRequestLocale(req));
             dir = previewRoot(channel);
             if (!isWorkspaceEditable(channel, dir)) {
-              return sendJson(res, 403, { error: "当前会话工作区仅供浏览" });
+              return sendError(res, req, 403, "server.workspaceReadOnly", undefined, resolveRequestLocale(req));
             }
             managed = [];
           } else {
@@ -2868,6 +2898,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           return sendJson(res, 200, applyFileTreeAction(dir, managed, body));
         } catch (error) {
+          if (error instanceof CodedError) {
+            sendError(res, req, error.statusCode, error.code, error.params, resolveRequestLocale(req));
+            return;
+          }
           const fsError = error as NodeJS.ErrnoException;
           const message = fsError.code === "EEXIST" ? "目标名称已存在" :
             fsError.code === "ENOENT" ? "文件或目录不存在，请刷新文件树" :
@@ -2898,7 +2932,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
         }
         if (stat.size > MAX_PREVIEW_FILE_BYTES) {
-          return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+          return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
         }
         const mime = getRawPreviewMime(fullPath);
         const content = fs.readFileSync(fullPath);
@@ -2920,7 +2954,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const fullPath = resolveSafeBotPath(botDir, relPath);
         if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
         const format = documentFormat(fullPath);
-        if (format && req.method === "PUT") return sendJson(res, 403, { error: "该文档仅供预览" });
+        if (format && req.method === "PUT") return sendError(res, req, 403, "server.documentPreviewOnly", undefined, resolveRequestLocale(req));
         const managedConfig = isBotJson(botDir, fullPath);
 
         if (req.method === "GET") {
@@ -2934,7 +2968,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const mime = getImageMime(fullPath);
           if (mime) {
             if (stat.size > MAX_PREVIEW_FILE_BYTES) {
-              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+              return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
             }
             const b64 = (await readFileBytesWithRetry(fullPath)).toString("base64");
             return sendJson(res, 200, {
@@ -2952,7 +2986,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
             }
             if (stat.size > MAX_PREVIEW_FILE_BYTES) {
-              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+              return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
             }
             return sendJson(res, 200, {
               path: relPath,
@@ -2970,20 +3004,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             content = botRegistry.getBotJsonContent(bot);
           } else {
             if (stat.size > MAX_WORKSPACE_FILE_BYTES) {
-              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+              return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
             }
             let bytes: Buffer;
             try {
               bytes = await readFileBytesWithRetry(fullPath);
             } catch (err) {
               if (isTransientFileLockError(err)) {
-                return sendJson(res, 409, { error: "文件正在被写入，请稍后重试" });
+                return sendError(res, req, 409, "server.fileBusy", undefined, resolveRequestLocale(req));
               }
               throw err;
             }
             content = bytes.toString("utf8");
             if (isBinaryOrUnsupportedText(bytes, content)) {
-              return sendJson(res, 415, { error: "此文件格式请在桌面端定位后打开" });
+              return sendError(res, req, 415, "server.fileFormatDesktopOnly", undefined, resolveRequestLocale(req));
             }
           }
           const htmlFile = isHtmlFile(fullPath);
@@ -3006,7 +3040,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (req.method === "PUT") {
           const normRel = relPath.replace(/\\/g, "/");
           const body = (await readJsonBody(req)) as { content?: string; originalContent?: string };
-          if (managedConfig) return saveBotJson(res, botId, body, botRegistry, collabEngine);
+          if (managedConfig) return saveBotJson(req, res, botId, body, botRegistry, collabEngine);
           const text = String(body.content ?? "");
           fs.mkdirSync(path.dirname(fullPath), { recursive: true });
           if (normRel === "MEMORY.md") {
@@ -3056,7 +3090,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           if (req.method === "PUT") {
             const body = (await readJsonBody(req)) as { content?: string; originalContent?: string };
-            if (managedConfig) return saveBotJson(res, botId, body, botRegistry, collabEngine);
+            if (managedConfig) return saveBotJson(req, res, botId, body, botRegistry, collabEngine);
             const text = String(body.content ?? "");
             if (fileName === "MEMORY.md") {
               memoryStore.writeRawMarkdown(botId, text);
@@ -3112,7 +3146,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const channel = collabEngine.getChannel(channelId);
           if (channel && channelId === `ch_dm_${channel.memberBotIds[0]}` &&
               (channel.session?.busy || channel.session?.pendingTasks || collabEngine.listChannelQueue(channelId).length)) {
-            return sendJson(res, 409, { error: "请先停止当前任务并处理待回报和排队消息，再删除默认主会话。" });
+            return sendError(res, req, 409, "server.deletePrimarySessionBusy", undefined, resolveRequestLocale(req));
           }
           const deleted = collabEngine.deleteChannel(channelId);
           return sendJson(res, deleted ? 200 : 404, { deleted });
@@ -3127,7 +3161,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
         if (channel.hostId) {
           if (!ssh.authorized(req)) {
-            return sendJson(res, 403, { error: "请通过本机桌面主窗口访问远程项目文件" });
+            return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
           }
           const lazyDir = url.searchParams.get("dir") || "";
           try {
@@ -3186,7 +3220,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
         if (channel.hostId) {
           if (!ssh.authorized(req)) {
-            return sendJson(res, 403, { error: "请通过本机桌面主窗口访问远程项目文件" });
+            return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
           }
           const relPath = url.searchParams.get("path") || "";
           const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
@@ -3283,7 +3317,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
         }
         if (workspaceFile && stat.size > MAX_PREVIEW_FILE_BYTES) {
-          return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+          return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
         }
         const mime = getRawPreviewMime(fullPath);
         const content = fs.readFileSync(fullPath);
@@ -3303,7 +3337,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
         if (channel.hostId) {
           if (!ssh.authorized(req)) {
-            return sendJson(res, 403, { error: "请通过本机桌面主窗口访问远程项目文件" });
+            return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
           }
           const relPath = url.searchParams.get("path") || "";
           const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
@@ -3311,13 +3345,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (req.method === "PUT") {
             const body = await readJsonBody(req) as { content?: unknown; originalContent?: unknown } | null;
             if (!body || typeof body.content !== "string") {
-              return sendJson(res, 400, { error: "缺少文件内容" });
+              return sendError(res, req, 400, "server.fileContentRequired", undefined, resolveRequestLocale(req));
             }
             if (getImageMime(remotePath) || getModel3dInfo(remotePath) || documentFormat(remotePath)) {
-              return sendJson(res, 403, { error: "该文件仅供预览" });
+              return sendError(res, req, 403, "server.filePreviewOnly", undefined, resolveRequestLocale(req));
             }
             if (body.content.includes("\0") || Buffer.byteLength(body.content) > MAX_WORKSPACE_FILE_BYTES) {
-              return sendJson(res, 413, { error: "仅支持保存 12 MB 以内的文本文件" });
+              return sendError(res, req, 413, "server.fileSaveTooLarge", undefined, resolveRequestLocale(req));
             }
             try {
               const result = await ssh.withSftp(channel.hostId, async (sftp) => {
@@ -3336,7 +3370,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                 return { conflict: false as const };
               });
               if (result.conflict) {
-                return sendJson(res, 409, { error: "文件已在远程被修改，请重新加载后再保存" });
+                return sendError(res, req, 409, "server.remoteFileConflict", undefined, resolveRequestLocale(req));
               }
               return sendJson(res, 200, { ok: true, path: relPath });
             } catch (error) {
@@ -3408,7 +3442,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           Boolean(channel.workspaceRoot) &&
           path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
         const workspaceFile = url.searchParams.get("scope") === "workspace";
-        if (channel.type === "dm" && !workspaceFile) return sendJson(res, 400, { error: "请指定会话工作区" });
+        if (channel.type === "dm" && !workspaceFile) return sendError(res, req, 400, "server.workspaceRequired", undefined, resolveRequestLocale(req));
         const normRel = relPath.replace(/\\/g, "/");
         const isGroupConfigFile = isGroupConfigRelPath(relPath);
         let browseDir = workspaceFile ? previewRoot(channel) : useCustomDir ? channel.workspaceRoot : groupDir;
@@ -3432,7 +3466,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
         const format = documentFormat(fullPath);
-        if (format && req.method === "PUT") return sendJson(res, 403, { error: "该文档仅供预览" });
+        if (format && req.method === "PUT") return sendError(res, req, 403, "server.documentPreviewOnly", undefined, resolveRequestLocale(req));
 
         const isManagedReadonly =
           !workspaceFile &&
@@ -3442,12 +3476,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         // never silently create a ghost file inside the user's project workspace
         // or rewrite a historical delivery snapshot.
         if (!workspaceFile && req.method === "PUT" && fellBackToGroupDir) {
-          return sendJson(res, 403, { error: "该文件由 haoAgent 交付管理，仅供预览" });
+          return sendError(res, req, 403, "server.artifactPreviewOnly", undefined, resolveRequestLocale(req));
         }
         if (req.method === "GET" || (workspaceFile && req.method === "PUT")) {
           const body = req.method === "PUT" ? await readJsonBody(req) as { content?: unknown; originalContent?: unknown } : null;
           if (req.method === "PUT" && (!body || typeof body.content !== "string" || typeof body.originalContent !== "string")) {
-            return sendJson(res, 400, { error: "缺少原始内容，请重新加载文件" });
+            return sendError(res, req, 400, "server.originalContentRequired", undefined, resolveRequestLocale(req));
           }
 
           if (!fs.existsSync(fullPath)) {
@@ -3465,7 +3499,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
             }
             const maxBytes = getImageMime(fullPath) || model3d || format ? MAX_PREVIEW_FILE_BYTES : MAX_WORKSPACE_FILE_BYTES;
-            if (stat.size > maxBytes) return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+            if (stat.size > maxBytes) return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
             // A task can mention a different repository. Only edit explicitly bound workspaces.
             const parentId = channel.session?.parentSessionId;
             const parent = parentId && collabEngine.getChannel(parentId);
@@ -3474,12 +3508,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             readonly = channel.type !== "dm" || channel.archived || Boolean(inferred) || stat.nlink !== 1 ||
               fs.lstatSync(fullPath).isSymbolicLink() || normRel.split("/").some(part => /^\.git$/i.test(part) || part.includes(":")) ||
               relative.split(path.sep).some(part => /^\.git$/i.test(part));
-            if (body && (readonly || getImageMime(fullPath) || model3d)) return sendJson(res, 403, { error: "该文件仅供预览" });
+            if (body && (readonly || getImageMime(fullPath) || model3d)) return sendError(res, req, 403, "server.filePreviewOnly", undefined, resolveRequestLocale(req));
           }
           const mime = getImageMime(fullPath);
           if (mime) {
             if (stat.size > MAX_PREVIEW_FILE_BYTES) {
-              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+              return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
             }
             const b64 = (await readFileBytesWithRetry(fullPath)).toString("base64");
             return sendJson(res, 200, {
@@ -3496,7 +3530,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
             }
             if (stat.size > MAX_PREVIEW_FILE_BYTES) {
-              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+              return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
             }
             return sendJson(res, 200, {
               path: relPath,
@@ -3510,25 +3544,25 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           }
           if (stat.size > MAX_WORKSPACE_FILE_BYTES) {
-            return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+            return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
           }
           let bytes: Buffer;
           try {
             bytes = await readFileBytesWithRetry(fullPath);
           } catch (err) {
             if (isTransientFileLockError(err)) {
-              return sendJson(res, 409, { error: "文件正在被写入，请稍后重试" });
+              return sendError(res, req, 409, "server.fileBusy", undefined, resolveRequestLocale(req));
             }
             throw err;
           }
           const content = bytes.toString("utf8");
           if (isBinaryOrUnsupportedText(bytes, content)) {
-            return sendJson(res, 415, { error: "此文件格式请在桌面端定位后打开" });
+            return sendError(res, req, 415, "server.fileFormatDesktopOnly", undefined, resolveRequestLocale(req));
           }
           if (body && typeof body.content === "string") {
-            if (body.originalContent !== content) return sendJson(res, 409, { error: "磁盘文件已更改，未覆盖。请先保留你的修改，再重新加载文件。" });
+            if (body.originalContent !== content) return sendError(res, req, 409, "server.diskFileConflict", undefined, resolveRequestLocale(req));
             if (body.content.includes("\0") || Buffer.byteLength(body.content) > 12 * 1024 * 1024) {
-              return sendJson(res, 413, { error: "仅支持保存 12 MB 以内的文本文件" });
+              return sendError(res, req, 413, "server.fileSaveTooLarge", undefined, resolveRequestLocale(req));
             }
             fs.writeFileSync(fullPath, body.content, "utf8");
             return sendJson(res, 200, { ok: true, path: normRel });
@@ -3552,7 +3586,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
         if (req.method === "PUT") {
           if (isManagedReadonly) {
-            return sendJson(res, 400, { error: `${normRel} 由系统自动同步维护，不支持手动覆盖` });
+            return sendError(res, req, 400, "server.managedFileReadOnly", { path: normRel }, resolveRequestLocale(req));
           }
           const body = (await readJsonBody(req)) as { content?: string };
           const text = String(body.content ?? "");
@@ -3609,7 +3643,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             .replace(/^data:,?$/, "");
           const buf = Buffer.from(b64, "base64");
           if (buf.length > 25 * 1024 * 1024) {
-            return sendJson(res, 413, { error: `文件「${rawName}」超过 25MB 限制` });
+            return sendError(res, req, 413, "server.uploadFileTooLarge", { name: rawName }, resolveRequestLocale(req));
           }
           fs.writeFileSync(path.join(targetDir, finalName), buf);
           const mime = item.mimeType || getImageMime(finalName) || undefined;
@@ -3648,7 +3682,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const result = await collabEngine.cancelGroupDispatch(groupId, dispatchId);
           return sendJson(res, 200, result);
         } catch (error) {
-          return sendJson(res, 400, { error: safeErrorMessage(error) });
+          return sendCaughtError(res, req, 400, error);
         }
       }
 
@@ -3659,7 +3693,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (action === "retry-wake" && req.method === "POST") {
           const { messageId } = await readJsonBody(req) as { messageId?: string };
           if (typeof messageId !== "string" || !collabEngine.retryEmptyWake(channelId, messageId)) {
-            return sendJson(res, 409, { error: "回报已处理或会话状态已变化，请刷新会话" });
+            return sendError(res, req, 409, "server.callbackAlreadyHandled", undefined, resolveRequestLocale(req));
           }
           return sendJson(res, 202, { accepted: true });
         }
@@ -3673,7 +3707,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           try {
             return sendJson(res, 200, await collabEngine.getGroupDigestInfo(channelId));
           } catch (error) {
-            return sendJson(res, 404, { error: safeErrorMessage(error) });
+            return sendCaughtError(res, req, 404, error);
           }
         }
         if (action === "digest" && req.method === "PATCH") {
@@ -3681,17 +3715,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           try {
             body = await readJsonBody(req);
           } catch {
-            return sendJson(res, 400, { error: "请求体不是有效的 JSON" });
+            return sendError(res, req, 400, "server.bodyInvalidJson", undefined, resolveRequestLocale(req));
           }
           if (!body || typeof body !== "object" || Array.isArray(body)) {
-            return sendJson(res, 400, { error: "状态卡更新内容必须是 JSON 对象" });
+            return sendError(res, req, 400, "server.statusCardObjectRequired", undefined, resolveRequestLocale(req));
           }
           try {
             return sendJson(res, 200, { digest: collabEngine.updateGroupDigest(channelId, body as Parameters<
               typeof collabEngine.updateGroupDigest
             >[1]) });
           } catch (error) {
-            return sendJson(res, 400, { error: safeErrorMessage(error) });
+            return sendCaughtError(res, req, 400, error);
           }
         }
         if (action === "milestone" && req.method === "POST") {
@@ -3706,11 +3740,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               )
             );
           } catch (error) {
-            const status =
-              error && typeof error === "object" && "statusCode" in error && typeof error.statusCode === "number"
-                ? error.statusCode
-                : 400;
-            return sendJson(res, status, { error: safeErrorMessage(error) });
+            return sendCaughtError(res, req, 400, error);
           }
         }
         if (action === "dispatches" && req.method === "GET") {
@@ -3726,7 +3756,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
             return sendJson(res, 200, result);
           } catch (error) {
-            return sendJson(res, 400, { error: safeErrorMessage(error) });
+            return sendCaughtError(res, req, 400, error);
           }
         }
         if (action === "messages" && req.method === "GET") {
@@ -3821,15 +3851,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         // The desktop uses file:// (null origin). Never let embedded preview pages drive the user's CLI.
         const origin = req.headers.origin;
         if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)))
-          return sendJson(res, 403, { error: "请在 haoAgent 中操作 GitHub 关联" });
+          return sendError(res, req, 403, "server.githubDesktopOnly", undefined, resolveRequestLocale(req));
         if (!req.headers["content-type"]?.startsWith("application/json"))
-          return sendJson(res, 415, { error: "请提交 JSON" });
+          return sendError(res, req, 415, "server.submitJsonRequired", undefined, resolveRequestLocale(req));
       }
       if (pullMatch && req.method === "POST") {
         const channelId = decodeURIComponent(pullMatch[1]);
         const pullChannel = collabEngine.getChannel(channelId);
         if (!pullChannel || (pullChannel.type !== "dm" && !pullChannel.projectId)) {
-          return sendJson(res, 404, { error: "会话不存在" });
+          return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         }
         const body = await readJsonBody(req) as Record<string, unknown>;
         const { action, url, enabled } = body;
@@ -3840,21 +3870,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (action === "watch" && typeof enabled === "boolean")
             return sendJson(res, 200, await pulls.action(channelId, { action, url, enabled }));
         }
-        return sendJson(res, 400, { error: "无效的 PR 操作" });
+        return sendError(res, req, 400, "server.invalidPrAction", undefined, resolveRequestLocale(req));
       }
 
       if (pathname === "/api/v1/github-issue" && req.method === "POST") {
         const body = await readJsonBody(req) as Record<string, unknown>;
         const { action, url, channelId, ownerBotId, itemId, expectedVersion, doneMeans } = body;
         if (typeof url !== "string" || url.length > 2048 || typeof channelId !== "string")
-          return sendJson(res, 400, { error: "缺少 Issue 或会话" });
+          return sendError(res, req, 400, "server.missingIssueOrSession", undefined, resolveRequestLocale(req));
         const ref = parseGitHub(url, "issues");
         const channel = collabEngine.getChannel(channelId);
-        if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+        if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         if (action === "create") {
           if (typeof ownerBotId !== "string" || !channel.memberBotIds.includes(ownerBotId)
             || typeof doneMeans !== "string" || !doneMeans.trim() || doneMeans.length > 500)
-            return sendJson(res, 400, { error: "请选择会话成员并填写验收条件" });
+            return sendError(res, req, 400, "server.issueAssignInvalid", undefined, resolveRequestLocale(req));
           const { details } = await githubReader(ref);
           return sendJson(res, 200, workItemStore.applyIssue({
             action, channelId, ownerBotId, doneMeans, url: ref.url,
@@ -3867,7 +3897,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             action, channelId, itemId, expectedVersion, url: ref.url,
           }, ""));
         }
-        return sendJson(res, 400, { error: "无效的 Issue 操作" });
+        return sendError(res, req, 400, "server.invalidIssueAction", undefined, resolveRequestLocale(req));
       }
 
       // ── Work Items API ──
@@ -3992,7 +4022,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (targetTerminal) {
         const id = decodeURIComponent(targetTerminal[1]);
         if ((ssh.bound(id) || collabEngine.getTerminalAuthStore().getTerminal(id)?.hostId) && !ssh.authorized(req))
-          return sendJson(res, 403, { error: "远程终端仅允许所属桌面窗口操作" });
+          return sendError(res, req, 403, "server.remoteTerminalOwnerOnly", undefined, resolveRequestLocale(req));
       }
       if (pathname === "/api/v1/terminals/register" && req.method === "POST") {
         const body = (await readJsonBody(req)) as Partial<TerminalDescriptor>;
@@ -4003,7 +4033,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (body.shell === "ssh" || body.hostId !== undefined || binding || collabEngine.getTerminalAuthStore().getTerminal(String(body.id))?.hostId) {
           if (!ssh.authorized(req) || !binding || binding.hostId !== body.hostId || binding.channelId !== body.channelId ||
               binding.cwd !== body.cwd || body.shell !== "ssh" || body.isAgentCli || body.agentId)
-            return sendJson(res, 403, { error: "远程终端与桌面连接不匹配" });
+            return sendError(res, req, 403, "server.remoteTerminalMismatch", undefined, resolveRequestLocale(req));
         }
         const terminal = collabEngine.getTerminalAuthStore().registerTerminal({
           id: String(body.id),
@@ -4042,10 +4072,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const botId = decodeURIComponent(termGrantBotMatch[2]);
         const store = collabEngine.getTerminalAuthStore();
         const terminal = store.getTerminal(terminalId);
-        if (!terminal) return sendJson(res, 404, { error: "未找到活跃终端" });
+        if (!terminal) return sendError(res, req, 404, "server.activeTerminalNotFound", undefined, resolveRequestLocale(req));
         const channel = collabEngine.getChannel(terminal.channelId);
         if (!channel || !channel.memberBotIds.includes(botId)) {
-          return sendJson(res, 403, { error: "仅允许授权当前会话所属的 Bot，禁止跨会话授权" });
+          return sendError(res, req, 403, "server.terminalCrossSessionDenied", undefined, resolveRequestLocale(req));
         }
         const body = (await readJsonBody(req)) as { permissions?: Partial<TerminalPermissionSet> };
         const perms: TerminalPermissionSet = {
@@ -4075,7 +4105,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           body.controlOwner,
           body.updatedBy || "user"
         );
-        if (!updated) return sendJson(res, 404, { error: "未找到活跃终端" });
+        if (!updated) return sendError(res, req, 404, "server.activeTerminalNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, { terminal: updated });
       }
       const termOpResultMatch = pathname.match(/^\/api\/v1\/terminals\/([^/]+)\/ops\/([^/]+)\/result$/);
@@ -4112,7 +4142,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           body.controlOwner,
           body.updatedBy || "user"
         );
-        if (!updated) return sendJson(res, 404, { error: "未找到对应的浏览器标签页" });
+        if (!updated) return sendError(res, req, 404, "server.browserTabNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, { tab: updated });
       }
       const browserOpResultMatch = pathname.match(/^\/api\/v1\/browser\/ops\/([^/]+)\/result$/);
@@ -4140,7 +4170,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const approvalId = decodeURIComponent(aprMatch[1]);
         const pending = approvalHub.listPending().find(approval => approval.id === approvalId);
         if (pending?.actionType === "terminal_access" && pending.detail.hostId && !ssh.authorized(req))
-          return sendJson(res, 403, { error: "请在桌面主窗口审批远程终端操作" });
+          return sendError(res, req, 403, "server.remoteTerminalApprovalDesktopOnly", undefined, resolveRequestLocale(req));
         const body = (await readJsonBody(req)) as {
           decision?: "allow" | "deny";
           answers?: Record<string, string>;
@@ -4177,11 +4207,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (notifReadMatch && req.method === "POST") {
         const notifId = decodeURIComponent(notifReadMatch[1]);
         const notification = notificationService.markRead(notifId);
-        if (!notification) return sendJson(res, 404, { error: "Notification not found" });
+        if (!notification) return sendError(res, req, 404, "server.notificationNotFound", undefined, resolveRequestLocale(req));
         return sendJson(res, 200, { notification });
       }
 
-      sendJson(res, 404, { error: `Not found: ${req.method} ${pathname}` });
+      sendError(res, req, 404, "server.routeNotFound", { method: req.method || "GET", path: pathname }, resolveRequestLocale(req));
     } catch (err) {
       if (err instanceof CodedError) {
         sendError(res, req, err.statusCode, err.code, err.params, resolveRequestLocale(req));

@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import { dialog, type BrowserWindow } from "electron";
 import type {
   BrowserHistoryEntry,
@@ -19,7 +20,7 @@ import {
   importPasswordsFromProfile,
   listSavedPasswordSummaries,
 } from "./password-vault.js";
-import { detectAllBrowserProfiles, resolveProfilePath } from "./profile-detector.js";
+import { detectAllBrowserProfiles, getBrowserImportCapabilities, resolveProfilePath } from "./profile-detector.js";
 
 export function registerBrowserImportIpc(
   win: BrowserWindow,
@@ -27,7 +28,7 @@ export function registerBrowserImportIpc(
 ): void {
   win.webContents.ipc.handle("haoagent:browser-import-detect", async (event) => {
     verifySender(event);
-    return { profiles: detectAllBrowserProfiles() };
+    return { profiles: detectAllBrowserProfiles(), capabilities: getBrowserImportCapabilities() };
   });
 
   win.webContents.ipc.handle(
@@ -35,7 +36,7 @@ export function registerBrowserImportIpc(
     async (event, params: { browserId?: BrowserImportSourceId; profileDir?: string }) => {
       verifySender(event);
       if (!params?.browserId || !params?.profileDir) {
-        return { sites: [], error: "缺少浏览器参数" };
+        return { sites: [], error: dtCurrent("browserImport.missingParams") };
       }
       return scanCookieSitesForProfile(params.browserId, params.profileDir);
     }
@@ -51,8 +52,8 @@ export function registerBrowserImportIpc(
           ok: false,
           browserName: req.browserId,
           profileName: req.profileDir,
-          error: "未找到指定的本地浏览器配置",
-          messages: ["未找到指定的本地浏览器配置"],
+          error: dtCurrent("browserImport.profileNotFound"),
+          messages: [dtCurrent("browserImport.profileNotFound")],
         };
       }
 
@@ -69,10 +70,10 @@ export function registerBrowserImportIpc(
           cookieSites: req.cookieSites,
         });
         if (cookies.locked) locked = true;
-        if (cookies.imported > 0) messages.push(`已导入 ${cookies.imported} 条 Cookie`);
+        if (cookies.imported > 0) messages.push(dtCurrent("browserImport.cookiesImported", { count: cookies.imported }));
         if (cookies.v20SkippedCount && cookies.v20SkippedCount > 0) {
           messages.push(
-            `有 ${cookies.v20SkippedCount} 条 Cookie 受应用绑定加密（v20）保护无法直接读取，建议改用左下角「Cookie 文件...」导入`
+            dtCurrent("browserImport.cookiesV20Skipped", { count: cookies.v20SkippedCount })
           );
         }
         if (cookies.error) messages.push(cookies.error);
@@ -82,7 +83,7 @@ export function registerBrowserImportIpc(
       if (req.categories?.history) {
         history = importHistoryFromProfile(req.browserId, req.profileDir);
         if (history.locked) locked = true;
-        if (history.imported > 0) messages.push(`已导入 ${history.imported} 条浏览记录`);
+        if (history.imported > 0) messages.push(dtCurrent("browserImport.historyImported", { count: history.imported }));
         if (history.error) messages.push(history.error);
       }
 
@@ -90,10 +91,10 @@ export function registerBrowserImportIpc(
       if (req.categories?.passwords) {
         passwords = await importPasswordsFromProfile(req.browserId, req.profileDir);
         if (passwords.locked) locked = true;
-        if (passwords.imported > 0) messages.push(`已安全导入 ${passwords.imported} 条密码`);
+        if (passwords.imported > 0) messages.push(dtCurrent("browserImport.passwordsImported", { count: passwords.imported }));
         if (passwords.v20SkippedCount && passwords.v20SkippedCount > 0) {
           messages.push(
-            `有 ${passwords.v20SkippedCount} 条密码受应用绑定加密（v20）保护无法直接读取，可在密码项中使用 CSV 文件导入`
+            dtCurrent("browserImport.passwordsV20Skipped", { count: passwords.v20SkippedCount })
           );
         }
         if (passwords.error) messages.push(passwords.error);
@@ -124,11 +125,11 @@ export function registerBrowserImportIpc(
       verifySender(event);
       const partition = sanitizeWebviewPartition(partitionRaw);
       const pick = await dialog.showOpenDialog(win, {
-        title: "选择 Cookie 文件",
+        title: dtCurrent("browserImport.pickCookieTitle"),
         properties: ["openFile"],
         filters: [
-          { name: "Cookie 文件 (JSON / Netscape TXT)", extensions: ["json", "txt"] },
-          { name: "所有文件", extensions: ["*"] },
+          { name: dtCurrent("browserImport.cookieFilterLabel"), extensions: ["json", "txt"] },
+          { name: dtCurrent("browserImport.allFilesFilter"), extensions: ["*"] },
         ],
       });
       if (pick.canceled || !pick.filePaths[0]) {
@@ -141,9 +142,9 @@ export function registerBrowserImportIpc(
   win.webContents.ipc.handle("haoagent:browser-import-password-csv", async (event) => {
     verifySender(event);
     const pick = await dialog.showOpenDialog(win, {
-      title: "选择浏览器导出的密码 CSV 文件",
+      title: dtCurrent("browserImport.pickCsvTitle"),
       properties: ["openFile"],
-      filters: [{ name: "CSV 文件", extensions: ["csv"] }],
+      filters: [{ name: dtCurrent("browserImport.csvFilterLabel"), extensions: ["csv"] }],
     });
     if (pick.canceled || !pick.filePaths[0]) {
       return { ok: false, cancelled: true, imported: 0, skipped: 0 };

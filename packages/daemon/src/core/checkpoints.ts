@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import path from "node:path";
@@ -27,7 +28,7 @@ export function unpack(data: Uint8Array): Snapshot {
     const snapshot = JSON.parse(gunzipSync(data, { maxOutputLength: 12 * 1024 * 1024 }).toString("utf8"));
     if (verifySnapshot(snapshot)) return snapshot;
   } catch { /* fail closed */ }
-  throw new Error("快照校验失败，无法预览");
+  throw new CodedError("core.snapshotVerifyFailed", undefined, 409);
 }
 
 function summary(snapshot: Snapshot): DiskSummary {
@@ -122,7 +123,7 @@ export class Checkpoints {
   read(channelId: string, id: string) {
     const row = this.db.prepare(`SELECT ${SUMMARY},before_disk,after_disk FROM turn_checkpoints WHERE channel_id=? AND id=? AND expires_at>?`)
       .get(channelId, id, Date.now()) as unknown as (CheckpointSummary & { before_disk: Uint8Array; after_disk?: Uint8Array }) | undefined;
-    if (!row) throw new Error("快照不存在或已过期");
+    if (!row) throw new CodedError("core.snapshotNotFound", undefined, 404);
     const { before_disk, after_disk, ...checkpoint } = row;
     return { checkpoint, before: unpack(before_disk), after: after_disk ? unpack(after_disk) : undefined };
   }

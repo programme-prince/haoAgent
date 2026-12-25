@@ -68,7 +68,9 @@
         "send_artifact": "交付文件",
         "create_automation": "创建自动化",
         "list_automations": "查看自动化列表"
-      }
+      },
+      "historyHits_one": "命中 {{count}} 条",
+      "historyHits_other": "命中 {{count}} 条"
     },
     "summary": {
       "thoughtCount_one": "执行 {{count}} 次思考",
@@ -89,13 +91,19 @@
     "images": {
       "stripAria": "本轮读取的 {{count}} 张图片",
       "thumbTitle": "点击查看大图：{{name}}",
-      "thumbAria": "查看图片 {{name}}"
+      "thumbAria": "查看图片 {{name}}",
+      "stripAria_one": "本轮读取的 {{count}} 张图片",
+      "stripAria_other": "本轮读取的 {{count}} 张图片"
     },
     "fileChange": {
       "lineCount": "{{count}} 行",
       "wrap": "换行",
       "collapseMiddle": "收起中间行",
-      "expandRemaining": "展开其余 {{count}} 行"
+      "expandRemaining": "展开其余 {{count}} 行",
+      "lineCount_one": "{{count}} 行",
+      "lineCount_other": "{{count}} 行",
+      "expandRemaining_one": "展开其余 {{count}} 行",
+      "expandRemaining_other": "展开其余 {{count}} 行"
     },
     "connection": {
       "reconnecting": "连接已断开，正在重连（第 {{attempt}}/{{maxAttempts}} 次）…",
@@ -146,7 +154,9 @@
       "waitingAgent": "等待智能体响应…"
     },
     "milestone": {
-      "archivedCount": "归档 {{count}} 条消息"
+      "archivedCount": "归档 {{count}} 条消息",
+      "archivedCount_one": "归档 {{count}} 条消息",
+      "archivedCount_other": "归档 {{count}} 条消息"
     },
     "outcome": {
       "error": "执行失败",
@@ -178,7 +188,9 @@
       "collabDesc": "派发分会话、跨 Bot 委派或在群聊中接力协作时，分支轨迹会自动汇聚于此。",
       "issuesDesc": "任务阻碍、执行异常和待处理事项会显示在这里。",
       "allDesc": "工作项、执行计划和派发任务会显示在这里。",
-      "viewAll": "查看全部 {{count}} 条记录"
+      "viewAll": "查看全部 {{count}} 条记录",
+      "viewAll_one": "查看全部 {{count}} 条记录",
+      "viewAll_other": "查看全部 {{count}} 条记录"
     },
     "blockerPrefix": "任务阻碍 · {{finding}}",
     "actions": {
@@ -214,7 +226,9 @@
     "openFullMainSession": "打开项目主会话查看完整执行过程 ↗",
     "rework": "打回返工",
     "cancelling": "中止中…",
-    "cancel": "中止运行"
+    "cancel": "中止运行",
+    "gitFilesChanged_one": "{{count}} 个文件变更",
+    "gitFilesChanged_other": "{{count}} 个文件变更"
   },
   "subsession": {
     "action": {
@@ -337,7 +351,11 @@
     "outputTokensTitle": "累计输出 {{count}} tokens",
     "cacheHitTitle": "缓存命中 {{cached}} / {{input}} tokens",
     "pendingTitle": "本会话尚未收到用量上报，执行中会自动更新",
-    "pending": "统计中…"
+    "pending": "统计中…",
+    "inputTokensTitle_one": "累计输入 {{count}} tokens",
+    "inputTokensTitle_other": "累计输入 {{count}} tokens",
+    "outputTokensTitle_one": "累计输出 {{count}} tokens",
+    "outputTokensTitle_other": "累计输出 {{count}} tokens"
   },
   "enhance": {
     "aria": "提示词增强预览",

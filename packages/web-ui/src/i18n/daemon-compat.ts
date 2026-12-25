@@ -178,6 +178,21 @@ const MESSAGE_ERROR_KEYS: Record<string, string> = {
   EXECUTION_FAILED: "errors:notice.executionFailed",
 };
 
+/** Resolve a structured error/hint/description code first, falling back to legacy string matching. */
+export function localizeCodedText(
+  code?: string | null,
+  params?: Record<string, string | number>,
+  fallback?: string | null
+): string {
+  if (code) {
+    const key = `errors:${code}`;
+    if (hasLocaleKey(key)) {
+      return tr(key, params ?? {});
+    }
+  }
+  return fallback ? localizeDaemonError(fallback) : "";
+}
+
 /** Format a structured message error in the current UI language. */
 export function formatMessageError(error: MessageErrorInfo | null | undefined): string {
   if (!error) return "";

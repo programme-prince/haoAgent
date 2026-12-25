@@ -826,6 +826,8 @@ export class DshAdapter implements AgentRuntimeAdapter {
         models: getCachedDshModels(explicit),
         available: false,
         hint: `未检测到 DeepSeek Harness CLI (${displayBin})。请先安装 DeepSeek Harness 桌面端，或在设置中填写 dsh.cmd / 完整路径。`,
+        hintCode: "runtime.hint.dshNotFound",
+        hintParams: { bin: displayBin },
       };
     }
     const meta = {
@@ -852,6 +854,7 @@ export class DshAdapter implements AgentRuntimeAdapter {
           version: probe.version,
           binaryPath: probe.binaryPath,
           hint: "检测到 dsh 命令，但 --profile acp 帮助信息与预期不符，请升级 DeepSeek Harness。",
+          hintCode: "runtime.hint.dshAcpHelpMismatch",
         };
       }
     } catch (error) {
@@ -862,6 +865,8 @@ export class DshAdapter implements AgentRuntimeAdapter {
         version: probe.version,
         binaryPath: probe.binaryPath,
         hint: `检测到 dsh (${probe.version})，但 ACP 服务不可用（${stripQuotes(probe.probedBin)} --profile acp --help 失败）：${detail}`,
+        hintCode: "runtime.hint.dshAcpUnavailable",
+        hintParams: { version: probe.version ?? "", bin: stripQuotes(probe.probedBin), detail },
       };
     }
 

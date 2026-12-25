@@ -175,7 +175,8 @@
           "en-US": "English"
         },
         "currentBadge": "Active: {{locale}}",
-        "migrationNote": "Switched to English (some deeper sub-panels are still being migrated in stages)."
+        "migrationNote": "Switched to English (some deeper sub-panels are still being migrated in stages).",
+        "agentReplyNote": "Switching UI language only affects interface copy and does not change Bot system instructions or default reply language."
       },
       "chat": {
         "sectionTitle": "Chat appearance",

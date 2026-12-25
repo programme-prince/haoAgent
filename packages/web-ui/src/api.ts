@@ -242,6 +242,8 @@ export interface RuntimeLoginResult {
   launched: boolean;
   command: string;
   message: string;
+  messageCode?: string;
+  messageParams?: Record<string, string | number>;
   mode?: RuntimeLoginMode;
   sessionId?: string;
   status?: RuntimeLoginStatus;

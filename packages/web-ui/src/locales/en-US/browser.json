@@ -204,12 +204,18 @@
       "toastSuccess": "Securely imported {{count}} passwords from CSV",
       "sourceLabel": "Password CSV file",
       "browserName": "Password CSV",
-      "reportSuccess": "Securely imported {{count}} passwords from CSV (encrypted with system safeStorage)"
+      "reportSuccess": "Securely imported {{count}} passwords from CSV (encrypted with system safeStorage)",
+      "toastSuccess_one": "Securely imported {{count}} password from CSV",
+      "toastSuccess_other": "Securely imported {{count}} passwords from CSV",
+      "reportSuccess_one": "Securely imported {{count}} password from CSV (encrypted with system safeStorage)",
+      "reportSuccess_other": "Securely imported {{count}} passwords from CSV (encrypted with system safeStorage)"
     },
     "scope": {
       "none": "No sites selected",
       "selected": "{{count}} sites selected",
-      "all": "All sites"
+      "all": "All sites",
+      "selected_one": "{{count}} site selected",
+      "selected_other": "{{count}} sites selected"
     },
     "sites": {
       "filterPlaceholder": "Filter domains (e.g. github.com)…",
@@ -225,17 +231,23 @@
       "cookiesV20Skipped": "{{count}} v20 cookies skipped",
       "history": "{{count}} history entries",
       "passwords": "{{count}} passwords",
-      "passwordsV20Skipped": "{{count}} v20 passwords skipped"
+      "passwordsV20Skipped": "{{count}} v20 passwords skipped",
+      "cookies_one": "{{count}} cookie",
+      "cookies_other": "{{count}} cookies",
+      "passwords_one": "{{count}} password",
+      "passwords_other": "{{count}} passwords"
     },
     "categories": {
       "passwords": {
         "title": "Saved passwords",
         "sub": "Encrypted locally (never exposed to AI)",
+        "platformUnsupported": "Direct Chromium password decryption is unavailable on this OS. Use \"Import from CSV…\" instead.",
         "importCsv": "Import from CSV…"
       },
       "cookies": {
         "title": "Cookies",
-        "sub": "Keep websites signed in"
+        "sub": "Keep websites signed in",
+        "platformUnsupported": "Direct Chromium cookie decryption is unavailable on this OS. Use \"Cookie file…\" at bottom left instead."
       },
       "history": {
         "title": "Browsing history",

@@ -168,6 +168,8 @@ export interface RuntimeLoginResult {
   launched: boolean;
   command: string;
   message: string;
+  messageCode?: string;
+  messageParams?: Record<string, string | number>;
   mode?: RuntimeLoginMode;
   accountId?: string;
   sessionId?: string;
@@ -1089,18 +1091,29 @@ export class RuntimeManager {
 
   private formatLoginResult(session: ActiveLoginSession): RuntimeLoginResult {
     let message: string;
+    let messageCode: string;
+    let messageParams: Record<string, string | number> | undefined;
     if (session.status === "success") {
       message = `「${session.title}」已完成授权登录。`;
+      messageCode = "runtime.login.terminalSuccess";
+      messageParams = { title: session.title };
     } else if (session.status === "cancelled") {
       message = `已取消「${session.title}」。`;
+      messageCode = "runtime.login.terminalCancelled";
+      messageParams = { title: session.title };
     } else if (session.status === "failed") {
       message = `「${session.title}」未完成，请查看输出日志或重试。`;
+      messageCode = "runtime.login.terminalFailed";
+      messageParams = { title: session.title };
     } else if (session.loginUrl) {
       message = session.userCode
         ? `已生成登录链接与一次性验证码，请打开链接完成授权。`
         : `已生成登录链接，请点击下方链接在浏览器中完成授权。`;
+      messageCode = session.userCode ? "runtime.login.linkWithCode" : "runtime.login.linkReady";
     } else {
       message = `正在启动「${session.title}」并等待登录链接…`;
+      messageCode = "runtime.login.starting";
+      messageParams = { title: session.title };
     }
     return {
       ok: session.status !== "failed",
@@ -1110,6 +1123,8 @@ export class RuntimeManager {
       sessionId: session.id,
       status: session.status,
       loginUrl: session.loginUrl,
+      messageCode,
+      ...(messageParams ? { messageParams } : {}),
       userCode: session.userCode,
       command: session.command,
       output: session.output.trim(),
@@ -1197,6 +1212,7 @@ export class RuntimeManager {
               status: "failed",
               command: copyableCmd,
               message: `未检测到可用的 Linux 终端模拟器（已尝试 xdg-terminal-exec / gnome-terminal / konsole / xfce4-terminal / kitty / alacritty / wezterm / x-terminal-emulator）。请复制下方命令在终端中手动执行。`,
+              messageCode: "runtime.login.noLinuxTerminal",
             };
           }
         }
@@ -1208,8 +1224,11 @@ export class RuntimeManager {
           status: "waiting",
           command: copyableCmd,
           message: `已启动「${spec.title}」终端窗口，请在弹出的终端或浏览器中完成授权，完成后点击下方「已完成登录，刷新状态」。`,
+          messageCode: "runtime.login.terminalLaunched",
+          messageParams: { title: spec.title },
         };
       } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
           launched: false,
@@ -1217,7 +1236,9 @@ export class RuntimeManager {
           accountId: options?.accountId,
           status: "failed",
           command: copyableCmd,
-          message: `启动登录终端失败：${err instanceof Error ? err.message : String(err)}。你也可以复制下方命令到任意终端手动执行。`,
+          message: `启动登录终端失败：${detail}。你也可以复制下方命令到任意终端手动执行。`,
+          messageCode: "runtime.login.terminalLaunchFailed",
+          messageParams: { detail },
         };
       }
     }
@@ -1246,6 +1267,8 @@ export class RuntimeManager {
         status: "failed",
         command: fullCmd,
         message: `启动登录失败：${err instanceof Error ? err.message : String(err)}`,
+        messageCode: "runtime.login.startFailed",
+        messageParams: { detail: err instanceof Error ? err.message : String(err) },
       };
     }
 

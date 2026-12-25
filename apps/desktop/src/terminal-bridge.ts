@@ -1,3 +1,4 @@
+import { dtCurrent } from "./desktop-locale.js";
 import { execFile, fork, type ChildProcess } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { statSync } from "node:fs";
@@ -102,7 +103,7 @@ export function parseClipboardImage(dataUrl: unknown): { ext: string; bytes: Buf
  */
 export async function saveClipboardImage(dataUrl: unknown): Promise<string> {
   const parsed = parseClipboardImage(dataUrl);
-  if (!parsed) throw new Error("剪贴板图片格式无效或过大");
+  if (!parsed) throw new Error(dtCurrent("terminal.clipboardInvalid"));
   const dir = join(tmpdir(), "haoagent-clipboard");
   await mkdir(dir, { recursive: true });
   const file = join(dir, `pasted-${randomUUID()}.${parsed.ext}`);
@@ -202,7 +203,7 @@ export function registerTerminalBridge(
     if (closing || !trusted(event) || !sshUrl || !ssh?.access()) return null;
     const { dialog } = await import("electron");
     const result = await dialog.showOpenDialog(win, {
-      title: "选择 SSH 私钥文件", properties: ["openFile", "showHiddenFiles"],
+      title: dtCurrent("dialog.pickSshKeyTitle"), properties: ["openFile", "showHiddenFiles"],
     });
     if (closing || contents.isDestroyed() || !trusted(event) || result.canceled) return null;
     return result.filePaths[0] ?? null;
@@ -248,7 +249,7 @@ export function registerTerminalBridge(
         found: true,
         status: "exited",
         exitCode: -1,
-        error: error instanceof Error ? error.message : "无法重新连接到终端守护进程",
+        error: error instanceof Error ? error.message : dtCurrent("terminal.daemonReconnectFailed"),
       };
     }
   });
@@ -260,7 +261,7 @@ export function registerTerminalBridge(
   });
   contents.ipc.handle("haoagent:terminal-home", event => trusted(event) ? homedir() : "");
   contents.ipc.handle("haoagent:terminal-save-clipboard-image", async (event, dataUrl: unknown) => {
-    if (!trusted(event)) throw new Error("无法在此页面保存剪贴板图片");
+    if (!trusted(event)) throw new Error(dtCurrent("terminal.clipboardForbidden"));
     return saveClipboardImage(dataUrl);
   });
   contents.ipc.handle("haoagent:terminal-shortcut", async (event, key: string) => {
@@ -274,17 +275,17 @@ export function registerTerminalBridge(
     return true;
   });
   contents.ipc.handle("haoagent:terminal-start", async (event, options: TerminalStart) => {
-    if (closing || !trusted(event) || !validTerminalStart(options)) throw new Error("无法在此页面或目录启动终端");
-    if (!allowed(options.id, options.channelId)) throw new Error("终端属于另一个窗口");
+    if (closing || !trusted(event) || !validTerminalStart(options)) throw new Error(dtCurrent("terminal.startForbidden"));
+    if (!allowed(options.id, options.channelId)) throw new Error(dtCurrent("terminal.foreignWindow"));
     const activeCount = (daemonClient ? liveDaemonIds.size : hosts.size) + remote.size;
     const alreadyExists = daemonClient ? liveDaemonIds.has(options.id) : hosts.has(options.id);
     if (alreadyExists || remote.has(options.id) || pendingStarts.has(options.id) || activeCount + pendingStarts.size >= 16) {
-      throw new Error("请先关闭不再使用的终端（最多 16 个）");
+      throw new Error(dtCurrent("terminal.tooMany"));
     }
     if (options.shell === "ssh") {
       const start = remoteTerminalStart(options);
       const access = ssh?.access();
-      if (!start || !sshUrl || !access) throw new Error("请在启动后台服务的桌面主窗口打开远程终端");
+      if (!start || !sshUrl || !access) throw new Error(dtCurrent("terminal.remoteMainWindowOnly"));
       const host = openRemoteTerminal(sshUrl, access.pty, start, message => {
         if (remote.get(start.id) !== host) return;
         if (message.type === "exit") remote.delete(start.id);
@@ -293,16 +294,16 @@ export function registerTerminalBridge(
       remote.set(start.id, host);
       return;
     }
-    if (!statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error("工作目录不存在，请重新选择工作区");
+    if (!statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(dtCurrent("terminal.cwdMissing"));
     const bash = !options.agentLaunch && options.shell === "git-bash" ? gitBashPath() : undefined;
-    if (!options.agentLaunch && options.shell === "git-bash" && !bash) throw new Error("未检测到 Git Bash，请安装 Git for Windows 或选择其他 Shell");
+    if (!options.agentLaunch && options.shell === "git-bash" && !bash) throw new Error(dtCurrent("terminal.gitBashMissing"));
     const pending = { cancelled: false };
     pendingStarts.set(options.id, pending);
     let resolvedAgent;
     try {
       resolvedAgent = options.projectCommand ? projectCommandSpawn(options.projectCommand) : options.agentLaunch ? await resolveAgentSpawn(options.agentLaunch) : undefined;
       if (pending.cancelled) return;
-      if (closing) throw new Error("无法在此页面或目录启动终端");
+      if (closing) throw new Error(dtCurrent("terminal.startForbidden"));
       if (daemonClient) {
         await daemonClient.start({
           ...options,
@@ -320,7 +321,7 @@ export function registerTerminalBridge(
     } finally {
       pendingStarts.delete(options.id);
     }
-    if (closing || hosts.has(options.id) || hosts.size >= 16) throw new Error("无法在此页面或目录启动终端");
+    if (closing || hosts.has(options.id) || hosts.size >= 16) throw new Error(dtCurrent("terminal.startForbidden"));
     const { id } = options;
     const host = fork(hostPath, [], {
       execPath: process.execPath, execArgv: [], windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -336,7 +337,7 @@ export function registerTerminalBridge(
     host.on("message", deliver);
     host.once("error", error => deliver({ type: "exit", code: -1, error: error.message }));
     host.once("close", code => {
-      deliver({ type: "exit", code: code ?? -1, error: "终端宿主异常退出，请重新创建终端" });
+      deliver({ type: "exit", code: code ?? -1, error: dtCurrent("terminal.hostCrashed") });
       hosts.delete(id);
     });
     const hostOptions = resolvedAgent

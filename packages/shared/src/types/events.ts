@@ -144,6 +144,8 @@ export interface RuntimeModelOption {
   id: string;
   label: string;
   description?: string;
+  descriptionCode?: string;
+  descriptionParams?: Record<string, string | number>;
   isDefault?: boolean;
   /** Upstream provider/aggregator that actually serves the model (e.g. `opencode`, `deepseek`, `openrouter`). */
   providerId?: string;
@@ -195,6 +197,8 @@ export interface RuntimeHealthInfo {
   authDetail?: string;
   binaryPath?: string;
   hint?: string;
+  hintCode?: string;
+  hintParams?: Record<string, string | number>;
   installCommand?: string;
   updateCommand?: string;
   loginCommand?: string;

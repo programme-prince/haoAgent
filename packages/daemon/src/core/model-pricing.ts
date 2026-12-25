@@ -421,9 +421,15 @@ export function calculateTokenCostUsd(
 }
 
 function defaultOpenCodeCatalogPath(): string {
-  const { cacheDir, cacheDirCandidates } = resolveOpenCodeDirs();
-  const existing = cacheDirCandidates.find((dir) => fs.existsSync(path.join(dir, "models.json")));
-  return path.join(existing ?? cacheDir, "models.json");
+  const { cacheDirCandidates, cacheDir } = resolveOpenCodeDirs();
+  const dir = cacheDirCandidates.find((candidate) => {
+    try {
+      return fs.existsSync(path.join(candidate, "models.json"));
+    } catch {
+      return false;
+    }
+  });
+  return path.join(dir ?? cacheDir, "models.json");
 }
 
 interface PricingDiskCache {

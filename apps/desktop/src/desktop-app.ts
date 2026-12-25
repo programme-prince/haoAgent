@@ -1,3 +1,4 @@
+import { dtCurrent } from "./desktop-locale.js";
 import { registerSessionWindows } from "./session-windows.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
@@ -125,19 +126,19 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
       if (count > 0) {
         const remoteCount = terminals?.remoteCount ?? 0;
         const canKeepLocal = count > remoteCount;
-        const operation = action === "relaunch" ? "重启" : "关闭";
+        const operation = dtCurrent(action === "relaunch" ? "dialog.op.restart" : "dialog.op.close");
         const { response } = await dialog.showMessageBox(win, {
           type: "warning",
-          message: `还有 ${count} 个终端正在运行`,
+          message: dtCurrent("dialog.exit.terminalsRunning", { count }),
           detail: [
-            remoteCount > 0 && `其中 ${remoteCount} 个 SSH 终端将在${operation}时断开，无法在后台保留。`,
-            canKeepLocal && "本地终端可保留在后台，下次打开 haoAgent 后自动重连。",
-            activeWork !== false && "关闭 haoAgent 将终止正在运行的聊天任务，下次打开后可点击「继续任务」。",
+            remoteCount > 0 && dtCurrent("dialog.exit.remoteDisconnect", { count: remoteCount, op: operation }),
+            canKeepLocal && dtCurrent("dialog.exit.localKeep"),
+            activeWork !== false && dtCurrent("dialog.exit.activeWorkWarning"),
           ].filter(Boolean).join("\n"),
           buttons: [
-            "继续运行",
-            ...(canKeepLocal ? [`保留${remoteCount ? "本地" : ""}终端并${operation}`] : []),
-            `结束终端并${operation}`,
+            dtCurrent("dialog.exit.keepRunning"),
+            ...(canKeepLocal ? [dtCurrent(remoteCount ? "dialog.exit.keepLocalTerminals" : "dialog.exit.keepTerminals", { op: operation })] : []),
+            dtCurrent("dialog.exit.killTerminals", { op: operation }),
           ],
           defaultId: 0, cancelId: 0, noLink: true,
         });
@@ -146,9 +147,9 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
       } else {
         const { response } = await dialog.showMessageBox(win, {
           type: "warning",
-          message: activeWork ? "还有任务正在运行或排队" : "暂时无法确认后台任务状态",
-          detail: "关闭 haoAgent 将终止正在运行的任务，下次打开后可点击「继续任务」。",
-          buttons: ["继续运行", action === "relaunch" ? "仍然重启" : "仍然关闭"],
+          message: dtCurrent(activeWork ? "dialog.exit.tasksRunning" : "dialog.exit.tasksUnknown"),
+          detail: dtCurrent("dialog.exit.activeWorkWarning"),
+          buttons: [dtCurrent("dialog.exit.keepRunning"), dtCurrent(action === "relaunch" ? "dialog.exit.restartAnyway" : "dialog.exit.closeAnyway")],
           defaultId: 0, cancelId: 0, noLink: true,
         });
         if (response !== 1 || win.isDestroyed()) return;
@@ -410,9 +411,9 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
     void dialog
       .showMessageBox(win, {
         type: "error",
-        message: "haoAgent 界面渲染进程异常退出",
-        detail: `原因：${details.reason}（退出码 ${details.exitCode}）。可能是大文件渲染或内存压力导致，点击「重新加载」可恢复界面，后台运行中的会话不会丢失。`,
-        buttons: ["重新加载", "暂不处理"],
+        message: dtCurrent("dialog.crash.message"),
+        detail: dtCurrent("dialog.crash.detail", { reason: details.reason, code: details.exitCode }),
+        buttons: [dtCurrent("dialog.crash.reload"), dtCurrent("dialog.crash.ignore")],
         defaultId: 0,
         cancelId: 1,
         noLink: true,
@@ -428,9 +429,9 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
   });
   win.webContents.ipc.handle("haoagent:choose-project", async (event) => {
     if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl.href) {
-      throw new Error("无法选择项目目录");
+      throw new Error(dtCurrent("dialog.chooseProjectFailed"));
     }
-    const result = await dialog.showOpenDialog(win, { title: "添加项目", properties: ["openDirectory"] });
+    const result = await dialog.showOpenDialog(win, { title: dtCurrent("dialog.addProjectTitle"), properties: ["openDirectory"] });
     return result.filePaths[0] ?? null;
   });
   win.webContents.ipc.handle("haoagent:reveal-file", async (event, file: unknown) => {

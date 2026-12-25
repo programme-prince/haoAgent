@@ -4,7 +4,11 @@
     "title": "智能体会话历史",
     "refresh": "刷新会话索引",
     "scopeLabel": "历史范围",
-    "scope": { "worktree": "当前工作树", "project": "当前项目", "all": "全部" },
+    "scope": {
+      "worktree": "当前工作树",
+      "project": "当前项目",
+      "all": "全部"
+    },
     "noWorktree": "当前会话未绑定工作树",
     "search": "搜索会话",
     "agentFilter": "按智能体筛选",
@@ -43,7 +47,11 @@
       "missing": "原会话已移动或删除。找回来源后可刷新索引。",
       "unreadable": "无法读取原会话。请检查智能体的会话存储后刷新。"
     },
-    "role": { "user": "用户", "assistant": "助手", "tool": "工具活动" },
+    "role": {
+      "user": "用户",
+      "assistant": "助手",
+      "tool": "工具活动"
+    },
     "otherProject": "请打开这条会话所属的项目后恢复。",
     "noProject": "将这条会话的工作目录加入项目并重新扫描后，即可尝试恢复。",
     "noBot": "恢复会话需要一个已启用的 Bot。",
@@ -65,7 +73,13 @@
     "scanError": "无法开始扫描。",
     "transcriptError": "无法读取原始会话记录。",
     "restoreError": "无法关联原会话。",
-    "cacheError": "无法清除索引记录。"
+    "cacheError": "无法清除索引记录。",
+    "partial_one": "部分来源未能建立索引（{{count}} 个错误）。",
+    "partial_other": "部分来源未能建立索引（{{count}} 个错误）。",
+    "agentErrors_one": "{{agent}} · {{count}} 个错误",
+    "agentErrors_other": "{{agent}} · {{count}} 个错误",
+    "tokens_one": "{{count}} Token",
+    "tokens_other": "{{count}} Token"
   },
   "documentPreview": {
     "readFailed": "读取失败",
@@ -104,7 +118,9 @@
     "commentAria": "批注意见",
     "commentPlaceholder": "写下希望如何修改…",
     "cancel": "取消",
-    "addToDraft": "加入草稿"
+    "addToDraft": "加入草稿",
+    "draftHeader_one": "发送给 {{receiver}} · {{count}} 条引用",
+    "draftHeader_other": "发送给 {{receiver}} · {{count}} 条引用"
   },
   "tabContextMenu": {
     "menuAria": "标签页菜单",
@@ -198,7 +214,13 @@
     "singleDeleteConfirm": "永久删除「{{name}}」？",
     "singleDeleteConfirmDir": "永久删除「{{name}}」及其中的文件？",
     "nameLabel": "名称",
-    "cancel": "取消"
+    "cancel": "取消",
+    "copyPaths_one": "复制 {{count}} 个路径",
+    "copyPaths_other": "复制 {{count}} 个路径",
+    "duplicateFiles_one": "创建 {{count}} 个副本",
+    "duplicateFiles_other": "创建 {{count}} 个副本",
+    "deleteItems_one": "删除 {{count}} 项",
+    "deleteItems_other": "删除 {{count}} 项"
   },
   "model3DViewer": {
     "webglInitError": "当前环境无法初始化 WebGL 渲染器：{{error}}",
@@ -224,7 +246,11 @@
     "pauseAnim": "暂停动画",
     "playAnim": "播放动画",
     "animTitle": "播放或暂停模型动画",
-    "hint": "左键旋转 · 右键平移 · 滚轮缩放"
+    "hint": "左键旋转 · 右键平移 · 滚轮缩放",
+    "meshes_one": "{{count}} 网格",
+    "meshes_other": "{{count}} 网格",
+    "triangles_one": "{{count}} 面",
+    "triangles_other": "{{count}} 面"
   },
   "imageLightbox": {
     "copied": "已复制图片",
@@ -382,7 +408,19 @@
     "fileTreeAria": "文件树",
     "noMatchingFiles": "暂无匹配文件",
     "duplicateFailed": "创建副本失败",
-    "revealFailed": "无法在文件资源管理器中定位"
+    "revealFailed": "无法在文件资源管理器中定位",
+    "deletedBatch_one": "已删除 {{count}} 项",
+    "deletedBatch_other": "已删除 {{count}} 项",
+    "duplicatedBatch_one": "已创建 {{count}} 个副本",
+    "duplicatedBatch_other": "已创建 {{count}} 个副本",
+    "copiedPaths_one": "已复制 {{count}} 个路径",
+    "copiedPaths_other": "已复制 {{count}} 个路径",
+    "memberCount_one": "{{count}} 名成员",
+    "memberCount_other": "{{count}} 名成员",
+    "copyPathsTitle_one": "复制 {{count}} 个路径",
+    "copyPathsTitle_other": "复制 {{count}} 个路径",
+    "deleteItemsTitle_one": "删除 {{count}} 项",
+    "deleteItemsTitle_other": "删除 {{count}} 项"
   },
   "subviews": {
     "runtimeLabels": {
@@ -498,23 +536,55 @@
       "statusSuppressed": "已归档",
       "statusError": "失败",
       "statusRunning": "运行中",
-      "openSession": "打开会话"
+      "openSession": "打开会话",
+      "runCount_one": "已跑 {{count}} 次",
+      "runCount_other": "已跑 {{count}} 次"
     },
     "botSettings": {
       "saveFailed": "保存失败",
       "runtimeOptions": {
-        "claude-sdk": { "label": "Claude Code", "sublabel": "Anthropic Claude Code CLI" },
-        "codex-app": { "label": "Codex", "sublabel": "OpenAI Codex App Server" },
-        "antigravity": { "label": "Antigravity CLI", "sublabel": "Google Antigravity 终端智能体（agy）" },
-        "opencode": { "label": "OpenCode CLI", "sublabel": "开源多模型终端智能体（opencode）" },
-        "pi": { "label": "Pi", "sublabel": "极简终端编程智能体（pi.dev）" },
-        "dsh": { "label": "DeepSeek Harness", "sublabel": "DeepSeek Harness ACP 服务（dsh --profile acp）" },
-        "acp": { "label": "ACP 智能体", "sublabel": "自定义 ACP 兼容代理" }
+        "claude-sdk": {
+          "label": "Claude Code",
+          "sublabel": "Anthropic Claude Code CLI"
+        },
+        "codex-app": {
+          "label": "Codex",
+          "sublabel": "OpenAI Codex App Server"
+        },
+        "antigravity": {
+          "label": "Antigravity CLI",
+          "sublabel": "Google Antigravity 终端智能体（agy）"
+        },
+        "opencode": {
+          "label": "OpenCode CLI",
+          "sublabel": "开源多模型终端智能体（opencode）"
+        },
+        "pi": {
+          "label": "Pi",
+          "sublabel": "极简终端编程智能体（pi.dev）"
+        },
+        "dsh": {
+          "label": "DeepSeek Harness",
+          "sublabel": "DeepSeek Harness ACP 服务（dsh --profile acp）"
+        },
+        "acp": {
+          "label": "ACP 智能体",
+          "sublabel": "自定义 ACP 兼容代理"
+        }
       },
       "policyOptions": {
-        "ask-all": { "label": "请求批准", "sublabel": "写入文件或执行命令前弹窗确认" },
-        "auto-safe": { "label": "替我批准", "sublabel": "安全操作自动放行，高危仍询问" },
-        "full-auto": { "label": "完全权限", "sublabel": "免确认直接修改文件与运行命令" }
+        "ask-all": {
+          "label": "请求批准",
+          "sublabel": "写入文件或执行命令前弹窗确认"
+        },
+        "auto-safe": {
+          "label": "替我批准",
+          "sublabel": "安全操作自动放行，高危仍询问"
+        },
+        "full-auto": {
+          "label": "完全权限",
+          "sublabel": "免确认直接修改文件与运行命令"
+        }
       },
       "remoteSwitched": "已切换至远端 {{label}}，使用远端 CLI 默认模型",
       "runtimeSwitched": "已切换智能体为 {{label}}",
@@ -547,7 +617,9 @@
       "editInFullSettings": "在完整设置中编辑",
       "resetSession": "重置当前会话",
       "confirmDeleteBot": "再次点击确认删除此 Bot",
-      "deleteBot": "删除此 Bot"
+      "deleteBot": "删除此 Bot",
+      "memoryCount_one": "{{count}} 条",
+      "memoryCount_other": "{{count}} 条"
     },
     "groupSettings": {
       "saveFailed": "保存失败",
@@ -590,7 +662,13 @@
       "copyFailed": "复制失败",
       "resetSession": "重置群会话",
       "confirmDeleteGroup": "再次点击确认删除群组",
-      "deleteGroup": "删除群组"
+      "deleteGroup": "删除群组",
+      "subtitle_one": "协作群聊 · {{count}} 名成员",
+      "subtitle_other": "协作群聊 · {{count}} 名成员",
+      "hopsValue_one": "{{count}} 跳",
+      "hopsValue_other": "{{count}} 跳",
+      "memberCount_one": "{{count}} 名成员",
+      "memberCount_other": "{{count}} 名成员"
     }
   },
   "codeHighlightLib": {
@@ -599,7 +677,9 @@
   },
   "toolOutputsLib": {
     "commandOutput": "命令输出",
-    "chars": "{{count}} 字符"
+    "chars": "{{count}} 字符",
+    "chars_one": "{{count}} 字符",
+    "chars_other": "{{count}} 字符"
   },
   "codeReferencesLib": {
     "indexBase": "索引",

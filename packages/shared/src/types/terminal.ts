@@ -1,5 +1,5 @@
 export type TerminalShell = "powershell" | "cmd" | "wsl" | "git-bash" | "shell" | "ssh";
-export type TerminalAgentId = "codex" | "claude" | "opencode" | "pi";
+export type TerminalAgentId = "codex" | "claude" | "opencode" | "pi" | "dsh" | "antigravity";
 export type TerminalAgentSessionMode = "new" | "resume";
 
 export function validAgentSessionId(value: unknown): value is string {
@@ -53,7 +53,7 @@ export type TerminalAgentStatus = "ready" | "broken" | "missing";
 export interface TerminalAgentInfo {
   id: TerminalAgentId;
   displayName: string;
-  runtimeType: "codex-app" | "claude-sdk" | "opencode" | "pi";
+  runtimeType: "codex-app" | "claude-sdk" | "opencode" | "pi" | "dsh" | "antigravity";
   available: boolean;
   status?: TerminalAgentStatus;
   binaryPath?: string;

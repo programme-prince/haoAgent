@@ -1,3 +1,7 @@
+import { EN_US_COLLAB_ERRORS } from "./collab-errors.js";
+import { EN_US_CORE_ERRORS } from "./core-errors.js";
+import { EN_US_RUNTIME_MESSAGES } from "./runtime-messages.js";
+import { EN_US_AGENT_HISTORY_ERRORS, EN_US_SERVER_ERRORS } from "./server-errors.js";
 import type { SharedMessageKey } from "./zh-CN.js";
 
 export const EN_US_MESSAGES: Record<SharedMessageKey, string> = {
@@ -39,4 +43,10 @@ export const EN_US_MESSAGES: Record<SharedMessageKey, string> = {
   "defaults.groups.default.name": "Multi-Bot Collaboration",
   "defaults.botPersonaTemplate":
     "You are \"{{name}}\". Your role is: {{role}}. Complete tasks clearly, pragmatically, and professionally while maintaining your own memories.",
+
+  ...EN_US_AGENT_HISTORY_ERRORS,
+  ...EN_US_SERVER_ERRORS,
+  ...EN_US_CORE_ERRORS,
+  ...EN_US_COLLAB_ERRORS,
+  ...EN_US_RUNTIME_MESSAGES,
 };

@@ -32,10 +32,10 @@
         "tierName": "星辰传奇"
       },
       "dynamic": {
-      "shortValue": "{{yi}}亿",
-      "headlineNumber": "{{yi}} 亿",
-      "title": "{{yi}}亿 Token 纪念徽章",
-      "tierName": "星辰传奇"
+        "shortValue": "{{yi}}亿",
+        "headlineNumber": "{{yi}} 亿",
+        "title": "{{yi}}亿 Token 纪念徽章",
+        "tierName": "星辰传奇"
       }
     },
     "stars": {
@@ -185,7 +185,9 @@
     "trigger": {
       "customSuffix": "（不在当前模型列表中）",
       "title": "{{prefix}}{{label}}{{custom}} — 点击切换模型与思考强度"
-    }
+    },
+    "searchPlaceholder_one": "搜索 {{count}} 个模型...",
+    "searchPlaceholder_other": "搜索 {{count}} 个模型..."
   },
   "orchestratorPicker": {
     "roles": {
@@ -309,7 +311,9 @@
     "saveShortcutError": "无法写入本机设置",
     "searchFullText": "搜索消息全文",
     "footerHints": "↑↓ 选择　Enter 打开　Esc 返回",
-    "editShortcutAria": "修改命令面板快捷键"
+    "editShortcutAria": "修改命令面板快捷键",
+    "sessionCount_one": "{{count}} 个会话",
+    "sessionCount_other": "{{count}} 个会话"
   },
   "sshHostKey": {
     "title": "核对主机密钥",
@@ -367,7 +371,9 @@
     "unpricedModels": "未含无官方单价模型：{{models}}",
     "listSeparator": "、",
     "switchToUsd": "点击切换 美元 ($)",
-    "switchToCny": "点击切换 人民币 (¥)"
+    "switchToCny": "点击切换 人民币 (¥)",
+    "moreModels_one": "…共 {{count}} 个模型",
+    "moreModels_other": "…共 {{count}} 个模型"
   },
   "cliUpdateLib": {
     "installed": "已安装",

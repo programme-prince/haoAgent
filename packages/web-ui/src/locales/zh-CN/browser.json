@@ -204,12 +204,18 @@
       "toastSuccess": "已从 CSV 安全导入 {{count}} 条密码",
       "sourceLabel": "密码 CSV 文件",
       "browserName": "密码 CSV",
-      "reportSuccess": "已从 CSV 安全导入 {{count}} 条密码（使用系统 safeStorage 加密保存）"
+      "reportSuccess": "已从 CSV 安全导入 {{count}} 条密码（使用系统 safeStorage 加密保存）",
+      "toastSuccess_one": "已从 CSV 安全导入 {{count}} 条密码",
+      "toastSuccess_other": "已从 CSV 安全导入 {{count}} 条密码",
+      "reportSuccess_one": "已从 CSV 安全导入 {{count}} 条密码（使用系统 safeStorage 加密保存）",
+      "reportSuccess_other": "已从 CSV 安全导入 {{count}} 条密码（使用系统 safeStorage 加密保存）"
     },
     "scope": {
       "none": "未选择站点",
       "selected": "已选 {{count}} 个站点",
-      "all": "所有网站"
+      "all": "所有网站",
+      "selected_one": "已选 {{count}} 个站点",
+      "selected_other": "已选 {{count}} 个站点"
     },
     "sites": {
       "filterPlaceholder": "筛选域名（如 github.com）…",
@@ -225,17 +231,23 @@
       "cookiesV20Skipped": "跳过 v20 Cookie {{count}} 条",
       "history": "浏览记录 {{count}} 条",
       "passwords": "密码 {{count}} 条",
-      "passwordsV20Skipped": "跳过 v20 密码 {{count}} 条"
+      "passwordsV20Skipped": "跳过 v20 密码 {{count}} 条",
+      "cookies_one": "Cookie {{count}} 条",
+      "cookies_other": "Cookie {{count}} 条",
+      "passwords_one": "密码 {{count}} 条",
+      "passwords_other": "密码 {{count}} 条"
     },
     "categories": {
       "passwords": {
         "title": "已保存的密码",
         "sub": "加密保存在本机（不对 AI 暴露）",
+        "platformUnsupported": "当前系统暂不支持直接解密 Chromium 密码，请使用「从 CSV 导入…」",
         "importCsv": "从 CSV 导入…"
       },
       "cookies": {
         "title": "Cookie",
-        "sub": "保持网站登录状态"
+        "sub": "保持网站登录状态",
+        "platformUnsupported": "当前系统暂不支持直接解密 Chromium Cookie，请使用左下角「Cookie 文件…」导入"
       },
       "history": {
         "title": "浏览记录",

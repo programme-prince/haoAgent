@@ -379,6 +379,7 @@ function AiOutputScreen({
 function resumeCommandPreview(agent: TerminalAgentId): string {
   if (agent === "codex") return "codex resume";
   if (agent === "claude") return "claude --resume";
+  if (agent === "antigravity") return "agy --resume";
   return `${agent} --session`;
 }
 
@@ -392,6 +393,10 @@ function agentShortTag(agent: TerminalAgentId): string {
       return "OpenCode";
     case "pi":
       return "Pi";
+    case "dsh":
+      return "DSH";
+    case "antigravity":
+      return "Antigravity";
   }
 }
 

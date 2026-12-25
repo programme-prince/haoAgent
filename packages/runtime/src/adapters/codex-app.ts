@@ -376,6 +376,7 @@ async function fetchCodexLiveModels(bin: string, env?: Record<string, string>): 
       id: defaultModel,
       label: provider ? stripProviderSuffix(defaultModel, provider) : defaultModel,
       description: "来自 ~/.codex/config.toml 默认配置",
+      descriptionCode: "runtime.modelDesc.codexDefault",
       isDefault: true,
       ...(provider ?? {}),
       ...(defaultEffort ? { defaultReasoningEffort: defaultEffort } : {}),
@@ -815,6 +816,7 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
         available: false,
         models: [],
         hint: "未检测到 codex CLI，请先安装 @openai/codex 并完成登录 (codex login)",
+        hintCode: "runtime.hint.codexNotFound",
       };
     }
   }
