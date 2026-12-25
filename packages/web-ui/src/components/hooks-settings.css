@@ -137,6 +137,9 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
+}
+
+.hooks-list + .hooks-form {
   padding-top: var(--space-lg);
   border-top: 1px solid var(--color-border);
 }
