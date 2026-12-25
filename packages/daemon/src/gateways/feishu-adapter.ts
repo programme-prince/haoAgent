@@ -192,6 +192,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
   private tokenExpiresAt = 0;
   private tokenInFlight: Promise<string> | null = null;
   private lastError?: string;
+  private wsError?: string;
   private wsClient: FeishuWsClientLike | null = null;
   private readonly seenMessageIds = new Set<string>();
   private readonly discoveredChats = new Map<string, FeishuChatSummary>();
@@ -254,12 +255,28 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
 
   async start(): Promise<void> {
     if (this.running) return;
-    this.running = true;
     this.lastError = undefined;
+    this.wsError = undefined;
 
-    if (!this.enableWs) return;
+    if (!this.enableWs) {
+      this.running = true;
+      return;
+    }
 
-    const eventDispatcher = new lark.EventDispatcher({}).register({
+    const appId = this.options.appId.trim();
+    if (!this.options.createWsClient && !/^cli_[0-9a-fA-F]{16}$/.test(appId)) {
+      const err = new Error("Invalid Feishu App ID format (expected cli_ followed by 16 hex characters)");
+      this.wsError = err.message;
+      this.lastError = err.message;
+      throw err;
+    }
+
+    this.running = true;
+
+    const eventDispatcher = new lark.EventDispatcher({
+      logger: this.createSafeLogger(),
+      loggerLevel: lark.LoggerLevel.warn,
+    }).register({
       "im.message.receive_v1": async (data: FeishuMessageEvent) => {
         try {
           await this.processMessageEvent(data);
@@ -274,24 +291,42 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       },
     });
 
+    let client: FeishuWsClientLike | null = null;
+    const isCurrentClient = () => client !== null && this.wsClient === client;
     const onReady = () => {
-      if (this.running) this.lastError = undefined;
+      if (!isCurrentClient() || !this.running) return;
+      this.wsError = undefined;
+      this.lastError = undefined;
     };
     const onError = (err: unknown) => {
+      if (!isCurrentClient()) return;
       const safe = this.redactError(err);
+      this.wsError = safe.message;
       this.lastError = safe.message;
+      this.running = false;
+      const deadClient = this.wsClient;
+      this.wsClient = null;
+      if (deadClient) {
+        try {
+          deadClient.close({ force: true });
+        } catch {
+          // Ignore close errors after terminal WS error.
+        }
+      }
       console.warn("[FeishuGatewayAdapter] WebSocket error:", safe.message);
     };
     const onReconnecting = () => {
       // Keep running flag true while SDK reconnects automatically.
     };
     const onReconnected = () => {
-      if (this.running) this.lastError = undefined;
+      if (!isCurrentClient() || !this.running) return;
+      this.wsError = undefined;
+      this.lastError = undefined;
     };
 
-    const client: FeishuWsClientLike = this.options.createWsClient
+    client = this.options.createWsClient
       ? this.options.createWsClient({
-          appId: this.options.appId,
+          appId,
           appSecret: this.options.appSecret,
           onReady,
           onError,
@@ -299,7 +334,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
           onReconnected,
         })
       : new lark.WSClient({
-          appId: this.options.appId,
+          appId,
           appSecret: this.options.appSecret,
           domain: this.apiBaseUrl,
           autoReconnect: true,
@@ -316,13 +351,14 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       await client.start({ eventDispatcher });
     } catch (err) {
       const safe = this.redactError(err);
+      this.wsError = safe.message;
       this.lastError = safe.message;
       try {
         client.close({ force: true });
       } catch {
         // Ignore close errors after failed start.
       }
-      this.wsClient = null;
+      if (this.wsClient === client) this.wsClient = null;
       this.running = false;
       throw safe;
     }
@@ -330,6 +366,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
 
   async stop(): Promise<void> {
     this.running = false;
+    this.wsError = undefined;
     const client = this.wsClient;
     this.wsClient = null;
     if (client) {
@@ -364,7 +401,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
 
   private async fetchChatNameSilently(chatId: string): Promise<void> {
     try {
-      const token = await this.getTenantAccessToken();
+      const token = await this.getTenantAccessToken({ updateLastError: false });
       const res = await this.fetchImpl(`${this.apiBaseUrl}/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`, {
         method: "GET",
         headers: { Authorization: `Bearer ${token}` },
@@ -515,7 +552,6 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       });
     } catch (err) {
       const safe = this.redactError(err);
-      this.lastError = safe.message;
       return {
         toast: {
           type: "error",
@@ -557,15 +593,18 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     }
 
     const feedback = outcome.message || "Already resolved";
-    const isResolved = /already resolved|expired/i.test(feedback);
+    const isExpired = /expired/i.test(feedback);
+    const isResolved = /already resolved/i.test(feedback) || isExpired;
     const zhFeedback =
       feedback === "Unmapped chat"
         ? "该会话未绑定 haoAgent 频道"
         : feedback === "Not found in this channel"
           ? "当前频道未找到该审批"
-          : isResolved
-            ? "该审批已处理或已过期"
-            : feedback;
+          : isExpired
+            ? "该审批已过期"
+            : isResolved
+              ? "该审批已处理"
+              : feedback;
 
     return {
       toast: {
@@ -675,17 +714,18 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     };
   }
 
-  private async getTenantAccessToken(): Promise<string> {
+  private async getTenantAccessToken(options?: { updateLastError?: boolean }): Promise<string> {
     if (this.tenantToken && Date.now() < this.tokenExpiresAt) return this.tenantToken;
     if (this.tokenInFlight) return this.tokenInFlight;
-    const task = this.fetchTenantAccessToken().finally(() => {
+    const updateLastError = options?.updateLastError ?? true;
+    const task = this.fetchTenantAccessToken(updateLastError).finally(() => {
       if (this.tokenInFlight === task) this.tokenInFlight = null;
     });
     this.tokenInFlight = task;
     return task;
   }
 
-  private async fetchTenantAccessToken(): Promise<string> {
+  private async fetchTenantAccessToken(updateLastError = true): Promise<string> {
     let res: Response;
     try {
       res = await this.fetchImpl(`${this.apiBaseUrl}/open-apis/auth/v3/tenant_access_token/internal`, {
@@ -699,12 +739,12 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       });
     } catch (err) {
       const safe = this.redactError(err);
-      this.lastError = safe.message;
+      if (updateLastError) this.lastError = safe.message;
       throw safe;
     }
     if (!res.ok) {
       const err = new Error(`Feishu token HTTP ${res.status}`);
-      this.lastError = err.message;
+      if (updateLastError) this.lastError = err.message;
       throw err;
     }
     const data = (await res.json()) as {
@@ -715,12 +755,12 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     };
     if ((data.code !== undefined && data.code !== 0) || !data.tenant_access_token) {
       const err = this.redactError(new Error(`Feishu token error: ${data.msg || data.code || "missing token"}`));
-      this.lastError = err.message;
+      if (updateLastError) this.lastError = err.message;
       throw err;
     }
     this.tenantToken = data.tenant_access_token;
     this.tokenExpiresAt = Date.now() + Math.max(60, (data.expire ?? 7200) - 120) * 1000;
-    this.lastError = undefined;
+    if (updateLastError && !this.wsError) this.lastError = undefined;
     return this.tenantToken;
   }
 
@@ -757,7 +797,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       this.lastError = err.message;
       throw err;
     }
-    this.lastError = undefined;
+    if (!this.wsError) this.lastError = undefined;
     return { messageId: data.data?.message_id ?? "" };
   }
 
@@ -802,13 +842,13 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     } catch (err) {
       if (err instanceof Error && err.message.startsWith("Feishu editMessage error:")) throw err;
     }
-    this.lastError = undefined;
+    if (!this.wsError) this.lastError = undefined;
   }
 
   async sendApprovalCard(chatId: string, card: ImApprovalCardPayload): Promise<{ messageId: string }> {
     const cardPayload = this.buildApprovalCardPayload(card);
-    setBounded(this.approvalCardsById, card.approvalId, card, MAX_CACHED_CARDS);
     const sent = await this.sendRawMessage(chatId, "interactive", JSON.stringify(cardPayload));
+    setBounded(this.approvalCardsById, card.approvalId, card, MAX_CACHED_CARDS);
     if (sent.messageId) {
       setBounded(this.approvalCardsByMessageId, sent.messageId, card, MAX_CACHED_CARDS);
     }
@@ -862,7 +902,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
         if (!data.data?.has_more || !data.data?.page_token) break;
         pageToken = data.data.page_token;
       }
-      this.lastError = undefined;
+      if (!this.wsError) this.lastError = undefined;
     } catch (err) {
       apiError = this.redactError(err);
       this.lastError = apiError.message;

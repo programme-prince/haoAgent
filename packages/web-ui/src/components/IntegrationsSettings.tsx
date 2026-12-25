@@ -108,6 +108,9 @@ export function IntegrationsSettings(props: {
       });
       setTgTokenDraft("");
       setFsSecretDraft("");
+      setFeishuChats([]);
+      setFeishuChatsLoaded(false);
+      setFeishuChatsError(undefined);
       onToastRef.current(t("integrations.saved"));
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => void refresh(), 500);
@@ -122,6 +125,11 @@ export function IntegrationsSettings(props: {
     setSaving(true);
     try {
       await props.onSave(patch);
+      if (patch.feishu) {
+        setFeishuChats([]);
+        setFeishuChatsLoaded(false);
+        setFeishuChatsError(undefined);
+      }
       onToastRef.current(t("integrations.saved"));
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => void refresh(), 500);

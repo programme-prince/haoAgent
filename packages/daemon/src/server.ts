@@ -1302,7 +1302,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                 .prepare("SELECT channel_id, status FROM approvals WHERE id = ?")
                 .get(ev.approvalId) as { channel_id: string; status: string } | undefined;
               if (row && row.channel_id === mapping.channelId && row.status !== "pending") {
-                return { ok: false, message: "Already resolved" };
+                return { ok: false, message: row.status === "expired" ? "Expired" : "Already resolved" };
               }
               return { ok: false, message: "Not found in this channel" };
             }

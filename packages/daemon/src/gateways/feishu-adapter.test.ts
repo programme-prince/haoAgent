@@ -251,8 +251,8 @@ describe("FeishuGatewayAdapter", () => {
     });
     expect(errRes.toast?.type).toBe("error");
     expect(errRes.toast?.content).not.toContain("super-secret-value");
-    expect(throwingAdapter.getLastError()).not.toContain("super-secret-value");
-    expect(throwingAdapter.getLastError()).toContain("[REDACTED]");
+    expect(errRes.toast?.content).toContain("[REDACTED]");
+    expect(throwingAdapter.getLastError()).toBeUndefined();
   });
 
   it("paginates listChats (capped at 5 pages) and merges discovered p2p chats", async () => {
@@ -358,14 +358,134 @@ describe("FeishuGatewayAdapter", () => {
     expect(fakeWs.start).toHaveBeenCalledTimes(1);
 
     capturedOnError?.(new Error("ws dropped secret_ws_123"));
+    expect(adapter.isRunning()).toBe(false);
     expect(adapter.getLastError()).toContain("[REDACTED]");
     expect(adapter.getLastError()).not.toContain("secret_ws_123");
 
+    // Reconnecting starts a fresh client and clears lastError onReady
+    await adapter.start();
+    expect(adapter.isRunning()).toBe(true);
     capturedOnReady?.();
     expect(adapter.getLastError()).toBeUndefined();
 
     await adapter.stop();
     expect(adapter.isRunning()).toBe(false);
     expect(fakeWs.close).toHaveBeenCalledWith({ force: true });
+  });
+
+  it("rejects invalid App ID format loudly instead of reporting running=true", async () => {
+    const adapter = new FeishuGatewayAdapter({
+      appId: "bad_app_id",
+      appSecret: "secret_123",
+    });
+
+    await expect(adapter.start()).rejects.toThrow(/Invalid Feishu App ID/i);
+    expect(adapter.isRunning()).toBe(false);
+    expect(adapter.getLastError()).toMatch(/Invalid Feishu App ID/i);
+  });
+
+  it("marks running=false on terminal WS error, allows reconnect, and ignores stale client callbacks", async () => {
+    const callbacks: Array<{ onError: (err: unknown) => void; onReady: () => void; close: ReturnType<typeof vi.fn> }> = [];
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "secret_reconnect_1",
+      createWsClient: ({ onError, onReady }) => {
+        const close = vi.fn(() => {});
+        callbacks.push({ onError, onReady, close });
+        return { start: vi.fn(async () => {}), close };
+      },
+    });
+
+    await adapter.start();
+    expect(adapter.isRunning()).toBe(true);
+
+    // Terminal error stops client and marks running=false
+    callbacks[0].onError(new Error("fatal secret_reconnect_1"));
+    expect(adapter.isRunning()).toBe(false);
+    expect(adapter.getLastError()).toContain("[REDACTED]");
+    expect(adapter.getLastError()).not.toContain("secret_reconnect_1");
+    expect(callbacks[0].close).toHaveBeenCalledWith({ force: true });
+
+    // Reconnect creates a new client
+    await adapter.start();
+    expect(adapter.isRunning()).toBe(true);
+    expect(callbacks).toHaveLength(2);
+    expect(adapter.getLastError()).toBeUndefined();
+
+    // Stale callback from first client must not affect second client
+    callbacks[0].onError(new Error("stale error"));
+    expect(adapter.isRunning()).toBe(true);
+    expect(adapter.getLastError()).toBeUndefined();
+
+    // REST token fetch must not clear an active WS error
+    const restAdapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "sec_rest_1",
+      createWsClient: ({ onError }) => {
+        callbacks.push({ onError, onReady: () => {}, close: vi.fn(() => {}) });
+        return { start: vi.fn(async () => {}), close: vi.fn(() => {}) };
+      },
+      fetchImpl: async () => jsonResponse({ code: 0, tenant_access_token: "tt_1", expire: 3600 }),
+    });
+    await restAdapter.start();
+    callbacks[callbacks.length - 1].onError(new Error("ws fatal"));
+    expect(restAdapter.getLastError()).toBe("ws fatal");
+    await restAdapter.sendMessage("oc_1", "hi");
+    expect(restAdapter.getLastError()).toBe("ws fatal");
+
+    await adapter.stop();
+  });
+
+  it("does not pollute lastError on card handler throws or silent chat name lookup failures", async () => {
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "secret_quiet_9",
+      enableWs: false,
+      onApprovalDecision: async () => {
+        throw new Error("AskUserQuestion needs answers secret_quiet_9");
+      },
+      fetchImpl: async () => {
+        throw new Error("token lookup failed secret_quiet_9");
+      },
+    });
+
+    await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_g_quiet",
+        chat_id: "oc_g_quiet",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "hello" }),
+      },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(adapter.getLastError()).toBeUndefined();
+
+    const cardRes = await adapter.processCardActionEvent({
+      context: { open_chat_id: "oc_g_quiet" },
+      action: { value: { approvalId: "apr_q", decision: "allow" } },
+    });
+    expect(cardRes.toast?.type).toBe("error");
+    expect(cardRes.toast?.content).not.toContain("secret_quiet_9");
+    expect(cardRes.toast?.content).toContain("[REDACTED]");
+    expect(adapter.getLastError()).toBeUndefined();
+  });
+
+  it("renders distinct zh_cn toast for expired approvals", async () => {
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "sec_test",
+      enableWs: false,
+      onApprovalDecision: async () => ({ ok: false, message: "Expired" }),
+    });
+
+    const res = await adapter.processCardActionEvent({
+      context: { open_chat_id: "oc_1", open_message_id: "om_exp" },
+      action: { value: { approvalId: "apr_exp", decision: "allow" } },
+    });
+    expect(res.toast?.type).toBe("warning");
+    expect(res.toast?.i18n?.zh_cn).toBe("该审批已过期");
+    expect(res.card?.type).toBe("raw");
   });
 });
