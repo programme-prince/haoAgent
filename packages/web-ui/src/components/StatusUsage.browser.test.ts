@@ -294,16 +294,18 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
           const openedAfterLink = [...opened];
 
           // Clicking another engine's chip while open re-anchors the single shared popover.
-          chip.click();
+          flushSync(() => chip.click());
           await wait(30);
-          dshChip.click();
+          flushSync(() => dshChip.click());
           await wait(50);
           const popoverCountAfterSwitch = document.querySelectorAll(".status-usage-popover").length;
           const dshExpandedAfterSwitch = dshChip.getAttribute("aria-expanded");
           const claudeExpandedAfterSwitch = chip.getAttribute("aria-expanded");
           const dshPopoverLeft = Math.round(popover().getBoundingClientRect().left);
           const dshChipLeft = Math.round(dshChip.getBoundingClientRect().left);
-          dshChip.click();
+          const viewportWidth = document.documentElement.clientWidth;
+          const claudeChipLeft = Math.round(chipRect.left);
+          flushSync(() => dshChip.click());
           await wait(30);
 
           // Reopen and dismiss with Escape.
@@ -371,7 +373,8 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
             chipText, chipSvgCount, chipTitle, chipAriaLabel, chipHeight, chipWidth, statusbarHeight,
             statusbarText, parentRuntime, afterIcon, beforeNextIcon, barCount, providersWithChip,
             fillStyle, fillTone, agyFill, dshText, dshTitle,
-            popoverCountAfterSwitch, dshExpandedAfterSwitch, claudeExpandedAfterSwitch, dshPopoverLeft, dshChipLeft,
+            popoverCountAfterSwitch, dshExpandedAfterSwitch, claudeExpandedAfterSwitch,
+            dshPopoverLeft, dshChipLeft, claudeChipLeft, viewportWidth,
             chipExpandedBefore, popoverBeforeOpen, expandedAfterOpen,
             rows, links, updatedNote, aboveChip, insideViewport,
             closedAfterLink, openedAfterLink, closedAfterEscape, closedAfterOutside,
@@ -461,7 +464,8 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
     expect(result.popoverCountAfterSwitch).toBe(1);
     expect(result.dshExpandedAfterSwitch).toBe("true");
     expect(result.claudeExpandedAfterSwitch).toBe("false");
-    expect(result.dshPopoverLeft).toBeGreaterThanOrEqual(result.dshChipLeft - 2);
+    const expectedDshLeft = Math.max(8, Math.min(result.dshChipLeft, result.viewportWidth - result.popoverWidth - 8));
+    expect(Math.abs(result.dshPopoverLeft - expectedDshLeft)).toBeLessThanOrEqual(2);
     // Ring arc matches what is left, so a nearly spent window is a nearly empty ring.
     expect(result.fillStyle).toBe("9");
     expect(result.fillTone).toBe("warn");

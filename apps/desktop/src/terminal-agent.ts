@@ -175,7 +175,17 @@ export async function locateExecutableCandidates(
   const candidates = locateLocalExecutables(bin, { env, platform,
     extraWindowsExtensions: [".mjs", ".cjs", ".js", ".ps1"],
   });
-  if (platform !== "win32") return candidates;
+  if (platform !== "win32") {
+    if (
+      candidates.length === 0 &&
+      (bin.includes("/") || bin.includes("\\")) &&
+      /\.(?:js|mjs|cjs)$/i.test(bin)
+    ) {
+      const resolved = path.resolve(bin);
+      if (isFile(resolved)) return [resolved];
+    }
+    return candidates;
+  }
   return candidates.filter((file) => scoreWindowsCandidate(file) < 99)
     .sort((a, b) => scoreWindowsCandidate(a) - scoreWindowsCandidate(b));
 }
@@ -244,7 +254,7 @@ export async function unwrapWindowsExecutable(
       // 1. npm shim wrapping a native Windows executable (e.g. claude.cmd -> claude.exe)
       const exeMatch = content.match(/"%dp0%\\([^"\r\n]+\.exe)"/i);
       if (exeMatch?.[1]) {
-        const nativeExe = path.resolve(dir, exeMatch[1]);
+        const nativeExe = path.resolve(dir, exeMatch[1].replace(/\\/g, path.sep));
         if (isFile(nativeExe) && isValidWindowsExecutable(nativeExe)) {
           return { file: nativeExe, prefixArgs: [], quality: "direct" };
         }
@@ -260,7 +270,7 @@ export async function unwrapWindowsExecutable(
       // 2. npm shim wrapping a Node JS entry script (e.g. codex.cmd -> node codex.js)
       const jsMatch = content.match(/"%dp0%\\([^"\r\n]+\.(?:js|cjs|mjs))"/i);
       if (jsMatch?.[1]) {
-        const scriptPath = path.resolve(dir, jsMatch[1]);
+        const scriptPath = path.resolve(dir, jsMatch[1].replace(/\\/g, path.sep));
         if (isFile(scriptPath)) {
           const node = await resolveNode(dir);
           return {
