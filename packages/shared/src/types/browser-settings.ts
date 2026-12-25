@@ -7,6 +7,7 @@ export type BrowserLinkClickBehavior = "menu" | "open" | "ctrl-files";
 export type BrowserMiddleClickBehavior = "menu" | "open" | "default";
 export type BrowserProfileScopeMode = "shared" | "per-repo" | "per-workspace";
 export type BrowserSshRoutingMode = "local" | "ssh-host";
+export type BrowserBackendMode = "embedded" | "system-chrome";
 export type BrowserPermissionDecision = "allow" | "deny";
 
 export interface BrowserSitePermissionEntry {
@@ -66,6 +67,9 @@ export interface BrowserPreferences {
     requireBiometric: boolean;
   };
   sshTrafficRouting: BrowserSshRoutingMode;
+  browserBackend: BrowserBackendMode;
+  chromeRelayEnabled: boolean;
+  chromeRelayToken?: string;
   extensions: {
     enabled: boolean;
     items: BrowserExtensionEntry[];
@@ -103,6 +107,8 @@ export const DEFAULT_BROWSER_PREFERENCES: BrowserPreferences = {
     requireBiometric: false,
   },
   sshTrafficRouting: "local",
+  browserBackend: "embedded",
+  chromeRelayEnabled: false,
   extensions: {
     enabled: false,
     items: [],
@@ -185,6 +191,8 @@ export const BrowserPreferencesPatchSchema = z.object({
     })
     .optional(),
   sshTrafficRouting: z.enum(["local", "ssh-host"]).optional(),
+  browserBackend: z.enum(["embedded", "system-chrome"]).optional(),
+  chromeRelayEnabled: z.boolean().optional(),
   extensions: z
     .object({
       enabled: z.boolean().optional(),
@@ -279,6 +287,11 @@ export function normalizeBrowserPreferences(raw: unknown): BrowserPreferences {
           : d.passwords.requireBiometric,
     },
     sshTrafficRouting: o.sshTrafficRouting === "ssh-host" ? "ssh-host" : "local",
+    browserBackend: o.browserBackend === "system-chrome" ? "system-chrome" : "embedded",
+    chromeRelayEnabled: typeof o.chromeRelayEnabled === "boolean" ? o.chromeRelayEnabled : d.chromeRelayEnabled,
+    ...(typeof o.chromeRelayToken === "string" && o.chromeRelayToken.trim()
+      ? { chromeRelayToken: o.chromeRelayToken.trim() }
+      : {}),
     extensions: {
       enabled: typeof ex.enabled === "boolean" ? ex.enabled : d.extensions.enabled,
       items: Array.isArray(ex.items)

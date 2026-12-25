@@ -1,33 +1,18 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  REARVIEW_WAYPOINTS,
+  type RearviewOutcome,
+  type RearviewPublicEntry,
+  type RearviewWaypoint,
+} from "@haoagent/shared";
 
-/**
- * Closed waypoint vocabulary (fail-closed). Custom tool/MCP/skill/bot names MUST
- * collapse into these family tokens; prompts, file paths, errors, and identities
- * are never recorded.
- */
-export const REARVIEW_WAYPOINTS = [
-  "turn",
-  "ref",
-  "mcp",
-  "skill",
-  "worktree",
-  "browser",
-  "subsession",
-  "approval",
-  "provider",
-  "board",
-  "plan",
-  "hook",
-  "relay",
-] as const;
-
-export type RearviewWaypoint = (typeof REARVIEW_WAYPOINTS)[number];
-export type RearviewOutcome = "?" | "✓" | "!";
+export { REARVIEW_WAYPOINTS, type RearviewWaypoint, type RearviewOutcome };
 
 const WAYPOINT_SET = new Set<string>(REARVIEW_WAYPOINTS);
 const OUTCOME_RANK: Record<RearviewOutcome, number> = { "?": 0, "✓": 1, "!": 2 };
+const MAX_TAIL_LINES = 2000;
 
 export interface RearviewEntry {
   atMinute: string;
@@ -44,6 +29,10 @@ function formatMinuteIso(date = new Date()): string {
 
 function monthFileName(date = new Date()): string {
   return `${date.toISOString().slice(0, 7)}.jsonl`;
+}
+
+function isValidMonth(month: string): boolean {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
 }
 
 /**
@@ -85,13 +74,11 @@ export class RearviewLedger {
     const entry = this.active.get(runId)?.entry;
     if (!entry) return false;
     if (!WAYPOINT_SET.has(rawName)) {
-      // Fail-closed: silently drop non-vocabulary strings (paths, prompts, custom names).
       return false;
     }
     const name = rawName as RearviewWaypoint;
     const existing = entry.waypoints.find((w) => w.name === name);
     if (existing) {
-      // Failure marks only escalate (never erased by a later retry).
       if (failed) existing.failed = true;
     } else {
       entry.waypoints.push({ name, ...(failed ? { failed: true } : {}) });
@@ -105,7 +92,6 @@ export class RearviewLedger {
   setOutcome(runId: string, outcome: RearviewOutcome): void {
     const entry = this.active.get(runId)?.entry;
     if (!entry) return;
-    // Outcome rank only increases: `?` -> `✓` -> `!`.
     if (OUTCOME_RANK[outcome] > OUTCOME_RANK[entry.outcome]) {
       entry.outcome = outcome;
     }
@@ -121,6 +107,10 @@ export class RearviewLedger {
     return this.formatPublicLine(entry);
   }
 
+  discardRun(runId: string): void {
+    this.active.delete(runId);
+  }
+
   formatPublicLine(entry: RearviewEntry): string {
     const chain = entry.waypoints
       .map((w) => (w.failed ? `${w.name}!` : w.name))
@@ -128,9 +118,19 @@ export class RearviewLedger {
     return `${entry.atMinute}  ${entry.runId}  ${chain || "turn"} ${entry.outcome}`;
   }
 
-  /**
-   * Exports recent entries with local-only channel identifiers completely stripped.
-   */
+  listAvailableMonths(): string[] {
+    if (!fs.existsSync(this.dir)) return [];
+    try {
+      return fs
+        .readdirSync(this.dir)
+        .filter((name) => /^\d{4}-(0[1-9]|1[0-2])\.jsonl$/.test(name))
+        .map((name) => name.slice(0, 7))
+        .sort((a, b) => b.localeCompare(a));
+    } catch {
+      return [];
+    }
+  }
+
   exportRecentPublicLines(limit = 20, now = new Date()): string[] {
     const safeLimit = Number.isFinite(limit) ? Math.min(200, Math.max(1, Math.floor(limit))) : 20;
     const filePath = path.join(this.dir, monthFileName(now));
@@ -145,6 +145,56 @@ export class RearviewLedger {
       try {
         const parsed = JSON.parse(line) as RearviewEntry;
         out.push(this.formatPublicLine(parsed));
+      } catch {
+        // Ignore malformed lines.
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Returns structured public entries (newest first) with `localChannelId` stripped.
+   */
+  exportRecentEntries(options?: {
+    limit?: number;
+    month?: string;
+    outcome?: RearviewOutcome;
+    waypoint?: string;
+    now?: Date;
+  }): RearviewPublicEntry[] {
+    const safeLimit = Number.isFinite(options?.limit)
+      ? Math.min(500, Math.max(1, Math.floor(options!.limit!)))
+      : 50;
+    const month = options?.month?.trim();
+    if (month && !isValidMonth(month)) {
+      throw new Error("Invalid month format (expected YYYY-MM)");
+    }
+    const targetFile = month ? `${month}.jsonl` : monthFileName(options?.now ?? new Date());
+    const filePath = path.join(this.dir, targetFile);
+    if (!fs.existsSync(filePath)) return [];
+
+    const lines = fs
+      .readFileSync(filePath, "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .slice(-MAX_TAIL_LINES);
+
+    const out: RearviewPublicEntry[] = [];
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        const parsed = JSON.parse(lines[i]) as RearviewEntry;
+        if (!parsed || typeof parsed.runId !== "string" || !Array.isArray(parsed.waypoints)) continue;
+        if (options?.outcome && parsed.outcome !== options.outcome) continue;
+        if (options?.waypoint && !parsed.waypoints.some((w) => w.name === options.waypoint)) continue;
+        out.push({
+          atMinute: parsed.atMinute,
+          runId: parsed.runId,
+          waypoints: parsed.waypoints
+            .filter((w) => WAYPOINT_SET.has(w.name))
+            .map((w) => ({ name: w.name, ...(w.failed ? { failed: true } : {}) })),
+          outcome: parsed.outcome,
+        });
+        if (out.length >= safeLimit) break;
       } catch {
         // Ignore malformed lines.
       }

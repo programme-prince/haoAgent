@@ -93,6 +93,18 @@ export interface HubBackendBridge {
       path: string;
     }
   ): Promise<Record<string, unknown>>;
+  resolveReference?(
+    ctx: HubCallerContext,
+    params: {
+      uri: string;
+      full?: boolean;
+    }
+  ): Promise<Record<string, unknown>>;
+  planWeaveAction?(
+    ctx: HubCallerContext,
+    action: "create" | "status" | "claim" | "submit" | "review",
+    params: Record<string, unknown>
+  ): Promise<Record<string, unknown>>;
   getChannelContext(ctx: HubCallerContext, limit: number): Promise<MessageRecord[]>;
   listAccessibleChannels(ctx: HubCallerContext, includeArchived?: boolean): Promise<ChannelSummaryItem[]>;
   readChannelMessages(
@@ -436,6 +448,82 @@ export const HUB_MCP_TOOLS = [
       required: ["path"],
       properties: {
         path: { type: "string", description: "要移除的 Worktree 绝对路径（非主目录）" },
+      },
+    },
+  },
+  {
+    name: "resolve_reference",
+    description: "解析 hao://<kind>/<id> 统一引用 URI，返回对象摘要卡片；传 full=true 可按需读取受控完整内容（文件/消息/技能/工作项）。",
+    inputSchema: {
+      type: "object",
+      required: ["uri"],
+      properties: {
+        uri: { type: "string", description: "规范的 hao://<kind>/<id> URI" },
+        full: { type: "boolean", description: "是否返回受控完整内容（默认 false）" },
+      },
+    },
+  },
+  {
+    name: "plan_weave_create",
+    description: "在指定工作区创建 Plan-Weave DAG 执行计划（.haoagent/plan/plan.json）。",
+    inputSchema: {
+      type: "object",
+      required: ["workspaceRoot", "plan"],
+      properties: {
+        workspaceRoot: { type: "string", description: "已注册项目或工作区根目录" },
+        plan: { type: "object", description: "PlanDefinition JSON 对象（含 title, maxReviewCycles, blocks）" },
+        overwrite: { type: "boolean", description: "是否覆盖已有计划（默认 false）" },
+      },
+    },
+  },
+  {
+    name: "plan_weave_status",
+    description: "查看指定工作区的 Plan-Weave 执行计划状态、活跃块与就绪块。",
+    inputSchema: {
+      type: "object",
+      required: ["workspaceRoot"],
+      properties: {
+        workspaceRoot: { type: "string", description: "已注册项目或工作区根目录" },
+      },
+    },
+  },
+  {
+    name: "plan_weave_claim",
+    description: "领取 Plan-Weave 中下一个可执行任务块（优先重做 needs_changes 块；单活跃锁）。",
+    inputSchema: {
+      type: "object",
+      required: ["workspaceRoot", "workerId"],
+      properties: {
+        workspaceRoot: { type: "string", description: "已注册项目或工作区根目录" },
+        workerId: { type: "string", description: "领取者标识（如 botId）" },
+      },
+    },
+  },
+  {
+    name: "plan_weave_submit",
+    description: "提交当前已领取 Plan-Weave 块的 Markdown 报告并释放活跃锁。",
+    inputSchema: {
+      type: "object",
+      required: ["workspaceRoot", "blockId", "reportMarkdown"],
+      properties: {
+        workspaceRoot: { type: "string", description: "已注册项目或工作区根目录" },
+        blockId: { type: "string", description: "当前活跃块 ID" },
+        reportMarkdown: { type: "string", description: "报告正文（Markdown）" },
+      },
+    },
+  },
+  {
+    name: "plan_weave_review",
+    description: "对 Plan-Weave 审查块给出 passed 或 needs_changes 结论（超最大轮次自动 escalated）。",
+    inputSchema: {
+      type: "object",
+      required: ["workspaceRoot", "reviewBlockId", "targetImplBlockId", "verdict"],
+      properties: {
+        workspaceRoot: { type: "string", description: "已注册项目或工作区根目录" },
+        reviewBlockId: { type: "string", description: "审查块 ID" },
+        targetImplBlockId: { type: "string", description: "被审实现块 ID" },
+        verdict: { type: "string", enum: ["passed", "needs_changes"], description: "审查结论" },
+        note: { type: "string", description: "可选：返工说明" },
       },
     },
   },
@@ -1740,6 +1828,25 @@ export class HubMcpHandler {
         const targetPath = String(args.path || "").trim();
         if (!targetPath) throw new Error("path is required");
         return this.bridge.removeWorktree(ctx, { path: targetPath });
+      }
+      case "resolve_reference": {
+        if (!this.bridge.resolveReference) {
+          throw new Error("当前 Daemon 未启用 resolve_reference 工具");
+        }
+        const uri = String(args.uri || "").trim();
+        if (!uri) throw new Error("uri is required");
+        return this.bridge.resolveReference(ctx, { uri, full: Boolean(args.full) });
+      }
+      case "plan_weave_create":
+      case "plan_weave_status":
+      case "plan_weave_claim":
+      case "plan_weave_submit":
+      case "plan_weave_review": {
+        if (!this.bridge.planWeaveAction) {
+          throw new Error("当前 Daemon 未启用 Plan-Weave 工具");
+        }
+        const action = toolName.replace("plan_weave_", "") as "create" | "status" | "claim" | "submit" | "review";
+        return this.bridge.planWeaveAction(ctx, action, args);
       }
       case "get_channel_context": {
         const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));

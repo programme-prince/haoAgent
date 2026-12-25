@@ -44,6 +44,21 @@ import type {
   DiscoveredMcpServersResponse,
   ForgetMemoryResult,
   GlobalMcpServerRecord,
+  HookEventName,
+  HookExecutionLogEntry,
+  HooksListResponse,
+  ImChannelMappingRecord,
+  ImGatewayPlatformStatus,
+  ImPlatform,
+  PlanDefinition,
+  PlanWeaveStatusResponse,
+  RearviewPublicEntry,
+  ResolvedReferenceCard,
+  SkillCandidateRecord,
+  ThreadBriefRecord,
+  UserHookRule,
+  ChromeRelayStatus,
+  FormationSpec,
   GitCommitEntry,
   GitCompareResult,
   GitRefList,
@@ -233,7 +248,7 @@ export async function sshControlAccess() {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$)/.test(path)
+  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?))/.test(path)
     ? await sshControlAccess() : null;
   const resolvedLocale = resolveLocale(readLanguagePref());
   const res = await fetch(`${getApiBase()}${path}`, {
@@ -361,6 +376,7 @@ export const api = {
   addProject: (root: string, hostId?: string, createIfMissing?: boolean) => request<{ project: ProjectRecord }>("/api/v1/projects", {
     method: "POST", body: JSON.stringify(hostId ? { root, hostId, ...(createIfMissing ? { createIfMissing: true } : {}) } : { root }),
   }),
+  listProjects: () => request<{ projects: ProjectRecord[] }>("/api/v1/projects"),
   browseRemoteHost: (hostId: string, dir = "") =>
     request<RemoteBrowseResult>(
       `/api/v1/remote-hosts/${encodeURIComponent(hostId)}/browse?path=${encodeURIComponent(dir)}`
@@ -1327,6 +1343,225 @@ export const api = {
       `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
       { method: "POST", body: JSON.stringify({ decision, decidedBy: "desktop", note, answers }) }
     ),
+
+  // ── Alma P1: Hooks ──
+  listHooks: (workspaceRoot?: string) =>
+    request<HooksListResponse>(
+      workspaceRoot
+        ? `/api/v1/hooks?workspaceRoot=${encodeURIComponent(workspaceRoot)}`
+        : "/api/v1/hooks"
+    ),
+  saveGlobalHooks: (hooks: UserHookRule[]) =>
+    request<{ rules: UserHookRule[] }>("/api/v1/hooks/global", {
+      method: "PUT",
+      body: JSON.stringify({ hooks }),
+    }),
+  reloadHooks: () =>
+    request<{ count: number }>("/api/v1/hooks/reload", { method: "POST" }),
+  trustHookWorkspace: (workspaceRoot: string, trusted = true) =>
+    request<{ ok: boolean; trusted: boolean }>("/api/v1/hooks/trust-workspace", {
+      method: "POST",
+      body: JSON.stringify({ workspaceRoot, trusted }),
+    }),
+  getHooksLog: () =>
+    request<{ entries: HookExecutionLogEntry[] }>("/api/v1/hooks/log"),
+
+  // ── Alma P2: After-turn Skill Candidates & Briefs ──
+  listSkillCandidates: (status?: "pending" | "accepted" | "dismissed") =>
+    request<{ candidates: SkillCandidateRecord[] }>(
+      status ? `/api/v1/skill-candidates?status=${encodeURIComponent(status)}` : "/api/v1/skill-candidates"
+    ),
+  resolveSkillCandidate: (id: string, status: "accepted" | "dismissed", collisionPolicy?: "suffix" | "overwrite") =>
+    request<{ candidate: SkillCandidateRecord }>(
+      `/api/v1/skill-candidates/${encodeURIComponent(id)}/resolve`,
+      { method: "POST", body: JSON.stringify({ status, collisionPolicy }) }
+    ),
+  getThreadBrief: (channelId: string) =>
+    request<{ brief: ThreadBriefRecord | null }>(`/api/v1/thread-briefs/${encodeURIComponent(channelId)}`),
+
+  // ── Alma P3: Plan-Weave ──
+  getPlanWeave: (workspaceRoot: string, includeReports = false) =>
+    request<{ plan: PlanWeaveStatusResponse | null }>(
+      `/api/v1/plan-weave?workspaceRoot=${encodeURIComponent(workspaceRoot)}${includeReports ? "&includeReports=1" : ""}`
+    ),
+  createPlanWeave: (workspaceRoot: string, plan: PlanDefinition, overwrite = false) =>
+    request<{ plan: PlanWeaveStatusResponse }>("/api/v1/plan-weave/plan", {
+      method: "POST",
+      body: JSON.stringify({ workspaceRoot, plan, overwrite }),
+    }),
+  claimPlanWeave: (workspaceRoot: string, workerId: string) =>
+    request<{ block: PlanDefinition["blocks"][number] | null; plan: PlanWeaveStatusResponse | null }>(
+      "/api/v1/plan-weave/claim",
+      { method: "POST", body: JSON.stringify({ workspaceRoot, workerId }) }
+    ),
+  submitPlanWeave: (workspaceRoot: string, blockId: string, reportMarkdown: string) =>
+    request<{ block: PlanWeaveStatusResponse["state"]["blocks"][string]; plan: PlanWeaveStatusResponse | null }>(
+      "/api/v1/plan-weave/submit",
+      { method: "POST", body: JSON.stringify({ workspaceRoot, blockId, reportMarkdown }) }
+    ),
+  reviewPlanWeave: (
+    workspaceRoot: string,
+    reviewBlockId: string,
+    targetImplBlockId: string,
+    verdict: "passed" | "needs_changes",
+    note = ""
+  ) =>
+    request<{ cycleLimitReached: boolean; plan: PlanWeaveStatusResponse | null }>(
+      "/api/v1/plan-weave/review",
+      { method: "POST", body: JSON.stringify({ workspaceRoot, reviewBlockId, targetImplBlockId, verdict, note }) }
+    ),
+  getPlanWeaveReport: async (workspaceRoot: string, blockId: string): Promise<string> => {
+    const control = await sshControlAccess();
+    const res = await fetch(
+      `${getApiBase()}/api/v1/plan-weave/report?workspaceRoot=${encodeURIComponent(workspaceRoot)}&blockId=${encodeURIComponent(blockId)}`,
+      {
+        ...(control ? { redirect: "error" as const } : {}),
+        headers: {
+          "X-HaoAgent-Locale": resolveLocale(readLanguagePref()),
+          ...(control ? { Authorization: `Bearer ${control}` } : {}),
+        },
+      }
+    );
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      let msg = `HTTP ${res.status}`;
+      try {
+        const data = JSON.parse(text) as { error?: string; code?: string; params?: Record<string, string | number> };
+        msg = resolveApiErrorMessage(data, res.status);
+      } catch {
+        if (text.trim()) msg = text.trim();
+      }
+      throw new Error(msg);
+    }
+    return res.text();
+  },
+
+  // ── Alma P4: MCP OAuth ──
+  getMcpOAuthStatus: () =>
+    request<{
+      statuses: Array<{
+        id: string;
+        serverName: string;
+        oauthEnabled: boolean;
+        authorized: boolean;
+        issuerUrl?: string;
+        expiresAt?: number;
+        updatedAt?: string;
+        scope?: string;
+        expired?: boolean;
+        lastRefreshError?: string;
+      }>;
+    }>("/api/v1/mcp/oauth/status"),
+  startMcpOAuth: (input: { serverName?: string; mcpId?: string; clientId?: string }) =>
+    request<{ authUrl: string; state: string; expiresAt: number; serverName: string }>(
+      "/api/v1/mcp/oauth/start",
+      { method: "POST", body: JSON.stringify(input) }
+    ),
+  refreshMcpOAuth: (serverName: string) =>
+    request<{ ok: boolean; error?: string; status: { authorized: boolean; expiresAt?: number; lastRefreshError?: string } }>(
+      "/api/v1/mcp/oauth/refresh",
+      { method: "POST", body: JSON.stringify({ serverName }) }
+    ),
+  deleteMcpOAuthToken: (serverName: string) =>
+    request<{ ok: boolean }>(`/api/v1/mcp/oauth/tokens/${encodeURIComponent(serverName)}`, {
+      method: "DELETE",
+    }),
+
+  // ── Alma P5: IM Gateways ──
+  getImGatewaysStatus: () =>
+    request<{ platforms: ImGatewayPlatformStatus[] }>("/api/v1/im-gateways/status"),
+  listImMappings: (channelId?: string) =>
+    request<{ mappings: ImChannelMappingRecord[] }>(
+      channelId
+        ? `/api/v1/im-gateways/mappings?channelId=${encodeURIComponent(channelId)}`
+        : "/api/v1/im-gateways/mappings"
+    ),
+  saveImMapping: (input: { platform: ImPlatform; externalId: string; botId: string; channelId: string }) =>
+    request<{ mapping: ImChannelMappingRecord }>("/api/v1/im-gateways/mappings", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  deleteImMapping: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/im-gateways/mappings/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  testImGateway: (platform: ImPlatform, externalId: string) =>
+    request<{ ok: boolean; messageId?: string; error?: string }>("/api/v1/im-gateways/test", {
+      method: "POST",
+      body: JSON.stringify({ platform, externalId }),
+    }),
+
+  // ── Alma P6: Chrome Relay ──
+  getChromeRelayStatus: () =>
+    request<{ status: ChromeRelayStatus; token?: string }>("/api/v1/chrome-relay/status"),
+  rotateChromeRelayToken: () =>
+    request<{ ok: boolean; token: string; status: ChromeRelayStatus }>("/api/v1/chrome-relay/rotate-token", {
+      method: "POST",
+    }),
+
+  // ── Alma P7: References ──
+  resolveReference: (uri: string, full = false) =>
+    request<{ card: ResolvedReferenceCard }>(
+      `/api/v1/references/resolve?uri=${encodeURIComponent(uri)}${full ? "&full=1" : ""}`
+    ),
+  listReferenceBacklinks: (uri: string) =>
+    request<{ backlinks: Array<{ sourceUri: string; targetUri: string; linkType: string; createdAt: string }> }>(
+      `/api/v1/references/backlinks?uri=${encodeURIComponent(uri)}`
+    ),
+  listReferenceOutlinks: (uri: string) =>
+    request<{ outlinks: Array<{ sourceUri: string; targetUri: string; linkType: string; createdAt: string }> }>(
+      `/api/v1/references/outlinks?uri=${encodeURIComponent(uri)}`
+    ),
+  listPinnedRefs: (projectId: string) =>
+    request<{ refs: Array<{ projectId: string; uri: string; label: string; sortOrder: number; createdAt: string }> }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/pinned-refs`
+    ),
+  pinProjectRef: (projectId: string, uri: string, label = "", sortOrder = 0) =>
+    request<{ ref: { projectId: string; uri: string; label: string; sortOrder: number; createdAt: string } }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/pinned-refs`,
+      { method: "POST", body: JSON.stringify({ uri, label, sortOrder }) }
+    ),
+  unpinProjectRef: (projectId: string, uri: string) =>
+    request<{ ok: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/pinned-refs?uri=${encodeURIComponent(uri)}`,
+      { method: "DELETE" }
+    ),
+
+  // ── Alma P8: Rearview ──
+  getRearviewRecent: (params?: number | { limit?: number; month?: string; outcome?: string; waypoint?: string }) => {
+    const qs = new URLSearchParams();
+    if (typeof params === "number") {
+      qs.set("limit", String(params));
+    } else if (params) {
+      if (params.limit) qs.set("limit", String(params.limit));
+      if (params.month) qs.set("month", params.month);
+      if (params.outcome) qs.set("outcome", params.outcome);
+      if (params.waypoint) qs.set("waypoint", params.waypoint);
+    }
+    const suffix = qs.toString();
+    return request<{ lines: string[] }>(`/api/v1/rearview/recent${suffix ? `?${suffix}` : ""}`);
+  },
+  getRearviewMonths: () =>
+    request<{ months: string[] }>("/api/v1/rearview/months"),
+  getRearviewEntries: (params?: { limit?: number; month?: string; outcome?: string; waypoint?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.month) qs.set("month", params.month);
+    if (params?.outcome) qs.set("outcome", params.outcome);
+    if (params?.waypoint) qs.set("waypoint", params.waypoint);
+    const suffix = qs.toString();
+    return request<{ entries: RearviewPublicEntry[] }>(
+      `/api/v1/rearview/entries${suffix ? `?${suffix}` : ""}`
+    );
+  },
+
+  // ── Alma P9: Swarm Guard ──
+  listSwarmFormations: () =>
+    request<{ formations: FormationSpec[] }>("/api/v1/swarm/formations"),
+  getSwarmUsageSummary: () =>
+    request<{ period: string; spentUsd: number; limitUsd: number | null; tripped: boolean; ratio: number }>(
+      "/api/v1/swarm/usage-summary"
+    ),
   listNeedsYou: (channelId: string) =>
     request<import("@haoagent/shared").NeedsYouListResponse>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/needs-you`
@@ -1364,17 +1599,9 @@ export const api = {
     request<{ launched: import("@haoagent/shared").BoardCardRecord[] }>(`/api/v1/boards/${encodeURIComponent(boardId)}/auto-run`, {
       method: "POST",
     }),
-  resolveReference: (uri: string, full = false) =>
-    request<{ card: import("@haoagent/shared").ResolvedReferenceCard }>(
-      `/api/v1/references/resolve?uri=${encodeURIComponent(uri)}${full ? "&full=1" : ""}`
-    ),
   listBacklinks: (uri: string) =>
     request<{ backlinks: Array<{ sourceUri: string; targetUri: string; linkType: string; createdAt: string }> }>(
       `/api/v1/references/backlinks?uri=${encodeURIComponent(uri)}`
-    ),
-  getChromeRelayStatus: () =>
-    request<{ status: { connected: boolean; extensionVersion?: string; tabGroupId?: number }; token: string }>(
-      "/api/v1/chrome-relay/status"
     ),
   listRearviewRecent: (limit = 20) =>
     request<{ lines: string[] }>(`/api/v1/rearview/recent?limit=${limit}`),

@@ -771,15 +771,22 @@ export class CollabEngine implements HubBackendBridge {
     return this.browserControlStore;
   }
 
+  private readonly activeRearviewRunIds = new Map<string, string>();
   private almaExtensions: {
     boardEngine?: { onChannelTurnFinished: (channelId: string, lastReply: string) => void };
     referenceService?: {
       indexTextLinks: (sourceUri: string, text: string) => number;
       buildTurnContextBlock: (text: string, projectId?: string) => string;
+      resolveReference?: (
+        uri: string,
+        full?: boolean,
+        access?: { allowedChannelIds?: string[] | null; allowAllMemoryScopes?: boolean; botId?: string }
+      ) => unknown;
     };
     afterTurnPipeline?: {
       processTurn: (input: {
         channelId: string;
+        botId?: string;
         userPrompt: string;
         reply: string;
         toolCallsInTurn: number;
@@ -790,18 +797,60 @@ export class CollabEngine implements HubBackendBridge {
       recordWaypoint: (runId: string, rawName: string, failed?: boolean) => boolean;
       setOutcome: (runId: string, outcome: "?" | "✓" | "!") => void;
       commitRun: (runId: string) => string | null;
+      discardRun?: (runId: string) => void;
     };
     userHooksRunner?: {
       emit: (
-        event: "turn.completed",
+        event: "turn.completed" | "subsession.completed" | "worktree.created" | "approval.requested" | "board.card_moved",
         payload: Record<string, unknown>,
         options?: { workspaceRoot?: string }
       ) => Promise<unknown>;
     };
+    mcpOAuthManager?: {
+      ensureFreshToken: (
+        serverName: string,
+        options?: { tokenEndpoint?: string; clientId?: string; clientSecret?: string }
+      ) => Promise<string | null>;
+    };
+    listProjects?: () => Array<{ root?: string }>;
   } = {};
 
   setAlmaExtensions(extensions: typeof this.almaExtensions): void {
     this.almaExtensions = extensions;
+  }
+
+  recordRearviewWaypoint(channelId: string | undefined, waypoint: string, failed = false): boolean {
+    if (!channelId || !this.almaExtensions.rearviewLedger) return false;
+    const runId = this.activeRearviewRunIds.get(channelId);
+    if (!runId) return false;
+    try {
+      return this.almaExtensions.rearviewLedger.recordWaypoint(runId, waypoint, failed);
+    } catch {
+      return false;
+    }
+  }
+
+  getPendingDeliveryCount(channelId: string): number {
+    const queued = this.channelQueues.get(channelId)?.length ?? 0;
+    try {
+      const row = this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM bot_dispatches WHERE channel_id = ? AND callback_status = 'pending'")
+        .get(channelId) as { cnt?: number } | undefined;
+      return queued + Number(row?.cnt ?? 0);
+    } catch {
+      return queued;
+    }
+  }
+
+  hasOpenSubsession(channelId: string): boolean {
+    try {
+      const row = this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM bot_dispatches WHERE channel_id = ? AND terminal_json IS NULL")
+        .get(channelId) as { cnt?: number } | undefined;
+      return Number(row?.cnt ?? 0) > 0;
+    } catch {
+      return false;
+    }
   }
 
   listChannelToolOutputs(channelId: string, includeOutput = true): ToolOutputSnapshot[] {
@@ -2833,6 +2882,13 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     const userMessage = this.insertMessage(userMessageData);
+    if (this.almaExtensions.referenceService && input.content.includes("hao://")) {
+      try {
+        this.almaExtensions.referenceService.indexTextLinks(`hao://message/${userMessage.id}`, input.content);
+      } catch {
+        // Non-fatal reference indexing error.
+      }
+    }
     if (activeChannel.type === "group") {
       this.syncGroupChatLog(channelId);
     }
@@ -3609,6 +3665,30 @@ export class CollabEngine implements HubBackendBridge {
       if (srv.name !== hubMcpServer.name) mergedMcpMap.set(srv.name, srv);
     }
     const mcpServers = Array.from(mergedMcpMap.values());
+    if (this.almaExtensions.mcpOAuthManager) {
+      for (let i = 0; i < mcpServers.length; i++) {
+        const srv = mcpServers[i];
+        if (srv.name === hubMcpServer.name || srv.transport !== "http" || srv.oauth?.enabled !== true) continue;
+        try {
+          const token = await this.almaExtensions.mcpOAuthManager.ensureFreshToken(srv.name, {
+            tokenEndpoint: srv.oauth?.tokenEndpoint,
+            clientId: srv.oauth?.clientId,
+            clientSecret: srv.oauth?.clientSecret,
+          });
+          if (token) {
+            mcpServers[i] = {
+              ...srv,
+              headers: {
+                ...(srv.headers ?? {}),
+                Authorization: `Bearer ${token}`,
+              },
+            };
+          }
+        } catch {
+          // Non-fatal OAuth token lookup error; never log tokens.
+        }
+      }
+    }
     let cwd: string;
     const isRemoteChannel = Boolean(params.channel.hostId);
     const explicitWorkspaceOverride = params.workspaceRoot?.trim() || undefined;
@@ -4155,6 +4235,37 @@ export class CollabEngine implements HubBackendBridge {
       }
 
       let turnPrompt = params.prompt;
+      if (this.almaExtensions.rearviewLedger) {
+        try {
+          const rvId = this.almaExtensions.rearviewLedger.startRun(params.channel.id);
+          this.activeRearviewRunIds.set(params.channel.id, rvId);
+          this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "turn", false);
+          this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "provider", false);
+          if (effectiveMcpServers.length > 1) {
+            this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "mcp", false);
+          }
+          if (params.channel.worktreeBranch) {
+            this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "worktree", false);
+          }
+        } catch {
+          // Non-fatal footprint error.
+        }
+      }
+      if (this.almaExtensions.referenceService) {
+        try {
+          const refBlock = this.almaExtensions.referenceService.buildTurnContextBlock(
+            params.prompt,
+            params.channel.projectId
+          );
+          if (refBlock) {
+            const boundedRef = refBlock.length > 8000 ? `${refBlock.slice(0, 8000)}\n</referenced_objects>` : refBlock;
+            turnPrompt = `${boundedRef}\n\nNote: Reference cards above contain summaries only. Call \`resolve_reference(uri, full=true)\` if full content is needed.\n\n${turnPrompt}`;
+            this.recordRearviewWaypoint(params.channel.id, "ref", false);
+          }
+        } catch {
+          // Non-fatal reference injection error.
+        }
+      }
       const cutoffId = params.parentMessageId ?? botMessage.id;
       const formatContextRows = (
         rows: Array<{ sender_type: string; sender_bot_id: string | null; content: string }>,
@@ -5128,7 +5239,10 @@ export class CollabEngine implements HubBackendBridge {
     }
     if (this.almaExtensions.rearviewLedger) {
       try {
-        const rvId = this.almaExtensions.rearviewLedger.startRun(params.channel.id);
+        const rvId =
+          this.activeRearviewRunIds.get(params.channel.id) ??
+          this.almaExtensions.rearviewLedger.startRun(params.channel.id);
+        this.activeRearviewRunIds.delete(params.channel.id);
         this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "turn", finalStatus === "error");
         this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "provider", finalStatus === "error");
         this.almaExtensions.rearviewLedger.setOutcome(
@@ -5151,7 +5265,8 @@ export class CollabEngine implements HubBackendBridge {
       void this.almaExtensions.afterTurnPipeline
         .processTurn({
           channelId: params.channel.id,
-          userPrompt: "",
+          botId: params.botId,
+          userPrompt: params.prompt,
           reply: content,
           toolCallsInTurn: updated.toolCalls.length,
         })
@@ -5316,6 +5431,21 @@ export class CollabEngine implements HubBackendBridge {
       this.dataDir || os.tmpdir(),
       projectDirectory
     );
+    if (tree.created && this.almaExtensions.userHooksRunner) {
+      void this.almaExtensions.userHooksRunner
+        .emit(
+          "worktree.created",
+          {
+            workspaceRoot: baseDirectory,
+            path: tree.directory,
+            branch: tree.branch,
+            channelId: ctx.channelId,
+          },
+          { workspaceRoot: baseDirectory }
+        )
+        .catch(() => {});
+    }
+    this.recordRearviewWaypoint(ctx.channelId, "worktree", false);
     return {
       created: tree.created,
       path: tree.directory,
@@ -5372,6 +5502,105 @@ export class CollabEngine implements HubBackendBridge {
 
   async getChannelContext(ctx: HubCallerContext, limit: number): Promise<MessageRecord[]> {
     return this.listMessages(ctx.channelId, limit);
+  }
+
+  async resolveReference(
+    ctx: HubCallerContext,
+    params: { uri: string; full?: boolean }
+  ): Promise<Record<string, unknown>> {
+    if (!this.almaExtensions.referenceService?.resolveReference) {
+      return { card: { uri: params.uri, missing: true } };
+    }
+    const bot = this.botRegistry.getBot(ctx.botId);
+    const canAll = this.canSearchAllBots(bot);
+    const allowedChannelIds = canAll ? null : this.getAccessibleChannelIds(ctx, true);
+    return {
+      card: this.almaExtensions.referenceService.resolveReference(params.uri, Boolean(params.full), {
+        allowedChannelIds,
+        allowAllMemoryScopes: canAll,
+        botId: ctx.botId,
+      }),
+    };
+  }
+
+  private isRegisteredPlanWorkspace(ws: string): boolean {
+    const norm = (p: string) => {
+      const r = path.resolve(p).replace(/[\\/]+/g, "/").replace(/\/+$/, "");
+      return process.platform === "win32" ? r.toLowerCase() : r;
+    };
+    let targetReal: string;
+    try {
+      targetReal = norm(fs.realpathSync(ws));
+    } catch {
+      targetReal = norm(ws);
+    }
+    const candidates: string[] = [];
+    for (const p of this.almaExtensions.listProjects?.() ?? []) {
+      if (p.root?.trim()) candidates.push(p.root);
+    }
+    for (const ch of this.listChannels(true)) {
+      if (ch.workspaceRoot?.trim()) candidates.push(ch.workspaceRoot);
+    }
+    return candidates.some((c) => {
+      let cReal: string;
+      try {
+        cReal = norm(fs.realpathSync(c));
+      } catch {
+        cReal = norm(c);
+      }
+      return targetReal === cReal || targetReal.startsWith(`${cReal}/`);
+    });
+  }
+
+  async planWeaveAction(
+    ctx: HubCallerContext,
+    action: "create" | "status" | "claim" | "submit" | "review",
+    params: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const ws = typeof params.workspaceRoot === "string" ? params.workspaceRoot.trim() : "";
+    if (!ws) throw new CodedError("collab.cwdMissing", { cwd: "" }, 400);
+    if (!this.isRegisteredPlanWorkspace(ws)) {
+      throw new Error(`Workspace is not registered or authorized: ${ws}`);
+    }
+    const { PlanWeaveStore, validatePlanDag, withPlanWorkspaceLock } = await import("./plan-weave.js");
+    const { PlanDefinitionSchema } = await import("@haoagent/shared");
+    this.recordRearviewWaypoint(ctx.channelId, "plan", false);
+    if (action === "status") {
+      const store = new PlanWeaveStore(ws);
+      const status = store.getStatus();
+      return { plan: status ? { ...status, readyBlockIds: store.getReadyBlockIds() } : null };
+    }
+    return withPlanWorkspaceLock(ws, () => {
+      const store = new PlanWeaveStore(ws);
+      if (action === "create") {
+        const parsed = PlanDefinitionSchema.safeParse(params.plan);
+        if (!parsed.success) throw new Error(parsed.error.issues[0]?.message || "Invalid plan definition");
+        const err = validatePlanDag(parsed.data);
+        if (err) throw new Error(err);
+        if (store.hasPlan() && !params.overwrite) {
+          throw new Error("A plan already exists; set overwrite=true to replace");
+        }
+        store.setPlan(parsed.data);
+        return { plan: store.getStatus(), readyBlockIds: store.getReadyBlockIds() };
+      }
+      if (action === "claim") {
+        const workerId = String(params.workerId || ctx.botId || "agent").trim();
+        return { block: store.claimNext(workerId), readyBlockIds: store.getReadyBlockIds() };
+      }
+      if (action === "submit") {
+        const blockId = String(params.blockId || "").trim();
+        const reportMarkdown = String(params.reportMarkdown ?? "");
+        return { block: store.submit(blockId, reportMarkdown) };
+      }
+      const reviewBlockId = String(params.reviewBlockId || "").trim();
+      const targetImplBlockId = String(params.targetImplBlockId || "").trim();
+      if (params.verdict !== "passed" && params.verdict !== "needs_changes") {
+        throw new Error("verdict must be 'passed' or 'needs_changes'");
+      }
+      const verdict = params.verdict;
+      const note = typeof params.note === "string" ? params.note : "";
+      return store.review(reviewBlockId, targetImplBlockId, verdict, note);
+    });
   }
 
   private canSearchAllBots(bot: BotConfig | null): boolean {
@@ -5619,6 +5848,24 @@ export class CollabEngine implements HubBackendBridge {
       return row;
     });
     if (typeof settled?.origin_message_id === "string") this.publishStoredBlock(settled.origin_message_id, terminal);
+    if (settled) {
+      const originChannelId = typeof settled.channel_id === "string" ? settled.channel_id : channelIdHint;
+      this.recordRearviewWaypoint(originChannelId, "subsession", status !== "completed");
+      if (this.almaExtensions.userHooksRunner) {
+        const wsRoot = originChannelId ? this.getChannel(originChannelId)?.workspaceRoot || undefined : undefined;
+        void this.almaExtensions.userHooksRunner
+          .emit(
+            "subsession.completed",
+            {
+              channelId: originChannelId ?? "",
+              subSessionId: sent.dispatchId,
+              status,
+            },
+            { workspaceRoot: wsRoot }
+          )
+          .catch(() => {});
+      }
+    }
     if (notify && typeof settled?.channel_id === "string") this.scheduleDispatchCallbacks(settled.channel_id);
     return Boolean(settled);
   }

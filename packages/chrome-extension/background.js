@@ -6,22 +6,29 @@ const ALLOWED_CDP_METHODS = new Set([
   "Page.captureScreenshot",
   "Page.printToPDF",
   "Page.getLayoutMetrics",
+  "Page.handleJavaScriptDialog",
   "DOM.getDocument",
   "DOM.querySelector",
   "DOM.querySelectorAll",
   "DOM.getOuterHTML",
+  "DOM.scrollIntoViewIfNeeded",
   "DOM.setFileInputFiles",
   "DOM.focus",
   "Input.dispatchMouseEvent",
   "Input.dispatchKeyEvent",
   "Input.insertText",
   "Runtime.evaluate",
+  "Runtime.callFunctionOn",
   "Emulation.setDeviceMetricsOverride",
   "Emulation.clearDeviceMetricsOverride",
   "Accessibility.getFullAXTree",
 ]);
 let ws = null;
+let connecting = false;
 let groupId = null;
+let lastError = "";
+let reconnectDelayMs = 2000;
+let reconnectTimer = null;
 
 function isAllowedRelayUrl(raw) {
   try {
@@ -103,6 +110,16 @@ async function ensureTabGroup(tabId) {
   return newGroupId;
 }
 
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  const delay = reconnectDelayMs;
+  reconnectDelayMs = Math.min(30000, reconnectDelayMs * 2);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void connect();
+  }, delay);
+}
+
 async function handleCommand(msg) {
   const { id, method, params = {} } = msg;
   try {
@@ -114,13 +131,44 @@ async function handleCommand(msg) {
       }
       const tab = await chrome.tabs.create({ url: targetUrl, active: false });
       await ensureTabGroup(tab.id);
-      result = { tabId: tab.id, url: tab.url, groupId };
+      result = { tabId: tab.id, url: tab.pendingUrl || tab.url || targetUrl, groupId };
+    } else if (method === "tabs.list") {
+      await loadGroupId();
+      if (groupId === null) {
+        result = { tabs: [] };
+      } else {
+        const tabs = await chrome.tabs.query({ groupId });
+        result = {
+          tabs: tabs.map((t) => ({ tabId: t.id, url: t.url, title: t.title, active: t.active })),
+        };
+      }
+    } else if (method === "tabs.close") {
+      if (typeof params.tabId !== "number") {
+        throw new Error("tabId (number) is required");
+      }
+      await loadGroupId();
+      const tab = await chrome.tabs.get(params.tabId);
+      if (groupId === null || tab.groupId !== groupId) {
+        throw new Error("Tab is outside the isolated haoAgent tab group");
+      }
+      await chrome.tabs.remove(params.tabId);
+      const remaining = await chrome.tabs.query({ groupId }).catch(() => []);
+      if (remaining.length === 0) {
+        await saveGroupId(null);
+      }
+      result = { closed: true, tabId: params.tabId };
     } else if (method === "cdp.send") {
       if (typeof params.tabId !== "number" || typeof params.cdpMethod !== "string") {
         throw new Error("tabId (number) and cdpMethod (string) are required");
       }
       if (!ALLOWED_CDP_METHODS.has(params.cdpMethod)) {
         throw new Error(`Disallowed CDP method: ${params.cdpMethod}`);
+      }
+      if (params.cdpMethod === "Page.navigate") {
+        const navUrl = params.cdpParams?.url;
+        if (!isAllowedTabUrl(navUrl)) {
+          throw new Error(`Disallowed navigation URL scheme: ${String(navUrl)}`);
+        }
       }
       await loadGroupId();
       const tab = await chrome.tabs.get(params.tabId);
@@ -130,51 +178,76 @@ async function handleCommand(msg) {
       const target = { tabId: params.tabId };
       try {
         await chrome.debugger.attach(target, "1.3");
-      } catch {
-        // Already attached.
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/already attached/i.test(msg)) {
+          throw err;
+        }
       }
       result = await chrome.debugger.sendCommand(target, params.cdpMethod, params.cdpParams || {});
     } else {
       throw new Error(`Unsupported relay method: ${method}`);
     }
+    lastError = "";
     safeSend({ type: "result", id, result });
   } catch (err) {
-    safeSend({ type: "result", id, error: err instanceof Error ? err.message : String(err) });
+    lastError = err instanceof Error ? err.message : String(err);
+    safeSend({ type: "result", id, error: lastError });
   }
 }
 
 async function connect() {
-  const { relayUrl, relayToken } = await getConfig();
-  if (!relayToken || !isAllowedRelayUrl(relayUrl)) return;
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
-
-  let socket;
+  if (connecting) return;
+  connecting = true;
   try {
-    socket = new WebSocket(`${relayUrl}?token=${encodeURIComponent(relayToken)}`);
-  } catch {
-    return;
-  }
-  ws = socket;
-  socket.onopen = async () => {
-    await loadGroupId();
-    if (ws === socket) {
-      safeSend({ type: "hello", version: "0.1.0", tabGroupId: groupId });
+    const { relayUrl, relayToken } = await getConfig();
+    if (!relayToken) {
+      lastError = "Relay token not configured";
+      return;
     }
-  };
-  socket.onmessage = (event) => {
+    if (!isAllowedRelayUrl(relayUrl)) {
+      lastError = "Disallowed relay URL";
+      return;
+    }
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+    let socket;
     try {
-      const msg = JSON.parse(event.data);
-      if (msg.type === "command") void handleCommand(msg);
-    } catch {
-      // Ignore malformed payloads.
+      socket = new WebSocket(`${relayUrl}?token=${encodeURIComponent(relayToken)}`);
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : "Failed to open WebSocket";
+      scheduleReconnect();
+      return;
     }
-  };
-  socket.onerror = () => {
-    if (ws === socket) ws = null;
-  };
-  socket.onclose = () => {
-    if (ws === socket) ws = null;
-  };
+    ws = socket;
+    socket.onopen = async () => {
+      reconnectDelayMs = 2000;
+      lastError = "";
+      await loadGroupId();
+      if (ws === socket) {
+        safeSend({ type: "hello", version: "0.1.0", tabGroupId: groupId });
+      }
+    };
+    socket.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "command" && typeof msg.id === "string") void handleCommand(msg);
+      } catch {
+        // Ignore malformed payloads.
+      }
+    };
+    socket.onerror = () => {
+      lastError = "Connection error";
+    };
+    socket.onclose = () => {
+      if (ws === socket) {
+        ws = null;
+        scheduleReconnect();
+      }
+    };
+  } finally {
+    connecting = false;
+  }
 }
 
 chrome.debugger.onDetach.addListener((_source, _reason) => {
@@ -195,8 +268,20 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
+chrome.runtime.onStartup?.addListener(() => {
+  void connect();
+});
+chrome.runtime.onInstalled?.addListener(() => {
+  void connect();
+});
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg?.type === "reconnect") {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    reconnectDelayMs = 2000;
     try {
       ws?.close();
     } catch {
@@ -207,7 +292,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg?.type === "status") {
-    sendResponse({ connected: Boolean(ws && ws.readyState === WebSocket.OPEN), groupId });
+    sendResponse({
+      connected: Boolean(ws && ws.readyState === WebSocket.OPEN),
+      groupId,
+      version: "0.1.0",
+      lastError,
+    });
   }
   return false;
 });

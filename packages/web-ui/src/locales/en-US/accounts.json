@@ -578,6 +578,17 @@
     "refreshScan": "Rescan",
     "syncing": "Syncing...",
     "syncBots": "Sync Bot skills",
+    "candidates": {
+      "toggle": "Pending candidates ({{count}})",
+      "title": "Pending Skill Candidates",
+      "empty": "No pending skill candidates.",
+      "toolCalls": "Tool calls: {{count}}",
+      "accept": "Accept & Install",
+      "dismiss": "Dismiss",
+      "preview": "Preview SKILL.md",
+      "accepted": "Installed into Bot skills directory",
+      "dismissed": "Candidate dismissed"
+    },
     "sourceFiltersAria": "Filter by skill type",
     "sourceLabels": {
       "all": "All",

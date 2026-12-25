@@ -123,6 +123,10 @@
         "browser": "浏览器",
         "terminal": "终端",
         "git": "Git 与代码审查",
+        "hooks": "钩子",
+        "integrations": "IM 集成",
+        "swarm": "协作守护",
+        "rearview": "运行轨迹",
         "storage": "存储与路径"
       }
     },
@@ -286,5 +290,47 @@
     "unavailable": "无法载入原 {{agent}} 历史记录：{{reason}}",
     "empty": "原 {{agent}} 会话中暂无可展示的消息，发送消息即可继续。",
     "toolGroup": "工具活动（{{count}} 项）"
+  },
+  "references": {
+    "loading": "正在解析引用…",
+    "missing": "未找到",
+    "openFile": "打开文件",
+    "backlinksCount": "反向链接 ({{count}})"
+  },
+  "planWeave": {
+    "title": "计划编排（Plan-Weave）",
+    "description": "基于 DAG 的长任务分块执行、单活跃锁与有界审查返工。",
+    "newPlan": "新建计划",
+    "replacePlan": "替换计划",
+    "planJsonTitle": "计划定义（JSON）",
+    "savePlan": "保存计划",
+    "cancel": "取消",
+    "empty": "当前工作区尚无执行计划，点击“新建计划”创建。",
+    "maxCycles": "最大审查轮次：{{count}}",
+    "activeLabel": "活跃块：{{id}}",
+    "workerPlaceholder": "workerId",
+    "claimNext": "领取下一块",
+    "cycles": "返工轮次：{{current}} / {{max}}",
+    "viewReport": "查看报告",
+    "dependsOn": "依赖：{{deps}}",
+    "reworkNote": "返工说明：{{note}}",
+    "reportPlaceholder": "输入本块完成的 Markdown 报告…",
+    "submitReport": "提交报告",
+    "targetImplPlaceholder": "目标实现块 ID",
+    "reviewNotePlaceholder": "可选：审查说明或返工要求",
+    "approve": "通过",
+    "requestChanges": "需要修改",
+    "reportTitle": "报告：{{id}}",
+    "close": "关闭",
+    "loadFailed": "加载计划失败",
+    "created": "计划已创建",
+    "invalidJson": "计划 JSON 格式无效",
+    "claimedBlock": "已领取任务块：{{id}}",
+    "noReadyBlock": "当前无可执行任务块",
+    "submitted": "报告已提交",
+    "escalated": "已达到最大审查轮次，已升级为 escalated",
+    "reviewed": "审查结果已记录",
+    "actionFailed": "操作失败",
+    "reportNotFound": "未找到报告文件"
   }
 }

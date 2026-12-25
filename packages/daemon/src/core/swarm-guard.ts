@@ -1,11 +1,6 @@
-export type FormationTemplate = "relay" | "pincer" | "race" | "cover";
+import type { FormationSpec, FormationTemplate } from "@haoagent/shared";
 
-export interface FormationSpec {
-  id: FormationTemplate;
-  description: string;
-  requiresHeterogeneousReview: boolean;
-  usesMultipleWorktrees: boolean;
-}
+export type { FormationTemplate, FormationSpec };
 
 export const FORMATION_TEMPLATES: Record<FormationTemplate, FormationSpec> = {
   relay: {
@@ -34,6 +29,37 @@ export const FORMATION_TEMPLATES: Record<FormationTemplate, FormationSpec> = {
   },
 };
 
+export function validateFormationChoice(
+  formation: string,
+  options: { hasHeterogeneousReviewer: boolean }
+): { ok: true; spec: FormationSpec } | { ok: false; error: string } {
+  if (!Object.hasOwn(FORMATION_TEMPLATES, formation)) {
+    return { ok: false, error: `Unknown formation template: ${formation}` };
+  }
+  const spec = FORMATION_TEMPLATES[formation as FormationTemplate];
+  if (spec.requiresHeterogeneousReview && !options.hasHeterogeneousReviewer) {
+    return {
+      ok: false,
+      error: `Formation "${formation}" requires a reviewer on a different runtime than the implementer`,
+    };
+  }
+  return { ok: true, spec };
+}
+
+export function buildFormationInstructions(formation: FormationTemplate): string {
+  const spec = FORMATION_TEMPLATES[formation];
+  const lines = [
+    `[Formation: ${spec.id}] ${spec.description}`,
+    ...(spec.usesMultipleWorktrees
+      ? ["- Create isolated Git worktrees via `create_worktree` for parallel write tasks."]
+      : []),
+    ...(spec.requiresHeterogeneousReview
+      ? ["- Assign final review to a Bot using a different runtime/model family than the implementer."]
+      : []),
+  ];
+  return lines.join("\n");
+}
+
 export interface StallSentinelOptions {
   stallThresholdMs?: number;
   cooldownMs?: number;
@@ -50,18 +76,30 @@ interface ChannelStallState {
  * Multi-Bot stall sentinel & budget circuit breaker.
  *
  * Stall sentinel wakes the coordinator when all members stay idle with zero
- * pending deliveries for 3 minutes (10-minute cooldown, max 3 wakes).
+ * pending deliveries for the configured threshold (default 3 min, 10 min cooldown, max 3 wakes).
  */
 export class SwarmStallSentinel {
   private readonly states = new Map<string, ChannelStallState>();
-  private readonly stallThresholdMs: number;
-  private readonly cooldownMs: number;
-  private readonly maxWakes: number;
+  private stallThresholdMs: number;
+  private cooldownMs: number;
+  private maxWakes: number;
 
   constructor(options: StallSentinelOptions = {}) {
     this.stallThresholdMs = options.stallThresholdMs ?? 3 * 60 * 1000;
     this.cooldownMs = options.cooldownMs ?? 10 * 60 * 1000;
     this.maxWakes = options.maxWakes ?? 3;
+  }
+
+  setOptions(options: StallSentinelOptions): void {
+    if (options.stallThresholdMs !== undefined && Number.isFinite(options.stallThresholdMs) && options.stallThresholdMs >= 0) {
+      this.stallThresholdMs = options.stallThresholdMs;
+    }
+    if (options.cooldownMs !== undefined && Number.isFinite(options.cooldownMs) && options.cooldownMs >= 0) {
+      this.cooldownMs = options.cooldownMs;
+    }
+    if (options.maxWakes !== undefined && Number.isFinite(options.maxWakes) && options.maxWakes >= 0) {
+      this.maxWakes = Math.floor(options.maxWakes);
+    }
   }
 
   evaluate(

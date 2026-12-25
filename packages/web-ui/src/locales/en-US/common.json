@@ -123,6 +123,10 @@
         "browser": "Browser",
         "terminal": "Terminal",
         "git": "Git & Code Review",
+        "hooks": "Hooks",
+        "integrations": "IM Integrations",
+        "swarm": "Swarm Guard",
+        "rearview": "Rearview",
         "storage": "Storage & Paths"
       }
     },
@@ -286,5 +290,47 @@
     "unavailable": "Could not load original {{agent}} history: {{reason}}",
     "empty": "No displayable messages in the original {{agent}} session. Send a message to continue.",
     "toolGroup": "Tool activity ({{count}})"
+  },
+  "references": {
+    "loading": "Resolving reference…",
+    "missing": "Missing",
+    "openFile": "Open file",
+    "backlinksCount": "Backlinks ({{count}})"
+  },
+  "planWeave": {
+    "title": "Plan-Weave Orchestration",
+    "description": "DAG-based long-task execution with a single active lock and bounded review rework.",
+    "newPlan": "New plan",
+    "replacePlan": "Replace plan",
+    "planJsonTitle": "Plan definition (JSON)",
+    "savePlan": "Save plan",
+    "cancel": "Cancel",
+    "empty": "No plan found for this workspace. Click 'New plan' to create one.",
+    "maxCycles": "Max review cycles: {{count}}",
+    "activeLabel": "Active: {{id}}",
+    "workerPlaceholder": "workerId",
+    "claimNext": "Claim next",
+    "cycles": "Review cycles: {{current}} / {{max}}",
+    "viewReport": "View report",
+    "dependsOn": "Depends on: {{deps}}",
+    "reworkNote": "Rework note: {{note}}",
+    "reportPlaceholder": "Enter Markdown report for this block…",
+    "submitReport": "Submit report",
+    "targetImplPlaceholder": "Target impl block ID",
+    "reviewNotePlaceholder": "Optional review note or rework request",
+    "approve": "Approve",
+    "requestChanges": "Needs changes",
+    "reportTitle": "Report: {{id}}",
+    "close": "Close",
+    "loadFailed": "Failed to load plan",
+    "created": "Plan created",
+    "invalidJson": "Invalid plan JSON",
+    "claimedBlock": "Claimed block: {{id}}",
+    "noReadyBlock": "No ready block available",
+    "submitted": "Report submitted",
+    "escalated": "Max review cycles reached — escalated",
+    "reviewed": "Review recorded",
+    "actionFailed": "Action failed",
+    "reportNotFound": "Report not found"
   }
 }

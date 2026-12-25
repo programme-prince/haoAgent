@@ -58,6 +58,12 @@ export interface BoardEngineDeps {
     worktreePath?: string;
     branch?: string;
   }>;
+  onCardMoved?: (
+    board: BoardRecord,
+    card: BoardCardRecord,
+    fromColumn: BoardColumn,
+    toColumn: BoardColumn
+  ) => void;
   settleDelayMs?: number;
 }
 
@@ -302,6 +308,13 @@ export class BoardEngine {
       );
     const updated = this.getCard(cardId)!;
     if (board?.storeInProject) this.syncProjectFile(board.workspaceRoot);
+    if (board && nextCol !== existing.column && this.deps.onCardMoved) {
+      try {
+        this.deps.onCardMoved(board, updated, existing.column, nextCol);
+      } catch {
+        // Non-fatal hook error.
+      }
+    }
     return updated;
   }
 

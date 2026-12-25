@@ -23,8 +23,19 @@ export interface PinnedRefRecord {
   createdAt: string;
 }
 
+export interface ReferenceAccessContext {
+  allowedChannelIds?: string[] | null;
+  allowAllMemoryScopes?: boolean;
+  botId?: string;
+}
+
 export interface ReferenceResolver {
-  resolve: (kind: ReferenceKind, id: string, full: boolean) => ResolvedReferenceCard | null;
+  resolve: (
+    kind: ReferenceKind,
+    id: string,
+    full: boolean,
+    access?: ReferenceAccessContext
+  ) => ResolvedReferenceCard | null;
 }
 
 /**
@@ -38,7 +49,8 @@ export class ReferenceService {
   ) {}
 
   indexTextLinks(sourceUri: string, text: string, linkType = "mention"): number {
-    const refs = extractReferencesFromText(text);
+    const bounded = text.length > 200_000 ? text.slice(0, 200_000) : text;
+    const refs = extractReferencesFromText(bounded).slice(0, 50);
     const now = new Date().toISOString();
     const stmt = this.db.prepare(
       `INSERT OR IGNORE INTO object_links (source_uri, target_uri, link_type, created_at)
@@ -146,7 +158,7 @@ export class ReferenceService {
     }));
   }
 
-  resolveReference(uri: string, full = false): ResolvedReferenceCard {
+  resolveReference(uri: string, full = false, access?: ReferenceAccessContext): ResolvedReferenceCard {
     const parsed = parseReferenceUri(uri);
     if (!parsed) {
       return {
@@ -159,7 +171,7 @@ export class ReferenceService {
       };
     }
     const canonicalUri = buildReferenceUri(parsed.kind, parsed.id);
-    const resolved = this.resolver?.resolve(parsed.kind, parsed.id, full);
+    const resolved = this.resolver?.resolve(parsed.kind, parsed.id, full, access);
     if (!resolved) {
       return {
         uri: canonicalUri,

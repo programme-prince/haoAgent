@@ -578,6 +578,17 @@
     "refreshScan": "刷新扫描",
     "syncing": "同步中...",
     "syncBots": "同步 Bot 技能",
+    "candidates": {
+      "toggle": "待审核候选 ({{count}})",
+      "title": "待审核技能候选",
+      "empty": "暂无待审核的技能候选。",
+      "toolCalls": "累计工具调用：{{count}}",
+      "accept": "采纳安装",
+      "dismiss": "忽略",
+      "preview": "预览 SKILL.md",
+      "accepted": "已采纳并写入 Bot 技能目录",
+      "dismissed": "已忽略该候选"
+    },
     "sourceFiltersAria": "按技能类型筛选",
     "sourceLabels": {
       "all": "全部",

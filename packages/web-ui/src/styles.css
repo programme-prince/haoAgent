@@ -5611,6 +5611,14 @@ body,
   background: var(--green-soft);
   color: var(--green);
 }
+.status-pill.warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+.status-pill.error {
+  background: var(--color-error-soft);
+  color: var(--color-error);
+}
 .status-pill.muted {
   background: var(--bg-input);
   color: var(--muted);

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { BotConfig, LocalSkillInfo } from "@haoagent/shared";
+import type { BotConfig, LocalSkillInfo, SkillCandidateRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import {
@@ -100,6 +100,40 @@ export function SkillsPage(props: {
   const [rawMode, setRawMode] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedContent, setCopiedContent] = useState(false);
+  const [candidates, setCandidates] = useState<SkillCandidateRecord[]>([]);
+  const [showCandidates, setShowCandidates] = useState(false);
+
+  const loadCandidates = async () => {
+    try {
+      const res = await api.listSkillCandidates("pending");
+      setCandidates(res.candidates);
+    } catch {
+      // Non-fatal candidate list fetch failure.
+    }
+  };
+
+  useEffect(() => {
+    void loadCandidates();
+  }, []);
+
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+
+  const handleResolveCandidate = async (id: string, status: "accepted" | "dismissed") => {
+    if (resolvingId) return;
+    setResolvingId(id);
+    try {
+      await api.resolveSkillCandidate(id, status, "suffix");
+      props.onToast(
+        status === "accepted" ? t("skills.candidates.accepted") : t("skills.candidates.dismissed")
+      );
+      await loadCandidates();
+      if (status === "accepted") await loadSkills();
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : t("skills.toasts.loadFailed"));
+    } finally {
+      setResolvingId(null);
+    }
+  };
 
   const loadSkills = async () => {
     setLoading(true);
@@ -274,9 +308,16 @@ export function SkillsPage(props: {
         <div className="skills-header-actions">
           <button
             type="button"
+            className={`btn sm ${showCandidates ? "primary" : ""}`}
+            onClick={() => setShowCandidates((v) => !v)}
+          >
+            <span>{t("skills.candidates.toggle", { count: candidates.length })}</span>
+          </button>
+          <button
+            type="button"
             className="btn sm"
             disabled={loading}
-            onClick={() => void loadSkills()}
+            onClick={() => { void loadSkills(); void loadCandidates(); }}
           >
             <IconRefresh size={13} />
             <span>{loading ? t("skills.scanning") : t("skills.refreshScan")}</span>
@@ -294,6 +335,57 @@ export function SkillsPage(props: {
           )}
         </div>
       </header>
+
+      {showCandidates && (
+        <div className="mcp-block" style={{ margin: "12px 16px" }}>
+          <h4>{t("skills.candidates.title")}</h4>
+          {candidates.length === 0 ? (
+            <div style={{ fontSize: 12, color: "var(--color-secondary)" }}>
+              {t("skills.candidates.empty")}
+            </div>
+          ) : (
+            <div className="mcp-server-stack">
+              {candidates.map((c) => (
+                <div key={c.id} className="mcp-row-card" style={{ flexDirection: "column", alignItems: "stretch", gap: 6, padding: 10 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <div>
+                      <strong>{c.name}</strong>
+                      <span style={{ fontSize: 11, color: "var(--color-secondary)", marginLeft: 8 }}>
+                        {t("skills.candidates.toolCalls", { count: c.toolCallCount })}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn sm primary"
+                        disabled={resolvingId === c.id}
+                        onClick={() => void handleResolveCandidate(c.id, "accepted")}
+                      >
+                        {t("skills.candidates.accept")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={resolvingId === c.id}
+                        onClick={() => void handleResolveCandidate(c.id, "dismissed")}
+                      >
+                        {t("skills.candidates.dismiss")}
+                      </button>
+                    </div>
+                  </div>
+                  {c.description && (
+                    <div style={{ fontSize: 12, color: "var(--color-secondary)" }}>{c.description}</div>
+                  )}
+                  <details>
+                    <summary style={{ fontSize: 11, cursor: "pointer" }}>{t("skills.candidates.preview")}</summary>
+                    <pre style={{ whiteSpace: "pre-wrap", fontSize: 11, maxHeight: 200, overflow: "auto" }}>{c.markdown}</pre>
+                  </details>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {showSourcesDrawer && scannedSources.length > 0 && (
         <div className="skills-sources-bar" aria-label={t("skills.sourcesBarAria")}>

@@ -12,6 +12,7 @@ import zhCNEditor from "../locales/zh-CN/editor.json";
 import { remarkChatFiles, type ChatFiles } from "../chat-files.js";
 import { rehypeRevisionHighlights } from "./revision-highlight.js";
 import { GenUiWidget } from "./GenUiWidget.js";
+import { ReferencePill } from "./ReferencePill.js";
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -416,9 +417,12 @@ function MarkdownContentImpl(props: MarkdownContentProps) {
       a: ({ node: _node, ...p }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => {
         if (typeof p.href === "string" && p.href.startsWith("hao://")) {
           return (
-            <span className="hao-ref-pill" data-ref-uri={p.href} title={p.href}>
+            <ReferencePill
+              uri={p.href}
+              onOpenFile={(filePath) => openFileRef.current?.(filePath)}
+            >
               {p.children}
-            </span>
+            </ReferencePill>
           );
         }
         return <a {...p} target="_blank" rel="noreferrer" />;

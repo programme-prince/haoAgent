@@ -26,7 +26,13 @@ async function refresh() {
       statusEl.textContent = "Disconnected";
       return;
     }
-    statusEl.textContent = res?.connected ? "Connected" : "Disconnected";
+    if (res?.connected) {
+      const group = res.groupId !== null && res.groupId !== undefined ? ` · group #${res.groupId}` : "";
+      const ver = res.version ? ` v${res.version}` : "";
+      statusEl.textContent = `Connected${ver}${group}`;
+    } else {
+      statusEl.textContent = res?.lastError ? `Disconnected: ${res.lastError}` : "Disconnected";
+    }
   });
 }
 

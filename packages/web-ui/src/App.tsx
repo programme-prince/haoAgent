@@ -234,6 +234,7 @@ import { ComposerSuggestions } from "./components/ComposerSuggestions.js";
 import { EnhancePreview } from "./components/EnhancePreview.js";
 import { NeedsYouStrip } from "./components/NeedsYouStrip.js";
 import { BoardView } from "./components/BoardView.js";
+import { PlanWeaveView } from "./components/PlanWeaveView.js";
 import { BrowserPip } from "./components/BrowserPip.js";
 import {
   archiveTimestamp,
@@ -309,7 +310,7 @@ import {
   ShellBrandIcon,
 } from "./icons.js";
 
-type WorkspaceView = "chat" | "items" | "boards" | "automations" | "skills";
+type WorkspaceView = "chat" | "items" | "boards" | "plan" | "automations" | "skills";
 
 export interface PendingAttachment extends AttachmentRecord {
   id: string;
@@ -5617,6 +5618,16 @@ export function App() {
               <IconGitFork size={16} />
             </button>
             <button
+              className={`rail-btn ${!showSettings && workspaceView === "plan" ? "active" : ""}`}
+              title={tc("topbar.viewPlan")}
+              onClick={() => {
+                closeSettings();
+                setWorkspaceView((v) => (v === "plan" ? "chat" : "plan"));
+              }}
+            >
+              <IconSubSession size={16} />
+            </button>
+            <button
               className={`rail-btn ${!showSettings && workspaceView === "automations" ? "active" : ""}`}
               title={tc("topbar.viewAutomations")}
               onClick={() => {
@@ -6647,6 +6658,11 @@ export function App() {
                 void openChannelEnsured(targetId);
               }}
               onNotify={(msg) => showToastMsg(msg)}
+            />
+          ) : workspaceView === "plan" ? (
+            <PlanWeaveView
+              initialWorkspaceRoot={activeChannel?.workspaceRoot || undefined}
+              onToast={showToastMsg}
             />
           ) : workspaceView === "skills" ? (
             <SkillsPage

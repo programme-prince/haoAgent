@@ -1,16 +1,11 @@
 import crypto from "node:crypto";
+import type { ChromeRelayStatus } from "@haoagent/shared";
+
+export type { ChromeRelayStatus };
 
 export interface ChromeRelaySocket {
   send: (data: string) => void;
   close: () => void;
-}
-
-export interface ChromeRelayStatus {
-  connected: boolean;
-  connectedAt?: string;
-  lastHeartbeatAt?: number;
-  extensionVersion?: string;
-  tabGroupId?: number;
 }
 
 interface PendingCommand {
@@ -28,12 +23,13 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
  * across Windows, macOS, and Linux without decrypting cookies on disk.
  */
 export class ChromeRelayHub {
-  private readonly token: string;
+  private token: string;
   private socket: ChromeRelaySocket | null = null;
   private connectedAt?: string;
   private lastHeartbeatAt = 0;
   private extensionVersion?: string;
   private tabGroupId?: number;
+  private lastError?: string;
   private readonly pending = new Map<string, PendingCommand>();
   private readonly heartbeatTimeoutMs: number;
   private readonly now: () => number;
@@ -45,6 +41,20 @@ export class ChromeRelayHub {
   }
 
   getToken(): string {
+    return this.token;
+  }
+
+  rotateToken(nextToken?: string): string {
+    this.token = nextToken?.trim() || crypto.randomBytes(24).toString("hex");
+    if (this.socket) {
+      const stale = this.socket;
+      this.detach(stale);
+      try {
+        stale.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
     return this.token;
   }
 
@@ -73,6 +83,7 @@ export class ChromeRelayHub {
     this.connectedAt = new Date(this.now()).toISOString();
     this.lastHeartbeatAt = this.now();
     this.extensionVersion = meta?.extensionVersion;
+    this.lastError = undefined;
   }
 
   detach(socket?: ChromeRelaySocket): void {
@@ -93,7 +104,7 @@ export class ChromeRelayHub {
     return this.now() - this.lastHeartbeatAt <= this.heartbeatTimeoutMs;
   }
 
-  getStatus(): ChromeRelayStatus {
+  getStatus(extra?: { wsUrl?: string }): ChromeRelayStatus {
     const connected = this.isConnected();
     return {
       connected,
@@ -101,6 +112,8 @@ export class ChromeRelayHub {
       ...(connected && this.lastHeartbeatAt ? { lastHeartbeatAt: this.lastHeartbeatAt } : {}),
       ...(connected && this.extensionVersion ? { extensionVersion: this.extensionVersion } : {}),
       ...(connected && this.tabGroupId !== undefined ? { tabGroupId: this.tabGroupId } : {}),
+      ...(extra?.wsUrl ? { wsUrl: extra.wsUrl } : {}),
+      ...(this.lastError ? { lastError: this.lastError } : {}),
     };
   }
 
@@ -125,6 +138,7 @@ export class ChromeRelayHub {
       this.lastHeartbeatAt = this.now();
       if (typeof msg.version === "string") this.extensionVersion = msg.version;
       if (typeof msg.tabGroupId === "number") this.tabGroupId = msg.tabGroupId;
+      this.lastError = undefined;
       return;
     }
     if (msg.type === "result" && typeof msg.id === "string") {
@@ -134,8 +148,10 @@ export class ChromeRelayHub {
       clearTimeout(pending.timer);
       this.pending.delete(msg.id);
       if (typeof msg.error === "string" && msg.error) {
+        this.lastError = msg.error;
         pending.reject(new Error(msg.error));
       } else {
+        this.lastError = undefined;
         pending.resolve(msg.result);
       }
     }
@@ -153,7 +169,9 @@ export class ChromeRelayHub {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Chrome relay command timed out: ${method}`));
+        const err = new Error(`Chrome relay command timed out: ${method}`);
+        this.lastError = err.message;
+        reject(err);
       }, timeoutMs);
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
@@ -162,7 +180,9 @@ export class ChromeRelayHub {
       } catch (err) {
         clearTimeout(timer);
         this.pending.delete(id);
-        reject(err instanceof Error ? err : new Error(String(err)));
+        const e = err instanceof Error ? err : new Error(String(err));
+        this.lastError = e.message;
+        reject(e);
       }
     });
   }

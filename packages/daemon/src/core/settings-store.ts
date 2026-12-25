@@ -9,16 +9,28 @@ import {
   cloneDefaultComposerAssist,
   cloneDefaultBrowserPreferences,
   cloneDefaultGitPreferences,
+  cloneDefaultHooksPreferences,
+  cloneDefaultAfterTurnPreferences,
+  cloneDefaultImGatewayPreferences,
+  cloneDefaultSwarmPreferences,
   cloneDefaultKeyboardShortcuts,
   cloneDefaultTerminalPreferences,
   mergeBrowserPreferences,
   mergeComposerAssist,
   mergeGitPreferences,
+  mergeHooksPreferences,
+  mergeAfterTurnPreferences,
+  mergeImGatewayPreferences,
+  mergeSwarmPreferences,
   mergeKeyboardShortcuts,
   mergeTerminalPreferences,
   normalizeBrowserPreferences,
   normalizeComposerAssist,
   normalizeGitPreferences,
+  normalizeHooksPreferences,
+  normalizeAfterTurnPreferences,
+  normalizeImGatewayPreferences,
+  normalizeSwarmPreferences,
   normalizeKeyboardShortcuts,
   normalizeNotificationPreferences,
   normalizeSubsessionRouting,
@@ -28,7 +40,9 @@ import {
   type ApprovalPolicy,
   type CreateGlobalMcpInput,
   type GlobalMcpServerRecord,
+  type MaskedMcpOAuthConfig,
   type McpServerConfig,
+  type McpServerOAuthConfig,
   type UpdateAppSettingsInput,
   type UpdateGlobalMcpInput,
 } from "@haoagent/shared";
@@ -44,8 +58,79 @@ interface McpRow {
   env_json: string;
   description: string;
   enabled: number;
+  oauth_json?: string;
   created_at: string;
   updated_at: string;
+}
+
+function parseRawOAuth(raw?: string): McpServerOAuthConfig | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as McpServerOAuthConfig;
+    return parsed && typeof parsed === "object" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function maskOAuth(raw?: McpServerOAuthConfig): MaskedMcpOAuthConfig | undefined {
+  if (!raw) return undefined;
+  return {
+    ...(raw.enabled !== undefined ? { enabled: raw.enabled } : {}),
+    ...(raw.clientId ? { clientId: raw.clientId } : {}),
+    ...(raw.clientSecret ? { hasClientSecret: true } : {}),
+    ...(raw.scopes && raw.scopes.length > 0 ? { scopes: raw.scopes } : {}),
+    ...(raw.authorizationEndpoint ? { authorizationEndpoint: raw.authorizationEndpoint } : {}),
+    ...(raw.tokenEndpoint ? { tokenEndpoint: raw.tokenEndpoint } : {}),
+    ...(raw.issuerUrl ? { issuerUrl: raw.issuerUrl } : {}),
+    ...(raw.redirectUri ? { redirectUri: raw.redirectUri } : {}),
+  };
+}
+
+function mergeOAuthConfig(
+  existing: McpServerOAuthConfig | undefined,
+  patch: McpServerOAuthConfig | undefined
+): McpServerOAuthConfig | undefined {
+  if (patch === undefined) return existing;
+  const nextSecret = patch.clearClientSecret
+    ? undefined
+    : patch.clientSecret && patch.clientSecret.trim()
+      ? patch.clientSecret.trim()
+      : existing?.clientSecret;
+  const merged: McpServerOAuthConfig = {
+    ...(existing ?? {}),
+    ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    ...(patch.clientId !== undefined ? { clientId: patch.clientId.trim() || undefined } : {}),
+    ...(patch.scopes !== undefined
+      ? { scopes: patch.scopes.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter(Boolean) }
+      : {}),
+    ...(patch.authorizationEndpoint !== undefined
+      ? { authorizationEndpoint: patch.authorizationEndpoint.trim() || undefined }
+      : {}),
+    ...(patch.tokenEndpoint !== undefined
+      ? { tokenEndpoint: patch.tokenEndpoint.trim() || undefined }
+      : {}),
+    ...(patch.issuerUrl !== undefined ? { issuerUrl: patch.issuerUrl.trim() || undefined } : {}),
+    ...(patch.redirectUri !== undefined
+      ? { redirectUri: patch.redirectUri.trim() || undefined }
+      : {}),
+  };
+  if (nextSecret) {
+    merged.clientSecret = nextSecret;
+  } else {
+    delete merged.clientSecret;
+  }
+  delete merged.clearClientSecret;
+  const hasAny =
+    merged.enabled !== undefined ||
+    Boolean(merged.clientId) ||
+    Boolean(merged.clientSecret) ||
+    Boolean(merged.scopes?.length) ||
+    Boolean(merged.authorizationEndpoint) ||
+    Boolean(merged.tokenEndpoint) ||
+    Boolean(merged.issuerUrl) ||
+    Boolean(merged.redirectUri);
+  return hasAny ? merged : undefined;
 }
 
 const VALID_APPROVAL_POLICIES = new Set<ApprovalPolicy>(["ask-all", "auto-safe", "full-auto"]);
@@ -68,6 +153,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   browser: cloneDefaultBrowserPreferences(),
   terminal: cloneDefaultTerminalPreferences(),
   git: cloneDefaultGitPreferences(),
+  hooks: cloneDefaultHooksPreferences(),
+  afterTurn: cloneDefaultAfterTurnPreferences(),
+  imGateways: cloneDefaultImGatewayPreferences(),
+  swarm: cloneDefaultSwarmPreferences(),
   uiLocale: "system",
 };
 
@@ -83,6 +172,10 @@ function defaultSettings(): AppSettings {
     browser: cloneDefaultBrowserPreferences(),
     terminal: cloneDefaultTerminalPreferences(),
     git: cloneDefaultGitPreferences(),
+    hooks: cloneDefaultHooksPreferences(),
+    afterTurn: cloneDefaultAfterTurnPreferences(),
+    imGateways: cloneDefaultImGatewayPreferences(),
+    swarm: cloneDefaultSwarmPreferences(),
   };
 }
 
@@ -111,6 +204,10 @@ export class SettingsStore {
         browser: normalizeBrowserPreferences(parsed.browser),
         terminal: normalizeTerminalPreferences(parsed.terminal),
         git: normalizeGitPreferences(parsed.git),
+        hooks: normalizeHooksPreferences(parsed.hooks),
+        afterTurn: normalizeAfterTurnPreferences(parsed.afterTurn),
+        imGateways: normalizeImGatewayPreferences(parsed.imGateways),
+        swarm: normalizeSwarmPreferences(parsed.swarm),
         uiLocale: normalizeUiLocalePref(parsed.uiLocale),
       };
     } catch {
@@ -160,6 +257,18 @@ export class SettingsStore {
       git: patch.git
         ? mergeGitPreferences(current.git ?? cloneDefaultGitPreferences(), patch.git)
         : (current.git ?? cloneDefaultGitPreferences()),
+      hooks: patch.hooks
+        ? mergeHooksPreferences(current.hooks ?? cloneDefaultHooksPreferences(), patch.hooks)
+        : (current.hooks ?? cloneDefaultHooksPreferences()),
+      afterTurn: patch.afterTurn
+        ? mergeAfterTurnPreferences(current.afterTurn ?? cloneDefaultAfterTurnPreferences(), patch.afterTurn)
+        : (current.afterTurn ?? cloneDefaultAfterTurnPreferences()),
+      imGateways: patch.imGateways
+        ? mergeImGatewayPreferences(current.imGateways ?? cloneDefaultImGatewayPreferences(), patch.imGateways)
+        : (current.imGateways ?? cloneDefaultImGatewayPreferences()),
+      swarm: patch.swarm
+        ? mergeSwarmPreferences(current.swarm ?? cloneDefaultSwarmPreferences(), patch.swarm)
+        : (current.swarm ?? cloneDefaultSwarmPreferences()),
       uiLocale:
         patch.uiLocale !== undefined
           ? normalizeUiLocalePref(patch.uiLocale)
@@ -176,6 +285,23 @@ export class SettingsStore {
     return next;
   }
 
+  setChromeRelayToken(token: string): void {
+    const current = this.getSettings();
+    const browser = {
+      ...(current.browser ?? cloneDefaultBrowserPreferences()),
+      chromeRelayToken: token.trim(),
+    };
+    const next: AppSettings = { ...current, browser };
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value_json, updated_at)
+         VALUES ('app', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+      )
+      .run(JSON.stringify(next), now);
+  }
+
   listMcpServers(): GlobalMcpServerRecord[] {
     const rows = this.db
       .prepare("SELECT * FROM global_mcp_servers ORDER BY created_at ASC")
@@ -184,9 +310,13 @@ export class SettingsStore {
   }
 
   listEnabledMcpConfigs(): McpServerConfig[] {
-    return this.listMcpServers()
-      .filter((s) => s.enabled)
-      .map((s) => ({
+    const rows = this.db
+      .prepare("SELECT * FROM global_mcp_servers WHERE enabled = 1 ORDER BY created_at ASC")
+      .all() as unknown as McpRow[];
+    return rows.map((row) => {
+      const s = this.rowToRecord(row);
+      const rawOAuth = parseRawOAuth(row.oauth_json);
+      return {
         name: s.name,
         transport: s.transport,
         ...(s.url ? { url: s.url } : {}),
@@ -194,7 +324,19 @@ export class SettingsStore {
         ...(s.command ? { command: s.command } : {}),
         ...(s.args && s.args.length > 0 ? { args: s.args } : {}),
         ...(s.env && Object.keys(s.env).length > 0 ? { env: s.env } : {}),
-      }));
+        ...(rawOAuth ? { oauth: rawOAuth } : {}),
+      };
+    });
+  }
+
+  getMcpServerWithSecrets(idOrName: string): (GlobalMcpServerRecord & { rawOAuth?: McpServerOAuthConfig }) | null {
+    const row = this.db
+      .prepare("SELECT * FROM global_mcp_servers WHERE id = ? OR name = ? LIMIT 1")
+      .get(idOrName, idOrName) as McpRow | undefined;
+    if (!row) return null;
+    const record = this.rowToRecord(row);
+    const rawOAuth = parseRawOAuth(row.oauth_json);
+    return { ...record, ...(rawOAuth ? { rawOAuth } : {}) };
   }
 
   getMcpServer(id: string): GlobalMcpServerRecord | null {
@@ -218,11 +360,12 @@ export class SettingsStore {
 
     const id = `mcp_${crypto.randomBytes(4).toString("hex")}`;
     const now = new Date().toISOString();
+    const oauthConfig = mergeOAuthConfig(undefined, input.oauth);
     this.db
       .prepare(
         `INSERT INTO global_mcp_servers
-         (id, name, transport, url, headers_json, command, args_json, env_json, description, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (id, name, transport, url, headers_json, command, args_json, env_json, description, enabled, oauth_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -235,6 +378,7 @@ export class SettingsStore {
         JSON.stringify(input.env ?? {}),
         input.description?.trim() ?? "",
         input.enabled === false ? 0 : 1,
+        oauthConfig ? JSON.stringify(oauthConfig) : "",
         now,
         now
       );
@@ -242,8 +386,12 @@ export class SettingsStore {
   }
 
   updateMcpServer(id: string, patch: UpdateGlobalMcpInput): GlobalMcpServerRecord | null {
-    const existing = this.getMcpServer(id);
-    if (!existing) return null;
+    const existingRow = this.db
+      .prepare("SELECT * FROM global_mcp_servers WHERE id = ?")
+      .get(id) as McpRow | undefined;
+    if (!existingRow) return null;
+    const existing = this.rowToRecord(existingRow);
+    const existingOAuth = parseRawOAuth(existingRow.oauth_json);
 
     const nextName = (patch.name ?? existing.name).trim();
     if (nextName === "haoagent-hub") {
@@ -260,6 +408,7 @@ export class SettingsStore {
       throw new CodedError("mcp.commandRequired");
     }
 
+    const nextOAuth = mergeOAuthConfig(existingOAuth, patch.oauth);
     const now = new Date().toISOString();
     this.db
       .prepare(
@@ -273,6 +422,7 @@ export class SettingsStore {
           env_json = ?,
           description = ?,
           enabled = ?,
+          oauth_json = ?,
           updated_at = ?
          WHERE id = ?`
       )
@@ -286,6 +436,7 @@ export class SettingsStore {
         JSON.stringify(patch.env ?? existing.env ?? {}),
         (patch.description ?? existing.description).trim(),
         (patch.enabled ?? existing.enabled) ? 1 : 0,
+        nextOAuth ? JSON.stringify(nextOAuth) : "",
         now,
         id
       );
@@ -293,10 +444,19 @@ export class SettingsStore {
   }
 
   deleteMcpServer(id: string): boolean {
+    const existing = this.getMcpServer(id);
     const res = this.db.prepare("DELETE FROM global_mcp_servers WHERE id = ?").run(id) as {
       changes?: number;
     };
-    return Boolean(res.changes && res.changes > 0);
+    const deleted = Boolean(res.changes && res.changes > 0);
+    if (deleted && existing?.name) {
+      try {
+        this.db.prepare("DELETE FROM mcp_oauth_tokens WHERE server_name = ?").run(existing.name);
+      } catch {
+        // Ignore if table not present.
+      }
+    }
+    return deleted;
   }
 
   private rowToRecord(row: McpRow): GlobalMcpServerRecord {
@@ -318,6 +478,7 @@ export class SettingsStore {
     } catch {
       env = {};
     }
+    const maskedOAuth = maskOAuth(parseRawOAuth(row.oauth_json));
     return {
       id: row.id,
       name: row.name,
@@ -327,6 +488,7 @@ export class SettingsStore {
       command: row.command || undefined,
       args: args.length > 0 ? args : undefined,
       env: Object.keys(env).length > 0 ? env : undefined,
+      ...(maskedOAuth ? { oauth: maskedOAuth } : {}),
       description: row.description,
       enabled: row.enabled === 1,
       createdAt: row.created_at,

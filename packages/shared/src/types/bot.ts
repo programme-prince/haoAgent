@@ -33,6 +33,30 @@ export const ApprovalPolicySchema = z.enum([
 ]);
 export type ApprovalPolicy = z.infer<typeof ApprovalPolicySchema>;
 
+export const McpServerOAuthConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  clientId: z.string().max(512).optional(),
+  clientSecret: z.string().max(1024).optional(),
+  clearClientSecret: z.boolean().optional(),
+  scopes: z.array(z.string().max(128)).max(32).optional(),
+  authorizationEndpoint: z.string().max(1024).optional(),
+  tokenEndpoint: z.string().max(1024).optional(),
+  issuerUrl: z.string().max(1024).optional(),
+  redirectUri: z.string().max(1024).optional(),
+});
+export type McpServerOAuthConfig = z.infer<typeof McpServerOAuthConfigSchema>;
+
+export interface MaskedMcpOAuthConfig {
+  enabled?: boolean;
+  clientId?: string;
+  hasClientSecret?: boolean;
+  scopes?: string[];
+  authorizationEndpoint?: string;
+  tokenEndpoint?: string;
+  issuerUrl?: string;
+  redirectUri?: string;
+}
+
 export const McpServerConfigSchema = z.object({
   name: z.string().min(1),
   transport: z.enum(["http", "stdio"]),
@@ -41,6 +65,7 @@ export const McpServerConfigSchema = z.object({
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()).optional(),
+  oauth: McpServerOAuthConfigSchema.optional(),
 });
 export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
 
