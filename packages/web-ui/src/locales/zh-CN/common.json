@@ -175,7 +175,8 @@
           "en-US": "English"
         },
         "currentBadge": "当前：{{locale}}",
-        "migrationNote": "已切换为英文（部分深层子面板仍在分批迁移中）。"
+        "migrationNote": "已切换为英文（部分深层子面板仍在分批迁移中）。",
+        "agentReplyNote": "切换界面语言仅影响界面文案，不会改变 Bot 的系统指令或默认回复语言。"
       },
       "chat": {
         "sectionTitle": "聊天外观",

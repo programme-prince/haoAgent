@@ -177,6 +177,7 @@ describe("antigravity model discovery", () => {
         id: "gemini-4-neon-high",
         label: "gemini-4-neon-high",
         description: "来自 ~/.gemini/antigravity-cli/settings.json 默认配置",
+        descriptionCode: "runtime.modelDesc.antigravityDefault",
         isDefault: true,
         providerId: "google",
         providerLabel: "Google",

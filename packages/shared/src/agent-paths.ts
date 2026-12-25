@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -23,8 +24,8 @@ function resolveWith(platform: NodeJS.Platform, ...parts: string[]): string {
   return platform === "win32" ? path.win32.resolve(...parts) : path.posix.resolve(...parts);
 }
 
-function dirnameWith(platform: NodeJS.Platform, p: string): string {
-  return platform === "win32" ? path.win32.dirname(p) : path.posix.dirname(p);
+function dirnameWith(platform: NodeJS.Platform, target: string): string {
+  return platform === "win32" ? path.win32.dirname(target) : path.posix.dirname(target);
 }
 
 export interface OpenCodeDirs {
@@ -120,8 +121,20 @@ export function resolveAgentHome(agent: KnownAgentId, options: AgentPathOptions 
           getEnv(env, "ANTIGRAVITY_APP_DATA_DIR", platform) ||
           joinWith(platform, home, ".gemini", "antigravity-cli"),
       );
-    case "opencode":
-      return dirnameWith(platform, resolveOpenCodeDirs(options).dataDir);
+    case "opencode": {
+      // OpenCode data may live in any platform candidate (LOCALAPPDATA / APPDATA /
+      // legacy ~/.local/share). Return the parent of the candidate that actually
+      // contains opencode.db so history indexing finds it, falling back to primary.
+      const dirs = resolveOpenCodeDirs(options);
+      const existing = dirs.dataDirCandidates.find((dir) => {
+        try {
+          return existsSync(joinWith(platform, dir, "opencode.db"));
+        } catch {
+          return false;
+        }
+      });
+      return dirnameWith(platform, existing ?? dirs.dataDir);
+    }
     case "cursor":
       return resolveWith(platform, getEnv(env, "CURSOR_CONFIG_DIR", platform) || joinWith(platform, home, ".cursor"));
     case "agents":

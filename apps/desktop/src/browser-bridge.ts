@@ -1,3 +1,4 @@
+import { dtCurrent } from "./desktop-locale.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,14 +46,14 @@ export function isAllowedWebviewAttachUrl(raw: unknown): boolean {
 
 function getOwnedGuestWebContents(win: BrowserWindow, guestId: unknown) {
   if (typeof guestId !== "number" || !Number.isInteger(guestId) || guestId <= 0) {
-    throw new Error("无效的浏览器视图 ID");
+    throw new Error(dtCurrent("browser.invalidViewId"));
   }
   const guest = webContents.fromId(guestId);
   if (!guest || guest.isDestroyed() || guest.getType() !== "webview") {
-    throw new Error("浏览器视图不存在或已关闭");
+    throw new Error(dtCurrent("browser.viewClosed"));
   }
   if (guest.hostWebContents?.id !== win.webContents.id) {
-    throw new Error("无权访问其他窗口的浏览器视图");
+    throw new Error(dtCurrent("browser.viewForbidden"));
   }
   return guest;
 }
@@ -135,7 +136,7 @@ const configuredUaSessions = new WeakSet<Electron.Session>();
 export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): void {
   const verifySender = (event: Electron.IpcMainInvokeEvent) => {
     if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl) {
-      throw new Error("未授权的浏览器桥接调用");
+      throw new Error(dtCurrent("browser.unauthorizedBridge"));
     }
   };
 
@@ -213,16 +214,16 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
   win.webContents.ipc.handle("haoagent:browser-open-external", async (event, rawUrl: unknown) => {
     verifySender(event);
     if (typeof rawUrl !== "string") {
-      throw new Error("不支持打开该协议的链接");
+      throw new Error(dtCurrent("browser.unsupportedProtocol"));
     }
     const target = resolveExternalTarget(rawUrl);
     if (!target) {
-      throw new Error("不支持打开该协议的链接");
+      throw new Error(dtCurrent("browser.unsupportedProtocol"));
     }
     if (target.kind === "file") {
       const stat = await fs.promises.stat(target.filePath).catch(() => null);
       if (!stat || !stat.isFile()) {
-        throw new Error(`找不到本地文件：${target.filePath}`);
+        throw new Error(dtCurrent("browser.localFileMissing", { path: target.filePath }));
       }
       const openErr = await shell.openPath(target.filePath);
       if (openErr) {
@@ -249,13 +250,13 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     const guest = getOwnedGuestWebContents(win, guestId);
     const checkPage = () => {
       if (guest.isDestroyed() || guest.isLoadingMainFrame() || !url || guest.getURL() !== url) {
-        throw new Error("预览页已关闭或切换");
+        throw new Error(dtCurrent("browser.previewClosed"));
       }
     };
     checkPage();
     const image = await guest.capturePage();
     checkPage();
-    if (image.isEmpty()) throw new Error("预览页暂无可录制的画面");
+    if (image.isEmpty()) throw new Error(dtCurrent("browser.previewEmpty"));
     const { width, height } = image.getSize();
     const frame = Math.max(width, height) <= 1280 ? image : image.resize(
       width >= height ? { width: 1280, quality: "good" } : { height: 1280, quality: "good" }
@@ -272,7 +273,7 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       const image = rect ? await guest.capturePage(rect) : await guest.capturePage();
       const png = image.toPNG();
       if (!png || png.length === 0) {
-        throw new Error("当前页面尚未渲染完成，无法截取画面");
+        throw new Error(dtCurrent("browser.pageNotReady"));
       }
       return `data:image/png;base64,${png.toString("base64")}`;
     }
@@ -285,7 +286,7 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       verifySender(event);
       const guest = getOwnedGuestWebContents(win, payload?.guestId);
       if (!payload?.op || typeof payload.op.action !== "string") {
-        return { ok: false, error: "无效的浏览器操作参数" };
+        return { ok: false, error: dtCurrent("browser.invalidOpParams") };
       }
       return executeBrowserAgentOp(guest, payload.op);
     }
@@ -298,17 +299,17 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       verifySender(event);
       const guest = getOwnedGuestWebContents(win, payload?.guestId);
       if (typeof payload?.entryId !== "string" || !payload.entryId) {
-        return { ok: false, error: "无效的凭据 ID" };
+        return { ok: false, error: dtCurrent("browser.invalidCredId") };
       }
       const entry = unsealPasswordEntry(payload.entryId);
-      if (!entry) return { ok: false, error: "无法解密或未找到该密码记录" };
+      if (!entry) return { ok: false, error: dtCurrent("browser.credNotFound") };
       try {
         const guestOrigin = new URL(guest.getURL()).origin;
         if (guestOrigin !== entry.origin) {
-          return { ok: false, error: "当前页面来源与保存的密码站点不匹配，已拒绝填充" };
+          return { ok: false, error: dtCurrent("browser.originMismatch") };
         }
       } catch {
-        return { ok: false, error: "无法校验当前页面来源" };
+        return { ok: false, error: dtCurrent("browser.originUnverified") };
       }
       return fillCredentialsViaCdp(guest, entry.username, entry.password);
     }

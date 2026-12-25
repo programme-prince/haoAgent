@@ -210,7 +210,9 @@
     "showInSidebar": "在侧栏中显示",
     "removeProject": "移除项目",
     "cancel": "取消",
-    "saveSettings": "保存设置"
+    "saveSettings": "保存设置",
+    "worktreeCount_one": "{{branch}} · {{count}} 个工作树",
+    "worktreeCount_other": "{{branch}} · {{count}} 个工作树"
   },
   "digest": {
     "entryTitle": "打开右侧群聊状态卡摘要（阶段归档与摘要）",
@@ -239,7 +241,9 @@
     "reasonProjectSwitch": "切换项目",
     "reasonManual": "手动",
     "noSummary": "（无摘要内容）",
-    "jumpToDivider": "跳转分隔消息 ↗"
+    "jumpToDivider": "跳转分隔消息 ↗",
+    "archiveCount_one": "{{count}} 条归档",
+    "archiveCount_other": "{{count}} 条归档"
   },
   "groupMembers": {
     "minOneBot": "协作群聊至少保留 1 个 Bot",
@@ -274,7 +278,9 @@
     "botCount": "{{count}} 位 Bot",
     "relayOrderAria": "接力顺序",
     "moveUp": "提前 {{name}}",
-    "moveDown": "推后 {{name}}"
+    "moveDown": "推后 {{name}}",
+    "botCount_one": "{{count}} 位 Bot",
+    "botCount_other": "{{count}} 位 Bot"
   },
   "sessionGroups": {
     "storageError": "无法保存会话组，请检查本机存储空间",
@@ -387,10 +393,14 @@
         "title": "{{botName}} 评论了「{{itemTitle}}」"
       },
       "groupTurnCompleted": {
-        "title": "{{channelName}}：{{count}} 个 Bot 已回复"
+        "title": "{{channelName}}：{{count}} 个 Bot 已回复",
+        "title_one": "{{channelName}}：{{count}} 个 Bot 已回复",
+        "title_other": "{{channelName}}：{{count}} 个 Bot 已回复"
       },
       "groupTurnFailed": {
-        "title": "{{channelName}}：{{count}} 个 Bot 已回复（含出错）"
+        "title": "{{channelName}}：{{count}} 个 Bot 已回复（含出错）",
+        "title_one": "{{channelName}}：{{count}} 个 Bot 已回复（含出错）",
+        "title_other": "{{channelName}}：{{count}} 个 Bot 已回复（含出错）"
       },
       "turnCompleted": {
         "title": "{{botName}} 已完成"

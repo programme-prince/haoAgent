@@ -1,3 +1,4 @@
+import { dtCurrent } from "./desktop-locale.js";
 import { join } from "node:path";
 import { spawn, type IPty } from "node-pty";
 import type { TerminalAction, TerminalEvent, TerminalStart } from "@haoagent/shared";
@@ -34,7 +35,7 @@ type HostStartOptions = TerminalStart & {
 };
 
 function start({ cwd, shell: kind, hostId, cols, rows, spawnFile, spawnArgs, runAsNode }: HostStartOptions) {
-  if (kind === "ssh" || hostId !== undefined) throw new Error("本地终端宿主不接受远程终端");
+  if (kind === "ssh" || hostId !== undefined) throw new Error(dtCurrent("terminal.localHostNoRemote"));
   const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as NodeJS.ProcessEnv;
   for (const name of Object.keys(env)) {
     if (/^(ELECTRON_|HAOAGENT_|NODE_CHANNEL_|NODE_OPTIONS$|CLAUDECODE$|CLAUDE_CODE_ENTRYPOINT$)/i.test(name)) delete env[name];
@@ -76,6 +77,6 @@ process.on("message", (action: TerminalAction | { type: "start"; options: HostSt
     }
   } catch (error) {
     try { shell?.kill(); } catch { /* already closed */ }
-    finish(-1, error instanceof Error ? error.message : "终端进程异常");
+    finish(-1, error instanceof Error ? error.message : dtCurrent("terminal.processError"));
   }
 });

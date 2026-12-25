@@ -285,6 +285,8 @@ export class PiAdapter implements AgentRuntimeAdapter {
         ...meta,
         available: false,
         hint: `未检测到 Pi CLI (${bin})，可按需点击安装或配置自定义路径`,
+        hintCode: "runtime.hint.piNotFound",
+        hintParams: { bin },
       };
     }
   }

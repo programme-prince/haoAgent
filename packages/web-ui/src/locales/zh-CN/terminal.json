@@ -62,7 +62,9 @@
       "unread": "{{count}} 未读",
       "starting": "{{count}} 启动中",
       "completed": "{{count}} 已完成",
-      "total": "{{count}} 终端"
+      "total": "{{count}} 终端",
+      "total_one": "{{count}} 终端",
+      "total_other": "{{count}} 终端"
     },
     "triggerAria": "后台终端与任务状态：{{summary}}",
     "triggerTitle": "查看所有工作区的终端与智能体任务状态（后台完成不会抢占焦点）",

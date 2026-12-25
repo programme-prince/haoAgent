@@ -44,6 +44,9 @@ export function LanguageSettings() {
               <div className="bgfx-setting-desc">
                 {t("settings.appearance.language.description")}
               </div>
+              <div className="bgfx-setting-desc" style={{ marginTop: 4, opacity: 0.85 }}>
+                {t("settings.appearance.language.agentReplyNote")}
+              </div>
               {locale === "en-US" && (
                 <div className="bgfx-setting-desc" style={{ marginTop: 4, opacity: 0.85 }}>
                   {t("settings.appearance.language.migrationNote")}

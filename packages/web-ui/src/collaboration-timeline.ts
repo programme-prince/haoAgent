@@ -1,4 +1,8 @@
 import {
+  ASYNC_CALLBACK_PREFIX_RE,
+  ASYNC_FAILURE_PREFIX_RE,
+  PARENT_DISPATCH_PREFIX,
+  PARENT_DISPATCH_PREFIX_RE,
   getRuntimeDisplayLabel,
   type BotConfig,
   type BotDispatchTimelineBlock,
@@ -131,9 +135,9 @@ export function formatTimelineDuration(ms?: number): string {
 // Protocol prefixes written by the daemon. They must match the wire text verbatim,
 // so they are never localized here.
 const PROTOCOL_PREFIXES = [
-  /^\[主会话派发任务\]\s*/g,
-  /^\[异步协作回报\]\s*/g,
-  /^\[异步协作失败\]\s*/g,
+  PARENT_DISPATCH_PREFIX_RE,
+  ASYNC_CALLBACK_PREFIX_RE,
+  ASYNC_FAILURE_PREFIX_RE,
 ];
 
 function summarizeText(raw: string, maxLen = 72): string {
@@ -536,7 +540,7 @@ export function buildCollaborationTimeline(params: {
     // 2. User messages
     if (msg.senderType === "user") {
       // Protocol prefix written by the daemon; matched verbatim, never localized.
-      const isParentDispatch = msg.content.trim().startsWith("[主会话派发任务]");
+      const isParentDispatch = msg.content.trim().startsWith(PARENT_DISPATCH_PREFIX);
       if (taskView && !isParentDispatch) continue;
       const summary = summarizeText(msg.content) || (msg.attachments.length > 0
         ? tr("activity:timelineLib.attachmentMessage")

@@ -14,6 +14,7 @@ import {
   type SubsessionPresetKey,
   type SubsessionProfile,
   type SubsessionRoutingPreferences,
+  CodedError,
 } from "@haoagent/shared";
 
 export const RUNTIME_UNAVAILABLE_COOLDOWN_MS = 5 * 60 * 1000;
@@ -579,7 +580,7 @@ export function resolveSubsessionDispatchConfig(
       const fallback = runtimeModels.find(m => allowed(m.id) && getGovernance(routing, effectiveRuntime, m.id)?.recommended)?.id
         ?? (primary && allowed(primary) ? primary : undefined);
       if (!fallback) {
-        throw new Error(`引擎 "${effectiveRuntime}" 没有可用的白名单模型，请推荐一个可用模型或指定主会话模型。`);
+        throw new CodedError("core.routingNoAllowlistedModel", { runtime: effectiveRuntime }, 400);
       }
       if (!notes.length) notes.push(`按白名单改用 ${fallback}`);
       resolvedModel = fallback;
@@ -638,7 +639,7 @@ export function resolveSubsessionDispatchConfig(
     } else {
       const aligned = alignReasoningEffort(candidateEffort, modelObj.reasoningEfforts);
       if (clampReasoningEffort(aligned, routing.maxReasoningEffort) !== aligned) {
-        throw new Error(`模型 "${modelObj.id}" 没有符合思考强度上限 ${routing.maxReasoningEffort} 的档位，请改用其他模型。`);
+        throw new CodedError("core.routingNoMatchingEffort", { model: modelObj.id, effort: routing.maxReasoningEffort ?? "" }, 400);
       }
       if (aligned !== candidateEffort) {
         notes.push(`按模型支持档位 ${candidateEffort}→${aligned}`);

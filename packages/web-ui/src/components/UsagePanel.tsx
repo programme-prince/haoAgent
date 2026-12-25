@@ -1,3 +1,4 @@
+import { UNREPORTED_MODEL_MARKER } from "@haoagent/shared";
 import { useEffect, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { i18n } from "../i18n/index.js";
@@ -228,7 +229,7 @@ export function UsagePanel({
     if (typeof r.costUsd === "number" && Number.isFinite(r.costUsd)) {
       totalCostUsd += r.costUsd;
       hasPricedCost = true;
-    } else if (r.model && r.model !== "未上报模型") {
+    } else if (r.model && r.model !== UNREPORTED_MODEL_MARKER) {
       hasUnpricedCost = true;
     }
   }

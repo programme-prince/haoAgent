@@ -3,6 +3,13 @@ import { loadLoginShellPath, mergePathLists } from "@haoagent/shared/local-execu
 import { parsePrivacyKeyString } from "@haoagent/memory";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
+if (process.platform !== "win32") {
+  const loginPath = loadLoginShellPath();
+  if (loginPath) {
+    process.env.PATH = mergePathLists(process.env.PATH ?? "", loginPath, process.platform);
+  }
+}
+
 export * from "./server.js";
 export * from "./db/schema.js";
 export * from "./core/bot-registry.js";

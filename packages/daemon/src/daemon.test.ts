@@ -77,7 +77,10 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(engine.getChannel(child.id)?.archivedAt).toBeUndefined();
     expect(engine.getChannel(child.id)?.session).toMatchObject({ primary: false, parentSessionId: primary.id });
 
-    const homeArchive = await fetch(`${daemon.baseUrl}/api/v1/channels/ch_dm_${bot.id}/archive`, { method: "POST" });
+    const homeArchive = await fetch(`${daemon.baseUrl}/api/v1/channels/ch_dm_${bot.id}/archive`, {
+      method: "POST",
+      headers: { "X-HaoAgent-Locale": "zh-CN" },
+    });
     expect(homeArchive.status).toBe(400);
     expect((await homeArchive.json()).error).toContain("默认主会话不能归档");
   });
@@ -148,7 +151,9 @@ describe("haoAgent Daemon end-to-end", () => {
     const task = { title: "review", task: `审查项目 “${root}”`, waitResult: true, notifyOnComplete: false, timeoutSec: 10 };
     const { session_id } = await daemon.collabEngine.dispatchSubsession(ctx, task);
     expect(session.mock.calls[0][1].cwd).toBe(root);
-    const get = async (suffix: string) => (await fetch(`${daemon.baseUrl}/api/v1/${suffix}`)).json();
+    const get = async (suffix: string) => (await fetch(`${daemon.baseUrl}/api/v1/${suffix}`, {
+      headers: { "X-HaoAgent-Locale": "zh-CN" },
+    })).json();
     expect(await get(`channels/${session_id}/files`)).toMatchObject({ dir: root });
     expect(await get(`channels/${session_id}/file?scope=workspace&path=package.json`)).toMatchObject({ content: "{}", readonly: true });
     expect(await get("usage?page=0")).toMatchObject({ rows: [{ channelId: session_id, botId: bot.id, model: "model", input: 90, cached: 50, output: 10, records: 1 }], details: [{ records: 1 }], usdToCnyRate: expect.any(Number) });

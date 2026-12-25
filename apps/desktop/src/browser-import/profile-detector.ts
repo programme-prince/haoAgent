@@ -190,10 +190,17 @@ function detectChromiumProfiles(spec: BrowserRootSpec, userDataDir: string): Bro
     const profilePath = path.join(userDataDir, profileDir);
     if (!fs.existsSync(profilePath)) continue;
 
-    const cookies = Boolean(findCookiesDbPath(profilePath, "chromium"));
+    const canDecryptChromium = process.platform === "win32";
+    const cookies = Boolean(findCookiesDbPath(profilePath, "chromium")) && canDecryptChromium;
     const history = Boolean(findHistoryDbPath(profilePath, "chromium"));
-    const passwords = findLoginDataPaths(profilePath).length > 0;
+    const passwords = findLoginDataPaths(profilePath).length > 0 && canDecryptChromium;
     const extensions = fs.existsSync(path.join(profilePath, "Extensions"));
+    const unsupportedReasons: BrowserImportProfile["unsupportedReasons"] = canDecryptChromium
+      ? undefined
+      : {
+          ...(findCookiesDbPath(profilePath, "chromium") ? { cookies: "platform_unsupported" as const } : {}),
+          ...(findLoginDataPaths(profilePath).length > 0 ? { passwords: "platform_unsupported" as const } : {}),
+        };
 
     results.push({
       browserId: spec.id,
@@ -203,6 +210,7 @@ function detectChromiumProfiles(spec: BrowserRootSpec, userDataDir: string): Bro
       email: info?.user_name ? String(info.user_name).trim() || undefined : undefined,
       lastUsed: profileDir === lastUsedDir ? Number.MAX_SAFE_INTEGER : Number(info?.active_time || 0),
       available: { cookies, passwords, history, extensions },
+      ...(unsupportedReasons && Object.keys(unsupportedReasons).length > 0 ? { unsupportedReasons } : {}),
     });
   }
 
@@ -260,6 +268,16 @@ function detectFirefoxProfiles(spec: BrowserRootSpec, rootDir: string): BrowserI
   }
   flush();
   return results.sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0));
+}
+
+export function getBrowserImportCapabilities() {
+  return {
+    chromiumDecrypt: process.platform === "win32",
+    firefoxCookies: true,
+    cookieFile: true,
+    passwordCsv: true,
+    history: true,
+  };
 }
 
 export function detectAllBrowserProfiles(): BrowserImportProfile[] {

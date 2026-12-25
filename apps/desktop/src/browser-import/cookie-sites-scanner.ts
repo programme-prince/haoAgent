@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import type { BrowserImportCookieSite, BrowserImportSourceId } from "@haoagent/shared";
 import { chromiumTimeToUnixMs, chromiumTimeToUnixSec, decryptChromiumValue, readChromiumMasterKey } from "./chromium-decrypt.js";
 import { writeCookiesViaCdp, type CdpCookieInput } from "./cookie-writer-cdp.js";
@@ -32,7 +33,7 @@ export function scanCookieSitesForProfile(
   profileDir: string
 ): { sites: BrowserImportCookieSite[]; locked?: boolean; error?: string } {
   const resolved = resolveProfilePath(browserId, profileDir);
-  if (!resolved) return { sites: [], error: "未找到指定的浏览器配置文件" };
+  if (!resolved) return { sites: [], error: dtCurrent("browserImport.profileNotFound") };
   const dbPath = findCookiesDbPath(resolved.profilePath, resolved.kind);
   if (!dbPath) return { sites: [] };
 
@@ -91,7 +92,7 @@ export async function importCookiesFromProfile(params: {
 }): Promise<{ imported: number; skipped: number; failed: number; v20SkippedCount: number; locked?: boolean; error?: string }> {
   const resolved = resolveProfilePath(params.browserId, params.profileDir);
   if (!resolved) {
-    return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0, error: "未找到指定的浏览器配置文件" };
+    return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0, error: dtCurrent("browserImport.profileNotFound") };
   }
   const dbPath = findCookiesDbPath(resolved.profilePath, resolved.kind);
   if (!dbPath) {
@@ -143,7 +144,7 @@ export async function importCookiesFromProfile(params: {
         skipped: 0,
         failed: 0,
         v20SkippedCount: 0,
-        error: "无法读取浏览器加密密钥（Local State）",
+        error: dtCurrent("browserImport.localStateUnreadable"),
       };
     }
 

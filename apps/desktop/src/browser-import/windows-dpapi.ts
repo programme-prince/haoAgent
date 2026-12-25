@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 
@@ -14,10 +15,10 @@ const require = createRequire(import.meta.url);
  */
 export async function unprotectWindowsDpapi(encryptedBytes: Buffer): Promise<Buffer> {
   if (process.platform !== "win32") {
-    throw new Error("DPAPI 仅支持在 Windows 上使用");
+    throw new Error(dtCurrent("browserImport.dpapiWindowsOnly"));
   }
   if (!encryptedBytes || encryptedBytes.length === 0) {
-    throw new Error("DPAPI 待解密数据为空");
+    throw new Error(dtCurrent("browserImport.dpapiEmpty"));
   }
 
   // Optional native N-API addon fast-path
@@ -50,12 +51,12 @@ export async function unprotectWindowsDpapi(encryptedBytes: Buffer): Promise<Buf
       { timeout: 10_000, windowsHide: true },
       (err, stdout, stderr) => {
         if (err) {
-          reject(new Error(`DPAPI 解密失败：${stderr?.trim() || err.message}`));
+          reject(new Error(dtCurrent("browserImport.dpapiFailed", { detail: stderr?.trim() || err.message })));
           return;
         }
         const trimmed = stdout.trim();
         if (!trimmed) {
-          reject(new Error("DPAPI 解密返回空密钥"));
+          reject(new Error(dtCurrent("browserImport.dpapiEmptyKey")));
           return;
         }
         resolve(Buffer.from(trimmed, "base64"));

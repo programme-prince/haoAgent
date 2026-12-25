@@ -1,4 +1,4 @@
-import type { ChannelRecord } from "@haoagent/shared";
+import { SCHEDULED_SESSION_PREFIX_RE, type ChannelRecord } from "@haoagent/shared";
 import { tr } from "./i18n/tr.js";
 
 export interface ArchivedTitleParts {
@@ -8,7 +8,7 @@ export interface ArchivedTitleParts {
   stamp?: string;
 }
 
-const SCHEDULED_PREFIX = /^\[定时\]\s*(.+)$/;
+const SCHEDULED_PREFIX = SCHEDULED_SESSION_PREFIX_RE;
 const SCHEDULED_STAMP = /^(.*?)\s*·\s*(\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})$/;
 const ABSOLUTE_PATH = /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/;
 

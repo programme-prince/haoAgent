@@ -152,7 +152,12 @@ export function BrowserDataImportModal(props: {
     setSiteError("");
     setSitePickerOpen(false);
     setReport(null);
-  }, [selectedKey]);
+    if (selectedProfile) {
+      if (!selectedProfile.available.cookies) setCatCookies(false);
+      if (!selectedProfile.available.passwords) setCatPasswords(false);
+      if (!selectedProfile.available.history) setCatHistory(false);
+    }
+  }, [selectedKey, selectedProfile]);
 
   const openSitePicker = async () => {
     if (!selectedProfile || !bridge?.listImportCookieSites) return;
@@ -515,7 +520,10 @@ export function BrowserDataImportModal(props: {
                     <div>
                       <div className="browser-import-row-title">{t("import.categories.passwords.title")}</div>
                       <div className="browser-import-row-sub">
-                        {t("import.categories.passwords.sub")} ·{" "}
+                        {selectedProfile?.unsupportedReasons?.passwords === "platform_unsupported"
+                          ? t("import.categories.passwords.platformUnsupported")
+                          : t("import.categories.passwords.sub")}{" "}
+                        ·{" "}
                         <button
                           type="button"
                           className="browser-import-inline-link"
@@ -543,7 +551,11 @@ export function BrowserDataImportModal(props: {
                     <span className="browser-import-row-icon"><IconCookie size={15} /></span>
                     <div>
                       <div className="browser-import-row-title">{t("import.categories.cookies.title")}</div>
-                      <div className="browser-import-row-sub">{t("import.categories.cookies.sub")}</div>
+                      <div className="browser-import-row-sub">
+                        {selectedProfile?.unsupportedReasons?.cookies === "platform_unsupported"
+                          ? t("import.categories.cookies.platformUnsupported")
+                          : t("import.categories.cookies.sub")}
+                      </div>
                     </div>
                   </div>
                   <div className="browser-import-row-right">

@@ -15,6 +15,13 @@ const ALLOWED_EN_HAN_KEYS = new Set([
   "common:settings.appearance.language.options.zh-CN",
 ]);
 
+// Locale-specific magnitude units intentionally differ between zh-CN ({{yi}}) and en-US ({{bn}}).
+const ALLOWED_PLACEHOLDER_DIFF_KEYS = new Set([
+  "misc:tokenBadge.milestones.dynamic.shortValue",
+  "misc:tokenBadge.milestones.dynamic.headlineNumber",
+  "misc:tokenBadge.milestones.dynamic.title",
+]);
+
 function flattenKeys(obj, prefix = "", out = new Map()) {
   if (obj === null || typeof obj !== "object" || Array.isArray(obj)) {
     out.set(prefix, obj);
@@ -29,6 +36,12 @@ function flattenKeys(obj, prefix = "", out = new Map()) {
     }
   }
   return out;
+}
+
+function extractPlaceholders(value) {
+  if (typeof value !== "string") return "";
+  const matches = value.match(/\{\{(\w+)\}\}/g) ?? [];
+  return Array.from(new Set(matches)).sort().join(",");
 }
 
 function checkLocales() {
@@ -75,6 +88,12 @@ function checkLocales() {
     for (const [k, v] of zhKeys) {
       if (!enKeys.has(k)) {
         errors.push(`[locale] Missing en-US key: ${ns}:${k}`);
+      } else {
+        const zhPh = extractPlaceholders(v);
+        const enPh = extractPlaceholders(enKeys.get(k));
+        if (zhPh !== enPh && !ALLOWED_PLACEHOLDER_DIFF_KEYS.has(`${ns}:${k}`)) {
+          errors.push(`[locale] Placeholder mismatch in ${ns}:${k}: zh-CN=[${zhPh}] en-US=[${enPh}]`);
+        }
       }
       if (typeof v === "string" && v.trim() === "") {
         errors.push(`[locale] Empty zh-CN value: ${ns}:${k}`);
@@ -152,9 +171,27 @@ function scanWebUiHan() {
   return { total, fileCount: Object.keys(sorted).length, files: sorted };
 }
 
+function scanBareToLocale() {
+  const hits = [];
+  const re = /\.toLocale(?:String|DateString|TimeString)\s*\(\s*\)/;
+  for (const file of walkSourceFiles(webUiSrcDir)) {
+    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+    lines.forEach((line, i) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("//") || trimmed.startsWith("*")) return;
+      if (re.test(line)) {
+        const rel = path.relative(webUiSrcDir, file).replace(/\\/g, "/");
+        hits.push(`  - ${rel}:${i + 1}: ${trimmed}`);
+      }
+    });
+  }
+  return hits;
+}
+
 function main() {
   const updateBaseline = process.argv.includes("--update-baseline");
   const localeErrors = checkLocales();
+  const bareLocaleHits = scanBareToLocale();
   const scan = scanWebUiHan();
 
   if (updateBaseline) {
@@ -177,6 +214,11 @@ function main() {
   }
 
   let failed = false;
+  if (bareLocaleHits.length > 0) {
+    failed = true;
+    console.error("[i18n:check] Bare .toLocale*() calls found (use helpers from i18n/format.ts):");
+    for (const h of bareLocaleHits) console.error(h);
+  }
   if (localeErrors.length > 0) {
     failed = true;
     for (const err of localeErrors) console.error(err);

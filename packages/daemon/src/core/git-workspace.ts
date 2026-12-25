@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -29,18 +30,18 @@ async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, tim
     return stdout;
   } catch (error) {
     const e = error as { code?: string; stderr?: string };
-    if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new Error("Git 输出过大，无法预览");
-    if (e.code === "ENOENT") throw new Error("找不到目录或 Git，请检查工作目录和 Git 安装");
-    if (e.stderr?.includes("not a git repository")) throw new Error("当前目录不是 Git 仓库");
+    if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new CodedError("core.gitOutputTooLarge", undefined, 413);
+    if (e.code === "ENOENT") throw new CodedError("core.gitOrDirNotFound", undefined, 400);
+    if (e.stderr?.includes("not a git repository")) throw new CodedError("remote.localNotGitRepository", undefined, 400);
     throw new Error(e.stderr?.trim().slice(0, 500) || "Git 操作未完成");
   }
 }
 
 export function localDirectory(value: unknown) {
   if (typeof value !== "string" || !path.isAbsolute(value) || /^[/\\]{2}/.test(value) ||
-      (process.platform === "win32" && !/^[a-z]:[/\\]/i.test(value))) throw new Error("请选择本地绝对目录");
+      (process.platform === "win32" && !/^[a-z]:[/\\]/i.test(value))) throw new CodedError("core.selectLocalAbsDir", undefined, 400);
   const directory = fs.realpathSync.native(value);
-  if (directory === path.parse(directory).root || !fs.statSync(directory).isDirectory()) throw new Error("请选择有效项目文件夹");
+  if (directory === path.parse(directory).root || !fs.statSync(directory).isDirectory()) throw new CodedError("core.selectValidProjectDir", undefined, 400);
   return directory;
 }
 
@@ -88,20 +89,20 @@ export async function removeWorktree(directory: string, target: string, missing:
   const { root } = await repository(directory);
   const trees = await registeredWorktrees(root);
   const tree = path.isAbsolute(target) && trees.find(tree => !path.relative(tree.path, target));
-  if (!tree) throw new Error("所选 Worktree 已移除或不属于此仓库，请刷新后重试");
-  if (tree.main || containsDirectory(tree.path, directory)) throw new Error("无法删除主工作树或项目当前目录");
-  if (tree.locked) throw new Error("Worktree 已锁定，请先解除锁定");
-  if (tree.detached) throw new Error("Worktree 处于分离 HEAD 状态，请先在 Git 中保存其提交");
+  if (!tree) throw new CodedError("core.worktreeMissingOrForeign", undefined, 404);
+  if (tree.main || containsDirectory(tree.path, directory)) throw new CodedError("core.worktreeDeleteMainBlocked", undefined, 400);
+  if (tree.locked) throw new CodedError("core.worktreeLocked", undefined, 409);
+  if (tree.detached) throw new CodedError("core.worktreeDetachedHead", undefined, 409);
   if (trees.some(other => other !== tree && containsDirectory(tree.path, other.path))) {
-    throw new Error("该目录下还有其他 Worktree，请先处理它们");
+    throw new CodedError("core.worktreeHasNested", undefined, 409);
   }
   await withWorkspaceRemoval(tree.path, async () => {
     const targetStat = fs.lstatSync(tree.path, { throwIfNoEntry: false });
-    if (missing !== !targetStat) throw new Error("Worktree 目录状态已变化，请刷新后重试");
+    if (missing !== !targetStat) throw new CodedError("core.worktreeStateChanged", undefined, 409);
     if (targetStat) {
-      if (!targetStat.isDirectory()) throw new Error("Worktree 路径已被其他文件或链接占用");
+      if (!targetStat.isDirectory()) throw new CodedError("core.worktreePathOccupied", undefined, 409);
       const { changes } = await status(tree.path, "");
-      if (changes.length) throw new Error("Worktree 内有未提交改动或本地文件，请先处理后再删除");
+      if (changes.length) throw new CodedError("core.worktreeHasDirtyFiles", undefined, 409);
     }
     await git(root, ["worktree", "remove", "--", tree.path]);
   });
@@ -168,7 +169,7 @@ async function addProjectWorktree(root: string, projectDirectory: string, branch
   const { root: projectRepo } = await repository(projectDirectory);
   const exclude = await excludePath(projectRepo);
   if (path.relative(root, projectRepo) && path.relative(exclude, await excludePath(root))) {
-    throw new Error("来源会话与项目目录不属于同一 Git 仓库");
+    throw new CodedError("core.worktreeDifferentRepo", undefined, 400);
   }
 
   let name = branch.replace(/[\/<>"|]/g, "-");
@@ -178,15 +179,15 @@ async function addProjectWorktree(root: string, projectDirectory: string, branch
   const relative = path.relative(projectDirectory, target).split(path.sep).join("/");
   const tracked = (await git(projectDirectory, ["ls-files", "-z", "--", ...WORKTREE_SEGMENTS])).split("\0");
   if (tracked.some(file => file === WORKTREE_SEGMENTS[0] || file === relative || file.startsWith(relative + "/"))) {
-    throw new Error("Worktree 目标路径包含 Git 已跟踪的文件");
+    throw new CodedError("core.worktreeTargetHasTracked", undefined, 409);
   }
 
   fs.mkdirSync(parent, { recursive: true });
-  if (!fs.lstatSync(parent).isDirectory()) throw new Error("Worktree 存放位置必须是实际目录");
+  if (!fs.lstatSync(parent).isDirectory()) throw new CodedError("core.worktreeParentNotDir", undefined, 400);
   try {
     fs.mkdirSync(target);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Worktree 目标目录已存在：" + target);
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new CodedError("core.worktreeTargetExists", { target }, 409);
     throw error;
   }
 
@@ -195,7 +196,7 @@ async function addProjectWorktree(root: string, projectDirectory: string, branch
   try {
     addedRule = await appendExcludeRule(projectRepo, rule);
     await git(projectDirectory, ["check-ignore", "-q", "--no-index", "--", relative + "/"]).catch(() => {
-      throw new Error("Git 忽略规则未排除 Worktree 存放目录，请检查项目的 .gitignore");
+      throw new CodedError("core.worktreeNotIgnored", undefined, 400);
     });
     await git(root, ["worktree", "add", "-b", branch, "--", target, "HEAD"]);
     return target;
@@ -213,15 +214,15 @@ export async function resolveWorktree(directory: string, selection: NonNullable<
   const { root, prefix } = await repository(directory);
   if ("path" in selection) {
     const tree = availableWorktrees(await registeredWorktrees(root), prefix).find(t => !path.relative(t.path, selection.path));
-    if (!tree || !path.isAbsolute(selection.path)) throw new Error("所选 Worktree 不属于此仓库或已被移除");
+    if (!tree || !path.isAbsolute(selection.path)) throw new CodedError("core.worktreeMissingOrForeign", undefined, 404);
     return { directory: localDirectory(tree.path), branch: tree.branch, created: false };
   }
   const { branch } = selection;
-  if (branch.startsWith("-") || branch.includes("@{") || branch === "HEAD") throw new Error("分支名称无效");
+  if (branch.startsWith("-") || branch.includes("@{") || branch === "HEAD") throw new CodedError("core.worktreeBranchInvalid", undefined, 400);
   await git(root, ["check-ref-format", "--branch", branch]);
-  await git(root, ["rev-parse", "--verify", "HEAD"]).catch(() => { throw new Error("请先在此仓库创建首次提交"); });
+  await git(root, ["rev-parse", "--verify", "HEAD"]).catch(() => { throw new CodedError("core.gitInitialCommitRequired", undefined, 400); });
   if (prefix && (await git(root, ["cat-file", "-t", `HEAD:${prefix}`]).catch(() => "")).trim() !== "tree") {
-    throw new Error("项目子目录尚未提交，无法在 Worktree 中打开");
+    throw new CodedError("core.worktreeSubdirUncommitted", undefined, 400);
   }
   if (projectDirectory) {
     const target = await addProjectWorktree(root, projectDirectory, branch);
@@ -230,7 +231,7 @@ export async function resolveWorktree(directory: string, selection: NonNullable<
   const parent = path.resolve(dataDir, "worktrees");
   const relative = path.relative(root, parent);
   if (!relative || (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative))) {
-    throw new Error("Worktree 存放位置不能在源仓库内");
+    throw new CodedError("core.worktreeParentInsideRepo", undefined, 400);
   }
   const target = path.join(parent, `${path.basename(root)}-${randomUUID().slice(0, 8)}`);
   await git(root, ["worktree", "add", "-b", branch, "--", target, "HEAD"]);
@@ -320,21 +321,21 @@ async function countUntrackedLines(directory: string, file: string): Promise<num
 }
 
 function normalizeRelPaths(directory: string, paths: unknown): string[] {
-  if (!Array.isArray(paths)) throw new Error("文件路径列表无效");
+  if (!Array.isArray(paths)) throw new CodedError("core.gitPathListInvalid", undefined, 400);
   const normalized: string[] = [];
   for (const item of paths) {
-    if (typeof item !== "string") throw new Error("文件路径无效");
+    if (typeof item !== "string") throw new CodedError("core.filePathInvalid", undefined, 400);
     const cleaned = item.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
     if (!cleaned || path.isAbsolute(cleaned) || /^[a-z]:/i.test(cleaned)) {
-      throw new Error("文件路径必须为工作区内相对路径");
+      throw new CodedError("core.gitPathMustBeRelative", undefined, 400);
     }
     const parts = cleaned.split("/");
     if (parts.some(part => !part || part === "." || part === ".." || /^\.git$/i.test(part))) {
-      throw new Error("文件路径包含不允许的片段");
+      throw new CodedError("core.gitPathDisallowedSegment", undefined, 400);
     }
     const resolved = path.resolve(directory, cleaned);
     if (!containsDirectory(directory, resolved)) {
-      throw new Error("文件路径超出当前工作区");
+      throw new CodedError("core.gitPathOutsideWorkspace", undefined, 403);
     }
     normalized.push(cleaned);
   }
@@ -342,10 +343,10 @@ function normalizeRelPaths(directory: string, paths: unknown): string[] {
 }
 
 function validateGitRef(ref: unknown): string {
-  if (typeof ref !== "string") throw new Error("请提供有效的 Git 引用");
+  if (typeof ref !== "string") throw new CodedError("core.gitRefRequired", undefined, 400);
   const trimmed = ref.trim();
   if (!trimmed || trimmed.length > 256 || trimmed.startsWith("-") || /[\s\0]/.test(trimmed) || trimmed.includes("..")) {
-    throw new Error("Git 引用名称无效");
+    throw new CodedError("core.gitRefInvalid", undefined, 400);
   }
   return trimmed;
 }
@@ -449,7 +450,7 @@ export async function gitCommit(
 ): Promise<{ hash: string; pushed: boolean; pushError?: string }> {
   await repository(directory);
   const message = typeof options.message === "string" ? options.message.trim() : "";
-  if (!message) throw new Error("请输入提交信息");
+  if (!message) throw new CodedError("core.gitCommitMessageRequired", undefined, 400);
   if (options.stageAll) {
     await git(directory, ["add", "-A", "--", "."]);
   }
@@ -499,7 +500,7 @@ export async function gitCompare(directory: string, baseRefInput: string): Promi
   const { prefix } = await repository(directory);
   const baseRef = validateGitRef(baseRefInput);
   await git(directory, ["rev-parse", "--verify", `${baseRef}^{commit}`]).catch(() => {
-    throw new Error(`找不到基础参考：${baseRef}`);
+    throw new CodedError("core.gitBaseRefNotFound", { ref: baseRef }, 404);
   });
   const [headRefRaw, countsRaw, nameStatusRaw, numstatRaw] = await Promise.all([
     git(directory, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "HEAD"),
@@ -588,7 +589,7 @@ export async function gitSuggestCommitMessage(directory: string): Promise<string
   const { prefix } = await repository(directory);
   const { changes } = await status(directory, prefix);
   const active = changes.filter(c => c.status !== "!");
-  if (!active.length) throw new Error("当前没有可提交的更改");
+  if (!active.length) throw new CodedError("core.gitNothingToCommit", undefined, 400);
   const staged = active.filter(c => c.staged);
   const scopeFiles = staged.length > 0 ? staged : active;
 
@@ -639,13 +640,13 @@ export async function gitDiff(
     return diffOut || "没有可显示的文本差异";
   }
   const change = (await status(directory, prefix)).changes.find(c => c.path === file && c.status !== "!");
-  if (!change) throw new Error("文件状态已变化，请刷新");
+  if (!change) throw new CodedError("core.gitFileStatusChanged", undefined, 409);
   const section = options?.section || "all";
   if (change.status === "U") {
     if (section === "staged") return "没有可显示的文本差异";
     const full = path.join(directory, file);
     const stat = fs.lstatSync(full);
-    if (!stat.isFile() || stat.size > 512 * 1024) throw new Error("仅预览 512 KB 以内的普通文本文件");
+    if (!stat.isFile() || stat.size > 512 * 1024) throw new CodedError("core.gitPreviewTextOnly", undefined, 413);
     const content = await fs.promises.readFile(full, "utf8");
     if (content.includes("\0")) return "二进制文件";
     return content ? content.split(/\r?\n/).map(line => "+" + line).join("\n") : "空文件";

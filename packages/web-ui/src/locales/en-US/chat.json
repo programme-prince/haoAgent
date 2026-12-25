@@ -126,7 +126,9 @@
     "analysisRequestInserted": "Analysis request added to draft; review before sending",
     "createdBot": "Created Bot \"{{name}}\" (@{{id}})",
     "createdGroup": "Created group chat \"{{name}}\"",
-    "feedbackStatusUpdateFailed": "Failed to update feedback card status: {{error}}"
+    "feedbackStatusUpdateFailed": "Failed to update feedback card status: {{error}}",
+    "forkedSession_one": "Branched \"{{name}}\" from here (kept {{count}} message of context)",
+    "forkedSession_other": "Branched \"{{name}}\" from here (kept {{count}} messages of context)"
   },
   "confirm": {
     "discardFile": "Discard unsaved changes in \"{{name}}\"?",
@@ -506,7 +508,9 @@
     "defaultLocalModel": "Local CLI default",
     "defaultRemoteModel": "Remote CLI default",
     "onlyThisSession": " (current session only)",
-    "feedbackOpenedNote": "User opened the GitHub issue page; submission status unknown"
+    "feedbackOpenedNote": "User opened the GitHub issue page; submission status unknown",
+    "groupChip_one": "Group · {{count}} Bot",
+    "groupChip_other": "Group · {{count}} Bots"
   },
   "deleteDialog": {
     "botTitle": "Delete Bot \"{{name}}\"",

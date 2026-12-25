@@ -296,6 +296,7 @@ function applyAntigravityDefaultModel(
       id: normalizedDefault,
       label: normalizedDefault,
       description: "来自 ~/.gemini/antigravity-cli/settings.json 默认配置",
+      descriptionCode: "runtime.modelDesc.antigravityDefault",
       isDefault: true,
       ...inferAntigravityProvider(normalizedDefault),
       reasoningEfforts: [],
@@ -1114,6 +1115,8 @@ export class AntigravityAdapter implements AgentRuntimeAdapter {
         available: false,
         models: [],
         hint: `未检测到 Antigravity CLI (${bin})，可按需点击安装或指定可执行路径`,
+        hintCode: "runtime.hint.antigravityNotFound",
+        hintParams: { bin },
       };
     }
   }

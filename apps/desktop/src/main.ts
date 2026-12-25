@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadLoginShellPath, mergePathLists } from "@haoagent/shared/local-executable";
 import {
   buildElectronRelaunchArgs,
   clearElectronRunAsNodeInPlace,
@@ -78,5 +79,15 @@ if (mode === "electron-run-as-node") {
 } else {
   clearElectronRunAsNodeInPlace(process.env);
   delete process.env[ELECTRON_RELAUNCH_GUARD_KEY];
+  // macOS/Linux GUI launches (Finder, Dock, .desktop) inherit a minimal PATH;
+  // merge the login shell PATH so terminal/agent probes in the main process
+  // find CLIs installed via nvm/fnm/Homebrew/custom dirs. Children (daemon,
+  // terminal hosts) inherit the merged PATH from here.
+  if (process.platform !== "win32") {
+    const loginPath = loadLoginShellPath();
+    if (loginPath) {
+      process.env.PATH = mergePathLists(process.env.PATH ?? "", loginPath, process.platform);
+    }
+  }
   await import("./desktop-app.js");
 }

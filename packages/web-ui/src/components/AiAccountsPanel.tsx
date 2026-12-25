@@ -54,6 +54,7 @@ import { CustomApiAccountModal } from "./CustomApiAccountModal.js";
 import { QuotaRing } from "./QuotaRing.js";
 import {
   localizeAuthDetail,
+  localizeCodedText,
   localizePlanLabel,
   localizeProviderSubtitle,
 } from "../i18n/daemon-compat.js";
@@ -315,7 +316,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         await onRefreshRuntimes(true);
         onToast(t("panel.toasts.loginDone"));
       } else if (result.mode === "terminal") {
-        onToast(result.message);
+        onToast(localizeCodedText(result.messageCode, result.messageParams, result.message));
       }
     } catch (err) {
       onToast(t("panel.toasts.loginStartFailed", { error: err instanceof Error ? err.message : String(err) }));
@@ -837,7 +838,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                             <IconClose size={13} />
                           </button>
                         </div>
-                        <p className="ai-account-login-msg">{activeLogin.message}</p>
+                        <p className="ai-account-login-msg">{localizeCodedText(activeLogin.messageCode, activeLogin.messageParams, activeLogin.message)}</p>
 
                         {activeLogin.mode === "terminal" && activeLogin.command && (
                           <div className="ai-account-cmd-box">

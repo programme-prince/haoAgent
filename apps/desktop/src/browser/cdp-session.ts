@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import type { WebContents } from "electron";
 import type { BrowserDialogInfo } from "@haoagent/shared";
 
@@ -21,7 +22,7 @@ export class BrowserDialogOpenedError extends Error {
   readonly code = "browser_dialog_opened";
   readonly dialog: BrowserDialogInfo;
   constructor(dialog: BrowserDialogInfo) {
-    super(`页面弹出了 ${dialog.type} 对话框：${dialog.message}`);
+    super(dtCurrent("browser.dialogBlocked", { type: dialog.type, message: dialog.message }));
     this.dialog = dialog;
   }
 }
@@ -171,7 +172,7 @@ export class CdpGuestSession {
 
   private ensureAttached(): void {
     if (!this.isAlive()) {
-      throw new Error("浏览器视图已关闭");
+      throw new Error(dtCurrent("browser.viewClosed"));
     }
     const dbg = this.guest.debugger;
     if (!this.attached) {
@@ -225,7 +226,7 @@ export class CdpGuestSession {
       };
 
       const timer = setTimeout(() => {
-        done(() => reject(new Error(`CDP 命令超时: ${method} (${timeoutMs}ms)`)));
+        done(() => reject(new Error(dtCurrent("browser.cdpTimeout", { method, ms: timeoutMs }))));
       }, timeoutMs);
 
       if (!allowWhileDialog) {

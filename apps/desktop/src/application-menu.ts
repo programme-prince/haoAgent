@@ -1,6 +1,6 @@
 import { app, MenuItem, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
 import { resolveUiLocale, type ResolvedUiLocale, type UiLocalePref } from "@haoagent/shared";
-import { dt } from "./desktop-locale.js";
+import { dt, setActiveDesktopLocale } from "./desktop-locale.js";
 
 let currentLocale: ResolvedUiLocale | null = null;
 
@@ -14,7 +14,10 @@ function resolveSystemLocale(): ResolvedUiLocale {
 }
 
 export function getDesktopLocale(): ResolvedUiLocale {
-  if (!currentLocale) currentLocale = resolveSystemLocale();
+  if (!currentLocale) {
+    currentLocale = resolveSystemLocale();
+    setActiveDesktopLocale(currentLocale);
+  }
   return currentLocale;
 }
 
@@ -24,6 +27,7 @@ export function setDesktopLocale(prefOrLocale: UiLocalePref | string): ResolvedU
       ? prefOrLocale
       : resolveSystemLocale();
   currentLocale = next;
+  setActiveDesktopLocale(next);
   const maximizeItem = commands.get("toggleMaximize");
   if (maximizeItem) {
     maximizeItem.label = dt(next, "menu.toggleMaximize");
@@ -47,7 +51,7 @@ const roles: NonNullable<MenuItemConstructorOptions["role"]>[] = [
 ];
 const commands = new Map<string, MenuItem>(roles.map((role) => [role, new MenuItem({ role })]));
 commands.set("toggleMaximize", new MenuItem({
-  label: "最大化 / 还原",
+  label: dt(getDesktopLocale(), "menu.toggleMaximize"),
   click: (_item, window) => {
     if (window?.isMaximized()) window.unmaximize();
     else window?.maximize();

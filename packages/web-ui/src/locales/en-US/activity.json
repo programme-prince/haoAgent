@@ -68,7 +68,9 @@
         "send_artifact": "Deliver file",
         "create_automation": "Create automation",
         "list_automations": "List automations"
-      }
+      },
+      "historyHits_one": "{{count}} hit",
+      "historyHits_other": "{{count}} hits"
     },
     "summary": {
       "thoughtCount_one": "{{count}} thought",
@@ -89,13 +91,19 @@
     "images": {
       "stripAria": "{{count}} images read in this turn",
       "thumbTitle": "Click to view full image: {{name}}",
-      "thumbAria": "View image {{name}}"
+      "thumbAria": "View image {{name}}",
+      "stripAria_one": "{{count}} image read in this turn",
+      "stripAria_other": "{{count}} images read in this turn"
     },
     "fileChange": {
       "lineCount": "{{count}} lines",
       "wrap": "Wrap",
       "collapseMiddle": "Collapse middle lines",
-      "expandRemaining": "Expand remaining {{count}} lines"
+      "expandRemaining": "Expand remaining {{count}} lines",
+      "lineCount_one": "{{count}} line",
+      "lineCount_other": "{{count}} lines",
+      "expandRemaining_one": "Expand remaining {{count}} line",
+      "expandRemaining_other": "Expand remaining {{count}} lines"
     },
     "connection": {
       "reconnecting": "Disconnected, reconnecting (attempt {{attempt}}/{{maxAttempts}})…",
@@ -146,7 +154,9 @@
       "waitingAgent": "Waiting for agent response…"
     },
     "milestone": {
-      "archivedCount": "{{count}} messages archived"
+      "archivedCount": "{{count}} messages archived",
+      "archivedCount_one": "{{count}} message archived",
+      "archivedCount_other": "{{count}} messages archived"
     },
     "outcome": {
       "error": "Failed",
@@ -178,7 +188,9 @@
       "collabDesc": "Sub-session dispatches, cross-Bot delegations, and group handoffs will appear here.",
       "issuesDesc": "Blockers, execution errors, and pending items will appear here.",
       "allDesc": "Work items, execution plans, and dispatched tasks will appear here.",
-      "viewAll": "View all {{count}} records"
+      "viewAll": "View all {{count}} records",
+      "viewAll_one": "View all {{count}} record",
+      "viewAll_other": "View all {{count}} records"
     },
     "blockerPrefix": "Blocker · {{finding}}",
     "actions": {
@@ -214,7 +226,9 @@
     "openFullMainSession": "Open project main session for full trace ↗",
     "rework": "Send back for rework",
     "cancelling": "Stopping…",
-    "cancel": "Stop run"
+    "cancel": "Stop run",
+    "gitFilesChanged_one": "{{count}} file changed",
+    "gitFilesChanged_other": "{{count}} files changed"
   },
   "subsession": {
     "action": {
@@ -337,7 +351,11 @@
     "outputTokensTitle": "Total output: {{count}} tokens",
     "cacheHitTitle": "Cache hit: {{cached}} / {{input}} tokens",
     "pendingTitle": "No usage reported yet; updates automatically while running",
-    "pending": "Measuring…"
+    "pending": "Measuring…",
+    "inputTokensTitle_one": "Total input: {{count}} token",
+    "inputTokensTitle_other": "Total input: {{count}} tokens",
+    "outputTokensTitle_one": "Total output: {{count}} token",
+    "outputTokensTitle_other": "Total output: {{count}} tokens"
   },
   "enhance": {
     "aria": "Prompt enhancement preview",

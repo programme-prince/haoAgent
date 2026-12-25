@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -26,11 +27,11 @@ export async function readChromiumMasterKey(userDataDir: string): Promise<Buffer
   if (!b64Key || typeof b64Key !== "string") return null;
   const raw = Buffer.from(b64Key, "base64");
   if (raw.length <= 5 || !raw.subarray(0, 5).equals(DPAPI_PREFIX)) {
-    throw new Error("Local State encrypted_key 缺少 DPAPI 前缀");
+    throw new Error(dtCurrent("browserImport.missingDpapiPrefix"));
   }
   const aesKey = await unprotectWindowsDpapi(raw.subarray(5));
   if (aesKey.length !== 32) {
-    throw new Error(`Chromium AES 密钥长度异常：${aesKey.length}`);
+    throw new Error(dtCurrent("browserImport.badAesKeyLength", { length: aesKey.length }));
   }
   return aesKey;
 }

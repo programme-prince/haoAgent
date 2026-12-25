@@ -129,7 +129,7 @@ export function initI18n(options?: {
     void i18n.use(initReactI18next).init({
       resources,
       lng: resolved,
-      fallbackLng: "zh-CN",
+      fallbackLng: isDevMode ? false : "en-US",
       defaultNS: "common",
       ns: [...I18N_NAMESPACES],
       interpolation: {

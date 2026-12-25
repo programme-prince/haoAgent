@@ -1,3 +1,4 @@
+import { dtCurrent } from "./desktop-locale.js";
 import { SshPtyMessageSchema, type TerminalAction, type TerminalEvent, type TerminalStart } from "@haoagent/shared";
 
 export function remoteTerminalStart(options: TerminalStart) {
@@ -26,7 +27,7 @@ export function openRemoteTerminal(
   const socket = new WebSocket(url);
   let state: "opening" | "authenticating" | "starting" | "ready" | "closed" = "opening";
   let pendingSize: Extract<TerminalAction, { type: "resize" }> | undefined;
-  const timer = setTimeout(() => fail("远程终端启动超时"), 22_000);
+  const timer = setTimeout(() => fail(dtCurrent("terminal.remoteStartTimeout")), 22_000);
   timer.unref();
 
   function finish(code: number, error?: string) {
@@ -36,13 +37,13 @@ export function openRemoteTerminal(
     socket.close();
     deliver({ type: "exit", code, error });
   }
-  function fail(message = "远程终端连接中断，请重新打开终端") {
+  function fail(message = dtCurrent("terminal.remoteDisconnected")) {
     finish(-1, message);
   }
   function send(frame: string) {
     if (socket.readyState !== WebSocket.OPEN) return fail();
     if (socket.bufferedAmount + Buffer.byteLength(frame) > MAX_QUEUED_INPUT)
-      return fail("远程终端输入缓冲区已满，请重新打开终端");
+      return fail(dtCurrent("terminal.remoteBufferFull"));
     try { socket.send(frame); } catch { fail(); }
   }
 
@@ -75,9 +76,9 @@ export function openRemoteTerminal(
       } else if (state === "ready" && event.type === "output" && typeof event.data === "string") {
         // Renderer acks flow back to the daemon's bounded PTY window, as for local shells.
         deliver({ type: "output", data: event.data });
-      } else fail("远程终端响应无效");
+      } else fail(dtCurrent("terminal.remoteInvalidResponse"));
     } catch {
-      fail("远程终端响应无效");
+      fail(dtCurrent("terminal.remoteInvalidResponse"));
     }
   };
 

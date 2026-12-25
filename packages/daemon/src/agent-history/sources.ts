@@ -1,4 +1,4 @@
-import { constants, existsSync } from "node:fs";
+import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -6,7 +6,7 @@ import path from "node:path";
 import type { DatabaseSync as SqliteDatabase } from "node:sqlite";
 import { zstdDecompressSync } from "node:zlib";
 import { redactSensitiveText } from "@haoagent/memory";
-import { resolveAgentHome, resolveOpenCodeDirs } from "@haoagent/shared";
+import { resolveAgentHome } from "@haoagent/shared";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof SqliteDatabase };
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -113,13 +113,7 @@ function mergeEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 function sourceHome(agent: SourceAgent, env: NodeJS.ProcessEnv = process.env): string {
-  const mergedEnv = mergeEnv(env);
-  if (agent === "opencode") {
-    const { dataDirCandidates } = resolveOpenCodeDirs({ env: mergedEnv });
-    const existing = dataDirCandidates.find((dir) => existsSync(path.join(dir, "opencode.db")));
-    return path.dirname(existing ?? dataDirCandidates[0]);
-  }
-  return resolveAgentHome(agent, { env: mergedEnv });
+  return resolveAgentHome(agent, { env: mergeEnv(env) });
 }
 
 export async function resolveHistoryHome(agent: SourceAgent, env?: NodeJS.ProcessEnv): Promise<string | undefined> {

@@ -4,7 +4,11 @@
     "title": "Agent Session History",
     "refresh": "Refresh session index",
     "scopeLabel": "History scope",
-    "scope": { "worktree": "Worktree", "project": "Project", "all": "All" },
+    "scope": {
+      "worktree": "Worktree",
+      "project": "Project",
+      "all": "All"
+    },
     "noWorktree": "This session is not in a worktree",
     "search": "Search sessions",
     "agentFilter": "Filter by agent",
@@ -43,7 +47,11 @@
       "missing": "The original session was moved or removed. Refresh after restoring the source.",
       "unreadable": "The original session could not be read. Check the agent’s session storage and refresh."
     },
-    "role": { "user": "User", "assistant": "Assistant", "tool": "Tool activity" },
+    "role": {
+      "user": "User",
+      "assistant": "Assistant",
+      "tool": "Tool activity"
+    },
     "otherProject": "Open the session’s project to resume it.",
     "noProject": "Add the session’s working directory as a project, then rescan to resume it.",
     "noBot": "An enabled bot is needed to resume a session.",
@@ -65,7 +73,13 @@
     "scanError": "Could not start the scan.",
     "transcriptError": "Could not read the original transcript.",
     "restoreError": "Could not link the original session.",
-    "cacheError": "Could not clear the index entry."
+    "cacheError": "Could not clear the index entry.",
+    "partial_one": "Some sources could not be indexed ({{count}} error).",
+    "partial_other": "Some sources could not be indexed ({{count}} errors).",
+    "agentErrors_one": "{{agent}} · {{count}} error",
+    "agentErrors_other": "{{agent}} · {{count}} errors",
+    "tokens_one": "{{count}} token",
+    "tokens_other": "{{count}} tokens"
   },
   "documentPreview": {
     "readFailed": "Failed to read file",
@@ -104,7 +118,9 @@
     "commentAria": "Annotation comment",
     "commentPlaceholder": "Describe the requested change…",
     "cancel": "Cancel",
-    "addToDraft": "Add to draft"
+    "addToDraft": "Add to draft",
+    "draftHeader_one": "Send to {{receiver}} · {{count}} reference",
+    "draftHeader_other": "Send to {{receiver}} · {{count}} references"
   },
   "tabContextMenu": {
     "menuAria": "Tab menu",
@@ -198,7 +214,13 @@
     "singleDeleteConfirm": "Permanently delete \"{{name}}\"?",
     "singleDeleteConfirmDir": "Permanently delete \"{{name}}\" and its contents?",
     "nameLabel": "Name",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "copyPaths_one": "Copy {{count}} path",
+    "copyPaths_other": "Copy {{count}} paths",
+    "duplicateFiles_one": "Duplicate {{count}} file",
+    "duplicateFiles_other": "Duplicate {{count}} files",
+    "deleteItems_one": "Delete {{count}} item",
+    "deleteItems_other": "Delete {{count}} items"
   },
   "model3DViewer": {
     "webglInitError": "Unable to initialize WebGL renderer: {{error}}",
@@ -224,7 +246,11 @@
     "pauseAnim": "Pause animation",
     "playAnim": "Play animation",
     "animTitle": "Play or pause model animation",
-    "hint": "Left-drag rotate · Right-drag pan · Scroll zoom"
+    "hint": "Left-drag rotate · Right-drag pan · Scroll zoom",
+    "meshes_one": "{{count}} mesh",
+    "meshes_other": "{{count}} meshes",
+    "triangles_one": "{{count}} triangle",
+    "triangles_other": "{{count}} triangles"
   },
   "imageLightbox": {
     "copied": "Image copied",
@@ -382,7 +408,19 @@
     "fileTreeAria": "File tree",
     "noMatchingFiles": "No matching files",
     "duplicateFailed": "Duplicate failed",
-    "revealFailed": "Unable to reveal in File Explorer"
+    "revealFailed": "Unable to reveal in File Explorer",
+    "deletedBatch_one": "Deleted {{count}} item",
+    "deletedBatch_other": "Deleted {{count}} items",
+    "duplicatedBatch_one": "Duplicated {{count}} file",
+    "duplicatedBatch_other": "Duplicated {{count}} files",
+    "copiedPaths_one": "Copied {{count}} path",
+    "copiedPaths_other": "Copied {{count}} paths",
+    "memberCount_one": "{{count}} member",
+    "memberCount_other": "{{count}} members",
+    "copyPathsTitle_one": "Copy {{count}} path",
+    "copyPathsTitle_other": "Copy {{count}} paths",
+    "deleteItemsTitle_one": "Delete {{count}} item",
+    "deleteItemsTitle_other": "Delete {{count}} items"
   },
   "subviews": {
     "runtimeLabels": {
@@ -498,23 +536,55 @@
       "statusSuppressed": "Archived",
       "statusError": "Failed",
       "statusRunning": "Running",
-      "openSession": "Open session"
+      "openSession": "Open session",
+      "runCount_one": "Ran {{count}} time",
+      "runCount_other": "Ran {{count}} times"
     },
     "botSettings": {
       "saveFailed": "Failed to save",
       "runtimeOptions": {
-        "claude-sdk": { "label": "Claude Code", "sublabel": "Anthropic Claude Code CLI" },
-        "codex-app": { "label": "Codex", "sublabel": "OpenAI Codex App Server" },
-        "antigravity": { "label": "Antigravity CLI", "sublabel": "Google Antigravity terminal agent (agy)" },
-        "opencode": { "label": "OpenCode CLI", "sublabel": "Open-source multi-model terminal agent (opencode)" },
-        "pi": { "label": "Pi", "sublabel": "Minimal terminal coding agent (pi.dev)" },
-        "dsh": { "label": "DeepSeek Harness", "sublabel": "DeepSeek Harness ACP service (dsh --profile acp)" },
-        "acp": { "label": "ACP Agent", "sublabel": "Custom ACP-compatible agent" }
+        "claude-sdk": {
+          "label": "Claude Code",
+          "sublabel": "Anthropic Claude Code CLI"
+        },
+        "codex-app": {
+          "label": "Codex",
+          "sublabel": "OpenAI Codex App Server"
+        },
+        "antigravity": {
+          "label": "Antigravity CLI",
+          "sublabel": "Google Antigravity terminal agent (agy)"
+        },
+        "opencode": {
+          "label": "OpenCode CLI",
+          "sublabel": "Open-source multi-model terminal agent (opencode)"
+        },
+        "pi": {
+          "label": "Pi",
+          "sublabel": "Minimal terminal coding agent (pi.dev)"
+        },
+        "dsh": {
+          "label": "DeepSeek Harness",
+          "sublabel": "DeepSeek Harness ACP service (dsh --profile acp)"
+        },
+        "acp": {
+          "label": "ACP Agent",
+          "sublabel": "Custom ACP-compatible agent"
+        }
       },
       "policyOptions": {
-        "ask-all": { "label": "Ask first", "sublabel": "Confirm before writing files or running commands" },
-        "auto-safe": { "label": "Auto-safe", "sublabel": "Allow safe actions automatically; ask for risky ones" },
-        "full-auto": { "label": "Full auto", "sublabel": "Modify files and run commands without confirmation" }
+        "ask-all": {
+          "label": "Ask first",
+          "sublabel": "Confirm before writing files or running commands"
+        },
+        "auto-safe": {
+          "label": "Auto-safe",
+          "sublabel": "Allow safe actions automatically; ask for risky ones"
+        },
+        "full-auto": {
+          "label": "Full auto",
+          "sublabel": "Modify files and run commands without confirmation"
+        }
       },
       "remoteSwitched": "Switched to remote {{label}}, using remote CLI default model",
       "runtimeSwitched": "Switched agent to {{label}}",
@@ -547,7 +617,9 @@
       "editInFullSettings": "Edit in full settings",
       "resetSession": "Reset current session",
       "confirmDeleteBot": "Click again to confirm deleting this Bot",
-      "deleteBot": "Delete this Bot"
+      "deleteBot": "Delete this Bot",
+      "memoryCount_one": "{{count}} item",
+      "memoryCount_other": "{{count}} items"
     },
     "groupSettings": {
       "saveFailed": "Failed to save",
@@ -590,7 +662,13 @@
       "copyFailed": "Copy failed",
       "resetSession": "Reset group session",
       "confirmDeleteGroup": "Click again to confirm deleting group",
-      "deleteGroup": "Delete group"
+      "deleteGroup": "Delete group",
+      "subtitle_one": "Group chat · {{count}} member",
+      "subtitle_other": "Group chat · {{count}} members",
+      "hopsValue_one": "{{count}} hop",
+      "hopsValue_other": "{{count}} hops",
+      "memberCount_one": "{{count}} member",
+      "memberCount_other": "{{count}} members"
     }
   },
   "codeHighlightLib": {
@@ -599,7 +677,9 @@
   },
   "toolOutputsLib": {
     "commandOutput": "Command output",
-    "chars": "{{count}} chars"
+    "chars": "{{count}} chars",
+    "chars_one": "{{count}} char",
+    "chars_other": "{{count}} chars"
   },
   "codeReferencesLib": {
     "indexBase": "Index",

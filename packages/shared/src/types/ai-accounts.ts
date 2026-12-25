@@ -192,6 +192,8 @@ export interface AiAccountLoginResult {
   command: string;
   output?: string;
   message: string;
+  messageCode?: string;
+  messageParams?: Record<string, string | number>;
 }
 
 const HttpBaseUrlSchema = z

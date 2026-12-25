@@ -1,3 +1,4 @@
+import { dtCurrent } from "./desktop-locale.js";
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -107,7 +108,7 @@ export class TerminalDaemonClient {
           if (waiter) {
             this.pending.delete(msg.reqId);
             if (msg.ok) waiter.resolve(msg.data);
-            else waiter.reject(new Error(msg.error || "PTY 守护进程操作失败"));
+            else waiter.reject(new Error(msg.error || dtCurrent("terminal.daemonOpFailed")));
           }
         }
       }
@@ -118,11 +119,11 @@ export class TerminalDaemonClient {
       this.socket = null;
       this.daemonPid = 0;
       for (const [, waiter] of this.pending.entries()) {
-        waiter.reject(new Error("独立 PTY 守护进程连接已断开"));
+        waiter.reject(new Error(dtCurrent("terminal.daemonDisconnected")));
       }
       this.pending.clear();
       if (!wasIntentional) {
-        this.options.onDisconnect("独立 PTY 守护进程异常退出或连接断开，终端已切换为只读历史状态");
+        this.options.onDisconnect(dtCurrent("terminal.daemonReadOnly"));
       }
     });
 
@@ -185,7 +186,7 @@ export class TerminalDaemonClient {
         }
       }
       throw new Error(
-        `无法连接到独立 PTY 守护进程：${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+        dtCurrent("terminal.daemonConnectFailed", { detail: lastErr instanceof Error ? lastErr.message : String(lastErr) })
       );
     })().finally(() => {
       this.connecting = null;
@@ -196,7 +197,7 @@ export class TerminalDaemonClient {
 
   private sendRaw(req: DaemonClientRequest): Promise<unknown> {
     if (!this.socket || this.socket.destroyed) {
-      return Promise.reject(new Error("独立 PTY 守护进程未连接"));
+      return Promise.reject(new Error(dtCurrent("terminal.daemonNotConnected")));
     }
     return new Promise((resolve, reject) => {
       this.pending.set(req.reqId, { resolve, reject });

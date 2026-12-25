@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import type { TerminalShell } from "@haoagent/shared";
+import { SYSTEM_MONO_FONT_LEGACY, type TerminalShell } from "@haoagent/shared";
 
 export const shellNames: Record<TerminalShell, string> = {
   powershell: "PowerShell", cmd: "CMD", wsl: "WSL", "git-bash": "Git Bash", shell: "Shell", ssh: "SSH",
@@ -35,7 +35,7 @@ export function loadTerminalPreferences() {
     try { localStorage.setItem(storageKey, JSON.stringify(raw)); } catch { /* storage unavailable */ }
   }
   const shell = String(raw.shell);
-  const font = raw.font === "系统等宽" ? systemMonoFont : raw.font;
+  const font = raw.font === SYSTEM_MONO_FONT_LEGACY ? systemMonoFont : raw.font;
   return {
     dark: raw.dark === true,
     font: typeof font === "string" && fonts.includes(font) ? font : defaultFont,

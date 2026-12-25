@@ -1,5 +1,4 @@
-import type { GitChange } from "@haoagent/shared";
-import { i18n } from "../i18n/index.js";
+import { GIT_STAGED_MARKER, GIT_UNSTAGED_MARKER, type GitChange } from "@haoagent/shared";
 
 export interface GitFileTreeFolder {
   kind: "folder";
@@ -23,6 +22,8 @@ export function splitFilePath(relPath: string): { name: string; dir: string } {
   if (idx === -1) return { name: relPath, dir: "" };
   return { name: relPath.slice(idx + 1), dir: relPath.slice(0, idx) };
 }
+
+import { i18n } from "../i18n/index.js";
 
 export function formatDiffCount(value: number): string {
   return value.toLocaleString(i18n.language);
@@ -162,8 +163,8 @@ export function parseUnifiedDiff(diffText: string): ParsedDiffLine[] {
       line.startsWith("similarity index") ||
       line.startsWith("rename from") ||
       line.startsWith("rename to") ||
-      line === "已暂存" ||
-      line === "未暂存"
+      line === GIT_STAGED_MARKER ||
+      line === GIT_UNSTAGED_MARKER
     ) {
       inHunk = false;
       result.push({ kind: "meta", text: line });

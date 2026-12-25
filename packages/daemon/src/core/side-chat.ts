@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { containsDirectory } from "./git-workspace.js";
@@ -66,7 +67,7 @@ export class SideChats {
 
   private get(parent: string, id: string): SideChat {
     const row = this.db.prepare("SELECT state FROM side_chats WHERE parent_id = ? AND id = ?").get(parent, id);
-    if (!row) throw new Error("找不到当前主线的旁聊");
+    if (!row) throw new CodedError("core.sideChatNotFound", undefined, 404);
     return this.decode({ state: row.state });
   }
 
@@ -74,13 +75,13 @@ export class SideChats {
     chat.revision++;
     const result = this.db.prepare("UPDATE side_chats SET state = ?, updated_at = ? WHERE id = ?")
       .run(JSON.stringify(chat), Date.now(), chat.id);
-    if (!result.changes) throw new Error("旁聊已删除");
+    if (!result.changes) throw new CodedError("core.sideChatDeleted", undefined, 404);
     return chat;
   }
 
   open(parent: ChannelRecord, workspaceRoot: string, source: { id: string; content: string; createdAt: string }, selection?: string) {
     const quote = (selection ?? source.content).trim().slice(0, 12000);
-    if (!quote) throw new Error("请选择有文字内容的消息");
+    if (!quote) throw new CodedError("core.sideChatTextRequired", undefined, 400);
     const existing = this.list(parent.id).find(chat => chat.sourceMessageId === source.id &&
       chat.workspaceRoot === workspaceRoot && chat.quote === quote);
     if (existing) return existing;
@@ -98,8 +99,8 @@ export class SideChats {
 
   draft(parent: string, id: string, draft: string, revision: number) {
     const chat = this.get(parent, id);
-    if (revision !== chat.revision || this.running.has(id)) throw new Error("旁聊已更新，请重新打开");
-    if (draft.length > 4000) throw new Error("问题限 4000 字");
+    if (revision !== chat.revision || this.running.has(id)) throw new CodedError("core.sideChatUpdated", undefined, 409);
+    if (draft.length > 4000) throw new CodedError("core.sideChatQuestionTooLong", undefined, 400);
     chat.draft = draft;
     return this.save(chat);
   }
@@ -107,8 +108,8 @@ export class SideChats {
   ask(parent: string, id: string, question: string, revision: number,
     resolveRuntime: (sourceMessageId: string) => { runtimeType: RuntimeType; config: RuntimeConfig }) {
     const chat = this.get(parent, id);
-    if (this.closing || this.running.has(id) || chat.revision !== revision) throw new Error("旁聊正在回答或已更新，请重新打开");
-    if (!question.trim() || question.length > 4000) throw new Error("请填写 1 至 4000 字的问题");
+    if (this.closing || this.running.has(id) || chat.revision !== revision) throw new CodedError("core.sideChatBusyOrUpdated", undefined, 409);
+    if (!question.trim() || question.length > 4000) throw new CodedError("core.sideChatQuestionRange", undefined, 400);
     const { runtimeType, config } = resolveRuntime(chat.sourceMessageId);
     const turn: SideChatTurn = { id: randomUUID(), question, status: "running", runtimeType };
     const history = chat.turns.filter(t => t.status === "done").slice(-4)
@@ -153,7 +154,7 @@ export class SideChats {
 
   async stop(parent: string, id: string, turnId: string) {
     const chat = this.get(parent, id);
-    if (chat.turns.at(-1)?.id !== turnId) throw new Error("旁聊轮次已变化");
+    if (chat.turns.at(-1)?.id !== turnId) throw new CodedError("core.sideChatTurnChanged", undefined, 409);
     const run = this.running.get(id);
     run?.controller.abort("stop");
     await run?.done;

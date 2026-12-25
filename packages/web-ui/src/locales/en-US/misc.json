@@ -32,10 +32,10 @@
         "tierName": "Astral Legend"
       },
       "dynamic": {
-      "shortValue": "{{bn}}B",
-      "headlineNumber": "{{bn}}B",
-      "title": "{{bn}}B Token Badge",
-      "tierName": "Astral Legend"
+        "shortValue": "{{bn}}B",
+        "headlineNumber": "{{bn}}B",
+        "title": "{{bn}}B Token Badge",
+        "tierName": "Astral Legend"
       }
     },
     "stars": {
@@ -185,7 +185,9 @@
     "trigger": {
       "customSuffix": " (not in current model list)",
       "title": "{{prefix}}{{label}}{{custom}} — Click to switch model and reasoning effort"
-    }
+    },
+    "searchPlaceholder_one": "Search {{count}} model...",
+    "searchPlaceholder_other": "Search {{count}} models..."
   },
   "orchestratorPicker": {
     "roles": {
@@ -309,7 +311,9 @@
     "saveShortcutError": "Unable to save local setting",
     "searchFullText": "Search all messages",
     "footerHints": "↑↓ Select · Enter Open · Esc Back",
-    "editShortcutAria": "Change command palette shortcut"
+    "editShortcutAria": "Change command palette shortcut",
+    "sessionCount_one": "{{count}} session",
+    "sessionCount_other": "{{count}} sessions"
   },
   "sshHostKey": {
     "title": "Verify Host Key",
@@ -367,7 +371,9 @@
     "unpricedModels": "Excludes models without a list price: {{models}}",
     "listSeparator": ", ",
     "switchToUsd": "Click to switch to USD ($)",
-    "switchToCny": "Click to switch to CNY (¥)"
+    "switchToCny": "Click to switch to CNY (¥)",
+    "moreModels_one": "…{{count}} model in total",
+    "moreModels_other": "…{{count}} models in total"
   },
   "cliUpdateLib": {
     "installed": "Installed",

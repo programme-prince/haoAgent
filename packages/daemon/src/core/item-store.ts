@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
@@ -77,13 +78,13 @@ export class WorkItemStore {
       return { item, duplicate: false };
     }
     const existing = this.getItem(input.itemId, false);
-    if (!existing || existing.channelId !== input.channelId) throw new Error("工作项不属于当前会话");
+    if (!existing || existing.channelId !== input.channelId) throw new CodedError("core.itemNotInChannel", undefined, 403);
     if (input.action === "link" ? !!existing.githubIssueUrl : existing.githubIssueUrl !== source)
-      throw new Error("工作项的 Issue 关联已变化，请刷新后再试");
+      throw new CodedError("core.itemIssueLinkChanged", undefined, 409);
     const updated = this.db.prepare(`UPDATE work_items SET github_issue_url=?, updated_at=?, version=version+1
       WHERE id=? AND version=?`).run(input.action === "link" ? source : null,
       new Date().toISOString(), existing.id, input.expectedVersion);
-    if (!updated.changes) throw new Error("VERSION_CONFLICT: 工作项已更新，请刷新后再试");
+    if (!updated.changes) throw new CodedError("core.itemVersionConflict", undefined, 409);
     const item = this.getItem(existing.id, false)!;
     this.bus.emit(item.channelId, item.id, { type: "item.updated", item });
     return { item, duplicate: false };
@@ -175,12 +176,14 @@ export class WorkItemStore {
       .prepare("SELECT * FROM work_items WHERE id = ?")
       .get(itemId) as WorkItemRow | undefined;
     if (!existing) {
-      throw new Error(`工作项不存在: ${itemId}`);
+      throw new CodedError("core.itemNotFound", { id: itemId }, 404);
     }
 
     if (patch.expectedVersion !== undefined && existing.version !== patch.expectedVersion) {
-      throw new Error(
-        `VERSION_CONFLICT: 工作项 ${itemId} 当前版本为 v${existing.version}（传入 expected_version=v${patch.expectedVersion}），请先调用 get_item 重新读取最新状态后再决定是否更新。`
+      throw new CodedError(
+        "collab.itemVersionConflictWithId",
+        { id: itemId, current: existing.version, expected: patch.expectedVersion },
+        409
       );
     }
 
@@ -270,7 +273,7 @@ export class WorkItemStore {
       .prepare("SELECT id, channel_id FROM work_items WHERE id = ?")
       .get(itemId) as { id: string; channel_id: string } | undefined;
     if (!existing) {
-      throw new Error(`工作项不存在: ${itemId}`);
+      throw new CodedError("core.itemNotFound", { id: itemId }, 404);
     }
 
     const id = makeId("icm");
@@ -320,7 +323,7 @@ export class WorkItemStore {
       .prepare("SELECT * FROM work_items WHERE id = ?")
       .get(itemId) as WorkItemRow | undefined;
     if (!existing) {
-      throw new Error(`工作项不存在: ${itemId}`);
+      throw new CodedError("core.itemNotFound", { id: itemId }, 404);
     }
 
     const now = new Date().toISOString();
@@ -375,11 +378,13 @@ export class WorkItemStore {
       .prepare("SELECT * FROM work_items WHERE id = ?")
       .get(itemId) as WorkItemRow | undefined;
     if (!existing) {
-      throw new Error(`工作项不存在: ${itemId}`);
+      throw new CodedError("core.itemNotFound", { id: itemId }, 404);
     }
     if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
-      throw new Error(
-        `VERSION_CONFLICT: 工作项 ${itemId} 当前版本为 v${existing.version}（传入 expected_version=v${input.expectedVersion}），请先重读后再关闭。`
+      throw new CodedError(
+        "collab.itemVersionConflictClose",
+        { id: itemId, current: existing.version, expected: input.expectedVersion },
+        409
       );
     }
 

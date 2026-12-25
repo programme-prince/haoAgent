@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import type { AxNodeRef } from "./cdp-session.js";
 
 export const MASKED_PASSWORD_VALUE = "••••••••";
@@ -199,13 +200,13 @@ export function computeSnapshotDelta(prevText: string, nextText: string, maxLine
 export function detectAuthNotice(url: string, title: string, snapshotText: string, hasPasswordField: boolean): string | null {
   const combined = `${url}\n${title}`.toLowerCase();
   if (hasPasswordField && /login|signin|sign-in|auth|passport|account|登录|登入/.test(combined)) {
-    return "当前页面需要登录，请在内置浏览器标签中手动登录，或点击导入浏览器 Cookie。";
+    return dtCurrent("browser.loginRequired");
   }
   if (/accounts\.google\.com\/|login\.microsoftonline\.com\/|github\.com\/login/.test(combined)) {
-    return "当前页面已跳转至登录页，请在内置浏览器中完成登录后重试。";
+    return dtCurrent("browser.redirectedToLogin");
   }
   if (/请先登录|sign in to continue|log in to continue/i.test(snapshotText.slice(0, 2000))) {
-    return "页面提示需要登录才能继续操作，请手动登录或导入浏览器 Cookie。";
+    return dtCurrent("browser.loginPrompted");
   }
   return null;
 }
