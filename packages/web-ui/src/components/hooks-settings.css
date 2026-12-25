@@ -90,7 +90,7 @@
   min-width: 0;
 }
 
-.hooks-event-pill {
+.hooks-row .hooks-event-pill {
   padding: var(--space-2xs) var(--space-md);
   font-size: var(--font-label-xs-size);
   font-weight: var(--font-label-xs-weight);
@@ -191,7 +191,7 @@
   width: 100%;
 }
 
-.hooks-args-input {
+textarea.hooks-args-input {
   min-height: 60px;
   resize: vertical;
   font-family: var(--font-code-sm-family);
