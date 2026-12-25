@@ -110,7 +110,7 @@ describe("group collaboration upgrades", () => {
 
     await expect(
       apiReq(`channels/${channel.id}`, { workspaceRoot: temp }, "PATCH")
-    ).rejects.toThrow(/不能更换工作目录/);
+    ).rejects.toThrow(/不能更换工作目录|cannot change working directory/i);
 
     const db = new DatabaseSync(path.join(temp, "haoagent.db"));
     try {

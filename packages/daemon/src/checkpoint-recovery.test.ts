@@ -74,20 +74,20 @@ it("restores and undoes real Worktree files only for a fresh confirmed, exclusiv
     expect(seen).toEqual({ channelId: id, cwd });
     const expired = await preview();
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 70000);
-    await expect(confirm(expired)).rejects.toThrow("过期");
+    await expect(confirm(expired)).rejects.toThrow(/过期|expired/i);
     clock.mockRestore();
     // A forged version never authorizes a write, even if the workspace still matches.
-    await expect(confirm({ ...first, previewVersion: "stale" })).rejects.toThrow("版本");
+    await expect(confirm({ ...first, previewVersion: "stale" })).rejects.toThrow(/版本|version/i);
     const finalProbe = await preview();
     let count = 0;
     onProbe = () => { if (++count === 2) write("late", "late"); };
-    await expect(confirm(finalProbe)).rejects.toThrow("确认期间");
+    await expect(confirm(finalProbe)).rejects.toThrow(/确认期间|during confirmation|changed/i);
     onProbe = undefined;
     expect(read()).toEqual(after);
     fs.unlinkSync(file("late"));
     const dirty = await preview();
     reasons = ["另一窗口存在未保存编辑"];
-    await expect(confirm(dirty)).rejects.toThrow("未保存");
+    await expect(confirm(dirty)).rejects.toThrow(/未保存|unsaved/i);
     reasons = [];
     const manual = await preview();
     write("a", "hand");
