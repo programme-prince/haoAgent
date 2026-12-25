@@ -16,7 +16,8 @@ describe("UserHooksRunner", () => {
 
       const script = (outFile: string) => [
         "-e",
-        `let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>require('fs').writeFileSync(${JSON.stringify(outFile)},d));`,
+        "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>require('fs').writeFileSync(process.argv[1],d));",
+        outFile,
       ];
 
       fs.writeFileSync(

@@ -78,22 +78,52 @@ export function parseReferenceUri(uri: string): { kind: ReferenceKind; id: strin
   }
 }
 
-const REFERENCE_TOKEN_RE = /@?\[([^\]]+)\]\((hao:\/\/[a-z]+\/[^)\s]+)\)/g;
-
 /**
- * Extracts all unique `hao://` references embedded in Markdown text.
+ * Extracts all unique `hao://` references embedded in Markdown text using a
+ * linear-time scanner (avoids polynomial regex backtracking on untrusted input).
  */
 export function extractReferencesFromText(text: string): ParsedReference[] {
   if (!text || !text.includes("hao://")) return [];
   const results: ParsedReference[] = [];
   const seen = new Set<string>();
-  REFERENCE_TOKEN_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = REFERENCE_TOKEN_RE.exec(text)) !== null) {
-    const [raw, label, uri] = match;
+  let cursor = 0;
+
+  while (cursor < text.length) {
+    const markerIdx = text.indexOf("](hao://", cursor);
+    if (markerIdx === -1) break;
+    cursor = markerIdx + 8;
+
+    const uriStart = markerIdx + 2;
+    let uriEnd = uriStart;
+    while (uriEnd < text.length) {
+      const ch = text.charCodeAt(uriEnd);
+      if (ch === 41 /* ) */ || ch <= 32 /* whitespace */) break;
+      uriEnd++;
+    }
+    if (uriEnd >= text.length || text.charCodeAt(uriEnd) !== 41 /* ) */) continue;
+
+    const uri = text.slice(uriStart, uriEnd);
     const parsed = parseReferenceUri(uri);
-    if (!parsed) continue;
+    if (!parsed) {
+      cursor = uriEnd + 1;
+      continue;
+    }
+
+    const labelStart = text.lastIndexOf("[", markerIdx - 1);
+    if (labelStart === -1 || labelStart + 1 >= markerIdx) {
+      cursor = uriEnd + 1;
+      continue;
+    }
+    const label = text.slice(labelStart + 1, markerIdx);
+    if (label.includes("]")) {
+      cursor = uriEnd + 1;
+      continue;
+    }
+
+    const hasAt = labelStart > 0 && text.charCodeAt(labelStart - 1) === 64 /* @ */;
+    const raw = text.slice(hasAt ? labelStart - 1 : labelStart, uriEnd + 1);
     const canonicalUri = buildReferenceUri(parsed.kind, parsed.id);
+    cursor = uriEnd + 1;
     if (seen.has(canonicalUri)) continue;
     seen.add(canonicalUri);
     results.push({
@@ -104,6 +134,7 @@ export function extractReferencesFromText(text: string): ParsedReference[] {
       id: parsed.id,
     });
   }
+
   return results;
 }
 
