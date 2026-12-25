@@ -658,6 +658,9 @@
       "startAria": "Start date",
       "endAria": "End date",
       "to": "to",
+      "calendarAria": "Choose a date range",
+      "prevMonth": "Previous month",
+      "nextMonth": "Next month",
       "invalid": "Please select a valid date range"
     },
     "loading": "Loading usage…",

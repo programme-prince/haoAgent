@@ -658,6 +658,9 @@
       "startAria": "开始日期",
       "endAria": "结束日期",
       "to": "至",
+      "calendarAria": "选择日期范围",
+      "prevMonth": "上个月",
+      "nextMonth": "下个月",
       "invalid": "请选择有效日期范围"
     },
     "loading": "正在读取用量…",

@@ -13,6 +13,7 @@ import { api } from "../api.js";
 import { IconRefresh, IconChevronLeft, IconChevronRight } from "../icons.js";
 import { TokenBadgeModal } from "./TokenBadgeModal.js";
 import { TokenBadgeCompactPill, TokenBadgeWall } from "./TokenBadgeWall.js";
+import { DateRangePicker } from "./DateRangePicker.js";
 import {
   FALLBACK_USD_TO_CNY_RATE,
   formatCostAmount,
@@ -380,7 +381,7 @@ export function UsagePanel({
       <TokenBadgeWall data={effectiveMilestones} onOpenBadge={handleOpenBadge} />
     )}
     {!compact && ranges}
-    {custom && <div className="usage-dates"><input type="date" aria-label={t("usage.dateRange.startAria")} value={start} onChange={e => { setStart(e.target.value); setPage(0); }} /> {t("usage.dateRange.to")} <input type="date" aria-label={t("usage.dateRange.endAria")} value={end} onChange={e => { setEnd(e.target.value); setPage(0); }} /></div>}
+    {custom && <DateRangePicker start={start} end={end} onChange={(nextStart, nextEnd) => { setStart(nextStart); setEnd(nextEnd); setPage(0); }} />}
     {result && error && <p className="usage-error" role="alert">{error}</p>}
     {!result ? <p role="status">{error || t("usage.loading")}</p> : !count ? <p>{t("usage.empty")}</p> : compact && models ?
       <ModelBreakdown rows={rows} ranks={ranks.model} sum={sum} span={span} last={last} animKey={`${period}-${refresh}`} currency={currency} usdToCnyRate={usdToCnyRate} /> : <>

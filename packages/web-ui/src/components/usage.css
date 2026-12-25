@@ -16,7 +16,7 @@
   width: min(100%, 480px); gap: 10px; padding: 12px; margin: 6px auto;
   background: color-mix(in srgb, var(--text) 2%, var(--bg-canvas)); border-radius: 12px;
 }
-.usage-line, .usage-pages, .usage-dates, .usage-legend { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 8px; }
+.usage-line, .usage-pages, .usage-legend { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 8px; }
 .usage-line { justify-content: space-between; }
 .usage-switch { display: flex; flex-wrap: wrap; min-width: 0; background: var(--bg-hover); padding: 3px; border-radius: 8px; width: fit-content; max-width: 100%; }
 .usage-switch button, .usage-icon, .usage-all { background: transparent; border: 0; color: var(--text-2); border-radius: 6px; font-size: 12px; cursor: pointer; }
