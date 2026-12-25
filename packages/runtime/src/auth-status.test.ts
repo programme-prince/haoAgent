@@ -4,11 +4,13 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  clearAntigravityAuthProbeCache,
   parseClaudeAuthStatusOutput,
   parseCodexCustomProvider,
   parseCodexCustomProviderInfo,
   parseOpenCodeAuthListDetails,
   parseOpenCodeAuthListOutput,
+  probeAntigravityAuthStatus,
   probeClaudeAuthStatus,
   probeCodexAuthStatus,
   probeOpenCodeAuthStatus,
@@ -308,5 +310,35 @@ base_url = "https://api.example.com/v1"
       authLabel: "已登录",
       authDetail: "已检测到官方本地凭证（auth.json）",
     });
+  });
+
+  it("caches unsupported `auth` subcommand for Antigravity CLI to avoid repeated spawns", async () => {
+    clearAntigravityAuthProbeCache();
+    const dir = makeTempHome();
+    const countFile = path.join(dir, "count.txt");
+    const script = path.join(dir, "agy-fake.cjs");
+    fs.writeFileSync(
+      script,
+      [
+        "const fs = require('node:fs');",
+        `const f = ${JSON.stringify(countFile)};`,
+        "const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) : 0;",
+        "fs.writeFileSync(f, String(n + 1));",
+        "console.error('Error: unexpected argument \"auth\"');",
+        "process.exit(2);",
+      ].join("\n")
+    );
+    const bin = process.platform === "win32" ? path.join(dir, "agy-fake.cmd") : path.join(dir, "agy-fake");
+    if (process.platform === "win32") {
+      fs.writeFileSync(bin, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+    } else {
+      fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+    }
+    const r1 = await probeAntigravityAuthStatus(bin);
+    const r2 = await probeAntigravityAuthStatus(bin);
+    expect(r1).toEqual({ authStatus: "unknown" });
+    expect(r2).toEqual({ authStatus: "unknown" });
+    expect(fs.readFileSync(countFile, "utf8")).toBe("1");
+    clearAntigravityAuthProbeCache();
   });
 });

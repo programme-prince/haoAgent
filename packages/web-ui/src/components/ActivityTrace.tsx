@@ -18,7 +18,12 @@ import {
   type SubsessionTimelineBlock,
   type ToolCallSnapshot,
 } from "@haoagent/shared";
-import { formatWsConnectionError, type WsConnectionState } from "../api.js";
+import {
+  api,
+  formatWsConnectionError,
+  type AntigravitySubagentTrace,
+  type WsConnectionState,
+} from "../api.js";
 import {
   IconBrain,
   IconChevronDown,
@@ -560,6 +565,64 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     return { verb: i18n.t("activity:trace.toolSteps.webFetch"), target: u ? u.slice(0, 72) : "URL", fullTarget: u || undefined, category: "read" };
   }
 
+  if (lower === "invoke_subagent") {
+    const subs = Array.isArray(args.subagents)
+      ? args.subagents.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+      : [];
+    const first = subs[0] ?? args;
+    const role = pickStr(first, ["role", "Role"]);
+    const typeName = pickStr(first, ["typeName", "type_name", "TypeName"]);
+    const prompt = pickStr(first, ["prompt", "initial_prompt", "Prompt"]);
+    const primaryLabel = role
+      ? typeName
+        ? `${role} (${typeName})`
+        : role
+      : typeName || (prompt ? (prompt.length > 72 ? `${prompt.slice(0, 72)}…` : prompt) : "");
+    const target =
+      subs.length > 1
+        ? `${primaryLabel ? `${primaryLabel} · ` : ""}${i18n.t("activity:trace.toolSteps.subagentCount", { count: subs.length })}`
+        : primaryLabel;
+    const fullTarget = [
+      role && typeName ? `${role} (${typeName})` : role || typeName,
+      prompt ? (prompt.length > 240 ? `${prompt.slice(0, 240)}…` : prompt) : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    return {
+      verb: i18n.t("activity:trace.toolSteps.invokeSubagent"),
+      target,
+      fullTarget: fullTarget || undefined,
+      category: "collab",
+    };
+  }
+  if (lower === "define_subagent") {
+    const name = pickStr(args, ["Name", "name"]);
+    return {
+      verb: i18n.t("activity:trace.toolSteps.defineSubagent"),
+      target: name,
+      fullTarget: name || undefined,
+      category: "collab",
+    };
+  }
+  if (lower === "manage_subagents") {
+    const action = pickStr(args, ["Action", "action"]);
+    return {
+      verb: i18n.t("activity:trace.toolSteps.manageSubagents"),
+      target: action,
+      fullTarget: action || undefined,
+      category: "collab",
+    };
+  }
+  if (lower === "send_message") {
+    const msg = pickStr(args, ["Message", "message"]);
+    return {
+      verb: i18n.t("activity:trace.toolSteps.sendMessage"),
+      target: msg ? (msg.length > 84 ? `${msg.slice(0, 84)}…` : msg) : "",
+      fullTarget: msg || undefined,
+      category: "collab",
+    };
+  }
+
   const hub = HUB_TOOL_META[lower];
   if (hub) {
     let val = pickStr(args, hub.keys);
@@ -672,6 +735,282 @@ function CopyActionButton({ text }: { text: string }) {
     >
       {copied ? t("trace.copy.copied") : t("trace.copy.copy")}
     </button>
+  );
+}
+
+interface NormalizedSubagentEntry {
+  role?: string;
+  typeName?: string;
+  prompt?: string;
+  conversationId?: string;
+  logUri?: string;
+  workspaceUris: string[];
+}
+
+function extractSubagentEntries(args: Record<string, unknown>): NormalizedSubagentEntry[] {
+  const fromArray = Array.isArray(args.subagents)
+    ? args.subagents.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    : [];
+  const rawList = fromArray.length > 0 ? fromArray : [args];
+  return rawList.map((item) => {
+    const role = pickStr(item, ["role", "Role"]);
+    const typeName = pickStr(item, ["typeName", "type_name", "TypeName"]);
+    const prompt = pickStr(item, ["prompt", "initial_prompt", "Prompt"]);
+    const conversationId = pickStr(item, ["conversationId", "conversation_id"]);
+    const logUri = pickStr(item, ["logUri", "log_uri"]);
+    const rawWorkspaces = item.workspaceUris ?? item.workspace_uris;
+    const workspaceUris = Array.isArray(rawWorkspaces)
+      ? rawWorkspaces.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      : [];
+    return {
+      ...(role ? { role } : {}),
+      ...(typeName ? { typeName } : {}),
+      ...(prompt ? { prompt } : {}),
+      ...(conversationId ? { conversationId } : {}),
+      ...(logUri ? { logUri } : {}),
+      workspaceUris,
+    };
+  });
+}
+
+function SubagentProgressPanel({
+  conversationId,
+  logUri,
+  parentStreaming,
+}: {
+  conversationId: string;
+  logUri?: string;
+  parentStreaming: boolean;
+}) {
+  const { t } = useTranslation("activity");
+  const [trace, setTrace] = useState<AntigravitySubagentTrace | null>(null);
+  const [loading, setLoading] = useState(true);
+  const targetKeyRef = useRef<string>("");
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | null = null;
+    const targetKey = `${conversationId}\0${logUri ?? ""}`;
+    if (targetKeyRef.current !== targetKey) {
+      targetKeyRef.current = targetKey;
+      setTrace(null);
+      setLoading(true);
+    }
+
+    const load = async () => {
+      try {
+        const result = await api.getAntigravitySubagentTrace(conversationId, logUri);
+        if (cancelled) return;
+        setTrace(result);
+        setLoading(false);
+        const waitingForStartupLog =
+          parentStreaming && !result.available && result.reason === "transcript_not_found";
+        const shouldPoll =
+          waitingForStartupLog ||
+          (result.available &&
+            (result.status === "running" || (parentStreaming && result.status === "unknown")));
+        if (shouldPoll) {
+          timer = window.setTimeout(() => {
+            void load();
+          }, 2500);
+        }
+      } catch {
+        if (cancelled) return;
+        setTrace({
+          available: false,
+          reason: "read_error",
+          conversationId,
+          status: "unknown",
+          steps: [],
+          stepCount: 0,
+        });
+        setLoading(false);
+      }
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [conversationId, logUri, parentStreaming]);
+
+  const waitingForTranscript =
+    parentStreaming && trace !== null && !trace.available && trace.reason === "transcript_not_found";
+
+  const statusLabel =
+    trace?.status === "running"
+      ? t("trace.subagentDetail.statusRunning")
+      : trace?.status === "completed"
+        ? t("trace.subagentDetail.statusCompleted")
+        : trace?.status === "error"
+          ? t("trace.subagentDetail.statusError")
+          : t("trace.subagentDetail.statusUnknown");
+  const statusClass =
+    trace?.status === "running" || trace?.status === "completed" || trace?.status === "error"
+      ? trace.status
+      : "unknown";
+
+  return (
+    <div className="trace-detail-section trace-subagent-progress">
+      <div className="trace-subagent-progress-head">
+        <span className="trace-detail-label">{t("trace.subagentDetail.progressLabel")}</span>
+        {trace?.available && (
+          <div className="trace-subagent-meta">
+            <span className={`trace-subagent-status is-${statusClass}`}>{statusLabel}</span>
+            {trace.model && <span className="trace-subagent-chip mono">{trace.model}</span>}
+            {trace.stepCount > 0 && (
+              <span className="trace-subagent-chip">
+                {t("trace.subagentDetail.stepCount", { count: trace.stepCount })}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+      {loading || waitingForTranscript ? (
+        <div className="trace-subagent-empty">{t("trace.subagentDetail.loading")}</div>
+      ) : !trace?.available ? (
+        <div className="trace-subagent-empty">{t("trace.subagentDetail.unavailable")}</div>
+      ) : (
+        <>
+          {trace.steps.length > 0 && (
+            <div className="trace-detail-section">
+              <div className="trace-detail-label">
+                {t("trace.subagentDetail.stepsLabel", { count: trace.steps.length })}
+              </div>
+              <div className="trace-subagent-steps">
+                {trace.steps.map((step, idx) => (
+                  <div key={`${step.stepIndex ?? idx}-${step.toolName}-${idx}`} className="trace-subagent-step">
+                    <span className={`trace-card-dot ${step.status}`} aria-hidden="true" />
+                    <span className="trace-subagent-step-name mono">{step.toolName}</span>
+                    {step.summary && (
+                      <span className="trace-subagent-step-summary" title={step.summary}>
+                        {step.summary}
+                      </span>
+                    )}
+                    {typeof step.durationMs === "number" && (
+                      <span className="trace-subagent-step-dur mono">
+                        {step.durationMs >= 1000
+                          ? `${(step.durationMs / 1000).toFixed(1)}s`
+                          : `${step.durationMs}ms`}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {trace.thinkingSummary && !trace.finalMessage && (
+            <div className="trace-detail-section">
+              <div className="trace-detail-label">{t("trace.subagentDetail.thinkingLabel")}</div>
+              <pre className="trace-detail-pre">{trace.thinkingSummary}</pre>
+            </div>
+          )}
+          {trace.finalMessage && (
+            <div className="trace-detail-section">
+              <div className="trace-subagent-final-head">
+                <div className="trace-detail-label">{t("trace.subagentDetail.finalMessageLabel")}</div>
+                <CopyActionButton text={trace.finalMessage} />
+              </div>
+              <div className="trace-subagent-final-md">
+                <MarkdownContent content={trace.finalMessage} />
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function SubagentDetailCard({
+  tc,
+  title,
+  effectiveStatus,
+  parentStreaming,
+}: {
+  tc: ToolCallSnapshot;
+  title: string;
+  effectiveStatus: ToolCallSnapshot["status"];
+  parentStreaming: boolean;
+}) {
+  const { t } = useTranslation("activity");
+  const entries = useMemo(() => extractSubagentEntries(tc.args ?? {}), [tc.args]);
+  const copyText =
+    entries
+      .map((entry) => entry.prompt || entry.conversationId || "")
+      .filter(Boolean)
+      .join("\n\n---\n\n") || JSON.stringify(tc.args ?? {}, null, 2);
+
+  return (
+    <div className="trace-detail-card trace-subagent-card">
+      <div className="trace-card-head">
+        <span className={`trace-card-dot ${effectiveStatus}`} aria-hidden="true" />
+        <span className="trace-card-title" title={title}>
+          {title}
+        </span>
+        <CopyActionButton text={copyText} />
+      </div>
+      <div className="trace-card-body">
+        {entries.map((entry, idx) => (
+          <div
+            key={entry.conversationId || `${entry.role || "sub"}-${idx}`}
+            className={entries.length > 1 ? "trace-subagent-entry" : undefined}
+          >
+            {(entry.role || entry.typeName) && (
+              <div className="trace-detail-section">
+                <div className="trace-detail-label">{t("trace.subagentDetail.roleLabel")}</div>
+                <div className="trace-subagent-meta">
+                  {entry.role && <span className="trace-subagent-chip is-strong">{entry.role}</span>}
+                  {entry.typeName && <span className="trace-subagent-chip mono">{entry.typeName}</span>}
+                </div>
+              </div>
+            )}
+            {entry.prompt && (
+              <div className="trace-detail-section">
+                <div className="trace-detail-label">{t("trace.subagentDetail.promptLabel")}</div>
+                <pre className="trace-detail-pre trace-subagent-prompt">{entry.prompt}</pre>
+              </div>
+            )}
+            {entry.workspaceUris.length > 0 && (
+              <div className="trace-detail-section">
+                <div className="trace-detail-label">{t("trace.subagentDetail.workspaceLabel")}</div>
+                <div className="trace-subagent-meta">
+                  {entry.workspaceUris.map((uri) => (
+                    <code key={uri} className="trace-subagent-chip mono">
+                      {uri}
+                    </code>
+                  ))}
+                </div>
+              </div>
+            )}
+            {entry.conversationId && (
+              <div className="trace-detail-section">
+                <div className="trace-detail-label">{t("trace.subagentDetail.conversationIdLabel")}</div>
+                <div className="trace-subagent-id-row">
+                  <code className="trace-subagent-chip mono">{entry.conversationId}</code>
+                  <CopyActionButton text={entry.conversationId} />
+                </div>
+              </div>
+            )}
+            {entry.conversationId && (
+              <SubagentProgressPanel
+                conversationId={entry.conversationId}
+                logUri={entry.logUri}
+                parentStreaming={parentStreaming}
+              />
+            )}
+          </div>
+        ))}
+        {tc.resultPreview &&
+          (effectiveStatus === "error" || !entries.some((entry) => Boolean(entry.conversationId))) && (
+            <div className="trace-detail-section">
+              <div className="trace-detail-label">{t("trace.command.outputPreview")}</div>
+              <pre className="trace-detail-pre">{tc.resultPreview}</pre>
+            </div>
+          )}
+      </div>
+    </div>
   );
 }
 
@@ -1439,7 +1778,14 @@ export function MessageTimeline(props: {
         )}
 
         {isStepOpen && hasDetails && (
-          isCommand ? (
+          tc.toolName.trim().toLowerCase() === "invoke_subagent" ? (
+            <SubagentDetailCard
+              tc={tc}
+              title={info.fullTarget || tc.toolName}
+              effectiveStatus={effectiveStatus}
+              parentStreaming={isStreaming}
+            />
+          ) : isCommand ? (
             <div className="trace-detail-card trace-detail-cmd">
               <div className="trace-card-head">
                 <span className={`trace-card-dot ${effectiveStatus}`} aria-hidden="true" />

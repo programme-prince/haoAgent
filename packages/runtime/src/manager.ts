@@ -122,9 +122,49 @@ const LOGIN_SPECS: Partial<
 };
 
 const HEALTH_CACHE_TTL_MS = 5 * 60 * 1000;
+const HEALTH_NEGATIVE_CACHE_TTL_MS = 15_000;
+const HEALTH_TRANSIENT_FAILURE_TTL_MS = 5_000;
+const HEALTH_CHECK_CONCURRENCY = 2;
 const LATEST_VERSION_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 const execFileAsync = promisify(execFile);
+
+function isTransientUnavailableHealth(info: RuntimeHealthInfo): boolean {
+  if (info.available) return false;
+  if (info.hintCode && /(?:ProbeTimeout|AcpTimeout|AcpUnavailable)$/.test(info.hintCode)) {
+    return true;
+  }
+  if (info.hint && /timeout|timed\s*out|超时|ETIMEDOUT|暂时无响应/i.test(info.hint)) {
+    return true;
+  }
+  return Boolean(info.binaryPath && fs.existsSync(info.binaryPath));
+}
+
+function cacheTtlForHealth(info: RuntimeHealthInfo): number {
+  if (info.available) return HEALTH_CACHE_TTL_MS;
+  return isTransientUnavailableHealth(info)
+    ? HEALTH_TRANSIENT_FAILURE_TTL_MS
+    : HEALTH_NEGATIVE_CACHE_TTL_MS;
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const runners = Array.from({ length: concurrency }, async () => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
 
 function healthCacheKey(
   binaryOverride: string | undefined,
@@ -486,12 +526,30 @@ export class RuntimeManager {
     checkedAt: number;
   } | null = null;
   private readonly lastHealthCache = new Map<RuntimeType, RuntimeHealthInfo>();
-  private readonly healthCacheMeta = new Map<RuntimeType, { checkedAt: number; key: string }>();
+  private readonly healthCacheMeta = new Map<RuntimeType, { checkedAt: number; key: string; ttlMs: number }>();
   private readonly inFlightHealthProbes = new Map<
     RuntimeType,
     { key: string; promise: Promise<RuntimeHealthInfo> }
   >();
   private inFlightVersionRefresh: Promise<boolean> | null = null;
+  private activeHealthProbeCount = 0;
+  private readonly healthProbeQueue: Array<() => void> = [];
+
+  private async runWithHealthProbeLimit<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.activeHealthProbeCount >= HEALTH_CHECK_CONCURRENCY) {
+      await new Promise<void>((resolve) => {
+        this.healthProbeQueue.push(resolve);
+      });
+    }
+    this.activeHealthProbeCount += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeHealthProbeCount -= 1;
+      const next = this.healthProbeQueue.shift();
+      if (next) next();
+    }
+  }
   private healthCacheEpoch = 0;
   private readonly activeInstalls = new Map<RuntimeType, Promise<RuntimeInstallResult>>();
   private readonly activeLogins = new Map<RuntimeType, ActiveLoginSession>();
@@ -802,16 +860,63 @@ export class RuntimeManager {
 
     const adapter = this.getAdapter(type);
     const epoch = this.healthCacheEpoch;
-    const probe = (async () => {
+    const probe = this.runWithHealthProbeLimit(async () => {
+      const startedAt = Date.now();
       const info = await adapter.checkHealth(binaryOverride, resolvedEnv);
+      const elapsedMs = Date.now() - startedAt;
+      const previous = this.lastHealthCache.get(type);
+      const previousMeta = this.healthCacheMeta.get(type);
+
+      if (!info.available && (info.binaryPath || isTransientUnavailableHealth(info))) {
+        console.warn(
+          `[runtime-health] ${type} probe failed in ${elapsedMs}ms: ${info.hintCode ?? info.hint ?? "unavailable"}`
+        );
+      }
+
+      // Guard against background revalidations downgrading a previously healthy runtime
+      // to unavailable on transient timeout while the binary still exists on disk.
+      const previousBinaryOnDisk = (() => {
+        if (!previous?.binaryPath) return false;
+        const resolvedPrev = path.isAbsolute(previous.binaryPath)
+          ? previous.binaryPath
+          : locateLocalExecutables(previous.binaryPath, {
+              env: resolvedEnv ? { ...process.env, ...resolvedEnv } : process.env,
+            })[0];
+        return Boolean(resolvedPrev && fs.existsSync(resolvedPrev));
+      })();
+      if (
+        !forceRefresh &&
+        !info.available &&
+        previous?.available === true &&
+        previousMeta?.key === cacheKey &&
+        isTransientUnavailableHealth(info) &&
+        previousBinaryOnDisk
+      ) {
+        console.warn(
+          `[runtime-health] keeping previous healthy cache for ${type} after transient failure (${elapsedMs}ms)`
+        );
+        if (this.adapters.get(type) === adapter && this.healthCacheEpoch === epoch) {
+          this.healthCacheMeta.set(type, {
+            checkedAt: Date.now(),
+            key: cacheKey,
+            ttlMs: HEALTH_TRANSIENT_FAILURE_TTL_MS,
+          });
+        }
+        return previous;
+      }
+
       const cachedLatest = !forceRefresh && info.available ? this.peekCachedLatestVersion(type) : undefined;
       const result = this.enrichHealthMetadata(adapter, info, cachedLatest);
       if (this.adapters.get(type) === adapter && this.healthCacheEpoch === epoch) {
         this.cacheHealth(adapter, result);
-        this.healthCacheMeta.set(type, { checkedAt: Date.now(), key: cacheKey });
+        this.healthCacheMeta.set(type, {
+          checkedAt: Date.now(),
+          key: cacheKey,
+          ttlMs: cacheTtlForHealth(result),
+        });
       }
       return result;
-    })();
+    });
 
     const wrapped = probe.finally(() => {
       if (this.inFlightHealthProbes.get(type)?.promise === wrapped) {
@@ -846,7 +951,7 @@ export class RuntimeManager {
       const meta = this.healthCacheMeta.get(type);
       const cached = this.lastHealthCache.get(type);
       if (meta && cached && meta.key === cacheKey) {
-        const isFresh = Date.now() - meta.checkedAt < HEALTH_CACHE_TTL_MS;
+        const isFresh = Date.now() - meta.checkedAt < meta.ttlMs;
         if (isFresh) {
           base = cached;
         } else if (allowStale) {
@@ -953,15 +1058,16 @@ export class RuntimeManager {
     }
   ): Promise<RuntimeHealthInfo[]> {
     const revalidations: Array<Promise<unknown>> = [];
-    const results = await Promise.all(
-      Array.from(this.adapters.keys(), (type) =>
+    const results = await mapWithConcurrency(
+      Array.from(this.adapters.keys()),
+      HEALTH_CHECK_CONCURRENCY,
+      (type) =>
         this.checkHealthWithUpdates(type, binaryOverrides?.[type], {
           checkUpdates: options?.checkUpdates,
           forceRefresh: options?.forceRefresh,
           allowStale: options?.allowStale,
           revalidations,
         })
-      )
     );
     if (revalidations.length > 0 && options?.onRevalidated) {
       const onRevalidated = options.onRevalidated;

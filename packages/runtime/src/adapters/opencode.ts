@@ -8,7 +8,9 @@ import type {
   RuntimeSession,
   StartSessionOptions,
 } from "../interface.js";
-import { probeCliBinary } from "../shared/process.js";
+import { probeCliBinary, isTransientProbeError } from "../shared/process.js";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import fs from "node:fs";
 import { discoverOpenCodeModels } from "./opencode/catalog.js";
 import {
   fetchManagedCustomApiModels,
@@ -44,13 +46,26 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
     };
 
     try {
-      const { version, binaryPath: resolvedPath } = await probeCliBinary(bin);
+      const { version, binaryPath: resolvedPath } = await probeCliBinary(bin, { env: probeEnv });
+      const effectiveBin = resolvedPath || bin;
       const customAccountDir = resolveOpenCodeAccountDirFromEnv(env);
-      const [customModels, rawAuth] = await Promise.all([
-        fetchManagedCustomApiModels("opencode", customAccountDir),
-        probeOpenCodeAuthStatus(bin, probeEnv),
-      ]);
-      const models = customModels ?? (await discoverOpenCodeModels(bin));
+      let models: RuntimeHealthInfo["models"];
+      let rawAuth: Awaited<ReturnType<typeof probeOpenCodeAuthStatus>>;
+      if (customAccountDir) {
+        const [customModels, authRes] = await Promise.all([
+          fetchManagedCustomApiModels("opencode", customAccountDir).catch(() => null),
+          probeOpenCodeAuthStatus(effectiveBin, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
+        ]);
+        rawAuth = authRes;
+        models = customModels ?? (await discoverOpenCodeModels(effectiveBin).catch(() => []));
+      } else {
+        const [authRes, discoveredModels] = await Promise.all([
+          probeOpenCodeAuthStatus(effectiveBin, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
+          discoverOpenCodeModels(effectiveBin).catch(() => []),
+        ]);
+        rawAuth = authRes;
+        models = discoveredModels;
+      }
       const hasBuiltInFreeModels = models.some((m) => m.id.startsWith("opencode/"));
       let auth = rawAuth;
       if (hasBuiltInFreeModels) {
@@ -68,7 +83,21 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
         }
       }
       return { ...meta, available: true, version, binaryPath: resolvedPath, models, ...auth };
-    } catch {
+    } catch (error) {
+      const located = locateLocalExecutables(bin, { env: probeEnv })[0];
+      const existingPath = located && fs.existsSync(located) ? located : undefined;
+      if (existingPath && isTransientProbeError(error)) {
+        const detail = error instanceof Error ? error.message : String(error);
+        console.warn(`[opencode] health probe timed out for ${existingPath}: ${detail}`);
+        return {
+          ...meta,
+          available: false,
+          binaryPath: existingPath,
+          hint: `检测到 OpenCode CLI (${existingPath})，但本次探测超时或暂时无响应，请稍后刷新重试`,
+          hintCode: "runtime.hint.openCodeProbeTimeout",
+          hintParams: { bin: existingPath },
+        };
+      }
       return {
         ...meta,
         available: false,

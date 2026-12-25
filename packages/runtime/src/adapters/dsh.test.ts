@@ -969,6 +969,73 @@ describe("DSH health-check model probing", () => {
     expect(session.externalSessionId).toBe("sid-live");
     expect(getCachedDshModels().map((model) => model.id)).toContain(PRO_OFFICIAL);
   });
+
+  it("skips Windows registry query when a fast candidate succeeds", async () => {
+    let regCalled = false;
+    execFileState.impl = (bin, _args, cb) => {
+      if (bin === "reg") {
+        regCalled = true;
+        cb(new Error("should not query registry"));
+        return;
+      }
+      cb(null, "", "");
+    };
+    try {
+      vi.spyOn(processTools, "probeCliBinary").mockResolvedValue({
+        version: "0.4.2",
+        binaryPath: "dsh",
+        rawStdout: "dsh 0.4.2",
+      });
+      vi.spyOn(processTools, "execCli").mockResolvedValue({ stdout: PROBE_TEXT, stderr: "" });
+      installProbeRpc((method) => {
+        if (method === "initialize") return {};
+        if (method === "session/new") return { sessionId: "sid-fast", configOptions: sampleConfigOptions() };
+        return {};
+      });
+      const health = await new DshAdapter().checkHealth();
+      expect(health.available).toBe(true);
+      expect(regCalled).toBe(false);
+    } finally {
+      execFileState.impl = null;
+    }
+  });
+
+  it("retries --profile acp --help once on timeout and reports dshAcpTimeout if it still times out", async () => {
+    let helpAttempts = 0;
+    vi.spyOn(processTools, "probeCliBinary").mockResolvedValue({
+      version: "0.4.2",
+      binaryPath: "dsh",
+      rawStdout: "dsh 0.4.2",
+    });
+    vi.spyOn(processTools, "execCli").mockImplementation(async (_bin, args) => {
+      if (args.includes("--help")) {
+        helpAttempts += 1;
+        throw Object.assign(new Error("Command timed out"), { killed: true, signal: "SIGTERM" });
+      }
+      return { stdout: "", stderr: "" };
+    });
+    const health = await new DshAdapter().checkHealth();
+    expect(health.available).toBe(false);
+    expect(health.hintCode).toBe("runtime.hint.dshAcpTimeout");
+    expect(helpAttempts).toBe(2);
+  });
+
+  it("reports dshProbeTimeout with binaryPath when an existing dsh binary times out on --version", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-dsh-timeout-"));
+    try {
+      const fakeBin = path.join(dir, process.platform === "win32" ? "dsh.cmd" : "dsh");
+      fs.writeFileSync(fakeBin, "");
+      vi.spyOn(processTools, "probeCliBinary").mockRejectedValue(
+        Object.assign(new Error("Command timed out"), { killed: true, signal: "SIGTERM" })
+      );
+      const health = await new DshAdapter().checkHealth(fakeBin);
+      expect(health.available).toBe(false);
+      expect(health.binaryPath).toBe(fakeBin);
+      expect(health.hintCode).toBe("runtime.hint.dshProbeTimeout");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("DSH permission mode mapping", () => {

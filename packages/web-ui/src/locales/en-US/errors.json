@@ -465,13 +465,19 @@
     "hint": {
       "acpNotFound": "ACP executable ({{bin}}) was not detected. Install @agentclientprotocol/claude-agent-acp or configure a custom path.",
       "antigravityNotFound": "Antigravity CLI ({{bin}}) was not detected. Install it or specify an executable path.",
+      "antigravityProbeTimeout": "Antigravity CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
       "claudeNotFound": "claude CLI was not detected. Install Claude Code and sign in (claude auth login).",
+      "claudeProbeTimeout": "claude CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
       "codexNotFound": "codex CLI was not detected. Install @openai/codex and sign in (codex login).",
+      "codexProbeTimeout": "codex CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
       "dshNotFound": "DeepSeek Harness CLI ({{bin}}) was not detected. Install the DeepSeek Harness desktop app or enter dsh.cmd / full path in settings.",
+      "dshProbeTimeout": "DeepSeek Harness CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
       "dshAcpHelpMismatch": "The dsh command was found, but its --profile acp help output is unexpected. Please upgrade DeepSeek Harness.",
+      "dshAcpTimeout": "dsh ({{version}}) was found, but the ACP service probe timed out. Please refresh and retry.",
       "dshAcpUnavailable": "dsh ({{version}}) was found, but the ACP service is unavailable ({{bin}} --profile acp --help failed): {{detail}}",
       "mockOffline": "Built-in offline debug adapter; does not consume external tokens.",
       "openCodeNotFound": "OpenCode CLI ({{bin}}) was not detected. Install it or configure a custom path.",
+      "openCodeProbeTimeout": "OpenCode CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
       "piNotFound": "Pi CLI ({{bin}}) was not detected. Install it or configure a custom path."
     },
     "modelDesc": {

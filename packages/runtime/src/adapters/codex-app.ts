@@ -28,7 +28,8 @@ import {
   recordStreamedCommandDelta,
   type StreamedCommandOutputState,
 } from "../shared/command-output.js";
-import { probeCliBinary } from "../shared/process.js";
+import { isTransientProbeError, probeCliBinary } from "../shared/process.js";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 import { fetchManagedCustomApiModels } from "../shared/custom-api-models.js";
 import {
   AsyncEventQueue,
@@ -787,12 +788,12 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
     };
     try {
       const { version, binaryPath: resolvedPath, rawStdout: stdout } = await probeCliBinary(bin, {
-        versionTimeoutMs: 5000,
         firstLineOnly: false,
+        env: probeEnv,
       });
       const [models, auth] = await Promise.all([
-        fetchCodexLiveModels(bin, env),
-        probeCodexAuthStatus(bin, probeEnv),
+        fetchCodexLiveModels(bin, env).catch(() => []),
+        probeCodexAuthStatus(bin, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
       ]);
       const parts = stdout.match(/(\d+)\.(\d+)\.(\d+)/);
       const automatic = Boolean(parts && (Number(parts[1]) > 0 || Number(parts[2]) >= 174));
@@ -810,7 +811,22 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
               reason: "此 Codex 版本未验证原生自动审查，请更新到 0.174.0 或更新版本",
             },
       };
-    } catch {
+    } catch (error) {
+      const located = locateLocalExecutables(bin, { env: probeEnv })[0];
+      const existingPath = located && fs.existsSync(located) ? located : undefined;
+      if (existingPath && isTransientProbeError(error)) {
+        const detail = error instanceof Error ? error.message : String(error);
+        console.warn(`[codex-app] health probe timed out for ${existingPath}: ${detail}`);
+        return {
+          ...meta,
+          available: false,
+          binaryPath: existingPath,
+          models: [],
+          hint: `检测到 codex CLI (${existingPath})，但本次探测超时或暂时无响应，请稍后刷新重试`,
+          hintCode: "runtime.hint.codexProbeTimeout",
+          hintParams: { bin: existingPath },
+        };
+      }
       return {
         ...meta,
         available: false,

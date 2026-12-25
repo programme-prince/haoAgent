@@ -152,6 +152,37 @@ export function resolveApiUrl(pathOrUrl: string): string {
   return `${getApiBase()}${pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`}`;
 }
 
+export interface AntigravitySubagentStep {
+  stepIndex?: number;
+  toolName: string;
+  summary?: string;
+  status: "running" | "completed" | "error";
+  durationMs?: number;
+  thinking?: string;
+}
+
+export interface AntigravitySubagentTrace {
+  available: boolean;
+  reason?:
+    | "invalid_conversation_id"
+    | "path_out_of_bounds"
+    | "transcript_not_found"
+    | "read_error";
+  conversationId: string;
+  status: "running" | "completed" | "error" | "unknown";
+  model?: string;
+  steps: AntigravitySubagentStep[];
+  thinkingSummary?: string;
+  finalMessage?: string;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+  };
+  updatedAt?: string;
+  stepCount: number;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -500,6 +531,34 @@ export const api = {
     request<{ runtimes: RuntimeHealthInfo[] }>(
       `/api/v1/runtimes/health${forceRefresh ? "?refresh=1" : ""}`
     ),
+  getAntigravitySubagentTrace: async (
+    conversationId: string,
+    logUri?: string
+  ): Promise<AntigravitySubagentTrace> => {
+    const query = logUri ? `?logUri=${encodeURIComponent(logUri)}` : "";
+    try {
+      return await request<AntigravitySubagentTrace>(
+        `/api/v1/runtimes/antigravity/subagents/${encodeURIComponent(conversationId)}/trace${query}`
+      );
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 400 || error.status === 403 || error.status === 404)) {
+        return {
+          available: false,
+          reason:
+            error.status === 400
+              ? "invalid_conversation_id"
+              : error.status === 403
+                ? "path_out_of_bounds"
+                : "transcript_not_found",
+          conversationId,
+          status: "unknown",
+          steps: [],
+          stepCount: 0,
+        };
+      }
+      throw error;
+    }
+  },
   installRuntime: (type: RuntimeType) =>
     request<RuntimeInstallResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/install`, {
       method: "POST",

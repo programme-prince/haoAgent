@@ -1095,6 +1095,18 @@ export function SettingsPage(props: {
             : ts("runtimes.login.titleDefault");
     const runtimeName = localizeRuntimeDisplayName(rt.type, rt.displayName);
     const runtimeDescription = localizeRuntimeDescription(rt.type, rt.description);
+    const localizedHint = rt.hintCode
+      ? localizeCodedText(rt.hintCode, rt.hintParams, rt.hint)
+      : localizeDaemonError(rt.hint);
+    const isProbeFailure =
+      !installed &&
+      (Boolean(rt.binaryPath) ||
+        Boolean(rt.hintCode && /(?:ProbeTimeout|AcpTimeout|AcpUnavailable|AcpHelpMismatch)$/.test(rt.hintCode)));
+    const subtitleText = installed
+      ? rt.binaryPath || runtimeDescription || rt.type
+      : isProbeFailure && localizedHint
+        ? localizedHint
+        : runtimeDescription || localizedHint || rt.type;
 
     return (
       <div key={rt.type} className="cli-row-wrap">
@@ -1128,12 +1140,11 @@ export function SettingsPage(props: {
                 <span className="cli-latest-badge">{ts("runtimes.row.latest")}</span>
               )}
             </div>
-            <div className="cli-row-sub mono" title={installed ? rt.binaryPath : runtimeDescription}>
-              {installed
-                ? rt.binaryPath || runtimeDescription || rt.type
-                : runtimeDescription ||
-                  (rt.hintCode ? localizeCodedText(rt.hintCode, rt.hintParams, rt.hint) : localizeDaemonError(rt.hint)) ||
-                  rt.type}
+            <div
+              className="cli-row-sub mono"
+              title={installed ? rt.binaryPath : isProbeFailure && localizedHint ? localizedHint : runtimeDescription}
+            >
+              {subtitleText}
               {installed && rt.type === "dsh" && (
                 <span style={{ marginLeft: 8, fontWeight: 400, opacity: 0.75 }}>
                   · {ts("runtimes.row.updateManagedByDsh")}

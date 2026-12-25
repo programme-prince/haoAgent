@@ -2,7 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { probeCliBinary, resolveCliCommand } from "./process.js";
+import {
+  isBinaryMissingError,
+  isProbeTimeoutError,
+  isTransientProbeError,
+  probeCliBinary,
+  resolveCliCommand,
+} from "./process.js";
 
 it.skipIf(process.platform !== "win32")("supports a fixed version probe for vendor batch wrappers", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "版本 & 焦点 (%TEMP%)!-"));
@@ -59,5 +65,59 @@ describe("resolveCliCommand", () => {
 
     expect(() => resolveCliCommand(shim, ["bad%arg"], process.env)).toThrow();
     expect(() => resolveCliCommand(shim, ['bad"arg'], process.env)).toThrow();
+  });
+});
+
+describe("probeCliBinary retry and error classification", () => {
+  it("classifies timeout, missing binary, and transient probe errors accurately", () => {
+    expect(isProbeTimeoutError(Object.assign(new Error("killed"), { killed: true, signal: "SIGTERM" }))).toBe(true);
+    expect(isProbeTimeoutError(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }))).toBe(true);
+    expect(isProbeTimeoutError(Object.assign(new Error("missing"), { code: "ENOENT" }))).toBe(false);
+
+    expect(isBinaryMissingError(Object.assign(new Error("spawn foo ENOENT"), { code: "ENOENT" }))).toBe(true);
+    expect(isBinaryMissingError(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }))).toBe(false);
+
+    expect(isTransientProbeError(Object.assign(new Error("busy"), { code: "EBUSY" }))).toBe(true);
+    expect(isTransientProbeError(Object.assign(new Error("missing"), { code: "ENOENT" }))).toBe(false);
+  });
+
+  it("retries once on timeout when the binary exists and returns version on the second attempt", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-probe-retry-"));
+    try {
+      const marker = path.join(dir, "attempt.marker");
+      const script = path.join(dir, "slow-once.cjs");
+      fs.writeFileSync(
+        script,
+        [
+          "const fs = require('node:fs');",
+          `const marker = ${JSON.stringify(marker)};`,
+          "if (!fs.existsSync(marker)) {",
+          "  fs.writeFileSync(marker, '1');",
+          "  setTimeout(() => process.exit(0), 5000);",
+          "} else {",
+          "  console.log('fixture-2.0.0');",
+          "}",
+        ].join("\n")
+      );
+      const bin = process.platform === "win32" ? path.join(dir, "slow-once.cmd") : path.join(dir, "slow-once");
+      if (process.platform === "win32") {
+        fs.writeFileSync(bin, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+      } else {
+        fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+      }
+      const res = await probeCliBinary(bin, { versionTimeoutMs: 1200, retryDelayMs: 20 });
+      expect(res.version).toBe("fixture-2.0.0");
+      expect(fs.existsSync(marker)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not retry when binary does not exist (ENOENT)", async () => {
+    const start = Date.now();
+    await expect(
+      probeCliBinary("__haoagent_missing_binary_xyz__", { versionTimeoutMs: 500, retryDelayMs: 1000 })
+    ).rejects.toThrow();
+    expect(Date.now() - start).toBeLessThan(900);
   });
 });

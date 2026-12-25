@@ -465,13 +465,19 @@
     "hint": {
       "acpNotFound": "未检测到 ACP 可执行文件 ({{bin}})，可安装 @agentclientprotocol/claude-agent-acp 或配置自定义路径",
       "antigravityNotFound": "未检测到 Antigravity CLI ({{bin}})，可按需点击安装或指定可执行路径",
+      "antigravityProbeTimeout": "检测到 Antigravity CLI ({{bin}})，但本次探测超时或暂时无响应，请稍后刷新重试",
       "claudeNotFound": "未检测到 claude CLI，请先安装 Claude Code 并完成登录 (claude auth login)",
+      "claudeProbeTimeout": "检测到 claude CLI ({{bin}})，但本次探测超时或暂时无响应，请稍后刷新重试",
       "codexNotFound": "未检测到 codex CLI，请先安装 @openai/codex 并完成登录 (codex login)",
+      "codexProbeTimeout": "检测到 codex CLI ({{bin}})，但本次探测超时或暂时无响应，请稍后刷新重试",
       "dshNotFound": "未检测到 DeepSeek Harness CLI ({{bin}})。请先安装 DeepSeek Harness 桌面端，或在设置中填写 dsh.cmd / 完整路径。",
+      "dshProbeTimeout": "检测到 DeepSeek Harness CLI ({{bin}})，但本次探测超时或暂时无响应，请稍后刷新重试",
       "dshAcpHelpMismatch": "检测到 dsh 命令，但 --profile acp 帮助信息与预期不符，请升级 DeepSeek Harness。",
+      "dshAcpTimeout": "检测到 dsh ({{version}})，但 ACP 服务探测超时，请稍后刷新重试",
       "dshAcpUnavailable": "检测到 dsh ({{version}})，但 ACP 服务不可用（{{bin}} --profile acp --help 失败）：{{detail}}",
       "mockOffline": "内置离线调试适配器，不消耗外部 Token",
       "openCodeNotFound": "未检测到 OpenCode CLI ({{bin}})，可按需点击安装或配置自定义路径",
+      "openCodeProbeTimeout": "检测到 OpenCode CLI ({{bin}})，但本次探测超时或暂时无响应，请稍后刷新重试",
       "piNotFound": "未检测到 Pi CLI ({{bin}})，可按需点击安装或配置自定义路径"
     },
     "modelDesc": {

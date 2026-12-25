@@ -32,6 +32,8 @@ import type {
 import { readClaudeContext } from "../context/claude-context.js";
 import { fetchManagedCustomApiModels } from "../shared/custom-api-models.js";
 import { TodoPlanTracker } from "../shared/plan-extract.js";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { isTransientProbeError, probeCliBinary } from "../shared/process.js";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
@@ -86,10 +88,22 @@ async function nextWithin<T>(iterator: AsyncIterator<T>, timeoutMs: number): Pro
   }
 }
 
-async function resolveClaudeExecutable(bin: string): Promise<string> {
-  if (process.platform !== "win32") return bin;
-  const located = fs.existsSync(bin) ? bin :
-    (await execFileAsync("where.exe", [bin], { timeout: 3000 })).stdout.trim().split(/\r?\n/)[0];
+async function resolveClaudeExecutable(bin: string, env?: NodeJS.ProcessEnv): Promise<string> {
+  const effectiveEnv = env ?? process.env;
+  if (process.platform !== "win32") {
+    return locateLocalExecutables(bin, { env: effectiveEnv })[0] ?? bin;
+  }
+  const direct = locateLocalExecutables(bin, { env: effectiveEnv })[0];
+  let located = direct || (fs.existsSync(bin) ? bin : undefined);
+  if (!located) {
+    located = (await execFileAsync("where.exe", [bin], { timeout: 8000, env: effectiveEnv })).stdout
+      .trim()
+      .split(/\r?\n/)[0]
+      ?.trim();
+  }
+  if (!located) {
+    throw new Error(`未找到 claude 可执行文件 (${bin})`);
+  }
   if (/\.exe$/i.test(located)) return located;
   const npmNative = path.join(path.dirname(located), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
   if (fs.existsSync(npmNative)) return npmNative;
@@ -100,7 +114,16 @@ async function probeClaudeAutomatic(
   binary: string,
   env?: Record<string, string>
 ): Promise<NonNullable<RuntimeHealthInfo["automaticApproval"]>> {
-  const { stdout } = await execFileAsync(binary, ["--help"], { timeout: 5000 });
+  const probeEnv = env && Object.keys(env).length > 0 ? { ...process.env, ...env } : process.env;
+  let stdout = "";
+  try {
+    const res = await execFileAsync(binary, ["--help"], { timeout: 10_000, env: probeEnv });
+    stdout = res.stdout;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(`[claude-sdk] automaticApproval probe failed for ${binary}: ${detail}`);
+    return { available: false, reason: "探测本机 Claude Code auto 模式超时或失败，请稍后刷新重试" };
+  }
   const modes = stdout.match(/--permission-mode <mode>[\s\S]*?(?=\n  --|$)/)?.[0];
   if (!modes?.includes('"auto"')) return { available: false, reason: "本机 Claude Code 不支持 auto 模式" };
   try {
@@ -897,24 +920,54 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
       docsUrl: "https://docs.anthropic.com/en/docs/claude-code/overview",
       isDebug: false,
     };
+    let resolvedExecutable: string | undefined;
     try {
-      const executable = await resolveClaudeExecutable(bin);
-      const { stdout } = await execFileAsync(executable, ["--version"], { timeout: 5000 });
+      const executable = await resolveClaudeExecutable(bin, probeEnv);
+      resolvedExecutable = executable;
+      const { version, binaryPath: probedPath } = await probeCliBinary(executable, {
+        env: probeEnv,
+        firstLineOnly: false,
+      });
+      const effectiveBinary = probedPath || executable;
       const [automaticApproval, auth, models] = await Promise.all([
-        probeClaudeAutomatic(executable, env),
-        probeClaudeAuthStatus(executable, probeEnv),
-        readClaudeLocalModels(executable, env),
+        probeClaudeAutomatic(effectiveBinary, env),
+        probeClaudeAuthStatus(effectiveBinary, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
+        readClaudeLocalModels(effectiveBinary, env).catch(() => []),
       ]);
       return {
         ...meta,
         available: true,
-        version: stdout.trim(),
-        binaryPath: executable,
+        version,
+        binaryPath: effectiveBinary,
         models,
         automaticApproval,
         ...auth,
       };
-    } catch {
+    } catch (error) {
+      const located =
+        locateLocalExecutables(resolvedExecutable ?? bin, { env: probeEnv })[0] ??
+        resolvedExecutable;
+      let existingPath: string | undefined;
+      if (located && path.isAbsolute(located)) {
+        try {
+          if (fs.statSync(located).isFile()) existingPath = located;
+        } catch {
+          // ignore
+        }
+      }
+      if (existingPath && isTransientProbeError(error)) {
+        const detail = error instanceof Error ? error.message : String(error);
+        console.warn(`[claude-sdk] health probe timed out for ${existingPath}: ${detail}`);
+        return {
+          ...meta,
+          available: false,
+          binaryPath: existingPath,
+          models: [],
+          hint: `检测到 claude CLI (${existingPath})，但本次探测超时或暂时无响应，请稍后刷新重试`,
+          hintCode: "runtime.hint.claudeProbeTimeout",
+          hintParams: { bin: existingPath },
+        };
+      }
       return {
         ...meta,
         available: false,
