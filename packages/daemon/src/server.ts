@@ -2957,7 +2957,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const originHeader = req.headers.origin;
         if (originHeader && originHeader !== "null" && originHeader !== getPreviewOrigin() &&
             !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader)) {
-          return sendJson(res, 403, { error: "请在 haoAgent 中查看 Git 身份" });
+          return sendError(res, req, 403, "server.gitIdentityDesktopOnly", undefined, resolveRequestLocale(req));
         }
         const cwdParam = url.searchParams.get("cwd") || undefined;
         const identity = await getGitUserIdentity(cwdParam);
@@ -3035,7 +3035,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const fileUploadMatch = pathname.match(/^\/api\/v1\/(bots|channels)\/([^/]+)\/file-upload$/);
       if (fileUploadMatch && req.method === "POST") {
         if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
-          return sendJson(res, 415, { error: "请发送 JSON 请求" });
+          return sendError(res, req, 415, "server.jsonRequestRequired", undefined, resolveRequestLocale(req));
         }
         const id = decodeURIComponent(fileUploadMatch[2]);
         const body = (await readJsonBody(req)) as {
@@ -3045,8 +3045,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         } | null;
         const rawDir = typeof body?.dir === "string" ? body.dir.replace(/^\/+|\/+$/g, "") : "";
         const rawFiles = Array.isArray(body?.files) ? body.files : [];
-        if (rawFiles.length === 0) return sendJson(res, 400, { error: "缺少待上传文件" });
-        if (rawFiles.length > 20) return sendJson(res, 400, { error: "单次最多上传 20 个文件" });
+        if (rawFiles.length === 0) return sendError(res, req, 400, "server.uploadFilesRequired", undefined, resolveRequestLocale(req));
+        if (rawFiles.length > 20) return sendError(res, req, 400, "server.uploadFilesTooMany", undefined, resolveRequestLocale(req));
         const workspaceScope = body?.scope === "workspace";
         const MAX_TREE_UPLOAD_BYTES = 15 * 1024 * 1024;
         const sanitizeName = (value: unknown): string => {
@@ -3060,10 +3060,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
         if (fileUploadMatch[1] === "channels") {
           const channel = collabEngine.getChannel(id);
-          if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+          if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
           if (channel.hostId) {
             if (!ssh.authorized(req)) {
-              return sendJson(res, 403, { error: "请通过本机桌面主窗口操作远程项目文件" });
+              return sendError(res, req, 403, "server.remoteFilesDesktopOnly", undefined, resolveRequestLocale(req));
             }
             try {
               const uploaded: string[] = [];
@@ -3102,16 +3102,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
         let dir: string;
         if (fileUploadMatch[1] === "bots") {
-          if (!botRegistry.getBot(id)) return sendJson(res, 404, { error: "Bot 不存在" });
+          if (!botRegistry.getBot(id)) return sendError(res, req, 404, "bot.notFound", undefined, resolveRequestLocale(req));
           dir = getBotDir(id, dataDir);
         } else {
           const channel = collabEngine.getChannel(id);
-          if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+          if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
           if (channel.type === "dm") {
-            if (!workspaceScope) return sendJson(res, 400, { error: "请指定会话工作区" });
+            if (!workspaceScope) return sendError(res, req, 400, "server.workspaceRequired", undefined, resolveRequestLocale(req));
             dir = previewRoot(channel);
             if (!isWorkspaceEditable(channel, dir)) {
-              return sendJson(res, 403, { error: "当前会话工作区仅供浏览" });
+              return sendError(res, req, 403, "server.workspaceReadOnly", undefined, resolveRequestLocale(req));
             }
           } else {
             const custom = channel.workspaceRoot &&
@@ -3125,7 +3125,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const realTargetDir = fs.realpathSync(targetDirAbs);
           const relCheck = path.relative(realRoot, realTargetDir);
           if (relCheck === ".." || relCheck.startsWith(".." + path.sep) || path.isAbsolute(relCheck)) {
-            return sendJson(res, 400, { error: "目标目录位于工作区外" });
+            return sendError(res, req, 400, "server.targetOutsideWorkspace", undefined, resolveRequestLocale(req));
           }
           const uploaded: string[] = [];
           for (const item of rawFiles) {
@@ -4125,7 +4125,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const ghCheckLogMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/check-log$/);
       if (ghCheckLogMatch && req.method === "GET") {
         const channelId = decodeURIComponent(ghCheckLogMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         const repoParam = url.searchParams.get("repo") || "";
         const jobId = url.searchParams.get("jobId") || undefined;
         const runId = url.searchParams.get("runId") || undefined;
@@ -4141,10 +4141,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (ghPullOpMatch && req.method === "POST") {
         const origin = req.headers.origin;
         if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
-          return sendJson(res, 403, { error: "请在 haoAgent 中操作 GitHub PR" });
+          return sendError(res, req, 403, "server.githubDesktopOnly", undefined, resolveRequestLocale(req));
         }
         const channelId = decodeURIComponent(ghPullOpMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         const body = (await readJsonBody(req)) as Record<string, unknown>;
         const repoParam = typeof body?.repo === "string" ? body.repo : "";
         const prNumber = Number(body?.number);
@@ -4165,7 +4165,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const ghIssueDetailMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/issues\/(\d+)$/);
       if (ghIssueDetailMatch && req.method === "GET") {
         const channelId = decodeURIComponent(ghIssueDetailMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         const repoParam = url.searchParams.get("repo") || "";
         const num = Number(ghIssueDetailMatch[2]);
         try {
@@ -4179,7 +4179,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const ghIssuesListMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/issues$/);
       if (ghIssuesListMatch && req.method === "GET") {
         const channelId = decodeURIComponent(ghIssuesListMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         const repoParam = url.searchParams.get("repo") || "";
         const stateParam = url.searchParams.get("state");
         const state = stateParam === "CLOSED" || stateParam === "ALL" ? stateParam : "OPEN";
