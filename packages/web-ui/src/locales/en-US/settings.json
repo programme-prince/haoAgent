@@ -766,6 +766,12 @@
       "label": "Auto-rename branches & worktrees",
       "desc": "Automatically rename placeholder branches based on the first task prompt when unpushed and not manually edited."
     },
+    "autoFixCi": {
+      "label": "Auto-fix failing PR CI checks",
+      "desc": "Off by default. When enabled, settled failing checks on watched PRs automatically send logs back to the session for repair before escalating to Needs You.",
+      "maxRetriesLabel": "Max auto-fix retries per PR",
+      "maxRetriesDesc": "Caps automatic repair attempts to avoid runaway loops and token spend."
+    },
     "advanced": {
       "title": "Advanced",
       "subtitle": "Git AI Author & Code Review defaults"
@@ -990,6 +996,8 @@
     "worktree": {
       "localhostBadgeLabel": "Localhost worktree badge",
       "localhostBadgeDesc": "Show the worktree branch badge on tabs pointing to localhost / 127.0.0.1.",
+      "pipLabel": "Picture-in-picture preview",
+      "pipDesc": "Float a compact preview card in the corner when the right inspector is collapsed while browser tabs are open.",
       "profileScopeLabel": "Profile for new tabs",
       "profileScopeDesc": "Share cookies globally or isolate login sessions per repository or workspace.",
       "scopes": { "shared": "Shared", "per-repo": "Per repo", "per-workspace": "Per workspace" },

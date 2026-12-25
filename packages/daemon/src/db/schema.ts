@@ -807,5 +807,76 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
     db.exec("ALTER TABLE token_usage ADD COLUMN aggregated INTEGER");
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_usage_channel ON token_usage(channel_id, at)");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS boards (
+      id               TEXT PRIMARY KEY,
+      name             TEXT NOT NULL,
+      project_id       TEXT,
+      workspace_root   TEXT,
+      default_bot_id   TEXT,
+      runtime_type     TEXT,
+      model            TEXT,
+      use_worktree     INTEGER NOT NULL DEFAULT 1,
+      parallel         INTEGER NOT NULL DEFAULT 0,
+      store_in_project INTEGER NOT NULL DEFAULT 0,
+      created_at       TEXT NOT NULL,
+      updated_at       TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS board_cards (
+      id                  TEXT PRIMARY KEY,
+      board_id            TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      title               TEXT NOT NULL,
+      body                TEXT NOT NULL DEFAULT '',
+      column_name         TEXT NOT NULL DEFAULT 'todo',
+      sort_order          INTEGER NOT NULL DEFAULT 0,
+      channel_id          TEXT,
+      worktree_path       TEXT,
+      branch              TEXT,
+      needs_you           INTEGER NOT NULL DEFAULT 0,
+      last_reply          TEXT NOT NULL DEFAULT '',
+      error               TEXT NOT NULL DEFAULT '',
+      attachments_json    TEXT NOT NULL DEFAULT '[]',
+      github_issue_url    TEXT,
+      source_work_item_id TEXT,
+      history_json        TEXT NOT NULL DEFAULT '[]',
+      created_at          TEXT NOT NULL,
+      updated_at          TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_board_cards_board ON board_cards(board_id, column_name, sort_order);
+    CREATE TABLE IF NOT EXISTS object_links (
+      source_uri TEXT NOT NULL,
+      target_uri TEXT NOT NULL,
+      link_type  TEXT NOT NULL DEFAULT 'mention',
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (source_uri, target_uri, link_type)
+    );
+    CREATE INDEX IF NOT EXISTS idx_object_links_target ON object_links(target_uri);
+    CREATE TABLE IF NOT EXISTS project_pinned_refs (
+      project_id TEXT NOT NULL,
+      uri        TEXT NOT NULL,
+      label      TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (project_id, uri)
+    );
+    CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
+      server_name   TEXT PRIMARY KEY,
+      issuer_url    TEXT NOT NULL,
+      access_token  TEXT NOT NULL,
+      refresh_token TEXT,
+      expires_at    INTEGER,
+      scope         TEXT,
+      updated_at    TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS im_channel_mappings (
+      id          TEXT PRIMARY KEY,
+      platform    TEXT NOT NULL,
+      external_id TEXT NOT NULL,
+      bot_id      TEXT NOT NULL,
+      channel_id  TEXT NOT NULL,
+      created_at  TEXT NOT NULL,
+      UNIQUE (platform, external_id)
+    );
+  `);
   return db;
 }

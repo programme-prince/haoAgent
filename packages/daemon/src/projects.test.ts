@@ -120,15 +120,15 @@ it("saves bound UTF-8 text, rejects stale writes, missing files and protected pa
   await save("a b.md", "initial\n");
   expect(fs.readFileSync(path.join(root, "a b.md"), "utf8")).toBe("编辑后\n");
   fs.writeFileSync(path.join(root, "a b.md"), "other change");
-  await expect(save("a b.md", "编辑后\n")).rejects.toThrow("磁盘文件已更改");
-  await expect(save("a b.md")).rejects.toThrow("原始内容");
+  await expect(save("a b.md", "编辑后\n")).rejects.toThrow(/磁盘文件已更改|File on disk has changed/i);
+  await expect(save("a b.md")).rejects.toThrow(/原始内容|original content/i);
   expect(fs.readFileSync(path.join(root, "a b.md"), "utf8")).toBe("other change");
   await expect(save("missing.ts", "")).rejects.toThrow();
-  await expect(save(".git/config", "")).rejects.toThrow("仅供预览");
+  await expect(save(".git/config", "")).rejects.toThrow(/仅供预览|preview-only/i);
   fs.writeFileSync(path.join(root, "image.png"), "image");
-  await expect(save("image.png", "image")).rejects.toThrow("仅供预览");
+  await expect(save("image.png", "image")).rejects.toThrow(/仅供预览|preview-only/i);
   fs.writeFileSync(path.join(root, "data.bin"), Buffer.from([255, 0]));
-  await expect(save("data.bin", "")).rejects.toThrow("文件格式");
+  await expect(save("data.bin", "")).rejects.toThrow(/文件格式|format|binary/i);
   fs.writeFileSync(path.join(temp, "outside.txt"), "external");
   fs.symlinkSync(temp, path.join(root, "link"), "junction");
   await expect(save("link/outside.txt", "external")).rejects.toThrow(/工作区外|outside the current workspace/i);
@@ -169,7 +169,7 @@ it("creates isolated project and Bot worktrees, validates selections and reads r
   expect(fs.readFileSync(path.join(root, ".git", "info", "exclude"), "utf8")).toContain("/.haoagent/worktrees/");
   fs.writeFileSync(path.join(root, ".haoagent", "worktrees", "notes.txt"), "user file");
   expect(git("status", "--porcelain", "-uall", "--", ".haoagent").toString()).toBe("");
-  await expect(session({ projectId: project.id, worktree: { branch: "feature-test" } })).rejects.toThrow("目标目录已存在");
+  await expect(session({ projectId: project.id, worktree: { branch: "feature-test" } })).rejects.toThrow(/目标目录已存在|already exists/i);
   expect(git("branch", "--list", "feature-test").toString()).toBe("");
   expect(fs.readFileSync(path.join(tree.workspaceRoot, "a b.md"), "utf8")).toBe("initial\n");
   expect((await session({ parentSessionId: tree.id })).workspaceRoot).toBe(tree.workspaceRoot);
@@ -198,8 +198,8 @@ it("creates isolated project and Bot worktrees, validates selections and reads r
     { originalContent: "initial\n", content: "isolated" }, "PUT");
   expect(fs.readFileSync(path.join(botTree.workspaceRoot, "a b.md"), "utf8")).toBe("isolated");
   expect(fs.readFileSync(path.join(root, "a b.md"), "utf8")).toBe("changed\n");
-  await expect(session({ worktree: { path: temp } })).rejects.toThrow("不属于");
-  await expect(session({ worktree: { branch: "-bad" } })).rejects.toThrow("无效");
+  await expect(session({ worktree: { path: temp } })).rejects.toThrow(/不属于|does not belong/i);
+  await expect(session({ worktree: { branch: "-bad" } })).rejects.toThrow(/无效|invalid/i);
 }, 60_000);
 
 it("creates project worktrees from an existing external checkout and retains the project subdirectory", async () => {
@@ -237,24 +237,24 @@ it("removes one clean worktree while preserving its branch and conversation", as
   const remove = (directory: string, missing = false) => request(endpoint + "/worktrees/remove", { path: directory, missing });
   const tree = await session({ projectId: project.id, worktree: { branch: "remove/me" } });
   const directory = tree.workspaceRoot!;
-  await expect(remove(root)).rejects.toThrow("主工作树");
-  await expect(remove(temp)).rejects.toThrow("不属于此仓库");
-  await expect(remove(directory, true)).rejects.toThrow("目录状态已变化");
+  await expect(remove(root)).rejects.toThrow(/主工作树|main worktree/i);
+  await expect(remove(temp)).rejects.toThrow(/不属于此仓库|does not belong/i);
+  await expect(remove(directory, true)).rejects.toThrow(/目录状态已变化|state changed/i);
   git("worktree", "lock", "--", directory);
-  await expect(remove(directory)).rejects.toThrow("已锁定");
+  await expect(remove(directory)).rejects.toThrow(/已锁定|locked/i);
   git("worktree", "unlock", "--", directory);
   const linked = await request<{ project: ProjectRecord }>("projects", { root: directory });
-  await expect(remove(directory)).rejects.toThrow("仍是已添加项目的目录");
+  await expect(remove(directory)).rejects.toThrow(/仍是已添加项目的目录|added project/i);
   await request("projects/" + linked.project.id, undefined, "DELETE");
 
   fs.writeFileSync(path.join(directory, "a b.md"), "edited\n");
-  await expect(remove(directory)).rejects.toThrow("未提交改动");
+  await expect(remove(directory)).rejects.toThrow(/未提交改动|uncommitted/i);
   fs.writeFileSync(path.join(directory, "a b.md"), "initial\n");
   const output = path.join(directory, "out");
   fs.mkdirSync(output);
   const ignored = path.join(output, "local.txt");
   fs.writeFileSync(ignored, "local data");
-  await expect(remove(directory)).rejects.toThrow("本地文件");
+  await expect(remove(directory)).rejects.toThrow(/本地文件|local files|ignored/i);
   expect(fs.readFileSync(ignored, "utf8")).toBe("local data");
   fs.unlinkSync(ignored);
   fs.rmdirSync(output);
@@ -273,7 +273,7 @@ it("removes one clean worktree while preserving its branch and conversation", as
     prompt: "check cwd", parentMessageId: null, hopDepth: 0 });
   try {
     await vi.waitFor(() => expect(runtime).toHaveBeenCalled());
-    await expect(remove(directory)).rejects.toThrow("正在运行或排队");
+    await expect(remove(directory)).rejects.toThrow(/正在运行或排队|running or queued/i);
   } finally {
     finish();
     await turn;
@@ -304,7 +304,7 @@ it("cleans a selected missing registration without pruning other worktrees", asy
   expect(before.registeredWorktrees).toEqual(expect.arrayContaining([
     expect.objectContaining({ path: oldDir, missing: true }),
   ]));
-  await expect(request(endpoint + "/worktrees/remove", { path: oldDir, missing: false })).rejects.toThrow("目录状态已变化");
+  await expect(request(endpoint + "/worktrees/remove", { path: oldDir, missing: false })).rejects.toThrow(/目录状态已变化|state changed/i);
   await expect(request(endpoint + "/worktrees/remove", { path: oldDir, missing: true })).resolves.toEqual({ removed: true });
   expect((await request<GitWorkspace>(endpoint)).registeredWorktrees).toEqual([
     expect.objectContaining({ path: root, main: true }),
@@ -376,7 +376,7 @@ it("serves 3D model metadata and raw binary bytes for workspace and bot files", 
       { content: "overwrite", originalContent: "" },
       "PUT"
     )
-  ).rejects.toThrow("仅供预览");
+  ).rejects.toThrow(/仅供预览|preview-only/i);
 
   fs.writeFileSync(path.join(temp, "outside.glb"), glbBytes);
   fs.symlinkSync(temp, path.join(root, "escape-link"), "junction");
@@ -415,7 +415,7 @@ it("previews Office and PDF bytes in workspace and bot tabs without text reads o
       expect(raw.headers.get("access-control-allow-origin")).toBe("null");
       expect(raw.headers.get("cache-control")).toBe("no-store");
       expect(Buffer.from(await raw.arrayBuffer())).toEqual(bytes);
-      await expect(request(route, { content: "edit", originalContent: "" }, "PUT")).rejects.toThrow("仅供预览");
+      await expect(request(route, { content: "edit", originalContent: "" }, "PUT")).rejects.toThrow(/仅供预览|preview-only/i);
       expect(fs.readFileSync(file)).toEqual(bytes);
     }
     fs.symlinkSync(temp, path.join(dir, "link"), "junction");

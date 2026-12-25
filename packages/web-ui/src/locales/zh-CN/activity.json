@@ -5,6 +5,57 @@
     "divider": "上下文已压缩",
     "dividerWithDetail": "上下文已压缩 · {{detail}} 个 token"
   },
+  "needsYou": {
+    "regionAria": "待你处理事项",
+    "total": "{{count}} 项待你处理",
+    "approvals": "{{count}} 审批",
+    "approvals_one": "{{count}} 审批",
+    "approvals_other": "{{count}} 审批",
+    "questions": "{{count}} 提问",
+    "questions_one": "{{count}} 提问",
+    "questions_other": "{{count}} 提问",
+    "ciFailures": "{{count}} CI 失败",
+    "expand": "展开处理",
+    "collapse": "收起",
+    "openSession": "进入原会话",
+    "viewPr": "查看 PR",
+    "allow": "允许",
+    "deny": "拒绝",
+    "submitAnswer": "提交回答",
+    "skip": "跳过",
+    "dismiss": "忽略",
+    "staleError": "该请求已过期或已处理，已为你刷新列表。",
+    "source": {
+      "approval": "审批",
+      "question": "提问",
+      "ci_failed": "CI 失败"
+    }
+  },
+  "board": {
+    "empty": "暂无看板",
+    "newBoardPlaceholder": "新建看板名称",
+    "createBoard": "新建看板",
+    "parallelLabel": "自动并发",
+    "off": "关",
+    "newCardPlaceholder": "输入任务标题，回车添加",
+    "addCard": "添加卡片",
+    "needsYouBadge": "待你处理",
+    "openSession": "打开会话",
+    "columns": {
+      "todo": "待办",
+      "doing": "进行中",
+      "review": "待验收",
+      "done": "已完成"
+    }
+  },
+  "browserPip": {
+    "aria": "浏览器画中画预览",
+    "expand": "展开",
+    "close": "关闭"
+  },
+  "widget": {
+    "title": "交互式组件"
+  },
   "trace": {
     "legacySubsessionTitle": "分会话任务",
     "defaultSender": "用户",

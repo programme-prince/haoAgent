@@ -18,6 +18,8 @@ export const ZH_CN_CORE_ERRORS = {
 
   // approval-hub.ts
   "core.answerAllQuestions": "请先回答每个问题",
+  "core.askExpiredOrResolved": "该待确认请求已过期或已处理，请刷新后再试",
+  "core.askInvalidDecision": "无效的处理动作",
 
   // artifact-delivery.ts
   "core.artifactInvalidFilename": "无效的 Artifact 文件名",
@@ -219,6 +221,8 @@ export const EN_US_CORE_ERRORS: Record<keyof typeof ZH_CN_CORE_ERRORS, string> =
 
   // approval-hub.ts
   "core.answerAllQuestions": "Please answer every question first",
+  "core.askExpiredOrResolved": "This pending request has expired or was already handled. Please refresh.",
+  "core.askInvalidDecision": "Invalid action for this pending request",
 
   // artifact-delivery.ts
   "core.artifactInvalidFilename": "Invalid artifact filename",

@@ -224,6 +224,44 @@ export function GitSettings(props: {
               <span className="settings-switch-slider" />
             </label>
           </div>
+
+          <div className="settings-kv-row">
+            <div className="settings-kv-info">
+              <div className="settings-kv-label">{t("git.autoFixCi.label")}</div>
+              <div className="settings-kv-desc">{t("git.autoFixCi.desc")}</div>
+            </div>
+            <label className="settings-switch">
+              <input
+                type="checkbox"
+                checked={prefs.autoFixCi}
+                disabled={saving}
+                onChange={(e) => void save({ autoFixCi: e.target.checked })}
+              />
+              <span className="settings-switch-slider" />
+            </label>
+          </div>
+
+          {prefs.autoFixCi && (
+            <div className="settings-kv-row">
+              <div className="settings-kv-info">
+                <div className="settings-kv-label">{t("git.autoFixCi.maxRetriesLabel")}</div>
+                <div className="settings-kv-desc">{t("git.autoFixCi.maxRetriesDesc")}</div>
+              </div>
+              <div className="settings-segmented" role="group" aria-label={t("git.autoFixCi.maxRetriesLabel")}>
+                {([1, 2, 3, 5] as const).map((count) => (
+                  <button
+                    key={count}
+                    type="button"
+                    disabled={saving}
+                    className={`settings-seg-btn ${prefs.autoFixCiMaxRetries === count ? "active" : ""}`}
+                    onClick={() => void save({ autoFixCiMaxRetries: count })}
+                  >
+                    {count}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

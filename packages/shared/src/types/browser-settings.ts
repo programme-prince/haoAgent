@@ -21,6 +21,8 @@ export interface BrowserCustomProfile {
   id: string;
   name: string;
   partition: string;
+  /** Optional environment badge color token/hex (e.g. `#3b82f6`). */
+  color?: string;
   createdAt: number;
 }
 
@@ -53,6 +55,8 @@ export interface BrowserPreferences {
     middle: BrowserMiddleClickBehavior;
   };
   localhostWorktreeBadge: boolean;
+  /** Show a compact floating picture-in-picture preview when agents open URLs while the inspector is closed. */
+  pipEnabled: boolean;
   profileScope: BrowserProfileScopeMode;
   defaultProfileId: string;
   customProfiles: BrowserCustomProfile[];
@@ -89,6 +93,7 @@ export const DEFAULT_BROWSER_PREFERENCES: BrowserPreferences = {
     middle: "default",
   },
   localhostWorktreeBadge: true,
+  pipEnabled: true,
   profileScope: "shared",
   defaultProfileId: "default",
   customProfiles: [],
@@ -129,6 +134,7 @@ const BrowserCustomProfileSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(80),
   partition: z.string().min(1).max(120),
+  color: z.string().max(32).optional(),
   createdAt: z.number(),
 });
 
@@ -167,6 +173,7 @@ export const BrowserPreferencesPatchSchema = z.object({
     })
     .optional(),
   localhostWorktreeBadge: z.boolean().optional(),
+  pipEnabled: z.boolean().optional(),
   profileScope: z.enum(["shared", "per-repo", "per-workspace"]).optional(),
   defaultProfileId: z.string().min(1).max(64).optional(),
   customProfiles: z.array(BrowserCustomProfileSchema).max(50).optional(),
@@ -246,6 +253,7 @@ export function normalizeBrowserPreferences(raw: unknown): BrowserPreferences {
       typeof o.localhostWorktreeBadge === "boolean"
         ? o.localhostWorktreeBadge
         : d.localhostWorktreeBadge,
+    pipEnabled: typeof o.pipEnabled === "boolean" ? o.pipEnabled : d.pipEnabled,
     profileScope:
       o.profileScope === "per-repo" || o.profileScope === "per-workspace"
         ? o.profileScope
