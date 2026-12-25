@@ -26,8 +26,11 @@ describe("ImGatewayManager", () => {
     const manager = new ImGatewayManager(db, new OutboundSecretGuard());
     manager.registerAdapter({
       platform: "telegram",
+      mode: "bidirectional",
       start: vi.fn(async () => {}),
       stop: vi.fn(async () => {}),
+      isRunning: () => true,
+      getLastError: () => undefined,
       sendMessage: async (id, text) => {
         sent.push({ id, text });
         return { messageId: "m1" };
@@ -43,5 +46,32 @@ describe("ImGatewayManager", () => {
     expect(count).toBe(1);
     expect(sent[0].text).not.toContain("ghp_1234567890abcdefghijklmnop");
     expect(sent[0].text).toContain("[REDACTED_GITHUB_TOKEN]");
+  });
+
+  it("reports adapter mode dynamically in getStatus", () => {
+    const db = createImDb();
+    const manager = new ImGatewayManager(db);
+    manager.registerAdapter({
+      platform: "feishu",
+      mode: "bidirectional",
+      start: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+      isRunning: () => true,
+      getLastError: () => undefined,
+      sendMessage: vi.fn(async () => ({ messageId: "m1" })),
+      editMessage: vi.fn(async () => {}),
+      sendApprovalCard: vi.fn(async () => {}),
+    });
+    const statuses = manager.getStatus({
+      feishu: { enabled: true, configured: true },
+    });
+    const feishu = statuses.find((s) => s.platform === "feishu");
+    expect(feishu).toMatchObject({
+      platform: "feishu",
+      enabled: true,
+      configured: true,
+      running: true,
+      mode: "bidirectional",
+    });
   });
 });

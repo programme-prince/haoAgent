@@ -39,7 +39,14 @@ export class ImGatewayManager {
 
   async startAll(): Promise<void> {
     for (const adapter of this.adapters.values()) {
-      await adapter.start();
+      try {
+        await adapter.start();
+      } catch (err) {
+        console.warn(
+          `[ImGatewayManager] Failed to start ${adapter.platform} adapter:`,
+          err instanceof Error ? err.message : "error"
+        );
+      }
     }
   }
 
@@ -64,7 +71,7 @@ export class ImGatewayManager {
         enabled: flags?.enabled ?? Boolean(adapter),
         configured: flags?.configured ?? Boolean(adapter),
         running: adapter?.isRunning() ?? false,
-        mode: platform === "telegram" ? "bidirectional" : "outbound_only",
+        mode: adapter?.mode ?? "bidirectional",
         ...(lastError ? { lastError } : {}),
       };
     });

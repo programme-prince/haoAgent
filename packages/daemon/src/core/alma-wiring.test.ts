@@ -218,8 +218,17 @@ describe("P5 IM Gateways", () => {
       },
     });
     await feishu.sendApprovalCard("oc_1", { approvalId: "apr_1", summary: "Run ls" });
-    expect(feishuPayloads[0]).toContain("text");
-    expect(feishuPayloads[0]).not.toContain("action");
+    const feishuBody = JSON.parse(feishuPayloads[0]) as {
+      msg_type: string;
+      receive_id: string;
+      content: string;
+    };
+    expect(feishuBody.msg_type).toBe("interactive");
+    expect(feishuBody.receive_id).toBe("oc_1");
+    expect(feishuBody.content).toContain('"tag":"action"');
+    expect(feishuBody.content).toContain('"approvalId":"apr_1"');
+    expect(feishuBody.content).toContain('"decision":"allow"');
+    expect(feishuBody.content).toContain('"decision":"deny"');
     db.close();
   });
 });

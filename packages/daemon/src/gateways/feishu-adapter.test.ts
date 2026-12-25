@@ -1,0 +1,491 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  FeishuGatewayAdapter,
+  type FeishuWsClientLike,
+} from "./feishu-adapter.js";
+import type { ImApprovalDecisionEvent, ImInboundMessageEvent } from "./types.js";
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+describe("FeishuGatewayAdapter", () => {
+  it("parses inbound text messages, strips mentions, ignores bots/non-text, deduplicates, and truncates", async () => {
+    const received: ImInboundMessageEvent[] = [];
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test",
+      appSecret: "sec_test",
+      enableWs: false,
+      onInboundMessage: (ev) => {
+        received.push(ev);
+      },
+      fetchImpl: async () => jsonResponse({ code: 0, tenant_access_token: "tt_1", expire: 3600 }),
+    });
+
+    // Normal group message with mention placeholder
+    const ok1 = await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_1",
+        chat_id: "oc_group_1",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "@_user_1  hello world  " }),
+        mentions: [{ key: "@_user_1", name: "haoAgent" }],
+      },
+    });
+    expect(ok1).toBe(true);
+
+    // Duplicate message_id ignored
+    const dup = await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_1",
+        chat_id: "oc_group_1",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "hello again" }),
+      },
+    });
+    expect(dup).toBe(false);
+
+    // Bot/app message ignored to prevent echo loop
+    const botMsg = await adapter.processMessageEvent({
+      sender: { sender_type: "app" },
+      message: {
+        message_id: "om_2",
+        chat_id: "oc_group_1",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "bot reply" }),
+      },
+    });
+    expect(botMsg).toBe(false);
+
+    // Non-text p2p message ignored, but still discovers the p2p chat
+    const imgMsg = await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_3",
+        chat_id: "oc_p2p_1",
+        chat_type: "p2p",
+        message_type: "image",
+        content: JSON.stringify({ image_key: "img_1" }),
+      },
+    });
+    expect(imgMsg).toBe(false);
+
+    // Malformed JSON ignored
+    const badJson = await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_4",
+        chat_id: "oc_p2p_1",
+        chat_type: "p2p",
+        message_type: "text",
+        content: "{not-json",
+      },
+    });
+    expect(badJson).toBe(false);
+
+    // Overlong message truncated to 8000 chars
+    const longText = "a".repeat(8500);
+    const okLong = await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_5",
+        chat_id: "oc_p2p_1",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: `@_user_2 ${longText}` }),
+      },
+    });
+    expect(okLong).toBe(true);
+
+    expect(received).toHaveLength(2);
+    expect(received[0]).toEqual({
+      platform: "feishu",
+      externalId: "oc_group_1",
+      externalMessageId: "om_1",
+      text: "hello world",
+    });
+    expect(received[1].externalId).toBe("oc_p2p_1");
+    expect(received[1].text).toHaveLength(8000);
+    expect(received[1].text).toBe("a".repeat(8000));
+  });
+
+  it("sends interactive approval cards and updates cards via PATCH preserving summary", async () => {
+    const calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test",
+      appSecret: "sec_test",
+      enableWs: false,
+      fetchImpl: async (url, init) => {
+        const u = String(url);
+        if (u.includes("tenant_access_token")) {
+          return jsonResponse({ code: 0, tenant_access_token: "tt_1", expire: 3600 });
+        }
+        calls.push({
+          url: u,
+          method: init?.method ?? "GET",
+          body: JSON.parse(String(init?.body ?? "{}")),
+        });
+        return jsonResponse({ code: 0, data: { message_id: "om_card_1" } });
+      },
+    });
+
+    const sent = await adapter.sendApprovalCard("oc_1", {
+      approvalId: "apr_42",
+      summary: "Run rm -rf build/",
+      danger: true,
+    });
+    expect(sent).toEqual({ messageId: "om_card_1" });
+    expect(calls[0].method).toBe("POST");
+    expect(calls[0].body.msg_type).toBe("interactive");
+    expect(calls[0].body.receive_id).toBe("oc_1");
+
+    const card = JSON.parse(String(calls[0].body.content)) as {
+      config: { update_multi: boolean };
+      header: { template: string; title: { content: string } };
+      elements: Array<{ tag: string; content?: string; actions?: Array<{ value: unknown }> }>;
+    };
+    expect(card.config.update_multi).toBe(true);
+    expect(card.header.template).toBe("red");
+    expect(card.elements[0].content).toContain("Run rm -rf build/");
+    expect(card.elements[1].tag).toBe("action");
+    expect(card.elements[1].actions?.map((a) => a.value)).toEqual([
+      { approvalId: "apr_42", decision: "allow" },
+      { approvalId: "apr_42", decision: "deny" },
+    ]);
+
+    await adapter.editMessage("oc_1", "om_card_1", "[Approval allowed]");
+    expect(calls[1].method).toBe("PATCH");
+    expect(calls[1].url).toContain("/om_card_1");
+    const updatedCard = JSON.parse(String(calls[1].body.content)) as {
+      config: { update_multi: boolean };
+      header: { template: string };
+      elements: Array<{ tag: string; content?: string; elements?: Array<{ content: string }> }>;
+    };
+    expect(updatedCard.config.update_multi).toBe(true);
+    expect(updatedCard.header.template).toBe("green");
+    expect(updatedCard.elements[0].content).toBe("Run rm -rf build/");
+    expect(updatedCard.elements[1].tag).toBe("note");
+    expect(updatedCard.elements[1].elements?.[0].content).toContain("Approved");
+  });
+
+  it("handles card.action.trigger callbacks for object/string payloads, resolved, and invalid cases", async () => {
+    const decisions: ImApprovalDecisionEvent[] = [];
+    let nextOutcome: { ok: boolean; message?: string } = { ok: true, message: "Approved" };
+
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test",
+      appSecret: "super-secret-value",
+      enableWs: false,
+      onApprovalDecision: async (ev) => {
+        decisions.push(ev);
+        return nextOutcome;
+      },
+    });
+
+    // Invalid payload
+    const invalidRes = await adapter.processCardActionEvent({
+      context: { open_chat_id: "oc_1", open_message_id: "om_1" },
+      action: { value: { approvalId: "apr_1", decision: "maybe" } },
+    });
+    expect(invalidRes.toast?.type).toBe("error");
+    expect(invalidRes.card).toBeUndefined();
+    expect(decisions).toHaveLength(0);
+
+    // Valid object payload
+    const okRes = await adapter.processCardActionEvent({
+      context: { open_chat_id: "oc_1", open_message_id: "om_1" },
+      operator: { open_id: "ou_1", name: "Alice" },
+      action: { value: { approvalId: "apr_1", decision: "allow" } },
+    });
+    expect(okRes.toast?.type).toBe("success");
+    expect(okRes.card?.type).toBe("raw");
+    expect(decisions[0]).toEqual({
+      platform: "feishu",
+      externalId: "oc_1",
+      approvalId: "apr_1",
+      decision: "allow",
+      messageId: "om_1",
+      senderId: "ou_1",
+      senderName: "Alice",
+    });
+
+    // Valid JSON string payload + already resolved
+    nextOutcome = { ok: false, message: "Already resolved" };
+    const resolvedRes = await adapter.processCardActionEvent({
+      open_chat_id: "oc_1",
+      open_message_id: "om_2",
+      action: { value: JSON.stringify({ approvalId: "apr_2", decision: "deny" }) },
+    });
+    expect(resolvedRes.toast?.type).toBe("warning");
+    expect(resolvedRes.card?.type).toBe("raw");
+
+    // Unmapped chat leaves card untouched
+    nextOutcome = { ok: false, message: "Unmapped chat" };
+    const unmappedRes = await adapter.processCardActionEvent({
+      context: { open_chat_id: "oc_999" },
+      action: { value: { approvalId: "apr_3", decision: "allow" } },
+    });
+    expect(unmappedRes.toast?.type).toBe("warning");
+    expect(unmappedRes.card).toBeUndefined();
+
+    // Thrown error is redacted
+    const throwingAdapter = new FeishuGatewayAdapter({
+      appId: "cli_test",
+      appSecret: "super-secret-value",
+      enableWs: false,
+      onApprovalDecision: async () => {
+        throw new Error("boom with super-secret-value");
+      },
+    });
+    const errRes = await throwingAdapter.processCardActionEvent({
+      context: { open_chat_id: "oc_1" },
+      action: { value: { approvalId: "apr_4", decision: "allow" } },
+    });
+    expect(errRes.toast?.type).toBe("error");
+    expect(errRes.toast?.content).not.toContain("super-secret-value");
+    expect(errRes.toast?.content).toContain("[REDACTED]");
+    expect(throwingAdapter.getLastError()).toBeUndefined();
+  });
+
+  it("paginates listChats (capped at 5 pages) and merges discovered p2p chats", async () => {
+    let chatApiCalls = 0;
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test",
+      appSecret: "sec_test",
+      enableWs: false,
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes("tenant_access_token")) {
+          return jsonResponse({ code: 0, tenant_access_token: "tt_1", expire: 3600 });
+        }
+        chatApiCalls++;
+        return jsonResponse({
+          code: 0,
+          data: {
+            items: [{ chat_id: `oc_g${chatApiCalls}`, name: `Group ${chatApiCalls}` }],
+            has_more: true,
+            page_token: `tok_${chatApiCalls}`,
+          },
+        });
+      },
+    });
+
+    await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_p2p",
+        chat_id: "oc_p2p_dm",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: "hi" }),
+      },
+    });
+
+    const chats = await adapter.listChats();
+    expect(chatApiCalls).toBe(5);
+    expect(chats.some((c) => c.chatId === "oc_p2p_dm" && c.kind === "p2p" && c.discovered)).toBe(true);
+    expect(chats.some((c) => c.chatId === "oc_g1" && c.kind === "group" && c.name === "Group 1")).toBe(true);
+    expect(chats.some((c) => c.chatId === "oc_g5" && c.kind === "group")).toBe(true);
+  });
+
+  it("returns discovered chats when listChats API fails and redacts secrets in lastError", async () => {
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test",
+      appSecret: "my_secret_xyz",
+      enableWs: false,
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes("tenant_access_token")) {
+          return jsonResponse({ code: 0, tenant_access_token: "my_token_999", expire: 3600 });
+        }
+        throw new Error("network failed my_secret_xyz my_token_999");
+      },
+    });
+
+    // Without discovered chats, error is thrown and redacted
+    await expect(adapter.listChats()).rejects.toThrow(/\[REDACTED\]/);
+    expect(adapter.getLastError()).not.toContain("my_secret_xyz");
+    expect(adapter.getLastError()).not.toContain("my_token_999");
+
+    // With discovered chat, still returns it
+    await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_dm",
+        chat_id: "oc_dm_1",
+        chat_type: "p2p",
+        message_type: "text",
+        content: JSON.stringify({ text: "ping" }),
+      },
+    });
+    const chats = await adapter.listChats();
+    expect(chats).toHaveLength(1);
+    expect(chats[0].chatId).toBe("oc_dm_1");
+    expect(chats[0].kind).toBe("p2p");
+    expect(adapter.getLastError()).not.toContain("my_secret_xyz");
+    expect(adapter.getLastError()).not.toContain("my_token_999");
+  });
+
+  it("manages WSClient start/stop lifecycle and redacts WS errors", async () => {
+    let capturedOnError: ((err: unknown) => void) | undefined;
+    let capturedOnReady: (() => void) | undefined;
+    const fakeWs: FeishuWsClientLike = {
+      start: vi.fn(async () => {}),
+      close: vi.fn(() => {}),
+    };
+
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test",
+      appSecret: "secret_ws_123",
+      createWsClient: ({ onError, onReady }) => {
+        capturedOnError = onError;
+        capturedOnReady = onReady;
+        return fakeWs;
+      },
+    });
+
+    expect(adapter.mode).toBe("bidirectional");
+    await adapter.start();
+    expect(adapter.isRunning()).toBe(true);
+    expect(fakeWs.start).toHaveBeenCalledTimes(1);
+
+    capturedOnError?.(new Error("ws dropped secret_ws_123"));
+    expect(adapter.isRunning()).toBe(false);
+    expect(adapter.getLastError()).toContain("[REDACTED]");
+    expect(adapter.getLastError()).not.toContain("secret_ws_123");
+
+    // Reconnecting starts a fresh client and clears lastError onReady
+    await adapter.start();
+    expect(adapter.isRunning()).toBe(true);
+    capturedOnReady?.();
+    expect(adapter.getLastError()).toBeUndefined();
+
+    await adapter.stop();
+    expect(adapter.isRunning()).toBe(false);
+    expect(fakeWs.close).toHaveBeenCalledWith({ force: true });
+  });
+
+  it("rejects invalid App ID format loudly instead of reporting running=true", async () => {
+    const adapter = new FeishuGatewayAdapter({
+      appId: "bad_app_id",
+      appSecret: "secret_123",
+    });
+
+    await expect(adapter.start()).rejects.toThrow(/Invalid Feishu App ID/i);
+    expect(adapter.isRunning()).toBe(false);
+    expect(adapter.getLastError()).toMatch(/Invalid Feishu App ID/i);
+  });
+
+  it("marks running=false on terminal WS error, allows reconnect, and ignores stale client callbacks", async () => {
+    const callbacks: Array<{ onError: (err: unknown) => void; onReady: () => void; close: ReturnType<typeof vi.fn> }> = [];
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "secret_reconnect_1",
+      createWsClient: ({ onError, onReady }) => {
+        const close = vi.fn(() => {});
+        callbacks.push({ onError, onReady, close });
+        return { start: vi.fn(async () => {}), close };
+      },
+    });
+
+    await adapter.start();
+    expect(adapter.isRunning()).toBe(true);
+
+    // Terminal error stops client and marks running=false
+    callbacks[0].onError(new Error("fatal secret_reconnect_1"));
+    expect(adapter.isRunning()).toBe(false);
+    expect(adapter.getLastError()).toContain("[REDACTED]");
+    expect(adapter.getLastError()).not.toContain("secret_reconnect_1");
+    expect(callbacks[0].close).toHaveBeenCalledWith({ force: true });
+
+    // Reconnect creates a new client
+    await adapter.start();
+    expect(adapter.isRunning()).toBe(true);
+    expect(callbacks).toHaveLength(2);
+    expect(adapter.getLastError()).toBeUndefined();
+
+    // Stale callback from first client must not affect second client
+    callbacks[0].onError(new Error("stale error"));
+    expect(adapter.isRunning()).toBe(true);
+    expect(adapter.getLastError()).toBeUndefined();
+
+    // REST token fetch must not clear an active WS error
+    const restAdapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "sec_rest_1",
+      createWsClient: ({ onError }) => {
+        callbacks.push({ onError, onReady: () => {}, close: vi.fn(() => {}) });
+        return { start: vi.fn(async () => {}), close: vi.fn(() => {}) };
+      },
+      fetchImpl: async () => jsonResponse({ code: 0, tenant_access_token: "tt_1", expire: 3600 }),
+    });
+    await restAdapter.start();
+    callbacks[callbacks.length - 1].onError(new Error("ws fatal"));
+    expect(restAdapter.getLastError()).toBe("ws fatal");
+    await restAdapter.sendMessage("oc_1", "hi");
+    expect(restAdapter.getLastError()).toBe("ws fatal");
+
+    await adapter.stop();
+  });
+
+  it("does not pollute lastError on card handler throws or silent chat name lookup failures", async () => {
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "secret_quiet_9",
+      enableWs: false,
+      onApprovalDecision: async () => {
+        throw new Error("AskUserQuestion needs answers secret_quiet_9");
+      },
+      fetchImpl: async () => {
+        throw new Error("token lookup failed secret_quiet_9");
+      },
+    });
+
+    await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_g_quiet",
+        chat_id: "oc_g_quiet",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "hello" }),
+      },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(adapter.getLastError()).toBeUndefined();
+
+    const cardRes = await adapter.processCardActionEvent({
+      context: { open_chat_id: "oc_g_quiet" },
+      action: { value: { approvalId: "apr_q", decision: "allow" } },
+    });
+    expect(cardRes.toast?.type).toBe("error");
+    expect(cardRes.toast?.content).not.toContain("secret_quiet_9");
+    expect(cardRes.toast?.content).toContain("[REDACTED]");
+    expect(adapter.getLastError()).toBeUndefined();
+  });
+
+  it("renders distinct zh_cn toast for expired approvals", async () => {
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "sec_test",
+      enableWs: false,
+      onApprovalDecision: async () => ({ ok: false, message: "Expired" }),
+    });
+
+    const res = await adapter.processCardActionEvent({
+      context: { open_chat_id: "oc_1", open_message_id: "om_exp" },
+      action: { value: { approvalId: "apr_exp", decision: "allow" } },
+    });
+    expect(res.toast?.type).toBe("warning");
+    expect(res.toast?.i18n?.zh_cn).toBe("该审批已过期");
+    expect(res.card?.type).toBe("raw");
+  });
+});
