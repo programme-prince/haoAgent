@@ -1278,13 +1278,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         })
       );
     }
-    if (prefs.feishu.enabled && prefs.feishu.appId && prefs.feishu.appSecret) {
+    for (const app of prefs.feishuApps) {
+      if (!app.enabled || !app.appId || !app.appSecret) continue;
       imGatewayManager.registerAdapter(
         new FeishuGatewayAdapter({
-          appId: prefs.feishu.appId,
-          appSecret: prefs.feishu.appSecret,
+          accountId: app.id,
+          appId: app.appId,
+          appSecret: app.appSecret,
           onInboundMessage: async (ev) => {
-            const mapping = imGatewayManager.getMapping("feishu", ev.externalId);
+            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
             if (!mapping) return;
             await collabEngine.handleUserMessage(mapping.channelId, {
               content: ev.text,
@@ -1294,7 +1296,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           },
           onApprovalDecision: async (ev) => {
-            const mapping = imGatewayManager.getMapping("feishu", ev.externalId);
+            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
             if (!mapping) return { ok: false, message: "Unmapped chat" };
             const pending = approvalHub.listPending().find((a) => a.id === ev.approvalId);
             if (!pending || pending.channelId !== mapping.channelId) {
@@ -2011,6 +2013,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return;
         }
         const patch = UpdateAppSettingsInputSchema.parse(rawPatch);
+        const removeFeishuIds = patch.imGateways?.feishuApps?.remove ?? [];
+        for (const accountId of removeFeishuIds) {
+          const bound = imGatewayManager.listMappingsForAccount("feishu", accountId);
+          if (bound.length > 0) {
+            sendJson(res, 409, {
+              error: `Cannot delete Feishu app "${accountId}" while ${bound.length} channel mapping(s) still reference it. Remove those mappings first.`,
+              code: "FEISHU_ACCOUNT_IN_USE",
+              params: { accountId, count: bound.length },
+              accountId,
+              mappingCount: bound.length,
+            });
+            return;
+          }
+        }
         const settings = settingsStore.updateSettings(patch);
         if (patch.imGateways) {
           void reconfigureImGateways().catch(() => {});

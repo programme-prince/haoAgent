@@ -1471,15 +1471,25 @@ export const api = {
   // ── Alma P5: IM Gateways ──
   getImGatewaysStatus: () =>
     request<{ platforms: ImGatewayPlatformStatus[] }>("/api/v1/im-gateways/status"),
-  listFeishuChats: () =>
-    request<{ chats: FeishuChatSummary[]; error?: string }>("/api/v1/im-gateways/feishu/chats"),
+  listFeishuChats: (accountId?: string) =>
+    request<{ chats: FeishuChatSummary[]; error?: string }>(
+      accountId
+        ? `/api/v1/im-gateways/feishu/chats?accountId=${encodeURIComponent(accountId)}`
+        : "/api/v1/im-gateways/feishu/chats"
+    ),
   listImMappings: (channelId?: string) =>
     request<{ mappings: ImChannelMappingRecord[] }>(
       channelId
         ? `/api/v1/im-gateways/mappings?channelId=${encodeURIComponent(channelId)}`
         : "/api/v1/im-gateways/mappings"
     ),
-  saveImMapping: (input: { platform: ImPlatform; externalId: string; botId: string; channelId: string }) =>
+  saveImMapping: (input: {
+    platform: ImPlatform;
+    accountId?: string;
+    externalId: string;
+    botId: string;
+    channelId: string;
+  }) =>
     request<{ mapping: ImChannelMappingRecord }>("/api/v1/im-gateways/mappings", {
       method: "POST",
       body: JSON.stringify(input),
@@ -1488,10 +1498,14 @@ export const api = {
     request<{ ok: boolean }>(`/api/v1/im-gateways/mappings/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
-  testImGateway: (platform: ImPlatform, externalId: string) =>
+  testImGateway: (platform: ImPlatform, externalId: string, accountId?: string) =>
     request<{ ok: boolean; messageId?: string; error?: string }>("/api/v1/im-gateways/test", {
       method: "POST",
-      body: JSON.stringify({ platform, externalId }),
+      body: JSON.stringify({
+        platform,
+        externalId,
+        ...(accountId ? { accountId } : {}),
+      }),
     }),
 
   // ── Alma P6: Chrome Relay ──

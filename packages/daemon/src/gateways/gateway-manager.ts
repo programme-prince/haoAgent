@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { ImGatewayPlatformStatus } from "@haoagent/shared";
+import {
+  DEFAULT_FEISHU_ACCOUNT_ID,
+  type ImGatewayAccountStatus,
+  type ImGatewayPlatformStatus,
+} from "@haoagent/shared";
 import type { OutboundSecretGuard } from "../core/outbound-secret-guard.js";
 import type {
   ImApprovalCardPayload,
@@ -9,13 +13,40 @@ import type {
   ImPlatform,
 } from "./types.js";
 
+function adapterKey(platform: ImPlatform, accountId = ""): string {
+  return `${platform}:${accountId}`;
+}
+
+interface ImChannelMappingRow {
+  id: string;
+  platform: ImPlatform;
+  account_id?: string;
+  external_id: string;
+  bot_id: string;
+  channel_id: string;
+  created_at: string;
+}
+
+function rowToMapping(row: ImChannelMappingRow): ImChannelMapping {
+  return {
+    id: row.id,
+    platform: row.platform,
+    accountId: typeof row.account_id === "string" ? row.account_id : "",
+    externalId: row.external_id,
+    botId: row.bot_id,
+    channelId: row.channel_id,
+    createdAt: row.created_at,
+  };
+}
+
 /**
- * Coordinates IM gateway adapters, persists `external chat <-> internal channel`
- * mappings in SQLite, tracks sent approval cards, and redacts outbound secrets
- * deterministically before any text leaves the machine.
+ * Coordinates IM gateway adapters (supporting multiple Feishu app accounts),
+ * persists `external chat <-> internal channel` mappings in SQLite, tracks sent
+ * approval cards per account, and redacts outbound secrets deterministically
+ * before any text leaves the machine.
  */
 export class ImGatewayManager {
-  private readonly adapters = new Map<ImPlatform, ImGatewayAdapter>();
+  private readonly adapters = new Map<string, ImGatewayAdapter>();
   private readonly sentReplyIds = new Set<string>();
 
   constructor(
@@ -24,26 +55,71 @@ export class ImGatewayManager {
   ) {}
 
   registerAdapter(adapter: ImGatewayAdapter): void {
-    this.adapters.set(adapter.platform, adapter);
+    const key = adapterKey(adapter.platform, adapter.accountId ?? "");
+    const existing = this.adapters.get(key);
+    this.adapters.set(key, adapter);
+    if (existing && existing !== adapter) {
+      // A duplicate registration replaces the previous adapter; make sure the
+      // superseded one cannot keep a long connection open in the background.
+      void existing.stop().catch(() => {});
+    }
   }
 
-  unregisterAdapter(platform: ImPlatform): ImGatewayAdapter | undefined {
-    const existing = this.adapters.get(platform);
-    this.adapters.delete(platform);
+  unregisterAdapter(platform: ImPlatform, accountId = ""): ImGatewayAdapter | undefined {
+    const key = adapterKey(platform, accountId);
+    const existing = this.adapters.get(key);
+    this.adapters.delete(key);
     return existing;
   }
 
-  getAdapter(platform: ImPlatform): ImGatewayAdapter | undefined {
-    return this.adapters.get(platform);
+  listAdapters(platform?: ImPlatform): ImGatewayAdapter[] {
+    const all = Array.from(this.adapters.values());
+    return platform ? all.filter((a) => a.platform === platform) : all;
+  }
+
+  getAdapter(platform: ImPlatform, accountId?: string): ImGatewayAdapter | undefined {
+    if (accountId !== undefined) {
+      return this.adapters.get(adapterKey(platform, accountId));
+    }
+    const direct = this.adapters.get(adapterKey(platform, ""));
+    if (direct) return direct;
+    const candidates = this.listAdapters(platform);
+    return candidates.length === 1 ? candidates[0] : undefined;
+  }
+
+  /**
+   * Resolves the adapter for a persisted mapping or sent-message record.
+   * Strictly isolates explicit account IDs; only legacy empty-accountId Feishu
+   * records may fall back to `feishu_default` or a sole registered Feishu adapter.
+   */
+  private resolveAdapterForRecord(platform: ImPlatform, accountId = ""): ImGatewayAdapter | undefined {
+    const exact = this.adapters.get(adapterKey(platform, accountId));
+    if (exact) return exact;
+    if (platform === "feishu" && !accountId) {
+      const def = this.adapters.get(adapterKey("feishu", DEFAULT_FEISHU_ACCOUNT_ID));
+      if (def) return def;
+      const candidates = this.listAdapters("feishu");
+      if (candidates.length === 1) return candidates[0];
+    }
+    return undefined;
   }
 
   async startAll(): Promise<void> {
-    for (const adapter of this.adapters.values()) {
+    for (const adapter of this.listAdapters()) {
+      const key = adapterKey(adapter.platform, adapter.accountId ?? "");
+      // A concurrent stopAll/reconfigure may have cleared or replaced this
+      // adapter before its turn; never start stale adapters.
+      if (this.adapters.get(key) !== adapter) continue;
       try {
         await adapter.start();
+        // If the adapter was stopped or replaced while start() was awaiting,
+        // shut it down again so no untracked connection survives.
+        if (this.adapters.get(key) !== adapter) {
+          await adapter.stop().catch(() => {});
+        }
       } catch (err) {
         console.warn(
-          `[ImGatewayManager] Failed to start ${adapter.platform} adapter:`,
+          `[ImGatewayManager] Failed to start ${adapter.platform}${adapter.accountId ? `:${adapter.accountId}` : ""} adapter:`,
           err instanceof Error ? err.message : "error"
         );
       }
@@ -51,45 +127,139 @@ export class ImGatewayManager {
   }
 
   async stopAll(): Promise<void> {
-    for (const adapter of this.adapters.values()) {
-      await adapter.stop();
-    }
+    const list = Array.from(this.adapters.values());
     this.adapters.clear();
+    for (const adapter of list) {
+      try {
+        await adapter.stop();
+      } catch (err) {
+        console.warn(
+          `[ImGatewayManager] Failed to stop ${adapter.platform}${adapter.accountId ? `:${adapter.accountId}` : ""} adapter:`,
+          err instanceof Error ? err.message : "error"
+        );
+      }
+    }
   }
 
   getStatus(configFlags?: {
     telegram?: { enabled: boolean; configured: boolean };
     feishu?: { enabled: boolean; configured: boolean };
+    feishuApps?: Array<{
+      id: string;
+      name?: string;
+      appId?: string;
+      enabled: boolean;
+      configured: boolean;
+    }>;
   }): ImGatewayPlatformStatus[] {
-    const platforms: ImPlatform[] = ["telegram", "feishu"];
-    return platforms.map((platform) => {
-      const adapter = this.adapters.get(platform);
-      const flags = configFlags?.[platform];
-      const lastError = adapter?.getLastError();
-      return {
-        platform,
-        enabled: flags?.enabled ?? Boolean(adapter),
-        configured: flags?.configured ?? Boolean(adapter),
-        running: adapter?.isRunning() ?? false,
-        mode: adapter?.mode ?? "bidirectional",
-        ...(lastError ? { lastError } : {}),
+    const tgAdapter = this.getAdapter("telegram");
+    const tgFlags = configFlags?.telegram;
+    const tgLastError = tgAdapter?.getLastError();
+    const telegramStatus: ImGatewayPlatformStatus = {
+      platform: "telegram",
+      enabled: tgFlags?.enabled ?? Boolean(tgAdapter),
+      configured: tgFlags?.configured ?? Boolean(tgAdapter),
+      running: tgAdapter?.isRunning() ?? false,
+      mode: tgAdapter?.mode ?? "bidirectional",
+      ...(tgLastError ? { lastError: tgLastError } : {}),
+    };
+
+    const feishuAdapters = this.listAdapters("feishu");
+    let feishuStatus: ImGatewayPlatformStatus;
+
+    if (configFlags?.feishuApps) {
+      const seen = new Set<string>();
+      const accounts: ImGatewayAccountStatus[] = [];
+      for (const app of configFlags.feishuApps) {
+        seen.add(app.id);
+        const adapter = this.adapters.get(adapterKey("feishu", app.id));
+        const lastError = adapter?.getLastError();
+        accounts.push({
+          accountId: app.id,
+          ...(app.name ? { name: app.name } : {}),
+          ...(app.appId ? { appId: app.appId } : {}),
+          enabled: app.enabled,
+          configured: app.configured,
+          running: adapter?.isRunning() ?? false,
+          mode: adapter?.mode ?? "bidirectional",
+          ...(lastError ? { lastError } : {}),
+        });
+      }
+      for (const adapter of feishuAdapters) {
+        const id = adapter.accountId ?? "";
+        if (!id || seen.has(id)) continue;
+        const lastError = adapter.getLastError();
+        accounts.push({
+          accountId: id,
+          enabled: true,
+          configured: true,
+          running: adapter.isRunning(),
+          mode: adapter.mode,
+          ...(lastError ? { lastError } : {}),
+        });
+      }
+      const firstError = accounts.find((a) => a.lastError)?.lastError;
+      feishuStatus = {
+        platform: "feishu",
+        enabled: accounts.some((a) => a.enabled),
+        configured: accounts.some((a) => a.configured),
+        running: accounts.some((a) => a.running),
+        mode: "bidirectional",
+        ...(firstError ? { lastError: firstError } : {}),
+        accounts,
       };
-    });
+    } else {
+      const accounts: ImGatewayAccountStatus[] = feishuAdapters
+        .filter((a) => Boolean(a.accountId))
+        .map((adapter) => {
+          const lastError = adapter.getLastError();
+          return {
+            accountId: adapter.accountId!,
+            enabled: configFlags?.feishu?.enabled ?? true,
+            configured: configFlags?.feishu?.configured ?? true,
+            running: adapter.isRunning(),
+            mode: adapter.mode,
+            ...(lastError ? { lastError } : {}),
+          };
+        });
+      const firstAdapter = feishuAdapters[0];
+      const firstError = feishuAdapters.map((a) => a.getLastError()).find(Boolean);
+      feishuStatus = {
+        platform: "feishu",
+        enabled: configFlags?.feishu?.enabled ?? feishuAdapters.length > 0,
+        configured: configFlags?.feishu?.configured ?? feishuAdapters.length > 0,
+        running: feishuAdapters.some((a) => a.isRunning()),
+        mode: firstAdapter?.mode ?? "bidirectional",
+        ...(firstError ? { lastError: firstError } : {}),
+        ...(accounts.length > 0 ? { accounts } : {}),
+      };
+    }
+
+    return [telegramStatus, feishuStatus];
   }
 
-  bindChannel(platform: ImPlatform, externalId: string, botId: string, channelId: string): ImChannelMapping {
+  bindChannel(
+    platform: ImPlatform,
+    externalId: string,
+    botId: string,
+    channelId: string,
+    accountId?: string
+  ): ImChannelMapping {
     const id = `im_${crypto.randomBytes(6).toString("hex")}`;
     const createdAt = new Date().toISOString();
+    const trimmedExternalId = externalId.trim();
+    const effectiveAccountId =
+      platform === "feishu" ? accountId?.trim() || DEFAULT_FEISHU_ACCOUNT_ID : accountId?.trim() || "";
     this.db
       .prepare(
-        `INSERT INTO im_channel_mappings (id, platform, external_id, bot_id, channel_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (platform, external_id) DO UPDATE SET
+        `INSERT INTO im_channel_mappings (id, platform, account_id, external_id, bot_id, channel_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (platform, account_id, external_id) DO UPDATE SET
            bot_id = excluded.bot_id,
            channel_id = excluded.channel_id`
       )
-      .run(id, platform, externalId.trim(), botId, channelId, createdAt);
-    return this.getMapping(platform, externalId.trim())!;
+      .run(id, platform, effectiveAccountId, trimmedExternalId, botId, channelId, createdAt);
+    return this.getMapping(platform, trimmedExternalId, effectiveAccountId)!;
   }
 
   deleteMapping(id: string): boolean {
@@ -97,28 +267,35 @@ export class ImGatewayManager {
     return Number(res.changes ?? 0) > 0;
   }
 
-  getMapping(platform: ImPlatform, externalId: string): ImChannelMapping | null {
-    const row = this.db
-      .prepare("SELECT * FROM im_channel_mappings WHERE platform = ? AND external_id = ?")
-      .get(platform, externalId) as
-      | {
-          id: string;
-          platform: ImPlatform;
-          external_id: string;
-          bot_id: string;
-          channel_id: string;
-          created_at: string;
-        }
-      | undefined;
-    if (!row) return null;
-    return {
-      id: row.id,
-      platform: row.platform,
-      externalId: row.external_id,
-      botId: row.bot_id,
-      channelId: row.channel_id,
-      createdAt: row.created_at,
-    };
+  getMapping(platform: ImPlatform, externalId: string, accountId?: string): ImChannelMapping | null {
+    const trimmedExternalId = externalId.trim();
+    if (accountId !== undefined) {
+      const row = this.db
+        .prepare("SELECT * FROM im_channel_mappings WHERE platform = ? AND account_id = ? AND external_id = ?")
+        .get(platform, accountId, trimmedExternalId) as ImChannelMappingRow | undefined;
+      return row ? rowToMapping(row) : null;
+    }
+
+    const defaultAcct = platform === "feishu" ? DEFAULT_FEISHU_ACCOUNT_ID : "";
+    const exact = this.db
+      .prepare("SELECT * FROM im_channel_mappings WHERE platform = ? AND account_id = ? AND external_id = ?")
+      .get(platform, defaultAcct, trimmedExternalId) as ImChannelMappingRow | undefined;
+    if (exact) return rowToMapping(exact);
+
+    if (platform === "feishu") {
+      const legacy = this.db
+        .prepare("SELECT * FROM im_channel_mappings WHERE platform = ? AND account_id = '' AND external_id = ?")
+        .get(platform, trimmedExternalId) as ImChannelMappingRow | undefined;
+      if (legacy) return rowToMapping(legacy);
+    }
+    return null;
+  }
+
+  listMappingsForAccount(platform: ImPlatform, accountId: string): ImChannelMapping[] {
+    const rows = this.db
+      .prepare("SELECT * FROM im_channel_mappings WHERE platform = ? AND account_id = ? ORDER BY created_at ASC")
+      .all(platform, accountId) as unknown as ImChannelMappingRow[];
+    return rows.map(rowToMapping);
   }
 
   listAllMappings(channelId?: string): ImChannelMapping[] {
@@ -128,22 +305,8 @@ export class ImGatewayManager {
           .all(channelId)
       : this.db
           .prepare("SELECT * FROM im_channel_mappings ORDER BY created_at ASC")
-          .all()) as Array<{
-      id: string;
-      platform: ImPlatform;
-      external_id: string;
-      bot_id: string;
-      channel_id: string;
-      created_at: string;
-    }>;
-    return rows.map((row) => ({
-      id: row.id,
-      platform: row.platform,
-      externalId: row.external_id,
-      botId: row.bot_id,
-      channelId: row.channel_id,
-      createdAt: row.created_at,
-    }));
+          .all()) as unknown as ImChannelMappingRow[];
+    return rows.map(rowToMapping);
   }
 
   listMappingsForChannel(channelId: string): ImChannelMapping[] {
@@ -177,21 +340,33 @@ export class ImGatewayManager {
 
   recordSentMessage(params: {
     platform: ImPlatform;
+    accountId?: string;
     externalId: string;
     messageId: string;
     kind: string;
     refId: string;
   }): void {
     if (!params.messageId) return;
-    const refKey = `${params.kind}:${params.refId}:${params.platform}:${params.externalId}`;
+    const accountId =
+      params.platform === "feishu" ? params.accountId?.trim() || DEFAULT_FEISHU_ACCOUNT_ID : params.accountId?.trim() || "";
+    const refKey = `${params.kind}:${params.refId}:${params.platform}:${accountId}:${params.externalId}`;
     try {
       this.db
         .prepare(
-          `INSERT INTO im_sent_messages (ref_key, platform, external_id, message_id, kind, ref_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO im_sent_messages (ref_key, platform, account_id, external_id, message_id, kind, ref_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (ref_key) DO UPDATE SET message_id = excluded.message_id, created_at = excluded.created_at`
         )
-        .run(refKey, params.platform, params.externalId, params.messageId, params.kind, params.refId, new Date().toISOString());
+        .run(
+          refKey,
+          params.platform,
+          accountId,
+          params.externalId,
+          params.messageId,
+          params.kind,
+          params.refId,
+          new Date().toISOString()
+        );
     } catch {
       // Ignore optional tracking write errors.
     }
@@ -199,15 +374,22 @@ export class ImGatewayManager {
 
   listSentMessagesForRef(kind: string, refId: string): Array<{
     platform: ImPlatform;
+    accountId: string;
     externalId: string;
     messageId: string;
   }> {
     try {
       const rows = this.db
-        .prepare("SELECT platform, external_id, message_id FROM im_sent_messages WHERE kind = ? AND ref_id = ?")
-        .all(kind, refId) as Array<{ platform: ImPlatform; external_id: string; message_id: string }>;
+        .prepare("SELECT platform, account_id, external_id, message_id FROM im_sent_messages WHERE kind = ? AND ref_id = ?")
+        .all(kind, refId) as Array<{
+        platform: ImPlatform;
+        account_id?: string;
+        external_id: string;
+        message_id: string;
+      }>;
       return rows.map((r) => ({
         platform: r.platform,
+        accountId: typeof r.account_id === "string" ? r.account_id : "",
         externalId: r.external_id,
         messageId: r.message_id,
       }));
@@ -228,13 +410,16 @@ export class ImGatewayManager {
     const safeText = this.sanitize(text);
     let sent = 0;
     for (const m of mappings) {
-      const adapter = this.adapters.get(m.platform);
+      const adapter = this.resolveAdapterForRecord(m.platform, m.accountId);
       if (!adapter) continue;
       try {
         await adapter.sendMessage(m.externalId, safeText);
         sent++;
       } catch (err) {
-        console.warn(`[ImGatewayManager] Failed to send message to ${m.platform}:${m.externalId}:`, err instanceof Error ? err.message : "error");
+        console.warn(
+          `[ImGatewayManager] Failed to send message to ${m.platform}:${m.accountId}:${m.externalId}:`,
+          err instanceof Error ? err.message : "error"
+        );
       }
     }
     if (dedupeKey && sent > 0) {
@@ -255,13 +440,14 @@ export class ImGatewayManager {
     };
     let sent = 0;
     for (const m of mappings) {
-      const adapter = this.adapters.get(m.platform);
+      const adapter = this.resolveAdapterForRecord(m.platform, m.accountId);
       if (!adapter) continue;
       try {
         const res = await adapter.sendApprovalCard(m.externalId, safeCard);
         if (res && typeof res.messageId === "string" && res.messageId) {
           this.recordSentMessage({
             platform: m.platform,
+            accountId: m.accountId,
             externalId: m.externalId,
             messageId: res.messageId,
             kind: "approval",
@@ -270,7 +456,10 @@ export class ImGatewayManager {
         }
         sent++;
       } catch (err) {
-        console.warn(`[ImGatewayManager] Failed to send approval card to ${m.platform}:${m.externalId}:`, err instanceof Error ? err.message : "error");
+        console.warn(
+          `[ImGatewayManager] Failed to send approval card to ${m.platform}:${m.accountId}:${m.externalId}:`,
+          err instanceof Error ? err.message : "error"
+        );
       }
     }
     return sent;
@@ -280,7 +469,7 @@ export class ImGatewayManager {
     const safeText = this.sanitize(text);
     const records = this.listSentMessagesForRef("approval", approvalId);
     for (const rec of records) {
-      const adapter = this.adapters.get(rec.platform);
+      const adapter = this.resolveAdapterForRecord(rec.platform, rec.accountId);
       if (!adapter) continue;
       await adapter.editMessage(rec.externalId, rec.messageId, safeText).catch(() => {});
     }
