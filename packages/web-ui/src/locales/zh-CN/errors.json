@@ -426,6 +426,7 @@
     "targetSessionWrongProject": "目标会话「{{name}}」不属于当前群绑定的项目",
     "targetSessionBusy": "目标会话「{{name}}」当前正在执行其他任务，请稍后再试或新开独立会话",
     "dispatchRecordNotFound": "未找到对应的派活记录",
+    "dispatchCancelNotAllowed": "只有主控 Bot（全局或所属群聊主控协调）或该派活的发起 Bot 可以取消派活任务",
     "syncFromPrimaryOnly": "只能从项目主会话同步结果回群聊",
     "notDispatchedFromGroup": "当前会话不是由群聊派发创建的",
     "sourceGroupMissingOrArchived": "来源群聊不存在或已归档",
