@@ -1429,6 +1429,32 @@ export function App() {
     setActiveChannelId(channelId);
   };
   openChannelTabRef.current = openChannelTab;
+  // 后台创建的会话（如看板卡片自动起的会话）可能早于频道列表刷新到达，
+  // 打开前若列表里还没有就拉一次最新频道列表兜底，避免点击后无会话可显示。
+  const openChannelEnsured = async (channelId: string, approvalId?: string) => {
+    if (!channelId) return;
+    if (!channelMap.has(channelId)) {
+      try {
+        const res = await api.listChannels();
+        const found = res.channels.find((c) => c.id === channelId);
+        if (!found) {
+          showToastMsg(tc("toast.sessionMissingOrArchived"));
+          return;
+        }
+        recordChannelUpsert(found);
+        setChannels((prev) =>
+          prev.some((c) => c.id === found.id)
+            ? prev.map((c) => (c.id === found.id ? found : c))
+            : [found, ...prev]
+        );
+      } catch {
+        showToastMsg(tc("toast.sessionMissingOrArchived"));
+        return;
+      }
+    }
+    if (approvalId) setSelectedQuestionId(approvalId);
+    openChannelTabRef.current(channelId);
+  };
   // 关闭会话视图：仅隐藏中间区的聊天界面并回到默认工作区首页，会话本身保留在侧边栏，
   // 草稿、未读、通知与后台任务均不受影响；重新点击会话即可恢复视图。
   const closeSessionView = () => {
@@ -1447,8 +1473,7 @@ export function App() {
   };
   const openNotificationChannel = (channelId: string, approvalId?: string) => {
     if (!ownsSession(channelId)) return host?.focus(channelId);
-    if (approvalId) setSelectedQuestionId(approvalId);
-    if (channelId) openChannelTabRef.current(channelId);
+    if (channelId) void openChannelEnsured(channelId, approvalId);
   };
   const openNotification = (notification: NotificationRecord) => {
     const approvalId = notification.kind === "approval_requested" && !notification.resolvedAt ? notification.refId : undefined;
@@ -5830,6 +5855,7 @@ export function App() {
                 />
               )}
               <SessionGroups {...groupProps} activeId={activeChannelId} onOpen={jumpToSession} query={q} />
+              <div className="sec-divider" />
               <div className="sec-header">
                 <button type="button" className="sec-toggle" aria-expanded={botsOpen || !!q} onClick={() => setBotsOpen(v => !v)}>
                   <IconChevronRight size={12} className={`disclosure-chevron ${botsOpen || q ? "open" : ""}`} />
@@ -6618,8 +6644,7 @@ export function App() {
             <BoardView
               workspaceRoot={activeChannel?.workspaceRoot || undefined}
               onOpenSession={(targetId) => {
-                setWorkspaceView("chat");
-                setActiveChannelId(targetId);
+                void openChannelEnsured(targetId);
               }}
               onNotify={(msg) => showToastMsg(msg)}
             />
