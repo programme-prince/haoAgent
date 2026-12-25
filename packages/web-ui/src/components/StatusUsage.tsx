@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -232,6 +232,26 @@ interface StatusUsagePopoverProps {
   onOpenAccounts: () => void;
 }
 
+function computePopoverPosition(anchorEl: HTMLButtonElement): { left: number; bottom: number; maxHeight: number } {
+  const rect = anchorEl.getBoundingClientRect();
+  // `position: fixed` resolves against the layout viewport, which is what
+  // getBoundingClientRect() and documentElement.clientWidth/Height measure.
+  // window.innerWidth/innerHeight include scrollbars and would be off by a
+  // scrollbar's thickness wherever the page can scroll.
+  const viewportWidth = document.documentElement.clientWidth;
+  const viewportHeight = document.documentElement.clientHeight;
+  const width = Math.min(POPOVER_WIDTH, viewportWidth - POPOVER_MARGIN * 2);
+  const left = Math.max(
+    POPOVER_MARGIN,
+    Math.min(rect.left, viewportWidth - width - POPOVER_MARGIN)
+  );
+  // The popover opens upward from the bar, so the room it has is the gap between
+  // the bar and the top of the window. Never let it spill off the top edge: a
+  // floor here would break that guarantee in a very short window, so there is none.
+  const maxHeight = Math.max(0, Math.min(POPOVER_MAX_HEIGHT, rect.top - POPOVER_MARGIN * 2));
+  return { left, bottom: viewportHeight - rect.top + POPOVER_MARGIN, maxHeight };
+}
+
 /**
  * 所有状态栏额度圆环/余额共享的单一浮层：点击任意一个触发器都在其上方展开全量明细。
  */
@@ -246,7 +266,7 @@ export const StatusUsagePopover: React.FC<StatusUsagePopoverProps> = ({
   const { snapshot, refreshing, refresh, poll } = usage;
   const open = Boolean(anchorEl);
   const popoverRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; bottom: number; maxHeight: number } | null>(null);
+  const [, setResizeTick] = useState(0);
   const rows = useMemo(() => (snapshot ? buildStatusUsageRows(snapshot) : []), [snapshot]);
 
   // While the popover is open keep today's token counts moving.
@@ -256,33 +276,11 @@ export const StatusUsagePopover: React.FC<StatusUsagePopoverProps> = ({
     return () => window.clearInterval(timer);
   }, [open, poll]);
 
-  useLayoutEffect(() => {
-    if (!anchorEl) {
-      setPos(null);
-      return;
-    }
-    const update = () => {
-      const rect = anchorEl.getBoundingClientRect();
-      // `position: fixed` resolves against the layout viewport, which is what
-      // getBoundingClientRect() and documentElement.clientWidth/Height measure.
-      // window.innerWidth/innerHeight include scrollbars and would be off by a
-      // scrollbar's thickness wherever the page can scroll.
-      const viewportWidth = document.documentElement.clientWidth;
-      const viewportHeight = document.documentElement.clientHeight;
-      const width = Math.min(POPOVER_WIDTH, viewportWidth - POPOVER_MARGIN * 2);
-      const left = Math.max(
-        POPOVER_MARGIN,
-        Math.min(rect.left, viewportWidth - width - POPOVER_MARGIN)
-      );
-      // The popover opens upward from the bar, so the room it has is the gap between
-      // the bar and the top of the window. Never let it spill off the top edge: a
-      // floor here would break that guarantee in a very short window, so there is none.
-      const maxHeight = Math.max(0, Math.min(POPOVER_MAX_HEIGHT, rect.top - POPOVER_MARGIN * 2));
-      setPos({ left, bottom: viewportHeight - rect.top + POPOVER_MARGIN, maxHeight });
-    };
-    update();
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
+  useEffect(() => {
+    if (!anchorEl) return;
+    const onResize = () => setResizeTick((n) => n + 1);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
   }, [anchorEl]);
 
   useEffect(() => {
@@ -307,6 +305,7 @@ export const StatusUsagePopover: React.FC<StatusUsagePopoverProps> = ({
     };
   }, [anchorEl, onClose]);
 
+  const pos = anchorEl ? computePopoverPosition(anchorEl) : null;
   if (!open || !pos) return null;
 
   const updatedLabel = formatUpdatedAt(

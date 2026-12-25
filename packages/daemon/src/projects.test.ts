@@ -131,7 +131,7 @@ it("saves bound UTF-8 text, rejects stale writes, missing files and protected pa
   await expect(save("data.bin", "")).rejects.toThrow("文件格式");
   fs.writeFileSync(path.join(temp, "outside.txt"), "external");
   fs.symlinkSync(temp, path.join(root, "link"), "junction");
-  await expect(save("link/outside.txt", "external")).rejects.toThrow("工作区外");
+  await expect(save("link/outside.txt", "external")).rejects.toThrow(/工作区外|outside the current workspace/i);
   await expect(save("../outside.txt", "external")).rejects.toThrow();
   expect(fs.readFileSync(path.join(temp, "outside.txt"), "utf8")).toBe("external");
 });

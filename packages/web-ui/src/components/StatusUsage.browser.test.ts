@@ -465,7 +465,17 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
     expect(result.dshExpandedAfterSwitch).toBe("true");
     expect(result.claudeExpandedAfterSwitch).toBe("false");
     const expectedDshLeft = Math.max(8, Math.min(result.dshChipLeft, result.viewportWidth - result.popoverWidth - 8));
-    expect(Math.abs(result.dshPopoverLeft - expectedDshLeft)).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(result.dshPopoverLeft - expectedDshLeft),
+      JSON.stringify({
+        dshPopoverLeft: result.dshPopoverLeft,
+        expectedDshLeft,
+        dshChipLeft: result.dshChipLeft,
+        claudeChipLeft: result.claudeChipLeft,
+        viewportWidth: result.viewportWidth,
+        popoverWidth: result.popoverWidth,
+      })
+    ).toBeLessThanOrEqual(2);
     // Ring arc matches what is left, so a nearly spent window is a nearly empty ring.
     expect(result.fillStyle).toBe("9");
     expect(result.fillTone).toBe("warn");

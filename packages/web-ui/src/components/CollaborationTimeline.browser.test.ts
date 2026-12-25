@@ -172,9 +172,10 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
           const duration = () => document.querySelector(".tl-duration-pill").textContent;
           const firstDuration = duration(), firstReads = historyReads;
           Date.now = () => start + 11000;
-          setTimeout(() => {
+          setTimeout(async () => {
             const tick = { firstDuration, nextDuration: duration(), reads: historyReads - firstReads };
             flushSync(() => filters[2].click());
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const after = geometry();
             const issue = document.querySelector(".tl-row .tl-card-summary").textContent;
             const pressed = filters.map(b => b.getAttribute("aria-pressed"));
