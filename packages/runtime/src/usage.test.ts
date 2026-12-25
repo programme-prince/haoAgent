@@ -148,6 +148,25 @@ it("normalizes DeepSeek usage without double-counting cache hits", () => {
   expect(tokenUsage("dsh", { prompt_cache_miss_tokens: 30, completion_tokens: 12 })).toBeUndefined();
 });
 
+// Real DSH durable-transcript usage shape, captured from a live session
+// (`~/.dsh/sessions/**/session.v4.jsonl.zstd`, `assistant/message.data.usage`):
+// `{ inputTokens, outputTokens, totalTokens, cacheReadTokens }` with
+// `totalTokens === inputTokens + outputTokens + cacheReadTokens`, i.e.
+// `inputTokens` counts only uncached input and cache reads are reported separately.
+it("normalizes the real DSH transcript usage shape (cache-exclusive input + cacheReadTokens)", () => {
+  expect(tokenUsage("dsh", {
+    inputTokens: 3238, outputTokens: 140, totalTokens: 34482, cacheReadTokens: 31104,
+  })).toEqual({ input: 34342, output: 140, cached: 31104, model: undefined });
+  expect(tokenUsage("dsh", {
+    inputTokens: 15666, outputTokens: 363, totalTokens: 50333, cacheReadTokens: 34304,
+  }, "deepseek-v4.1-flash")).toEqual({
+    input: 49970, output: 363, cached: 34304, model: "deepseek-v4.1-flash",
+  });
+  // First request before any assistant message reports all-zero usage; haoAgent
+  // keeps the empty state instead of persisting a zero row.
+  expect(tokenUsage("dsh", { inputTokens: 0, outputTokens: 0, totalTokens: 0 })).toBeUndefined();
+});
+
 it("keys streamed usage by message id so each request upserts its own provisional row", () => {
   const state: ClaudeLiveUsageState = { seq: 0 };
   const start = claudeStreamUsage({

@@ -2,7 +2,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { isValidAbsoluteLocalPath, registerWorkspaceFileIpc, type WorkspaceIpcEvent } from "./workspace-ipc.js";
 
-function setupIpc(platform: NodeJS.Platform = "posix") {
+function setupIpc(platform: NodeJS.Platform = "linux") {
   const handlers = new Map<string, (event: WorkspaceIpcEvent, ...args: unknown[]) => Promise<unknown>>();
   const mainFrame = { url: "file:///app/index.html" };
   const showItemInFolder = vi.fn();
