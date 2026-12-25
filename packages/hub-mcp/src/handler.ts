@@ -167,6 +167,13 @@ export interface HubBackendBridge {
       refresh?: boolean;
     }
   ): Promise<string>;
+  listAgentQuotas(
+    ctx: HubCallerContext,
+    params: {
+      provider?: "codex-app" | "claude-sdk" | "antigravity" | "opencode" | "dsh";
+      refresh?: boolean;
+    }
+  ): Promise<string>;
   reportSubsessionBlocker(ctx: HubCallerContext, summary: string): Promise<Record<string, unknown>>;
   waitSubsessions(
     ctx: HubCallerContext,
@@ -626,6 +633,26 @@ export const HUB_MCP_TOOLS = [
           type: "boolean",
           default: false,
           description: "可选：true 时重新探测指定 runtime_type 的实时模型列表",
+        },
+      },
+    },
+  },
+  {
+    name: "list_agent_quotas",
+    description:
+      "查询本机各 AI 账户（Agent 引擎：codex-app / claude-sdk / antigravity / opencode / dsh）的登录状态与剩余额度，按引擎分组返回紧凑中文文本。用于派活前判断哪个引擎/账号还有额度、是否暂停或冷却中。只读查询，不返回任何 API key/token/本机路径等敏感字段。默认返回 2 分钟 TTL 的缓存快照；refresh=true 强制重新查询所有账号额度（逐账号调用上游 CLI/API，可能耗时数十秒，请勿频繁调用）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        provider: {
+          type: "string",
+          enum: ["codex-app", "claude-sdk", "antigravity", "opencode", "dsh"],
+          description: "可选：只查看某个引擎的账户与额度；不传时返回全部引擎",
+        },
+        refresh: {
+          type: "boolean",
+          default: false,
+          description: "可选：true 时强制刷新额度（绕过缓存，逐账号查询上游，可能耗时数十秒）",
         },
       },
     },
@@ -2000,6 +2027,24 @@ export class HubMcpHandler {
             Number.isFinite(pageSizeNum) && pageSizeNum >= 10
               ? Math.min(150, Math.floor(pageSizeNum))
               : 80,
+          refresh: args.refresh === true,
+        });
+      }
+      case "list_agent_quotas": {
+        const providerRaw = typeof args.provider === "string" ? args.provider.trim() : "";
+        const provider =
+          providerRaw === "codex-app" ||
+          providerRaw === "claude-sdk" ||
+          providerRaw === "antigravity" ||
+          providerRaw === "opencode" ||
+          providerRaw === "dsh"
+            ? providerRaw
+            : undefined;
+        if (providerRaw && !provider) {
+          throw new Error(`不支持的 provider: ${providerRaw}`);
+        }
+        return this.bridge.listAgentQuotas(ctx, {
+          provider,
           refresh: args.refresh === true,
         });
       }
