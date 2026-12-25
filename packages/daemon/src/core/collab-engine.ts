@@ -9178,9 +9178,10 @@ export class CollabEngine implements HubBackendBridge {
       }
     }
     const isRemoteCli = settings?.remote_execution_mode === "remote-cli";
-    const fallbackBotModel = settings && isHome && !isRemoteCli ? botModel : undefined;
-    const fallbackBotEffort = settings && isHome && !isRemoteCli ? botEffort : undefined;
     const effectiveRuntime = settings ? (settings.runtime_type ?? settings.saved_runtime ?? settings.bot_runtime) : undefined;
+    const sameRuntimeAsBot = Boolean(settings && effectiveRuntime && effectiveRuntime === settings.bot_runtime);
+    const fallbackBotModel = sameRuntimeAsBot && isHome && !isRemoteCli ? botModel : undefined;
+    const fallbackBotEffort = sameRuntimeAsBot && isHome && !isRemoteCli ? botEffort : undefined;
     const resolvedEffectiveModel = settings && effectiveRuntime
       ? resolveEffectiveModel({
           sessionModel: settings.model,

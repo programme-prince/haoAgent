@@ -123,7 +123,7 @@ import { StatusUsageChip, StatusUsagePopover, useStatusUsage } from "./component
 import { pickStatusUsageItems } from "./components/ai-account-shared.js";
 import { LinkedHistoryTranscript } from "./components/LinkedHistoryTranscript.js";
 import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
-import { indexProject, mergeLazySubtree, planChatFileOpen, resolveChatFile } from "./chat-files.js";
+import { hydrateExpandedLazyDirs, indexProject, mergeLazySubtree, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import type { SessionFileChange } from "./session-changes.js";
 import { SideChatPanel, type SideSource } from "./components/SideChatPanel.js";
 import { SessionReview } from "./components/SessionChangesCard.js";
@@ -4495,11 +4495,16 @@ export function App() {
   };
 
   const [project, setProject] = useState<{ key: string; data: Awaited<ReturnType<typeof api.listChannelFiles>> }>();
+  const [projectHydrationFailed, setProjectHydrationFailed] = useState<{ key: string; failed: Record<string, string> }>();
   const [projectRefresh, refreshProject] = React.useReducer(n => n + 1, 0);
   const dmId = activeChannel?.type === "dm" ? activeChannel.id : "";
   const projectKey = `${dmId}|${workspaceDir}`;
   const projectKeyRef = useRef(projectKey);
   projectKeyRef.current = projectKey;
+  const projectExpandedDirsRef = useRef<{ key: string; dirs: Record<string, boolean> }>({ key: "", dirs: {} });
+  const handleProjectExpandedDirsChange = useCallback((dirs: Record<string, boolean>) => {
+    projectExpandedDirsRef.current = { key: projectKeyRef.current, dirs };
+  }, []);
   const projectExpandSeqRef = useRef<Map<string, number>>(new Map());
   const projectExpandEpochRef = useRef(0);
   const projectExpandCounterRef = useRef(0);
@@ -4517,8 +4522,31 @@ export function App() {
   useEffect(() => {
     if (!dmId) return;
     let cancelled = false;
-    api.listChannelFiles(dmId).then(data => { if (!cancelled) setProject({ key: projectKey, data }); })
-      .catch(() => { if (!cancelled) setProject(undefined); });
+    const reqKey = projectKey;
+    const expandedSnapshot =
+      projectExpandedDirsRef.current.key === reqKey ? projectExpandedDirsRef.current.dirs : {};
+    api.listChannelFiles(dmId).then(async data => {
+      if (cancelled) return;
+      const hydrated = await hydrateExpandedLazyDirs(
+        data.tree,
+        expandedSnapshot,
+        async dirPath => {
+          const sub = await api.listChannelFiles(dmId, dirPath);
+          if (sub.dirPath == null) throw new Error(tc("toast.directoryLoadFailed"));
+          return sub;
+        },
+        { isCancelled: () => cancelled }
+      );
+      if (cancelled) return;
+      setProject({ key: reqKey, data: { ...data, tree: hydrated.tree } });
+      setProjectHydrationFailed({ key: reqKey, failed: hydrated.failed });
+    })
+      .catch(() => {
+        if (!cancelled) {
+          setProject(undefined);
+          setProjectHydrationFailed(undefined);
+        }
+      });
     return () => { cancelled = true; };
   }, [projectKey, lastDone, projectRefresh]);
   const currentProject = project?.key === projectKey ? project.data : undefined;
@@ -8416,8 +8444,14 @@ export function App() {
                         nativeContextEnabled={activeChannel.type === "group"}
                         remoteCli={remoteCli}
                         modelId={
+                          activeChannel.session?.effectiveModel ||
                           activeChannel.session?.model ||
-                          (!remoteCli && activeDmBot?.runtimeConfig.model) ||
+                          (!remoteCli &&
+                          activeDmBot &&
+                          (!activeChannel.session?.runtimeType ||
+                            activeChannel.session.runtimeType === activeDmBot.runtimeType)
+                            ? activeDmBot.runtimeConfig.model
+                            : undefined) ||
                           (activeChannel.type === "group"
                             ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeConfig.model
                             : undefined)
@@ -8619,6 +8653,8 @@ export function App() {
             git={git}
             onWorktree={channel => setWorkspaceTarget({ kind: "channel", channel })}
             project={currentProject}
+            projectHydrationFailed={projectHydrationFailed?.key === projectKey ? projectHydrationFailed : undefined}
+            onExpandedDirsChange={handleProjectExpandedDirsChange}
             onRefreshProject={refreshProject}
             onExpandProjectDir={async (dirPath) => {
               if (!dmId || !currentProject) return;

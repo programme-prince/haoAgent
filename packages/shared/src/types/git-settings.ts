@@ -129,13 +129,23 @@ export function mergeGitPreferences(
   });
 }
 
+function trimEdgeChars(value: string, chars: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && chars.includes(value[start]!)) start += 1;
+  while (end > start && chars.includes(value[end - 1]!)) end -= 1;
+  return value.slice(start, end);
+}
+
 /** Slugify a git user name or custom prefix into a valid branch prefix token. */
 export function slugifyBranchPrefix(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[-./]+|[-./]+$/g, "")
+  return trimEdgeChars(
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-"),
+    "-./"
+  )
     .replace(/\.{2,}/g, ".")
     .slice(0, 32);
 }
@@ -158,12 +168,14 @@ export function formatBranchSuggestion(
   prefs: Pick<GitPreferences, "branchPrefixMode" | "branchPrefixCustom" | "issueKeyCase">,
   gitUserName?: string
 ): string {
-  const cleaned = rawName
-    .trim()
-    .replace(/\s+/g, "-")
-    .replace(/[^A-Za-z0-9._/-]+/g, "-")
-    .replace(/-{2,}/g, "-")
-    .replace(/^[-/]+|[-/]+$/g, "");
+  const cleaned = trimEdgeChars(
+    rawName
+      .trim()
+      .replace(/\s+/g, "-")
+      .replace(/[^A-Za-z0-9._/-]+/g, "-")
+      .replace(/-{2,}/g, "-"),
+    "-/"
+  );
   if (!cleaned) return "";
 
   const cased = cleaned.replace(/\b([A-Za-z]{2,10}-\d+)\b/g, (match) =>

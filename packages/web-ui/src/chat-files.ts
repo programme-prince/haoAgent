@@ -49,6 +49,82 @@ export function mergeLazySubtree(tree: BotFileNode[], dirPath: string, children:
   return walk(tree, 0) ?? tree;
 }
 
+/**
+ * 收集当前树中已处于展开状态但仍标记为 `lazy` 的目录路径（按浅层优先顺序返回）。
+ */
+export function findExpandedLazyDirs(
+  tree: BotFileNode[],
+  expandedDirs: Readonly<Record<string, boolean>>,
+  skipDirs?: ReadonlySet<string>
+): string[] {
+  const result: string[] = [];
+  const queue: BotFileNode[][] = [tree];
+  while (queue.length > 0) {
+    const level = queue.shift()!;
+    for (const node of level) {
+      if (node.type !== "dir") continue;
+      if (node.lazy && expandedDirs[node.path] && !skipDirs?.has(node.path)) {
+        result.push(node.path);
+      }
+      if (node.children && node.children.length > 0) {
+        queue.push(node.children);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * 刷新文件树后，按浅层优先、受控并发的方式自动补载所有已展开的 `lazy` 目录并合并回树。
+ * 单目录失败不会阻塞其它目录或整棵树刷新；已尝试过的路径不会在同一轮重复请求。
+ */
+export async function hydrateExpandedLazyDirs(
+  rootTree: BotFileNode[],
+  expandedDirs: Readonly<Record<string, boolean>>,
+  fetchDir: (dirPath: string) => Promise<{ dirPath?: string; tree: BotFileNode[] } | null>,
+  options?: { concurrency?: number; isCancelled?: () => boolean }
+): Promise<{ tree: BotFileNode[]; failed: Record<string, string> }> {
+  const concurrency = Math.max(1, options?.concurrency ?? 4);
+  const isCancelled = options?.isCancelled ?? (() => false);
+  const attempted = new Set<string>();
+  const failed: Record<string, string> = {};
+  let tree = rootTree;
+
+  while (!isCancelled()) {
+    const pending = findExpandedLazyDirs(tree, expandedDirs, attempted);
+    if (pending.length === 0) break;
+    for (const dirPath of pending) attempted.add(dirPath);
+
+    for (let i = 0; i < pending.length; i += concurrency) {
+      if (isCancelled()) return { tree, failed };
+      const batch = pending.slice(i, i + concurrency);
+      const settled = await Promise.allSettled(
+        batch.map(async (dirPath) => ({ dirPath, sub: await fetchDir(dirPath) }))
+      );
+      if (isCancelled()) return { tree, failed };
+      for (let j = 0; j < settled.length; j++) {
+        const dirPath = batch[j]!;
+        const outcome = settled[j]!;
+        if (outcome.status === "fulfilled") {
+          const sub = outcome.value.sub;
+          if (sub && sub.dirPath != null) {
+            tree = mergeLazySubtree(tree, sub.dirPath, sub.tree);
+          } else {
+            failed[dirPath] = tr("chat:toast.directoryLoadFailed");
+          }
+        } else {
+          failed[dirPath] =
+            outcome.reason instanceof Error
+              ? outcome.reason.message
+              : tr("chat:toast.directoryLoadFailed");
+        }
+      }
+    }
+  }
+
+  return { tree, failed };
+}
+
 export interface ChatFiles {
   root: string;
   paths: string[];

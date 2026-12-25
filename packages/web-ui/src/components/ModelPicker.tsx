@@ -144,14 +144,19 @@ export function ModelPicker(props: {
 
   const effectiveRuntimeType = props.runtimeType ?? props.bot.runtimeType;
   const remote = props.remote;
-  // A session without its own model inherits the Bot runtime config first (same as the
-  // daemon's `session.model || bot.runtimeConfig.model`), and only then the CLI default.
-  // Falling straight through to the runtime default here made the picker show a different
-  // model than the one actually executed.
+  const sameRuntimeAsBot = !remote && effectiveRuntimeType === props.bot.runtimeType;
+  const botFallbackModel = sameRuntimeAsBot ? props.bot.runtimeConfig.model : undefined;
+  const botFallbackEffort = sameRuntimeAsBot && !props.orchestrator ? props.bot.runtimeConfig.reasoningEffort : undefined;
+  // A session without its own model inherits the Bot runtime config only when both share
+  // the same local runtime (matching the daemon's `resolveEffectiveModel`), and otherwise
+  // falls straight through to the session runtime's CLI default so a foreign engine's
+  // model id never leaks across runtimes.
   const configuredModel = remote
     ? props.selectedModel
-    : props.selectedModel ?? props.bot.runtimeConfig.model;
-  const configuredEffort = props.runtimeType || remote ? props.selectedEffort : props.bot.runtimeConfig.reasoningEffort;
+    : props.selectedModel ?? botFallbackModel;
+  const configuredEffort = remote
+    ? props.selectedEffort
+    : props.selectedEffort ?? botFallbackEffort;
   const effectiveConfiguredModel = previewModel ? previewModel.model : configuredModel;
 
   const allModels = props.runtime?.models ?? [];
@@ -755,8 +760,8 @@ export function ModelPicker(props: {
                 title={t("modelPicker.footer.resetBotTitle")}
                 onClick={() => handleChooseModelAndEffort(undefined, undefined)}
               >
-                <span>{props.orchestrator && props.bot.runtimeConfig.model ? t("modelPicker.footer.resetBot") : t("modelPicker.footer.resetLocalCli")}</span>
-                <span className="ag-model-foot-hint">{props.bot.runtimeConfig.model || defaultModel?.id || "Auto"}</span>
+                <span>{props.orchestrator && botFallbackModel ? t("modelPicker.footer.resetBot") : t("modelPicker.footer.resetLocalCli")}</span>
+                <span className="ag-model-foot-hint">{botFallbackModel || defaultModel?.id || "Auto"}</span>
               </button>
             )}
           </div>
