@@ -426,6 +426,7 @@
     "targetSessionWrongProject": "Target session \"{{name}}\" does not belong to the project bound to this group",
     "targetSessionBusy": "Target session \"{{name}}\" is currently running another task. Wait or start a new session.",
     "dispatchRecordNotFound": "Dispatch record not found",
+    "dispatchCancelNotAllowed": "Only a master Bot (global or the group's lead coordinator) or the originating Bot of this dispatch can cancel it",
     "syncFromPrimaryOnly": "Results can only be synced back to a group chat from a project primary session",
     "notDispatchedFromGroup": "Current session was not dispatched from a group chat",
     "sourceGroupMissingOrArchived": "Source group chat does not exist or is archived",
