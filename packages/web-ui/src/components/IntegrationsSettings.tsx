@@ -160,32 +160,34 @@ export function IntegrationsSettings(props: {
 
   return (
     <div className="settings-section">
-      <div className="mcp-page-header">
-        <h3>{t("integrations.title")}</h3>
-        <p>{t("integrations.description")}</p>
+      <div className="settings-section-head">
+        <div>
+          <h3>{t("integrations.title")}</h3>
+          <p className="settings-desc">{t("integrations.description")}</p>
+        </div>
       </div>
 
       {/* Telegram */}
-      <div className="mcp-block">
-        <div className="mcp-block-head">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <h4>{t("integrations.telegramTitle")}</h4>
-            <span className={`status-pill ${tgStatus?.running ? "ok" : ""}`}>
-              {tgStatus?.running ? t("integrations.running") : t("integrations.stopped")}
-            </span>
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("integrations.telegramTitle")}</span>
+              <span className={`status-pill ${tgStatus?.running ? "ok" : ""}`}>
+                {tgStatus?.running ? t("integrations.running") : t("integrations.stopped")}
+              </span>
+            </div>
+            <p className="settings-card-desc">{t("integrations.telegramHint")}</p>
           </div>
-          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+          <label className="settings-check">
             <input type="checkbox" checked={tgEnabled} onChange={(e) => setTgEnabled(e.target.checked)} />
             <span>{t("integrations.enable")}</span>
           </label>
         </div>
-        <p style={{ fontSize: 12, color: "var(--color-secondary)", marginBottom: 8 }}>
-          {t("integrations.telegramHint")}
-        </p>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <div className="settings-hstack settings-hstack--wrap settings-card--mt">
           <input
             type="password"
-            style={{ flex: 1, minWidth: 220 }}
+            className="input settings-grow-input"
             value={tgTokenDraft}
             onChange={(e) => setTgTokenDraft(e.target.value)}
             placeholder={
@@ -206,41 +208,40 @@ export function IntegrationsSettings(props: {
           )}
         </div>
         {tgStatus?.lastError && (
-          <div style={{ fontSize: 11, color: "var(--color-error)", marginTop: 6 }}>
-            {tgStatus.lastError}
-          </div>
+          <p className="settings-error-note">{tgStatus.lastError}</p>
         )}
       </div>
 
       {/* Feishu */}
-      <div className="mcp-block" style={{ marginTop: 16 }}>
-        <div className="mcp-block-head">
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <h4>{t("integrations.feishuTitle")}</h4>
-            <span className={`status-pill ${fsStatus?.running ? "ok" : ""}`}>
-              {fsStatus?.running ? t("integrations.running") : t("integrations.stopped")}
-            </span>
-            <span className="status-pill">{t("integrations.outboundOnly")}</span>
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("integrations.feishuTitle")}</span>
+              <span className={`status-pill ${fsStatus?.running ? "ok" : ""}`}>
+                {fsStatus?.running ? t("integrations.running") : t("integrations.stopped")}
+              </span>
+              <span className="status-pill">{t("integrations.outboundOnly")}</span>
+            </div>
+            <p className="settings-card-desc">{t("integrations.feishuHint")}</p>
           </div>
-          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+          <label className="settings-check">
             <input type="checkbox" checked={fsEnabled} onChange={(e) => setFsEnabled(e.target.checked)} />
             <span>{t("integrations.enable")}</span>
           </label>
         </div>
-        <p style={{ fontSize: 12, color: "var(--color-secondary)", marginBottom: 8 }}>
-          {t("integrations.feishuHint")}
-        </p>
-        <div style={{ display: "grid", gap: 8 }}>
+        <div className="settings-vstack settings-card--mt">
           <input
             type="text"
+            className="input"
             value={fsAppId}
             onChange={(e) => setFsAppId(e.target.value)}
             placeholder={t("integrations.feishuAppIdPlaceholder")}
           />
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <div className="settings-hstack settings-hstack--wrap">
             <input
               type="password"
-              style={{ flex: 1, minWidth: 220 }}
+              className="input settings-grow-input"
               value={fsSecretDraft}
               onChange={(e) => setFsSecretDraft(e.target.value)}
               placeholder={
@@ -262,16 +263,14 @@ export function IntegrationsSettings(props: {
           </div>
         </div>
         {fsStatus?.lastError && (
-          <div style={{ fontSize: 11, color: "var(--color-error)", marginTop: 6 }}>
-            {fsStatus.lastError}
-          </div>
+          <p className="settings-error-note">{fsStatus.lastError}</p>
         )}
       </div>
 
       {/* Notifications & Save */}
-      <div className="mcp-block" style={{ marginTop: 16 }}>
-        <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 10 }}>
-          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+      <div className="settings-card">
+        <div className="settings-hstack settings-hstack--wrap">
+          <label className="settings-check">
             <input
               type="checkbox"
               checked={notifyOnBotReply}
@@ -279,7 +278,7 @@ export function IntegrationsSettings(props: {
             />
             <span>{t("integrations.notifyOnBotReply")}</span>
           </label>
-          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+          <label className="settings-check">
             <input
               type="checkbox"
               checked={notifyOnApproval}
@@ -288,7 +287,7 @@ export function IntegrationsSettings(props: {
             <span>{t("integrations.notifyOnApproval")}</span>
           </label>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div className="settings-hstack settings-card--mt">
           <button type="button" className="btn primary sm" disabled={saving} onClick={() => void saveConfig()}>
             {t("integrations.saveAndReconnect")}
           </button>
@@ -299,19 +298,23 @@ export function IntegrationsSettings(props: {
       </div>
 
       {/* Mappings */}
-      <div className="mcp-block" style={{ marginTop: 18 }}>
-        <h4>{t("integrations.mappingsTitle")}</h4>
-        <p style={{ fontSize: 12, color: "var(--color-secondary)", marginBottom: 8 }}>
-          {t("integrations.mappingsDesc")}
-        </p>
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("integrations.mappingsTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("integrations.mappingsDesc")}</p>
+          </div>
+        </div>
         {mappings.length > 0 && (
-          <div className="mcp-server-stack" style={{ marginBottom: 10 }}>
+          <div className="settings-kv-list settings-card--mt">
             {mappings.map((m) => (
               <div key={m.id} className="settings-kv-row">
-                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div className="settings-hstack settings-hstack--wrap">
                   <span className="status-pill">{m.platform}</span>
-                  <code style={{ fontSize: 12 }}>{m.externalId}</code>
-                  <span style={{ fontSize: 12, color: "var(--color-secondary)" }}>
+                  <code className="settings-code-inline">{m.externalId}</code>
+                  <span className="settings-page-note">
                     → {props.bots.find((b) => b.id === m.botId)?.name || m.botId} · {props.channels.find((c) => c.id === m.channelId)?.name || m.channelId}
                   </span>
                 </div>
@@ -322,7 +325,10 @@ export function IntegrationsSettings(props: {
             ))}
           </div>
         )}
-        <form onSubmit={(e) => void handleAddMapping(e)} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <form
+          onSubmit={(e) => void handleAddMapping(e)}
+          className="settings-hstack settings-hstack--wrap settings-card--mt"
+        >
           <InspectorCompactSelect
             value={newPlatform}
             options={[
@@ -333,10 +339,10 @@ export function IntegrationsSettings(props: {
           />
           <input
             type="text"
+            className="input settings-grow-input"
             value={newExternalId}
             onChange={(e) => setNewExternalId(e.target.value)}
             placeholder={t("integrations.externalIdPlaceholder")}
-            style={{ minWidth: 160 }}
           />
           <InspectorCompactSelect
             value={newBotId}
@@ -348,7 +354,7 @@ export function IntegrationsSettings(props: {
             options={activeChannels.map((c) => ({ value: c.id, label: c.name }))}
             onChange={(val) => setNewChannelId(val)}
           />
-          <button type="submit" className="btn primary sm" disabled={!newExternalId.trim() || !newBotId || !newChannelId}>
+          <button type="submit" className="btn sm" disabled={!newExternalId.trim() || !newBotId || !newChannelId}>
             <IconPlus size={14} />
             <span>{t("integrations.addMapping")}</span>
           </button>

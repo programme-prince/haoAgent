@@ -1190,6 +1190,7 @@
     "outcomePending": "Pending",
     "outcomeError": "Error",
     "allWaypoints": "All waypoints",
+    "limit": "Entry limit",
     "refresh": "Refresh",
     "copy": "Copy text",
     "showRaw": "Show raw lines",

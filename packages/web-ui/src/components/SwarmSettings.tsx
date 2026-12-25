@@ -80,95 +80,109 @@ export function SwarmSettings(props: {
 
   return (
     <div className="settings-section">
-      <div className="mcp-page-header">
-        <h3>{t("swarm.title")}</h3>
-        <p>{t("swarm.description")}</p>
+      <div className="settings-section-head">
+        <div>
+          <h3>{t("swarm.title")}</h3>
+          <p className="settings-desc">{t("swarm.description")}</p>
+        </div>
       </div>
 
       {/* Stall Sentinel */}
-      <div className="mcp-block">
-        <div className="mcp-block-head">
+      <div className="settings-card">
+        <div className="settings-card-head">
           <div>
-            <h4>{t("swarm.stallTitle")}</h4>
-            <p>{t("swarm.stallDesc")}</p>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("swarm.stallTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("swarm.stallDesc")}</p>
           </div>
-          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+          <label className="settings-check">
             <input type="checkbox" checked={stallEnabled} onChange={(e) => setStallEnabled(e.target.checked)} />
             <span>{t("swarm.enabled")}</span>
           </label>
         </div>
-        <div className="settings-kv-row">
-          <span>{t("swarm.thresholdLabel")}</span>
-          <input
-            type="number"
-            min={1}
-            max={60}
-            style={{ width: 90 }}
-            value={stallThresholdMinutes}
-            onChange={(e) => setStallThresholdMinutes(e.target.value)}
-          />
-        </div>
-        <div className="settings-kv-row">
-          <span>{t("swarm.cooldownLabel")}</span>
-          <input
-            type="number"
-            min={1}
-            max={120}
-            style={{ width: 90 }}
-            value={cooldownMinutes}
-            onChange={(e) => setCooldownMinutes(e.target.value)}
-          />
-        </div>
-        <div className="settings-kv-row">
-          <span>{t("swarm.maxWakesLabel")}</span>
-          <input
-            type="number"
-            min={1}
-            max={20}
-            style={{ width: 90 }}
-            value={maxWakes}
-            onChange={(e) => setMaxWakes(e.target.value)}
-          />
+        <div className="settings-kv-list settings-card--mt">
+          <div className="settings-kv-row">
+            <span>{t("swarm.thresholdLabel")}</span>
+            <input
+              type="number"
+              min={1}
+              max={60}
+              className="input settings-num-input"
+              aria-label={t("swarm.thresholdLabel")}
+              value={stallThresholdMinutes}
+              onChange={(e) => setStallThresholdMinutes(e.target.value)}
+            />
+          </div>
+          <div className="settings-kv-row">
+            <span>{t("swarm.cooldownLabel")}</span>
+            <input
+              type="number"
+              min={1}
+              max={120}
+              className="input settings-num-input"
+              aria-label={t("swarm.cooldownLabel")}
+              value={cooldownMinutes}
+              onChange={(e) => setCooldownMinutes(e.target.value)}
+            />
+          </div>
+          <div className="settings-kv-row">
+            <span>{t("swarm.maxWakesLabel")}</span>
+            <input
+              type="number"
+              min={1}
+              max={20}
+              className="input settings-num-input"
+              aria-label={t("swarm.maxWakesLabel")}
+              value={maxWakes}
+              onChange={(e) => setMaxWakes(e.target.value)}
+            />
+          </div>
         </div>
       </div>
 
       {/* Budget Circuit Breaker */}
-      <div className="mcp-block" style={{ marginTop: 16 }}>
-        <div className="mcp-block-head">
+      <div className="settings-card">
+        <div className="settings-card-head">
           <div>
-            <h4>{t("swarm.budgetTitle")}</h4>
-            <p>{t("swarm.budgetDesc")}</p>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("swarm.budgetTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("swarm.budgetDesc")}</p>
           </div>
-          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+          <label className="settings-check">
             <input type="checkbox" checked={budgetEnabled} onChange={(e) => setBudgetEnabled(e.target.checked)} />
             <span>{t("swarm.enabled")}</span>
           </label>
         </div>
-        <div className="settings-kv-row">
-          <span>{t("swarm.dailyLimitLabel")}</span>
-          <input
-            type="number"
-            min={0}
-            step="0.5"
-            style={{ width: 120 }}
-            placeholder="USD"
-            value={budgetLimitUsd}
-            onChange={(e) => setBudgetLimitUsd(e.target.value)}
-          />
-        </div>
-        {usage && (
+        <div className="settings-kv-list settings-card--mt">
           <div className="settings-kv-row">
-            <span>{t("swarm.todaySpendLabel")}</span>
-            <span className={`status-pill ${usage.tripped ? "error" : "ok"}`}>
-              ${usage.spentUsd.toFixed(4)}
-              {usage.limitUsd !== null ? ` / $${usage.limitUsd.toFixed(2)}` : ""}
-              {usage.tripped ? ` · ${t("swarm.tripped")}` : ""}
-            </span>
+            <span>{t("swarm.dailyLimitLabel")}</span>
+            <input
+              type="number"
+              min={0}
+              step="0.5"
+              className="input settings-mid-input"
+              aria-label={t("swarm.dailyLimitLabel")}
+              placeholder="USD"
+              value={budgetLimitUsd}
+              onChange={(e) => setBudgetLimitUsd(e.target.value)}
+            />
           </div>
-        )}
+          {usage && (
+            <div className="settings-kv-row">
+              <span>{t("swarm.todaySpendLabel")}</span>
+              <span className={`status-pill ${usage.tripped ? "error" : "ok"}`}>
+                ${usage.spentUsd.toFixed(4)}
+                {usage.limitUsd !== null ? ` / $${usage.limitUsd.toFixed(2)}` : ""}
+                {usage.tripped ? ` · ${t("swarm.tripped")}` : ""}
+              </span>
+            </div>
+          )}
+        </div>
       </div>
 
-      <div style={{ marginTop: 12 }}>
+      <div className="settings-save-row">
         <button type="button" className="btn sm primary" disabled={saving} onClick={() => void handleSave()}>
           {t("swarm.save")}
         </button>
@@ -176,16 +190,20 @@ export function SwarmSettings(props: {
 
       {/* Formation templates */}
       {formations.length > 0 && (
-        <div className="mcp-block" style={{ marginTop: 18 }}>
-          <h4>{t("swarm.formationsTitle")}</h4>
-          <p style={{ fontSize: 12, color: "var(--color-secondary)", marginBottom: 8 }}>
-            {t("swarm.formationsDesc")}
-          </p>
-          <div className="mcp-server-stack">
+        <div className="settings-card settings-card--mt">
+          <div className="settings-card-head">
+            <div>
+              <div className="settings-card-title-row">
+                <span className="settings-card-title">{t("swarm.formationsTitle")}</span>
+              </div>
+              <p className="settings-card-desc">{t("swarm.formationsDesc")}</p>
+            </div>
+          </div>
+          <div className="settings-kv-list settings-card--mt">
             {formations.map((f) => (
-              <div key={f.id} className="settings-kv-row" style={{ gap: 8, flexWrap: "wrap" }}>
-                <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div key={f.id} className="settings-kv-row settings-kv-row--loose">
+                <div className="settings-vstack settings-vstack--tight">
+                  <div className="settings-hstack">
                     <strong>{f.id}</strong>
                     {f.requiresHeterogeneousReview && (
                       <span className="status-pill">{t("swarm.heterogeneousReview")}</span>
@@ -194,7 +212,7 @@ export function SwarmSettings(props: {
                       <span className="status-pill">{t("swarm.multiWorktree")}</span>
                     )}
                   </div>
-                  <span style={{ fontSize: 12, color: "var(--color-secondary)" }}>{f.description}</span>
+                  <span className="settings-page-note">{f.description}</span>
                 </div>
               </div>
             ))}

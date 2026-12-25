@@ -1869,19 +1869,22 @@ export function SettingsPage(props: {
           )}
           {props.activeTab === "mcp" && (
             <div className="settings-section">
-              <div className="mcp-page-header">
-                <h3>{ts("mcp.title")}</h3>
-                <p>{ts("mcp.description")}</p>
+              <div className="settings-section-head">
+                <div>
+                  <h3>{ts("mcp.title")}</h3>
+                  <p className="settings-desc">{ts("mcp.description")}</p>
+                </div>
               </div>
-              <div className="mcp-divider" />
 
               {/* Discovered from your agents */}
               {discoveredMcps.length > 0 && (
-                <div className="mcp-block">
-                  <div className="mcp-block-head">
+                <div className="settings-card">
+                  <div className="settings-card-head">
                     <div>
-                      <h4>{ts("mcp.discovered.title")}</h4>
-                      <p>
+                      <div className="settings-card-title-row">
+                        <span className="settings-card-title">{ts("mcp.discovered.title")}</span>
+                      </div>
+                      <p className="settings-card-desc">
                         {ts("mcp.discovered.summary", {
                           sources: formatList(activeDiscoveredSources, tsAny),
                           count: discoveredMcps.length,
@@ -1890,7 +1893,7 @@ export function SettingsPage(props: {
                     </div>
                   </div>
 
-                  <div className="mcp-server-stack">
+                  <div className="settings-row-stack settings-card--mt">
                     {discoveredMcps.map((srv) => {
                       const menuOpen = openDiscoveredMenu === srv.key;
                       const importing = importingKey === srv.key;
@@ -1950,26 +1953,32 @@ export function SettingsPage(props: {
               )}
 
               {/* Your servers */}
-              <div className="mcp-block">
-                <div className="mcp-block-head row-between">
-                  <h4>{ts("mcp.servers.title")}</h4>
-                  <button
-                    type="button"
-                    className="btn-ghost sm cli-refresh-btn"
-                    disabled={mcpRefreshing}
-                    onClick={async () => {
-                      setMcpRefreshing(true);
-                      await Promise.all([props.onRefresh(), loadDiscoveredMcps()]);
-                      setMcpRefreshing(false);
-                      props.onToast(ts("mcp.servers.refreshedToast"));
-                    }}
-                  >
-                    <IconRefresh size={13} />{" "}
-                    {mcpRefreshing ? ts("mcp.servers.refreshing") : ts("mcp.servers.refresh")}
-                  </button>
+              <div className="settings-card">
+                <div className="settings-card-head">
+                  <div>
+                    <div className="settings-card-title-row">
+                      <span className="settings-card-title">{ts("mcp.servers.title")}</span>
+                    </div>
+                  </div>
+                  <div className="settings-card-actions">
+                    <button
+                      type="button"
+                      className="btn-ghost sm cli-refresh-btn"
+                      disabled={mcpRefreshing}
+                      onClick={async () => {
+                        setMcpRefreshing(true);
+                        await Promise.all([props.onRefresh(), loadDiscoveredMcps()]);
+                        setMcpRefreshing(false);
+                        props.onToast(ts("mcp.servers.refreshedToast"));
+                      }}
+                    >
+                      <IconRefresh size={13} />{" "}
+                      {mcpRefreshing ? ts("mcp.servers.refreshing") : ts("mcp.servers.refresh")}
+                    </button>
+                  </div>
                 </div>
 
-                <div className="mcp-server-stack">
+                <div className="settings-row-stack settings-card--mt">
                   {/* Built-in Hub MCP */}
                   <div className="mcp-row-card builtin">
                     <div className="mcp-row-icon builtin">

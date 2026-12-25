@@ -131,6 +131,13 @@
   .rh-heading { flex-wrap: wrap; }
 }
 
+/* The migrated host list and config-import card are siblings inside the
+   nested .remote-hosts wrapper, so the shared adjacent-card rule does not
+   reach them; restore the spacing the legacy mcp-block margins provided. */
+.remote-hosts > .settings-row-stack { margin-bottom: var(--space-xl); }
+.remote-hosts .rh-import-list,
+.remote-hosts .settings-card > .rh-error { margin-top: var(--space-lg); }
+
 @media (max-width: 410px) {
   .rh-auth.mode-segmented { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
