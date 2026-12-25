@@ -47,6 +47,7 @@ import type {
   HookEventName,
   HookExecutionLogEntry,
   HooksListResponse,
+  FeishuChatSummary,
   ImChannelMappingRecord,
   ImGatewayPlatformStatus,
   ImPlatform,
@@ -1470,6 +1471,8 @@ export const api = {
   // ── Alma P5: IM Gateways ──
   getImGatewaysStatus: () =>
     request<{ platforms: ImGatewayPlatformStatus[] }>("/api/v1/im-gateways/status"),
+  listFeishuChats: () =>
+    request<{ chats: FeishuChatSummary[]; error?: string }>("/api/v1/im-gateways/feishu/chats"),
   listImMappings: (channelId?: string) =>
     request<{ mappings: ImChannelMappingRecord[] }>(
       channelId

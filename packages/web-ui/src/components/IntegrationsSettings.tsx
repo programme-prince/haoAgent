@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type {
   BotConfig,
   ChannelRecord,
+  FeishuChatSummary,
   ImChannelMappingRecord,
   ImGatewayPlatformStatus,
   ImGatewayPreferences,
@@ -41,6 +42,10 @@ export function IntegrationsSettings(props: {
   const [newExternalId, setNewExternalId] = useState("");
   const [newBotId, setNewBotId] = useState(props.bots[0]?.id ?? "");
   const [newChannelId, setNewChannelId] = useState(props.channels.find((c) => !c.archived)?.id ?? "");
+  const [feishuChats, setFeishuChats] = useState<FeishuChatSummary[]>([]);
+  const [feishuChatsLoading, setFeishuChatsLoading] = useState(false);
+  const [feishuChatsLoaded, setFeishuChatsLoaded] = useState(false);
+  const [feishuChatsError, setFeishuChatsError] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     setTgEnabled(Boolean(prefs?.telegram.enabled));
@@ -154,9 +159,32 @@ export function IntegrationsSettings(props: {
     }
   };
 
+  const refreshFeishuChats = useCallback(async () => {
+    setFeishuChatsLoading(true);
+    setFeishuChatsError(undefined);
+    try {
+      const res = await api.listFeishuChats();
+      setFeishuChats(res.chats);
+      setFeishuChatsError(res.error);
+      setFeishuChatsLoaded(true);
+    } catch (err) {
+      setFeishuChats([]);
+      setFeishuChatsError(err instanceof Error ? err.message : t("integrations.loadFailed"));
+      setFeishuChatsLoaded(true);
+    } finally {
+      setFeishuChatsLoading(false);
+    }
+  }, [t]);
+
   const activeChannels = props.channels.filter((c) => !c.archived);
   const tgStatus = statuses.find((s) => s.platform === "telegram");
   const fsStatus = statuses.find((s) => s.platform === "feishu");
+
+  useEffect(() => {
+    if (newPlatform === "feishu" && fsStatus?.running && !feishuChatsLoaded && !feishuChatsLoading) {
+      void refreshFeishuChats();
+    }
+  }, [newPlatform, fsStatus?.running, feishuChatsLoaded, feishuChatsLoading, refreshFeishuChats]);
 
   return (
     <div className="settings-section">
@@ -221,7 +249,6 @@ export function IntegrationsSettings(props: {
               <span className={`status-pill ${fsStatus?.running ? "ok" : ""}`}>
                 {fsStatus?.running ? t("integrations.running") : t("integrations.stopped")}
               </span>
-              <span className="status-pill">{t("integrations.outboundOnly")}</span>
             </div>
             <p className="settings-card-desc">{t("integrations.feishuHint")}</p>
           </div>
@@ -323,6 +350,50 @@ export function IntegrationsSettings(props: {
                 </button>
               </div>
             ))}
+          </div>
+        )}
+        {newPlatform === "feishu" && (
+          <div className="settings-vstack settings-vstack--tight settings-card--mt">
+            <div className="settings-hstack settings-hstack--wrap">
+              <button
+                type="button"
+                className="btn sm"
+                disabled={feishuChatsLoading}
+                onClick={() => void refreshFeishuChats()}
+              >
+                <IconRefresh size={14} />
+                <span>
+                  {feishuChatsLoading
+                    ? t("integrations.loadingFeishuChats")
+                    : t("integrations.refreshFeishuChats")}
+                </span>
+              </button>
+              {feishuChats.length > 0 && (
+                <InspectorCompactSelect
+                  ariaLabel={t("integrations.feishuChatSelectPlaceholder")}
+                  value={feishuChats.some((c) => c.chatId === newExternalId.trim()) ? newExternalId.trim() : ""}
+                  options={[
+                    { value: "", label: t("integrations.feishuChatSelectPlaceholder") },
+                    ...feishuChats.map((chat) => ({
+                      value: chat.chatId,
+                      label:
+                        chat.kind === "p2p"
+                          ? `${t("integrations.feishuDirectChat")} (${chat.chatId})`
+                          : chat.name
+                            ? `${chat.name} (${chat.chatId})`
+                            : chat.chatId,
+                    })),
+                  ]}
+                  onChange={(val) => {
+                    if (val) setNewExternalId(val);
+                  }}
+                />
+              )}
+            </div>
+            {feishuChatsError && <p className="settings-error-note">{feishuChatsError}</p>}
+            {feishuChatsLoaded && !feishuChatsError && feishuChats.length === 0 && (
+              <p className="settings-page-note">{t("integrations.feishuChatsEmpty")}</p>
+            )}
           </div>
         )}
         <form
