@@ -154,6 +154,8 @@ import { detectSensitiveMemory, inferPrivacyLabel, redactSensitiveText, type Bot
 import { ConversationSearchIndex, type ConversationSearchOptions } from "./conversation-search.js";
 import { detectRateLimitError, getCachedDshModels, type RuntimeManager, type RuntimeSession } from "@haoagent/runtime";
 import { isAiAccountProvider, type AiAccountStore, type FailoverResult } from "./ai-account-store.js";
+import { formatAgentQuotaToolOutput } from "./ai-account-quota-tool.js";
+import type { AiAccountProvider } from "@haoagent/shared";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
 import type { BotRegistry } from "./bot-registry.js";
@@ -8096,6 +8098,40 @@ export class CollabEngine implements HubBackendBridge {
         : undefined,
       unavailableRuntimes: remote ? {} : this.getUnavailableRuntimes(),
       query: params,
+    });
+  }
+
+  async listAgentQuotas(
+    ctx: HubCallerContext,
+    params: { provider?: AiAccountProvider; refresh?: boolean }
+  ): Promise<string> {
+    if (!this.aiAccountStore) {
+      return "当前 Daemon 未启用 AI 账户存储，无法查询额度。";
+    }
+    const remote = !!remoteCliHost(this.getChannel(ctx.channelId));
+    if (remote) {
+      return "远端会话不支持查询本机 AI 账户额度。";
+    }
+    let snapshot;
+    try {
+      if (params.refresh) {
+        const binaryOverrides = this.settingsStore?.getSettings().runtimeBinaryOverrides;
+        snapshot = params.provider
+          ? await this.aiAccountStore.refreshQuota(params.provider, { force: true, binaryOverrides })
+          : await this.aiAccountStore.refreshAllQuotas({ force: true, binaryOverrides });
+        this.eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "quota" });
+      } else {
+        snapshot = await this.aiAccountStore.getSnapshot();
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return `查询 AI 账户额度失败：${message}`;
+    }
+    return formatAgentQuotaToolOutput({
+      snapshot,
+      unavailableRuntimes: this.getUnavailableRuntimes(),
+      providerFilter: params.provider,
+      refreshed: params.refresh === true,
     });
   }
 
