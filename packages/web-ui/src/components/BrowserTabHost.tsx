@@ -5,6 +5,7 @@ import type {
   BrowserControlOwner,
   BrowserCursorEvent,
   BrowserHistoryEntry,
+  BrowserPreferences,
   BrowserProfileId,
   BrowserTabDescriptor,
   DesktopBrowserBridge,
@@ -36,6 +37,7 @@ export const BrowserTabHost = React.forwardRef<
     tabs: BrowserTabDescriptor[];
     activeTabId: string;
     hidden: boolean;
+    browserPrefs?: BrowserPreferences;
     layoutMode?: "full" | "split" | "pip";
     splitWidth?: number | null;
     resizeHandle?: React.ReactNode;
@@ -59,6 +61,55 @@ export const BrowserTabHost = React.forwardRef<
   const hostRef = useRef<HTMLDivElement | null>(null);
   const desktopBridge = getDesktopBrowserBridge();
   const [autofillByGuest, setAutofillByGuest] = useState<Record<number, BrowserAutofillMatch | null>>({});
+  const lastActiveAtRef = useRef<Record<string, number>>({});
+  const [hibernatedTabs, setHibernatedTabs] = useState<ReadonlySet<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!props.activeTabId) return;
+    lastActiveAtRef.current[props.activeTabId] = Date.now();
+    setHibernatedTabs((prev) => {
+      if (!prev.has(props.activeTabId)) return prev;
+      const next = new Set(prev);
+      next.delete(props.activeTabId);
+      return next;
+    });
+  }, [props.activeTabId, props.hidden]);
+
+  useEffect(() => {
+    const enabled = props.browserPrefs?.memorySaver?.enabled;
+    const idleHours = props.browserPrefs?.memorySaver?.idleHours ?? 4;
+    if (!enabled) {
+      setHibernatedTabs((prev) => (prev.size > 0 ? new Set() : prev));
+      return;
+    }
+    const thresholdMs = Math.max(0.5, idleHours) * 3_600_000;
+    const sweep = () => {
+      const now = Date.now();
+      setHibernatedTabs((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const tab of props.tabs) {
+          if (tab.tabId === props.activeTabId && !props.hidden) continue;
+          if (tab.controlOwner === "agent" || tab.agentControlled || tab.isNewTab) continue;
+          const last = lastActiveAtRef.current[tab.tabId] ?? now;
+          if (!lastActiveAtRef.current[tab.tabId]) lastActiveAtRef.current[tab.tabId] = now;
+          if (now - last >= thresholdMs && !next.has(tab.tabId)) {
+            next.add(tab.tabId);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+    const timer = window.setInterval(sweep, 300_000);
+    return () => window.clearInterval(timer);
+  }, [
+    props.browserPrefs?.memorySaver?.enabled,
+    props.browserPrefs?.memorySaver?.idleHours,
+    props.tabs,
+    props.activeTabId,
+    props.hidden,
+  ]);
 
   const PIP_DEFAULT_WIDTH = 360;
   const PIP_DEFAULT_HEIGHT = 256;
@@ -377,6 +428,9 @@ export const BrowserTabHost = React.forwardRef<
       {!props.hidden && layoutMode === "split" && props.resizeHandle}
       {props.tabs.map((tab) => {
         const isActive = !props.hidden && tab.tabId === props.activeTabId;
+        if (!isActive && hibernatedTabs.has(tab.tabId)) {
+          return null;
+        }
         const guestId = tab.guestId;
         const rawAutofill = guestId ? autofillByGuest[guestId] ?? null : null;
         let autofillMatch: BrowserAutofillMatch | null = null;
@@ -399,6 +453,8 @@ export const BrowserTabHost = React.forwardRef<
             mode="browser"
             initialUrl={tab.url}
             initialProfileId={tab.profileId}
+            defaultZoom={props.browserPrefs?.defaultZoom}
+            defaultSearchEngine={props.browserPrefs?.searchEngine}
             fileName={tab.title || t("tabs.newTab")}
             hidden={!isActive}
             layoutMode={layoutMode}

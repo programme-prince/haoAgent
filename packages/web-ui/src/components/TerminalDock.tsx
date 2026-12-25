@@ -15,13 +15,16 @@ import { isStableTerminalLayout, type TerminalLayoutSize } from "../terminal-sta
 import type { Pane, TerminalState } from "../use-terminals.js";
 import type { ToolOutputState } from "../use-tool-outputs.js";
 import { formatByteCount, shortCommandTitle, stripAnsiForPreview, unwrapCommandLabel, type ToolOutputEntry } from "../tool-outputs.js";
-import type {
-  RemoteHostSummary,
-  TerminalAgentId,
-  TerminalBotOperationRequest,
-  TerminalBotOperationResult,
-  TerminalControlOwner,
-  TerminalGrantRecord,
+import { decodeOsc52ClipboardPayload, dedentSelection } from "../terminal-copy.js";
+import {
+  resolveTerminalContrastRatio,
+  type RemoteHostSummary,
+  type TerminalAgentId,
+  type TerminalBotOperationRequest,
+  type TerminalBotOperationResult,
+  type TerminalControlOwner,
+  type TerminalGrantRecord,
+  type TerminalPreferencesConfig,
 } from "@haoagent/shared";
 import { api as daemonApi, type WsConnectionPhase } from "../api.js";
 import { TerminalAgentLauncher, type TerminalAgentContext } from "./TerminalAgentLauncher.js";
@@ -410,9 +413,11 @@ function readTerminalBufferTail(term: Terminal, maxLines = 80): string {
 
 type TerminalOpHandler = (op: TerminalBotOperationRequest) => TerminalBotOperationResult;
 
-function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state, expanded, update, find, dismiss, onOpenRuntimeSettings, opRegistry, paneGrants, focusRegistry }: DraftAction & {
-  openFile: OpenTerminalFile; prefs: TerminalPreferences; tab: Pane; box?: Box; focused: boolean; state: TerminalState; expanded: boolean; update: TerminalState["update"]; find: boolean; dismiss: () => void; onOpenRuntimeSettings?: () => void; opRegistry?: MutableRefObject<Map<string, TerminalOpHandler>>; paneGrants?: TerminalGrantRecord[]; focusRegistry?: MutableRefObject<Map<string, () => void>>;
+function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, tab, box, focused, state, expanded, update, find, dismiss, onOpenRuntimeSettings, opRegistry, paneGrants, focusRegistry }: DraftAction & {
+  openFile: OpenTerminalFile; prefs: TerminalPreferences; terminalConfig?: TerminalPreferencesConfig; tab: Pane; box?: Box; focused: boolean; state: TerminalState; expanded: boolean; update: TerminalState["update"]; find: boolean; dismiss: () => void; onOpenRuntimeSettings?: () => void; opRegistry?: MutableRefObject<Map<string, TerminalOpHandler>>; paneGrants?: TerminalGrantRecord[]; focusRegistry?: MutableRefObject<Map<string, () => void>>;
 }) {
+  const terminalConfigRef = useRef(terminalConfig);
+  terminalConfigRef.current = terminalConfig;
   const { t } = useTranslation("terminal");
   const tRef = useRef(t);
   tRef.current = t;
@@ -455,15 +460,29 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         if (next) update(id, { activity: next });
       }, 2500);
     };
+    const cfg = terminalConfigRef.current;
     const term = new Terminal({
       ...appearance(node, prefs.value),
       lineHeight: 1.35,
-      scrollback: 3000,
-      minimumContrastRatio: 5,
+      scrollback: cfg?.scrollback ?? 10000,
+      minimumContrastRatio: cfg ? resolveTerminalContrastRatio(cfg) : 4.5,
+      drawBoldTextInBrightColors: cfg?.drawBoldTextInBrightColors ?? true,
+      wordSeparator: cfg?.wordSeparator ?? " ()[]{}',\"`",
+      scrollSensitivity: cfg?.scrollSensitivity ?? 1.15,
+      fastScrollSensitivity: cfg?.fastScrollSensitivity ?? 5,
+      scrollOnUserInput: cfg?.scrollOnUserInput ?? true,
       cursorBlink: true,
       disableStdin: true,
       reflowCursorLine: true,
       ...(api.windows && shell !== "ssh" ? { windowsPty: { backend: "conpty" as const, buildNumber: 22621 } } : {}),
+    });
+    const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
+      if (terminalConfigRef.current?.allowOsc52Clipboard === false) return true;
+      const decoded = decodeOsc52ClipboardPayload(data);
+      if (decoded !== null) {
+        void navigator.clipboard.writeText(decoded).catch(() => {});
+      }
+      return true;
     });
     const fit = new FitAddon();
     const search = new SearchAddon();
@@ -493,6 +512,9 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     const send = (data: string) => {
       if (!started || exited || disposed || replayingSnapshot) return;
       if (controlOwnerRef.current === "agent") return;
+      if (terminalConfigRef.current?.scrollOnUserInput !== false) {
+        term.scrollToBottom();
+      }
       reflow.reset();
       const next = tracker.onUserInput(data);
       if (next) update(id, { activity: next });
@@ -546,11 +568,33 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       reader.readAsDataURL(image);
     };
     node.addEventListener("paste", onPaste, true);
+    const copyTextWithPrefs = (raw: string) => {
+      const text = terminalConfigRef.current?.dedentOnCopy ? dedentSelection(raw) : raw;
+      if (text) void navigator.clipboard.writeText(text).catch(() => {});
+    };
+    const onMouseUp = () => {
+      if (terminalConfigRef.current?.copyOnSelect && term.hasSelection()) {
+        copyTextWithPrefs(term.getSelection());
+      }
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      if (!terminalConfigRef.current?.rightClickPaste || e.ctrlKey) return;
+      if (!started || exited || disposed || controlOwnerRef.current === "agent") return;
+      e.preventDefault();
+      void navigator.clipboard.readText().then((text) => {
+        if (text && !disposed && !exited && controlOwnerRef.current !== "agent") {
+          term.focus();
+          term.paste(text);
+        }
+      }).catch(() => {});
+    };
+    node.addEventListener("mouseup", onMouseUp);
+    node.addEventListener("contextmenu", onContextMenu);
     term.attachCustomKeyEventHandler(e => {
       if (e.type !== "keydown" || !e.ctrlKey) return true;
       if (e.code === "KeyC" && term.hasSelection()) {
         e.preventDefault();
-        void navigator.clipboard.writeText(term.getSelection());
+        copyTextWithPrefs(term.getSelection());
         return false;
       }
       if (e.code === "KeyV" || (e.shiftKey && e.code === "KeyF")) return false;
@@ -782,6 +826,9 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       reflow.cancel();
       window.removeEventListener("beforeunload", onBeforeUnload);
       node.removeEventListener("paste", onPaste, true);
+      node.removeEventListener("mouseup", onMouseUp);
+      node.removeEventListener("contextmenu", onContextMenu);
+      osc52Disposable.dispose();
       clearQuietTimer();
       cancelStartupFrame();
       observer.disconnect();
@@ -842,9 +889,35 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
   useEffect(() => {
     const node = container.current!, current = instance.current;
     if (!current) return;
-    current.term.options = appearance(node, prefs.value);
+    current.term.options = {
+      ...appearance(node, prefs.value),
+      ...(terminalConfig
+        ? {
+            scrollback: terminalConfig.scrollback,
+            minimumContrastRatio: resolveTerminalContrastRatio(terminalConfig),
+            drawBoldTextInBrightColors: terminalConfig.drawBoldTextInBrightColors,
+            wordSeparator: terminalConfig.wordSeparator,
+            scrollSensitivity: terminalConfig.scrollSensitivity,
+            fastScrollSensitivity: terminalConfig.fastScrollSensitivity,
+            scrollOnUserInput: terminalConfig.scrollOnUserInput,
+          }
+        : {}),
+    };
     if (visible && node.clientWidth && node.clientHeight) current.fitAndSync();
-  }, [prefs.value.dark, prefs.value.font, prefs.value.size, visible]);
+  }, [
+    prefs.value.dark,
+    prefs.value.font,
+    prefs.value.size,
+    terminalConfig?.scrollback,
+    terminalConfig?.contrastMode,
+    terminalConfig?.customContrastRatio,
+    terminalConfig?.drawBoldTextInBrightColors,
+    terminalConfig?.wordSeparator,
+    terminalConfig?.scrollSensitivity,
+    terminalConfig?.fastScrollSensitivity,
+    terminalConfig?.scrollOnUserInput,
+    visible,
+  ]);
   useEffect(() => {
     if (focused && !find && (state.floating || !document.querySelector(".term-dock.floating:not([hidden])"))) {
       instance.current?.search.clearDecorations();
@@ -875,6 +948,12 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       }
       instance.current?.term.focus();
       instance.current?.term.paste(quoted.join(" "));
+    }}
+    onPointerEnter={() => {
+      if (terminalConfig?.focusFollowsMouse && !document.querySelector('[aria-modal="true"]')) {
+        state.focus(tab.id);
+        instance.current?.term.focus();
+      }
     }}
     onFocusCapture={() => state.focus(tab.id)} onPointerDownCapture={() => state.focus(tab.id)}>
     {visible && state.active!.panes.length > 1 && <div className="term-pane-title">
@@ -1247,6 +1326,7 @@ export default function TerminalDock({
   onGrantsChanged,
   terminalOpHandlerRef,
   prefs,
+  terminalConfig,
   openFile,
   insertDraft,
 }: DraftAction & RemoteTerminalActions & {
@@ -1260,6 +1340,7 @@ export default function TerminalDock({
   onGrantsChanged?: (terminalId: string, grants: TerminalGrantRecord[]) => void;
   terminalOpHandlerRef?: MutableRefObject<((op: TerminalBotOperationRequest) => void) | null>;
   prefs: TerminalPreferences;
+  terminalConfig?: TerminalPreferencesConfig;
 }) {
   const { t } = useTranslation("terminal");
   const tRef = useRef(t);
@@ -1638,7 +1719,7 @@ export default function TerminalDock({
       document.body
     )}
     <div className="term-stage" data-dark={prefs.value.dark} ref={stage}>
-      {tabs.flatMap(t => t.panes).filter(p => p.status !== "exited" || boxes.has(p.id)).map(p => <TerminalScreen key={p.id} insertDraft={insertDraft} openFile={openFile} prefs={prefs} tab={p} box={boxes.get(p.id)} state={state}
+      {tabs.flatMap(t => t.panes).filter(p => p.status !== "exited" || boxes.has(p.id)).map(p => <TerminalScreen key={p.id} insertDraft={insertDraft} openFile={openFile} prefs={prefs} terminalConfig={terminalConfig} tab={p} box={boxes.get(p.id)} state={state}
         focused={manualActive?.focus === p.id} expanded={isExpanded} update={update} find={findId === p.id} dismiss={() => setFindId("")} onOpenRuntimeSettings={agentContext?.onOpenRuntimeSettings} opRegistry={opRegistryRef} paneGrants={terminalGrants?.[p.id]} focusRegistry={focusRegistryRef} />)}
       {!state.floating && aiOutputs && aiActive && (
         <AiOutputScreen

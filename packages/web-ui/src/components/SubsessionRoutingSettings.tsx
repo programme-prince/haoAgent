@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatTokenCount } from "./ContextMeter.js";
 import {
   SUBSESSION_PRESET_KEYS,
   SUBSESSION_PROFILE_DEFAULT_EFFORTS,
@@ -556,7 +557,7 @@ export function SubsessionRoutingSettings(props: {
                             ? t("routing.governance.modesSupported", { modes: m.reasoningEfforts.join(" / ") })
                             : t("routing.governance.modesUnsupported")}
                         {m.contextWindow
-                          ? `${m.reasoningEfforts !== undefined ? " · " : ""}${t("routing.governance.contextWindow", { size: Math.round(m.contextWindow / 1000) })}`
+                          ? `${m.reasoningEfforts !== undefined ? " · " : ""}${t("routing.governance.contextWindow", { size: formatTokenCount(m.contextWindow) })}`
                           : ""}
                       </div>
                     )}

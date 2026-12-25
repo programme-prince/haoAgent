@@ -259,4 +259,31 @@ export class TerminalDaemonClient {
       this.socket = null;
     }
   }
+
+  async restartDaemon(): Promise<{ ok: boolean; pid?: number }> {
+    await this.shutdownAll();
+    // The dying daemon needs ~300ms of PTY cleanup before it unlinks the meta
+    // file and closes the pipe. Waiting for the meta file to disappear avoids
+    // reconnecting to (and then losing) the old daemon, which would surface a
+    // spurious "daemon crashed" disconnect.
+    const meta = this.metaPath();
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if (!fs.existsSync(meta)) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (fs.existsSync(meta)) {
+      try {
+        const cur = JSON.parse(fs.readFileSync(meta, "utf8")) as { pid?: number };
+        if (cur.pid && cur.pid !== this.daemonPid) {
+          // A different daemon took over; leave it alone.
+        } else {
+          try { fs.unlinkSync(meta); } catch { /* stale file */ }
+        }
+      } catch {
+        try { fs.unlinkSync(meta); } catch { /* stale file */ }
+      }
+    }
+    await this.ensureConnected();
+    return { ok: true, pid: this.daemonPid || undefined };
+  }
 }

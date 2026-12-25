@@ -3,15 +3,27 @@ import { UsagePanel } from "./UsagePanel.js";
 import { SubsessionRoutingSettings } from "./SubsessionRoutingSettings.js";
 import { AiAccountsPanel } from "./AiAccountsPanel.js";
 import { RemoteHostsSettings } from "./RemoteHostsSettings.js";
+import { ShortcutsSettings } from "./ShortcutsSettings.js";
+import { GitSettings } from "./GitSettings.js";
+import { TerminalSettingsPanel } from "./TerminalSettingsPanel.js";
+import { BrowserSettings } from "./BrowserSettings.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  cloneDefaultBrowserPreferences,
   cloneDefaultComposerAssist,
+  cloneDefaultGitPreferences,
+  cloneDefaultKeyboardShortcuts,
   cloneDefaultNotificationPreferences,
+  cloneDefaultTerminalPreferences,
   NOTIFICATION_KINDS,
   RUNTIME_SHORT_LABELS,
   type ApprovalPolicy,
+  type BrowserPreferencesPatch,
   type ComposerAssistPreferencesPatch,
+  type GitPreferencesPatch,
+  type KeyboardShortcutPreferencesPatch,
+  type TerminalPreferencesPatch,
   type AutomationRecord,
   type BotConfig,
   type ChannelRecord,
@@ -49,7 +61,9 @@ import {
   IconEdit,
   IconExternalLink,
   IconFolder,
+  IconGitFork,
   IconGlobe,
+  IconKey,
   IconLink,
   IconMoreHorizontal,
   IconPlug,
@@ -131,7 +145,7 @@ import { LanguageSettings } from "./LanguageSettings.js";
 import { ThemeAccentSettings } from "./ThemeAccentSettings.js";
 
 export const SETTINGS_TABS = [
-  "usage", "runtimes", "accounts", "routing", "mcp", "hosts", "bots", "notifications", "appearance", "storage",
+  "usage", "runtimes", "accounts", "routing", "mcp", "hosts", "bots", "notifications", "appearance", "shortcuts", "browser", "terminal", "git", "storage",
 ] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
@@ -206,6 +220,10 @@ const SETTINGS_TAB_FALLBACKS: Record<SettingsTab, string> = {
   bots: "Bots 设置",
   notifications: "通知",
   appearance: "外观",
+  shortcuts: "键盘快捷键",
+  browser: "浏览器",
+  terminal: "终端",
+  git: "Git 与代码审查",
   storage: "存储与路径",
 };
 
@@ -355,6 +373,46 @@ export function SettingsPage(props: {
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : ts("helpers.composerAssistSaveFailed"));
     }
+  };
+
+  const shortcutPrefs = useMemo(
+    () => props.systemInfo?.settings.shortcuts ?? cloneDefaultKeyboardShortcuts(),
+    [props.systemInfo?.settings.shortcuts]
+  );
+
+  const updateShortcutPrefs = async (patch: KeyboardShortcutPreferencesPatch) => {
+    await api.updateSettings({ shortcuts: patch });
+    await props.onRefresh();
+  };
+
+  const gitPrefs = useMemo(
+    () => props.systemInfo?.settings.git ?? cloneDefaultGitPreferences(),
+    [props.systemInfo?.settings.git]
+  );
+
+  const updateGitPrefs = async (patch: GitPreferencesPatch) => {
+    await api.updateSettings({ git: patch });
+    await props.onRefresh();
+  };
+
+  const terminalSettingsPrefs = useMemo(
+    () => props.systemInfo?.settings.terminal ?? cloneDefaultTerminalPreferences(),
+    [props.systemInfo?.settings.terminal]
+  );
+
+  const updateTerminalSettingsPrefs = async (patch: TerminalPreferencesPatch) => {
+    await api.updateSettings({ terminal: patch });
+    await props.onRefresh();
+  };
+
+  const browserSettingsPrefs = useMemo(
+    () => props.systemInfo?.settings.browser ?? cloneDefaultBrowserPreferences(),
+    [props.systemInfo?.settings.browser]
+  );
+
+  const updateBrowserSettingsPrefs = async (patch: BrowserPreferencesPatch) => {
+    await api.updateSettings({ browser: patch });
+    await props.onRefresh();
   };
 
   const updateNotificationPrefs = async (
@@ -1584,6 +1642,34 @@ export function SettingsPage(props: {
           >
             <IconSparkles size={15} />
             <span>{t("settings.nav.tabs.appearance", SETTINGS_TAB_FALLBACKS.appearance)}</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "shortcuts" ? "active" : ""}`}
+            onClick={() => props.onTabChange("shortcuts")}
+          >
+            <IconKey size={15} />
+            <span>{t("settings.nav.tabs.shortcuts", SETTINGS_TAB_FALLBACKS.shortcuts)}</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "browser" ? "active" : ""}`}
+            onClick={() => props.onTabChange("browser")}
+          >
+            <IconGlobe size={15} />
+            <span>{t("settings.nav.tabs.browser", SETTINGS_TAB_FALLBACKS.browser)}</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "terminal" ? "active" : ""}`}
+            onClick={() => props.onTabChange("terminal")}
+          >
+            <IconTerminal size={15} />
+            <span>{t("settings.nav.tabs.terminal", SETTINGS_TAB_FALLBACKS.terminal)}</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "git" ? "active" : ""}`}
+            onClick={() => props.onTabChange("git")}
+          >
+            <IconGitFork size={15} />
+            <span>{t("settings.nav.tabs.git", SETTINGS_TAB_FALLBACKS.git)}</span>
           </button>
           <button className={`settings-nav-item ${props.activeTab === "usage" ? "active" : ""}`} onClick={() => props.onTabChange("usage")}>
             <IconPulse size={15} /><span>{t("settings.nav.tabs.usage", SETTINGS_TAB_FALLBACKS.usage)}</span>
@@ -3349,6 +3435,34 @@ export function SettingsPage(props: {
           )}
 
           {/* ── Tab 5: 外观 ── */}
+          {props.activeTab === "shortcuts" && (
+            <ShortcutsSettings
+              preferences={shortcutPrefs}
+              onSave={updateShortcutPrefs}
+              onToast={props.onToast}
+            />
+          )}
+          {props.activeTab === "git" && (
+            <GitSettings
+              preferences={gitPrefs}
+              onSave={updateGitPrefs}
+              onToast={props.onToast}
+            />
+          )}
+          {props.activeTab === "terminal" && (
+            <TerminalSettingsPanel
+              preferences={terminalSettingsPrefs}
+              onSave={updateTerminalSettingsPrefs}
+              onToast={props.onToast}
+            />
+          )}
+          {props.activeTab === "browser" && (
+            <BrowserSettings
+              preferences={browserSettingsPrefs}
+              onSave={updateBrowserSettingsPrefs}
+              onToast={props.onToast}
+            />
+          )}
           {props.activeTab === "appearance" && (
             <div className="settings-section">
               <div className="settings-section-head">

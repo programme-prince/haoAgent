@@ -95,6 +95,25 @@ contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
       ipcRenderer.removeListener("haoagent:browser-autofill-prompt", handler);
     };
   },
+  updateShortcuts: (bindings: Record<string, string | null>) =>
+    ipcRenderer.invoke("haoagent:browser-update-shortcuts", bindings),
+  setIdentityMode: (mode: "clean" | "native") =>
+    ipcRenderer.invoke("haoagent:browser-set-identity-mode", mode),
+  clearCookies: (partition: string, scope: "all" | "google") =>
+    ipcRenderer.invoke("haoagent:browser-clear-cookies", { partition, scope }),
+  getBiometricStatus: () => ipcRenderer.invoke("haoagent:browser-biometric-status"),
+  addSavedPassword: (entry: { origin: string; username: string; password: string }) =>
+    ipcRenderer.invoke("haoagent:browser-passwords-add", entry),
+  clearAllSavedPasswords: () => ipcRenderer.invoke("haoagent:browser-passwords-clear-all"),
+  setSitePermissions: (
+    rules: Array<{ partition: string; origin: string; permission: string; decision: "allow" | "deny" }>
+  ) => ipcRenderer.invoke("haoagent:browser-set-site-permissions", rules),
+  listExtensions: (partition?: string) =>
+    ipcRenderer.invoke("haoagent:browser-extensions-list", partition),
+  loadUnpackedExtension: (partition?: string) =>
+    ipcRenderer.invoke("haoagent:browser-extensions-load-unpacked", partition),
+  removeExtension: (extensionId: string, partition?: string) =>
+    ipcRenderer.invoke("haoagent:browser-extensions-remove", { extensionId, partition }),
 });
 
 contextBridge.exposeInMainWorld(
@@ -149,6 +168,12 @@ if (process.isMainFrame && location.protocol === "file:") {
     saveClipboardImage: dataUrl => ipcRenderer.invoke("haoagent:terminal-save-clipboard-image", dataUrl),
     home: () => ipcRenderer.invoke("haoagent:terminal-home"),
     shortcutFree: key => ipcRenderer.invoke("haoagent:terminal-shortcut", key),
+    getSystemInfo: () => ipcRenderer.invoke("haoagent:terminal-system-info"),
+    setRuntimeConfig: config => ipcRenderer.invoke("haoagent:terminal-set-config", config),
+    stopSession: id => ipcRenderer.invoke("haoagent:terminal-stop-session", id),
+    stopAllSessions: () => ipcRenderer.invoke("haoagent:terminal-stop-all"),
+    restartDaemon: () => ipcRenderer.invoke("haoagent:terminal-restart-daemon"),
+    relaunchAsAdmin: () => ipcRenderer.invoke("haoagent:terminal-relaunch-admin"),
     start: options => ipcRenderer.invoke("haoagent:terminal-start", options),
     send: (id, action) => ipcRenderer.send("haoagent:terminal-action", id, action),
     listen(callback) {

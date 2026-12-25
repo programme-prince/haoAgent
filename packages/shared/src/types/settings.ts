@@ -12,6 +12,22 @@ import {
   ComposerAssistPreferencesPatchSchema,
   type ComposerAssistPreferences,
 } from "./composer-assist.js";
+import {
+  KeyboardShortcutPreferencesPatchSchema,
+  type KeyboardShortcutPreferences,
+} from "./shortcuts.js";
+import {
+  BrowserPreferencesPatchSchema,
+  type BrowserPreferences,
+} from "./browser-settings.js";
+import {
+  TerminalPreferencesPatchSchema,
+  type TerminalPreferencesConfig,
+} from "./terminal-settings.js";
+import {
+  GitPreferencesPatchSchema,
+  type GitPreferences,
+} from "./git-settings.js";
 
 export interface GlobalMcpServerRecord {
   id: string;
@@ -86,6 +102,10 @@ export interface AppSettings {
   notifications: NotificationPreferences;
   subsessionRouting: SubsessionRoutingPreferences;
   composerAssist: ComposerAssistPreferences;
+  shortcuts?: KeyboardShortcutPreferences;
+  browser?: BrowserPreferences;
+  terminal?: TerminalPreferencesConfig;
+  git?: GitPreferences;
   uiLocale?: UiLocalePref;
 }
 
@@ -97,6 +117,10 @@ export const UpdateAppSettingsInputSchema = z.object({
   notifications: NotificationPreferencesPatchSchema.optional(),
   subsessionRouting: SubsessionRoutingPreferencesPatchSchema.optional(),
   composerAssist: ComposerAssistPreferencesPatchSchema.optional(),
+  shortcuts: KeyboardShortcutPreferencesPatchSchema.optional(),
+  browser: BrowserPreferencesPatchSchema.optional(),
+  terminal: TerminalPreferencesPatchSchema.optional(),
+  git: GitPreferencesPatchSchema.optional(),
   uiLocale: UiLocalePrefSchema.optional(),
 });
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;

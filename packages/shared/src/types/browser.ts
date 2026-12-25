@@ -235,4 +235,14 @@ export interface DesktopBrowserBridge {
   deleteSavedPassword?: (id: string) => Promise<boolean>;
   fillSavedPassword?: (guestId: number, entryId: string) => Promise<{ ok: boolean; error?: string }>;
   onAutofillPrompt?: (cb: (match: BrowserAutofillMatch | null) => void) => () => void;
+  updateShortcuts?: (bindings: Record<string, string | null>) => Promise<void>;
+  setIdentityMode?: (mode: "clean" | "native") => Promise<void>;
+  clearCookies?: (partition: string, scope: "all" | "google") => Promise<{ removed: number }>;
+  getBiometricStatus?: () => Promise<{ supported: boolean; reasonKey?: string }>;
+  addSavedPassword?: (entry: { origin: string; username: string; password: string }) => Promise<{ ok: boolean; id?: string; error?: string }>;
+  clearAllSavedPasswords?: () => Promise<{ removed: number }>;
+  setSitePermissions?: (rules: Array<{ partition: string; origin: string; permission: string; decision: "allow" | "deny" }>) => Promise<void>;
+  listExtensions?: (partition?: string) => Promise<Array<{ id: string; name: string; path: string; version?: string; enabled: boolean }>>;
+  loadUnpackedExtension?: (partition?: string) => Promise<{ ok: boolean; cancelled?: boolean; extension?: { id: string; name: string; path: string; version?: string; enabled: boolean }; error?: string }>;
+  removeExtension?: (extensionId: string, partition?: string) => Promise<{ ok: boolean }>;
 }

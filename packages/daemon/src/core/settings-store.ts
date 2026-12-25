@@ -7,10 +7,22 @@ import {
   mergeNotificationPreferences,
   mergeSubsessionRouting,
   cloneDefaultComposerAssist,
+  cloneDefaultBrowserPreferences,
+  cloneDefaultGitPreferences,
+  cloneDefaultKeyboardShortcuts,
+  cloneDefaultTerminalPreferences,
+  mergeBrowserPreferences,
   mergeComposerAssist,
+  mergeGitPreferences,
+  mergeKeyboardShortcuts,
+  mergeTerminalPreferences,
+  normalizeBrowserPreferences,
   normalizeComposerAssist,
+  normalizeGitPreferences,
+  normalizeKeyboardShortcuts,
   normalizeNotificationPreferences,
   normalizeSubsessionRouting,
+  normalizeTerminalPreferences,
   normalizeUiLocalePref,
   type AppSettings,
   type ApprovalPolicy,
@@ -52,6 +64,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   notifications: cloneDefaultNotificationPreferences(),
   subsessionRouting: cloneDefaultSubsessionRouting(),
   composerAssist: cloneDefaultComposerAssist(),
+  shortcuts: cloneDefaultKeyboardShortcuts(),
+  browser: cloneDefaultBrowserPreferences(),
+  terminal: cloneDefaultTerminalPreferences(),
+  git: cloneDefaultGitPreferences(),
   uiLocale: "system",
 };
 
@@ -63,6 +79,10 @@ function defaultSettings(): AppSettings {
     notifications: cloneDefaultNotificationPreferences(),
     subsessionRouting: cloneDefaultSubsessionRouting(),
     composerAssist: cloneDefaultComposerAssist(),
+    shortcuts: cloneDefaultKeyboardShortcuts(),
+    browser: cloneDefaultBrowserPreferences(),
+    terminal: cloneDefaultTerminalPreferences(),
+    git: cloneDefaultGitPreferences(),
   };
 }
 
@@ -87,6 +107,10 @@ export class SettingsStore {
         notifications: normalizeNotificationPreferences(parsed.notifications),
         subsessionRouting: normalizeSubsessionRouting(parsed.subsessionRouting),
         composerAssist: normalizeComposerAssist(parsed.composerAssist),
+        shortcuts: normalizeKeyboardShortcuts(parsed.shortcuts),
+        browser: normalizeBrowserPreferences(parsed.browser),
+        terminal: normalizeTerminalPreferences(parsed.terminal),
+        git: normalizeGitPreferences(parsed.git),
         uiLocale: normalizeUiLocalePref(parsed.uiLocale),
       };
     } catch {
@@ -124,6 +148,18 @@ export class SettingsStore {
       composerAssist: patch.composerAssist
         ? mergeComposerAssist(current.composerAssist, patch.composerAssist)
         : current.composerAssist,
+      shortcuts: patch.shortcuts
+        ? mergeKeyboardShortcuts(current.shortcuts ?? cloneDefaultKeyboardShortcuts(), patch.shortcuts)
+        : (current.shortcuts ?? cloneDefaultKeyboardShortcuts()),
+      browser: patch.browser
+        ? mergeBrowserPreferences(current.browser ?? cloneDefaultBrowserPreferences(), patch.browser)
+        : (current.browser ?? cloneDefaultBrowserPreferences()),
+      terminal: patch.terminal
+        ? mergeTerminalPreferences(current.terminal ?? cloneDefaultTerminalPreferences(), patch.terminal)
+        : (current.terminal ?? cloneDefaultTerminalPreferences()),
+      git: patch.git
+        ? mergeGitPreferences(current.git ?? cloneDefaultGitPreferences(), patch.git)
+        : (current.git ?? cloneDefaultGitPreferences()),
       uiLocale:
         patch.uiLocale !== undefined
           ? normalizeUiLocalePref(patch.uiLocale)

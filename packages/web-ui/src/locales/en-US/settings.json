@@ -20,6 +20,10 @@
       "bots": "Bot settings",
       "notifications": "Notifications",
       "appearance": "Appearance",
+      "shortcuts": "Keyboard Shortcuts",
+      "browser": "Browser",
+      "terminal": "Terminal",
+      "git": "Git & Code Review",
       "storage": "Storage and paths"
     }
   },
@@ -617,6 +621,389 @@
         "label": "Microsoft YaHei Light",
         "hint": "A lighter YaHei weight"
       }
+    }
+  },
+  "shortcuts": {
+    "title": "Keyboard Shortcuts",
+    "description": "Customize shortcuts across global navigation, chat, terminal, embedded browser, and file tree with live conflict detection.",
+    "resetAll": "Reset all defaults",
+    "resetAllTitle": "Reset all keyboard shortcuts",
+    "resetAllConfirm": "Clear all custom shortcuts and restore default bindings?",
+    "resetAllDone": "All keyboard shortcuts restored to defaults",
+    "resetOneTitle": "Restore default shortcut",
+    "searchPlaceholder": "Search actions, descriptions, or keys...",
+    "scopeFilterAria": "Filter shortcuts by scope",
+    "onlyModified": "Modified only ({{count}})",
+    "modifiedBadge": "Custom",
+    "conflictBadge": "Conflict",
+    "conflictTitle": "Shortcut conflict detected",
+    "conflictDetail": "{{chord}} is already assigned to \"{{names}}\". Replace and unbind the existing action?",
+    "replaceAndUnbind": "Replace & unbind",
+    "cancel": "Cancel",
+    "pressKeys": "Press keys… (Esc cancel / Backspace unbind)",
+    "recorderHint": "Click to record a shortcut; press Esc to cancel, Backspace to unbind",
+    "unbound": "Unbound",
+    "reservedChord": "{{chord}} is reserved for standard text editing in this scope",
+    "saveFailed": "Failed to save keyboard shortcut",
+    "scopes": {
+      "all": "All scopes",
+      "global": "Global Navigation & Layout",
+      "chat": "Sessions & Chat",
+      "terminal": "Terminal",
+      "browser": "Embedded Browser",
+      "file-tree": "Sidebar File Tree"
+    },
+    "actions": {
+      "app.commandPalette": { "label": "Command Palette", "desc": "Quickly switch sessions, projects, items, or settings" },
+      "app.globalSearch": { "label": "Global Search", "desc": "Search across all sessions and messages" },
+      "app.openSettings": { "label": "Open / Close Settings", "desc": "Toggle the application settings view" },
+      "app.toggleSidebar": { "label": "Toggle Left Sidebar", "desc": "Show or hide the session and project sidebar" },
+      "app.toggleInspector": { "label": "Toggle Right Sidebar", "desc": "Show or hide files, Git, and PR checks inspector" },
+      "app.reopenClosedTab": { "label": "Reopen Closed Tab", "desc": "Restore the most recently closed tab" },
+      "app.closeActiveTab": { "label": "Close Active Tab", "desc": "Close the currently active closable tab" },
+      "app.toggleSkillsView": { "label": "Toggle Skills Library", "desc": "Open or return from the local skills view" },
+      "chat.newBot": { "label": "New Bot", "desc": "Create a new Bot when not typing in an input" },
+      "chat.newGroup": { "label": "New Group Chat", "desc": "Create a multi-agent group chat when not typing" },
+      "chat.focusComposer": { "label": "Focus Composer", "desc": "Move focus directly to the chat message composer" },
+      "terminal.toggleDock": { "label": "Toggle Terminal Dock", "desc": "Show or hide the active session terminal" },
+      "terminal.toggleFloating": { "label": "Toggle Floating Terminal", "desc": "Show or hide the global floating terminal overlay" },
+      "terminal.newTab": { "label": "New Terminal Tab", "desc": "Open a new shell session tab in the terminal dock" },
+      "terminal.find": { "label": "Find in Terminal", "desc": "Search text in the active terminal buffer" },
+      "browser.openNewTab": { "label": "New Browser Tab", "desc": "Open a new tab in the embedded browser" },
+      "browser.find": { "label": "Find in Page", "desc": "Search text inside the embedded browser page" },
+      "browser.hardReload": { "label": "Hard Reload Page", "desc": "Reload the embedded browser ignoring cache" },
+      "browser.toggleGrab": { "label": "Toggle Element Picker", "desc": "Pick a web element to attach to chat context" },
+      "browser.zoomIn": { "label": "Zoom In", "desc": "Increase embedded browser zoom level" },
+      "browser.zoomOut": { "label": "Zoom Out", "desc": "Decrease embedded browser zoom level" },
+      "browser.zoomReset": { "label": "Reset Zoom", "desc": "Reset embedded browser zoom to default" },
+      "files.rename": { "label": "Rename File", "desc": "Rename the selected file or folder in the file tree" },
+      "files.delete": { "label": "Delete File", "desc": "Delete the selected files or folders in the file tree" }
+    }
+  },
+  "git": {
+    "title": "Git & Code Review",
+    "description": "Configure worktree branch naming, safe base branch fast-forward, source control layout, Git AI Author, and review defaults.",
+    "saveFailed": "Failed to save Git settings",
+    "branchPrefix": {
+      "label": "Branch prefix",
+      "preview": "New worktree branches will be named {{branch}}",
+      "customPlaceholder": "e.g., feat or username",
+      "modes": {
+        "git-user": "Git username",
+        "custom": "Custom",
+        "none": "None"
+      }
+    },
+    "issueKeyCase": {
+      "label": "Issue key casing",
+      "desc": "Automatically format issue keys in suggested branch names (e.g., {{sample}}). Existing branches are untouched.",
+      "modes": {
+        "lower": "Lowercase",
+        "upper": "Uppercase"
+      }
+    },
+    "updateLocalBaseBranch": {
+      "label": "Update local base branch",
+      "desc": "Safely fetch the remote default branch before creating a worktree, updating local refs only via fast-forward when clean."
+    },
+    "scmGroupOrder": {
+      "label": "Source control group order",
+      "desc": "Choose whether Unstaged Changes or Staged Changes appear first in the Git inspector.",
+      "modes": {
+        "changes-first": "Changes first",
+        "staged-first": "Staged first"
+      }
+    },
+    "defaultCompareBase": {
+      "label": "Default compare base",
+      "desc": "Default comparison base ref for branch diff view; individual worktrees can still override.",
+      "modes": {
+        "repo-default": "Repo default",
+        "upstream": "Branch upstream"
+      }
+    },
+    "autoRenameWorktree": {
+      "label": "Auto-rename branches & worktrees",
+      "desc": "Automatically rename placeholder branches based on the first task prompt when unpushed and not manually edited."
+    },
+    "advanced": {
+      "title": "Advanced",
+      "subtitle": "Git AI Author & Code Review defaults"
+    },
+    "aiAuthor": {
+      "label": "Git AI Author",
+      "desc": "Append an AI co-author trailer to commit messages made through the Git panel.",
+      "templateLabel": "Custom trailer template",
+      "templateDesc": "Supports {{botName}} placeholder, e.g., Co-Authored-By: {{botName}} <noreply@haoagent.local>",
+      "modes": {
+        "off": "Off",
+        "co-author": "Co-Authored-By",
+        "custom": "Custom"
+      }
+    },
+    "review": {
+      "diffLayoutLabel": "Default diff layout",
+      "diffLayoutDesc": "Initial diff view layout when opening code review.",
+      "diffLayouts": {
+        "unified": "Unified",
+        "side-by-side": "Side by side"
+      },
+      "wordWrapLabel": "Word wrap by default",
+      "wordWrapDesc": "Wrap long lines automatically in the diff viewer.",
+      "showWhitespaceLabel": "Show whitespace by default",
+      "showWhitespaceDesc": "Highlight spaces and tabs in diff lines.",
+      "autoOpenGuideLabel": "Auto-expand AI Review Guide",
+      "autoOpenGuideDesc": "Automatically open the AI change walkthrough in review mode."
+    }
+  },
+  "terminal": {
+    "title": "Terminal",
+    "description": "Configure default shell, rendering and contrast, mouse/clipboard interactions, active PTY sessions, scrollback limits, and quick commands.",
+    "saveFailed": "Failed to save terminal settings",
+    "sections": {
+      "shellAppearance": "Shell & Appearance",
+      "rendering": "Rendering",
+      "interaction": "Terminal Interaction",
+      "advanced": "Advanced"
+    },
+    "admin": {
+      "label": "Windows Administrator Mode",
+      "desc": "Relaunch the app with administrator privileges for elevated command-line tasks.",
+      "elevated": "Administrator",
+      "standard": "Standard User",
+      "relaunchBtn": "Relaunch as Administrator",
+      "confirmTitle": "Relaunch as Administrator",
+      "confirmBody": "Start an elevated instance via Windows UAC and close the current window?",
+      "relaunchFailed": "Failed to relaunch as administrator"
+    },
+    "defaultShell": {
+      "label": "Default shell",
+      "desc": "Shell launched when opening a new local terminal tab."
+    },
+    "defaultDir": {
+      "label": "Default working directory",
+      "desc": "Leave blank to use the active session workspace or user home directory.",
+      "placeholder": "Leave blank for default"
+    },
+    "theme": {
+      "label": "Color theme",
+      "desc": "Switch terminal surface between dark and light palettes.",
+      "modes": { "dark": "Dark", "light": "Light" }
+    },
+    "font": {
+      "label": "Font & size",
+      "desc": "Monospace font family and pixel size for terminal text.",
+      "systemDefault": "System monospace"
+    },
+    "gpu": {
+      "label": "GPU acceleration",
+      "desc": "Use hardware-accelerated rendering when available, falling back to DOM if needed.",
+      "modes": { "auto": "Auto", "on": "On", "off": "Off" }
+    },
+    "contrast": {
+      "label": "Color contrast",
+      "desc": "Enforce minimum foreground-to-background contrast ratio for readability.",
+      "modes": { "auto": "Auto (4.5)", "off": "Off", "custom": "Custom" }
+    },
+    "boldBright": {
+      "label": "Draw bold text in bright colors",
+      "desc": "Render ANSI bold text using brighter color variants."
+    },
+    "imagePreview": {
+      "label": "Pane header image preview",
+      "desc": "Show quick thumbnails of recently pasted or dropped images in the pane header."
+    },
+    "scrollSpeed": {
+      "label": "Scroll speed",
+      "desc": "Tune scroll sensitivity for normal wheel, Shift-accelerated scroll, and TUI apps.",
+      "reset": "Reset",
+      "normal": "Normal",
+      "fast": "Fast",
+      "tui": "TUI mode"
+    },
+    "toggles": {
+      "scrollOnUserInput": { "label": "Scroll to bottom on input", "desc": "Jump to the bottom whenever you type into the terminal." },
+      "rightClickPaste": { "label": "Right-click to paste", "desc": "Paste clipboard text on right-click (hold Ctrl+Right-click for menu)." },
+      "focusFollowsMouse": { "label": "Focus follows mouse", "desc": "Automatically focus a terminal pane when hovering over it." },
+      "copyOnSelect": { "label": "Copy on select", "desc": "Automatically copy selected terminal text to the clipboard." },
+      "dedentOnCopy": { "label": "Dedent on copy", "desc": "Strip shared leading whitespace across multi-line selections when copying." },
+      "allowOsc52Clipboard": { "label": "Allow clipboard writes (OSC 52)", "desc": "Allow CLI tools to write to the clipboard via OSC 52 (read queries blocked, 1MB max)." }
+    },
+    "sessions": {
+      "title": "Manage active sessions ({{count}} running)",
+      "refresh": "Refresh",
+      "stopOne": "Stop",
+      "stopAll": "Stop all",
+      "stopAllTitle": "Stop all terminal sessions",
+      "stopAllConfirm": "Terminate all running local PTY sessions?",
+      "stoppedOne": "Terminal session stopped",
+      "stoppedAll": "All terminal sessions stopped",
+      "restartDaemon": "Restart daemon",
+      "restartDaemonConfirm": "Restarting the terminal daemon will terminate all persistent local PTYs and restart the service. Continue?",
+      "daemonRestarted": "Terminal daemon restarted",
+      "daemonRestartFailed": "Failed to restart terminal daemon",
+      "exited": "Exited",
+      "empty": "No active or recorded local PTY sessions."
+    },
+    "scrollback": {
+      "label": "Scrollback lines",
+      "desc": "Maximum lines kept in memory per terminal buffer."
+    },
+    "maxTerminals": {
+      "label": "Max running terminals",
+      "desc": "Maximum concurrent local terminals allowed (4–256).",
+      "systemLimit": "System PTY limit: {{max}}",
+      "systemLimitUnavailable": "System PTY limit: unavailable"
+    },
+    "wordSeparator": {
+      "label": "Word separators",
+      "desc": "Characters treated as word boundaries when double-clicking."
+    },
+    "workspaceHistory": {
+      "label": "Save shell history per workspace",
+      "desc": "Isolate shell history files per project directory on macOS, Linux, and WSL."
+    },
+    "powershell": {
+      "label": "PowerShell version",
+      "desc": "Choose between Windows PowerShell 5.1 and cross-platform PowerShell 7+.",
+      "detected": "Detected PowerShell 7+: {{path}}",
+      "notDetected": "PowerShell 7+ (pwsh.exe) was not detected.",
+      "downloadLink": "Download from Microsoft",
+      "modes": { "auto": "Auto", "windows-powershell": "Windows PowerShell", "pwsh": "PowerShell 7+" }
+    },
+    "quickCommands": {
+      "title": "Quick commands",
+      "addBtn": "Add command",
+      "searchPlaceholder": "Search command labels or text…",
+      "labelPlaceholder": "Label (e.g., Start dev server)",
+      "commandPlaceholder": "Command (e.g., pnpm dev)",
+      "addedToast": "Quick command added",
+      "deleteTitle": "Delete quick command",
+      "empty": "No saved quick commands yet. Click Add command above.",
+      "scopes": { "all": "All scopes", "global": "Global", "project": "Project", "host": "Remote host" }
+    }
+  },
+  "browser": {
+    "title": "Browser",
+    "description": "Configure homepage, search engine, default zoom, tab hibernation, site permissions, link routing, profile isolation, cookies, passwords, and extensions.",
+    "saveFailed": "Failed to save browser settings",
+    "sections": {
+      "basic": "General",
+      "links": "Link Routing & Click Behavior",
+      "profilesCookies": "Worktrees, Profiles & Cookies",
+      "passwords": "Passwords",
+      "extensions": "Extensions"
+    },
+    "homepage": {
+      "label": "Default homepage",
+      "desc": "Leave blank to show the built-in New Tab page, or enter an http(s) URL to load automatically.",
+      "invalidUrl": "Please enter a valid http:// or https:// URL"
+    },
+    "searchEngine": {
+      "label": "Default search engine",
+      "desc": "Search engine used when typing queries into the address bar."
+    },
+    "defaultZoom": {
+      "label": "Default zoom",
+      "desc": "Initial zoom level applied to newly opened browser tabs."
+    },
+    "memorySaver": {
+      "label": "Memory saver (tab hibernation)",
+      "desc": "Automatically suspend inactive background tabs to free memory (agent-controlled tabs are exempt).",
+      "idleHoursLabel": "Inactive duration",
+      "idleHoursDesc": "Suspend background tabs after remaining unviewed for this duration.",
+      "hoursUnit": "hours"
+    },
+    "identity": {
+      "label": "Browser identity (User-Agent)",
+      "desc": "Clean mode strips Electron/haoAgent tokens for maximum site compatibility; applies to new tabs.",
+      "modes": { "clean": "Clean", "native": "Native" }
+    },
+    "permissions": {
+      "label": "Site permissions",
+      "desc": "Manage notification, media, geolocation, and clipboard permission rules per origin.",
+      "addBtn": "Add rule",
+      "allow": "Allow",
+      "deny": "Deny",
+      "empty": "No custom site permission rules configured.",
+      "invalidOrigin": "Enter a valid origin URL (e.g., https://example.com) or *"
+    },
+    "linkRouting": {
+      "enabledLabel": "In-app link routing",
+      "enabledDesc": "Open clicked links from chat or terminal inside the embedded browser by default.",
+      "shiftOpenLabel": "Hold Shift to open in app",
+      "shiftOpenDesc": "Force external links to open inside the embedded browser when Shift is held.",
+      "backgroundLabel": "Open links in background",
+      "backgroundDesc": "Open new link tabs without stealing focus from your current view.",
+      "openModeLabel": "Link open mode",
+      "openModeDesc": "Choose whether routed links open in split view or a full browser tab.",
+      "modes": { "split": "Split view", "tab": "Tab" }
+    },
+    "linkClick": {
+      "primaryLabel": "Primary click on file & URL links",
+      "primaryDesc": "Default action when left-clicking file or URL links in chat and terminal.",
+      "primaryModes": { "menu": "Show actions", "open": "Open link", "ctrl-files": "Ctrl+click for files" },
+      "middleLabel": "Middle-click behavior",
+      "middleDesc": "Action when middle-clicking links.",
+      "middleModes": { "menu": "Show actions", "open": "Open link", "default": "Default" }
+    },
+    "worktree": {
+      "localhostBadgeLabel": "Localhost worktree badge",
+      "localhostBadgeDesc": "Show the worktree branch badge on tabs pointing to localhost / 127.0.0.1.",
+      "profileScopeLabel": "Profile for new tabs",
+      "profileScopeDesc": "Share cookies globally or isolate login sessions per repository or workspace.",
+      "scopes": { "shared": "Shared", "per-repo": "Per repo", "per-workspace": "Per workspace" },
+      "sshRoutingLabel": "SSH workspace traffic routing",
+      "sshRoutingDesc": "Route embedded browser requests for SSH workspaces locally or via the SSH host.",
+      "sshModes": { "local": "This device", "ssh-host": "SSH host" }
+    },
+    "profiles": {
+      "label": "Profile management",
+      "desc": "Select a profile for cookie/extension actions or add a custom persistent profile.",
+      "addBtn": "Add profile",
+      "namePlaceholder": "Profile name (e.g., Staging account)",
+      "addedToast": "Custom browser profile added",
+      "importedBadge": "Imported",
+      "importBtn": "Import data"
+    },
+    "cookies": {
+      "suggestImportLabel": "Suggest login import on sign-in pages",
+      "suggestImportDesc": "Offer to import credentials from local browsers when focusing a password field with no saved entry.",
+      "cleanupLabel": "Clear cookies for selected profile",
+      "cleanupDesc": "Target partition: {{partition}}",
+      "clearAllBtn": "Clear all cookies",
+      "clearGoogleBtn": "Clear Google cookies",
+      "clearAllConfirm": "Clear all cookies for the selected browser profile? You will be signed out of websites.",
+      "clearGoogleConfirm": "Clear all Google and YouTube cookies for the selected browser profile?",
+      "clearedToast": "Cleared {{count}} cookie(s)"
+    },
+    "passwords": {
+      "promptSaveLabel": "Offer to save passwords",
+      "promptSaveDesc": "Prompt to encrypt and store credentials in the local vault when submitting login forms.",
+      "biometricLabel": "Biometric authentication",
+      "biometricDesc": "Require system biometric verification before viewing or autofilling saved passwords.",
+      "biometricUnsupported": "In-app biometric prompt is not supported on this OS platform and has been disabled.",
+      "importCsvBtn": "Import CSV",
+      "addBtn": "Add password",
+      "usernamePlaceholder": "Username / email",
+      "passwordPlaceholder": "Password",
+      "addFailed": "Failed to save password",
+      "addedToast": "Password encrypted and saved",
+      "deleteOne": "Delete saved password",
+      "empty": "No saved passwords yet.",
+      "clearAllBtn": "Delete all password data",
+      "clearAllDesc": "Permanently wipe all saved passwords from the local encrypted vault.",
+      "clearAllConfirm": "Permanently delete all saved passwords? This cannot be undone.",
+      "clearedAllToast": "Deleted {{count}} password record(s)",
+      "importedCsvToast": "Imported {{count}} password(s) from CSV"
+    },
+    "extensions": {
+      "enableLabel": "Enable browser extensions",
+      "enableDesc": "Allow loading unpacked Chrome extension directories for the selected profile (subject to Electron Webview API support).",
+      "loadUnpackedBtn": "Load unpacked extension",
+      "loadFailed": "Failed to load extension",
+      "loadedToast": "Loaded extension: {{name}}",
+      "empty": "No extensions loaded for this profile."
     }
   }
 }

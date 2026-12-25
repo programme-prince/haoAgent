@@ -1,6 +1,6 @@
 import { execFile, fork, type ChildProcess } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
@@ -15,6 +15,7 @@ import type {
   TerminalSessionListResult,
   TerminalShell,
   TerminalStart,
+  TerminalSystemInfo,
 } from "@haoagent/shared";
 import {
   detectAgentClis,
@@ -33,6 +34,74 @@ export function gitBashPath(env = process.env) {
     if (isAbsolute(dir) && /[\\/]Git[\\/](?:cmd|bin)$/i.test(dir)) bins.push(join(dir, "..", "bin"));
   }
   return bins.map(dir => join(dir, "bash.exe")).find(path => statSync(path, { throwIfNoEntry: false })?.isFile());
+}
+
+export function detectPwshPath(env = process.env): string | null {
+  if (process.platform !== "win32") return null;
+  const candidates: string[] = [];
+  for (const dir of (env.PATH || "").split(";")) {
+    const trimmed = dir.trim().replace(/^"|"$/g, "");
+    if (trimmed && isAbsolute(trimmed)) candidates.push(join(trimmed, "pwsh.exe"));
+  }
+  if (env.ProgramFiles) candidates.push(join(env.ProgramFiles, "PowerShell", "7", "pwsh.exe"));
+  if (env["ProgramFiles(x86)"]) candidates.push(join(env["ProgramFiles(x86)"], "PowerShell", "7", "pwsh.exe"));
+  if (env.LOCALAPPDATA) candidates.push(join(env.LOCALAPPDATA, "Microsoft", "WindowsApps", "pwsh.exe"));
+  if (env.USERPROFILE) candidates.push(join(env.USERPROFILE, ".dotnet", "tools", "pwsh.exe"));
+  if (env.SCOOP) candidates.push(join(env.SCOOP, "shims", "pwsh.exe"));
+  const seen = new Set<string>();
+  for (const cand of candidates) {
+    const key = cand.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (statSync(cand, { throwIfNoEntry: false })?.isFile()) return cand;
+  }
+  return null;
+}
+
+function detectUnixShells(): string[] {
+  if (process.platform === "win32") return [];
+  try {
+    const raw = readFileSync("/etc/shells", "utf8");
+    return raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("/") && statSync(l, { throwIfNoEntry: false })?.isFile());
+  } catch {
+    return [];
+  }
+}
+
+function detectSystemPtyMax(): Promise<number | null> {
+  if (process.platform === "linux") {
+    try {
+      const n = Number(readFileSync("/proc/sys/kernel/pty/max", "utf8").trim());
+      return Promise.resolve(Number.isFinite(n) && n > 0 ? n : null);
+    } catch {
+      return Promise.resolve(null);
+    }
+  }
+  if (process.platform === "darwin") {
+    return new Promise((resolve) => {
+      execFile("sysctl", ["-n", "kern.tty.ptmx_max"], { timeout: 2000 }, (err, stdout) => {
+        if (err) return resolve(null);
+        const n = Number(stdout.trim());
+        resolve(Number.isFinite(n) && n > 0 ? n : null);
+      });
+    });
+  }
+  return Promise.resolve(null);
+}
+
+function detectWindowsAdmin(): Promise<boolean | undefined> {
+  if (process.platform !== "win32") return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    execFile(
+      join(process.env.SystemRoot || "C:\\Windows", "System32", "net.exe"),
+      ["session"],
+      { timeout: 3000, windowsHide: true },
+      (err) => resolve(!err)
+    );
+  });
 }
 
 function detectShells(): Promise<TerminalShell[]> {
@@ -193,9 +262,90 @@ export function registerTerminalBridge(
       stop(host);
     })));
   };
+  let runtimeConfig: {
+    maxTerminals: number;
+    powershellVersion: "auto" | "windows-powershell" | "pwsh";
+    workspaceShellHistory: boolean;
+  } = {
+    maxTerminals: 32,
+    powershellVersion: "auto",
+    workspaceShellHistory: false,
+  };
   let detected: Promise<TerminalShell[]> | undefined;
   const shells = () => detected ??= detectShells();
   contents.ipc.handle("haoagent:terminal-shells", event => trusted(event) ? shells() : []);
+  contents.ipc.handle("haoagent:terminal-system-info", async (event): Promise<TerminalSystemInfo> => {
+    if (!trusted(event)) return { platform: process.platform };
+    const [isAdmin, ptyMax] = await Promise.all([detectWindowsAdmin(), detectSystemPtyMax()]);
+    return {
+      platform: process.platform,
+      isAdmin,
+      pwshPath: detectPwshPath(),
+      ptyMax,
+      availableUnixShells: detectUnixShells(),
+    };
+  });
+  contents.ipc.handle("haoagent:terminal-set-config", (event, patch: Partial<typeof runtimeConfig> | undefined) => {
+    if (!trusted(event) || !patch || typeof patch !== "object") return;
+    if (typeof patch.maxTerminals === "number" && Number.isFinite(patch.maxTerminals)) {
+      runtimeConfig.maxTerminals = Math.max(4, Math.min(256, Math.round(patch.maxTerminals)));
+    }
+    if (patch.powershellVersion === "auto" || patch.powershellVersion === "windows-powershell" || patch.powershellVersion === "pwsh") {
+      runtimeConfig.powershellVersion = patch.powershellVersion;
+    }
+    if (typeof patch.workspaceShellHistory === "boolean") {
+      runtimeConfig.workspaceShellHistory = patch.workspaceShellHistory;
+    }
+  });
+  contents.ipc.handle("haoagent:terminal-stop-session", async (event, id: string) => {
+    if (!trusted(event) || typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) return;
+    // Cancel an in-flight start so it cannot resurrect the stopped terminal.
+    const pending = pendingStarts.get(id);
+    if (pending) pending.cancelled = true;
+    if (remote.has(id)) {
+      remote.get(id)?.action({ type: "stop" });
+      remote.delete(id);
+      return;
+    }
+    if (daemonClient) {
+      liveDaemonIds.delete(id);
+      daemonClient.sendAction(id, { type: "stop" });
+      return;
+    }
+    const host = hosts.get(id);
+    if (host) stop(host);
+  });
+  contents.ipc.handle("haoagent:terminal-stop-all", async (event) => {
+    if (!trusted(event)) return;
+    for (const pending of pendingStarts.values()) pending.cancelled = true;
+    await stopAll();
+  });
+  contents.ipc.handle("haoagent:terminal-restart-daemon", async (event) => {
+    if (!trusted(event) || !daemonClient) return { ok: false };
+    liveDaemonIds.clear();
+    return daemonClient.restartDaemon();
+  });
+  contents.ipc.handle("haoagent:terminal-relaunch-admin", async (event) => {
+    if (!trusted(event) || process.platform !== "win32") {
+      return { ok: false, error: "仅 Windows 支持以管理员身份重启" };
+    }
+    const exePath = process.execPath.replace(/'/g, "''");
+    return new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      execFile(
+        join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+        ["-NoProfile", "-Command", `Start-Process -FilePath '${exePath}' -Verb RunAs`],
+        { windowsHide: true },
+        (err) => {
+          if (err) {
+            resolve({ ok: false, error: err.message });
+          } else {
+            resolve({ ok: true });
+            void import("electron").then(({ app }) => setTimeout(() => app.quit(), 400)).catch(() => {});
+          }
+        }
+      );
+    });
+  });
   contents.ipc.handle("haoagent:ssh-control", event =>
     !closing && trusted(event) && sshUrl ? ssh?.access()?.control ?? null : null);
   contents.ipc.handle("haoagent:ssh-identity-file", async event => {
@@ -278,8 +428,9 @@ export function registerTerminalBridge(
     if (!allowed(options.id, options.channelId)) throw new Error("终端属于另一个窗口");
     const activeCount = (daemonClient ? liveDaemonIds.size : hosts.size) + remote.size;
     const alreadyExists = daemonClient ? liveDaemonIds.has(options.id) : hosts.has(options.id);
-    if (alreadyExists || remote.has(options.id) || pendingStarts.has(options.id) || activeCount + pendingStarts.size >= 16) {
-      throw new Error("请先关闭不再使用的终端（最多 16 个）");
+    const maxLimit = runtimeConfig.maxTerminals;
+    if (alreadyExists || remote.has(options.id) || pendingStarts.has(options.id) || activeCount + pendingStarts.size >= maxLimit) {
+      throw new Error(`请先关闭不再使用的终端（最多 ${maxLimit} 个）`);
     }
     if (options.shell === "ssh") {
       const start = remoteTerminalStart(options);
@@ -304,8 +455,22 @@ export function registerTerminalBridge(
       if (pending.cancelled) return;
       if (closing) throw new Error("无法在此页面或目录启动终端");
       if (daemonClient) {
+        let powershellExe: string | undefined;
+        if (!options.agentLaunch && !options.projectCommand && options.shell === "powershell" && process.platform === "win32") {
+          const pwsh = detectPwshPath();
+          if (runtimeConfig.powershellVersion === "pwsh" && pwsh) {
+            powershellExe = pwsh;
+          } else if (runtimeConfig.powershellVersion === "auto" && pwsh) {
+            powershellExe = pwsh;
+          }
+        }
         await daemonClient.start({
           ...options,
+          maxTerminals: runtimeConfig.maxTerminals,
+          ...(powershellExe ? { powershellExe } : {}),
+          ...(runtimeConfig.workspaceShellHistory && persistence?.stateDir
+            ? { historyDir: join(persistence.stateDir, "shell-history") }
+            : {}),
           ...(resolvedAgent ? { spawnFile: resolvedAgent.file, spawnArgs: resolvedAgent.args, runAsNode: resolvedAgent.runAsNode } : {}),
           ...(bash ? { gitBash: bash } : {}),
         });

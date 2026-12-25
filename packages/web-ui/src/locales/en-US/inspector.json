@@ -4,7 +4,11 @@
     "title": "Agent Session History",
     "refresh": "Refresh session index",
     "scopeLabel": "History scope",
-    "scope": { "worktree": "Worktree", "project": "Project", "all": "All" },
+    "scope": {
+      "worktree": "Worktree",
+      "project": "Project",
+      "all": "All"
+    },
     "noWorktree": "This session is not in a worktree",
     "search": "Search sessions",
     "agentFilter": "Filter by agent",
@@ -43,7 +47,11 @@
       "missing": "The original session was moved or removed. Refresh after restoring the source.",
       "unreadable": "The original session could not be read. Check the agent’s session storage and refresh."
     },
-    "role": { "user": "User", "assistant": "Assistant", "tool": "Tool activity" },
+    "role": {
+      "user": "User",
+      "assistant": "Assistant",
+      "tool": "Tool activity"
+    },
     "otherProject": "Open the session’s project to resume it.",
     "noProject": "Add the session’s working directory as a project, then rescan to resume it.",
     "noBot": "An enabled bot is needed to resume a session.",
@@ -382,7 +390,16 @@
     "fileTreeAria": "File tree",
     "noMatchingFiles": "No matching files",
     "duplicateFailed": "Duplicate failed",
-    "revealFailed": "Unable to reveal in File Explorer"
+    "revealFailed": "Unable to reveal in File Explorer",
+    "moveFailed": "Move failed",
+    "movedItem": "Moved {{name}} to {{dest}}",
+    "movedBatch": "Moved {{count}} items to {{dest}}",
+    "rootFolderLabel": "root folder",
+    "moveConflictConfirm": "An item with the same name already exists ({{error}}). Auto-rename and keep both?",
+    "uploadedToFolder": "Uploaded {{count}} file(s) to {{dest}}",
+    "uploadFailed": "Failed to upload files",
+    "actionMove": "Move",
+    "uploadCapped": "Only the first 20 files were uploaded ({{skipped}} skipped)"
   },
   "subviews": {
     "runtimeLabels": {
@@ -503,18 +520,48 @@
     "botSettings": {
       "saveFailed": "Failed to save",
       "runtimeOptions": {
-        "claude-sdk": { "label": "Claude Code", "sublabel": "Anthropic Claude Code CLI" },
-        "codex-app": { "label": "Codex", "sublabel": "OpenAI Codex App Server" },
-        "antigravity": { "label": "Antigravity CLI", "sublabel": "Google Antigravity terminal agent (agy)" },
-        "opencode": { "label": "OpenCode CLI", "sublabel": "Open-source multi-model terminal agent (opencode)" },
-        "pi": { "label": "Pi", "sublabel": "Minimal terminal coding agent (pi.dev)" },
-        "dsh": { "label": "DeepSeek Harness", "sublabel": "DeepSeek Harness ACP service (dsh --profile acp)" },
-        "acp": { "label": "ACP Agent", "sublabel": "Custom ACP-compatible agent" }
+        "claude-sdk": {
+          "label": "Claude Code",
+          "sublabel": "Anthropic Claude Code CLI"
+        },
+        "codex-app": {
+          "label": "Codex",
+          "sublabel": "OpenAI Codex App Server"
+        },
+        "antigravity": {
+          "label": "Antigravity CLI",
+          "sublabel": "Google Antigravity terminal agent (agy)"
+        },
+        "opencode": {
+          "label": "OpenCode CLI",
+          "sublabel": "Open-source multi-model terminal agent (opencode)"
+        },
+        "pi": {
+          "label": "Pi",
+          "sublabel": "Minimal terminal coding agent (pi.dev)"
+        },
+        "dsh": {
+          "label": "DeepSeek Harness",
+          "sublabel": "DeepSeek Harness ACP service (dsh --profile acp)"
+        },
+        "acp": {
+          "label": "ACP Agent",
+          "sublabel": "Custom ACP-compatible agent"
+        }
       },
       "policyOptions": {
-        "ask-all": { "label": "Ask first", "sublabel": "Confirm before writing files or running commands" },
-        "auto-safe": { "label": "Auto-safe", "sublabel": "Allow safe actions automatically; ask for risky ones" },
-        "full-auto": { "label": "Full auto", "sublabel": "Modify files and run commands without confirmation" }
+        "ask-all": {
+          "label": "Ask first",
+          "sublabel": "Confirm before writing files or running commands"
+        },
+        "auto-safe": {
+          "label": "Auto-safe",
+          "sublabel": "Allow safe actions automatically; ask for risky ones"
+        },
+        "full-auto": {
+          "label": "Full auto",
+          "sublabel": "Modify files and run commands without confirmation"
+        }
       },
       "remoteSwitched": "Switched to remote {{label}}, using remote CLI default model",
       "runtimeSwitched": "Switched agent to {{label}}",

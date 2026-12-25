@@ -434,7 +434,7 @@
       "hiddenBadge": "Hidden",
       "modesSupported": "Modes: {{modes}}",
       "modesUnsupported": "Reasoning effort not configurable",
-      "contextWindow": "Context {{size}}k",
+      "contextWindow": "Context {{size}}",
       "notePlaceholder": "Usage/cost note (e.g., free, fast & cheap, best for review)",
       "noteSavedToast": "Saved note for {{model}}",
       "noteClearedToast": "Cleared note for {{model}}",

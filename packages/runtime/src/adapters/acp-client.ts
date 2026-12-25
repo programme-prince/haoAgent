@@ -27,6 +27,58 @@ export interface AcpConfigItem {
   description?: string;
   group?: string;
   groupName?: string;
+  contextWindow?: number;
+}
+
+function parsePositiveNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return Math.round(value);
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+}
+
+export function parsePositiveContextWindow(raw: Record<string, unknown>): number | undefined {
+  const directKeys = ["contextWindow", "context_window", "maxContextTokens", "max_context_tokens"] as const;
+  for (const key of directKeys) {
+    const val = parsePositiveNumber(raw[key]);
+    if (val) return val;
+  }
+  const nestedContainers = [raw._meta, raw.meta, raw.limit, raw.limits];
+  for (const container of nestedContainers) {
+    if (!container || typeof container !== "object") continue;
+    const obj = container as Record<string, unknown>;
+    for (const key of [...directKeys, "context", "contextTokens"] as const) {
+      const val = parsePositiveNumber(obj[key]);
+      if (val) return val;
+    }
+  }
+  return undefined;
+}
+
+export function inferDshModelContextWindow(rawModelId: string, label?: string): number | undefined {
+  const unwrapped = dshUsageModel(rawModelId) ?? rawModelId;
+  const combined = `${unwrapped} ${label ?? ""}`.toLowerCase();
+  if (combined.includes("[1m]") || /\b1m\b/.test(combined)) return 1_000_000;
+  const explicitK = combined.match(/\[(\d+)k\]/i) ?? combined.match(/\b(\d{2,4})k\b/i);
+  if (explicitK) {
+    const parsed = Number(explicitK[1]) * 1_000;
+    if (Number.isFinite(parsed) && parsed >= 16_000) return parsed;
+  }
+  if (
+    /^deepseek-(?:v4(?:\.\d+)?(?:-[a-z0-9-]+)?|flash)$/i.test(unwrapped.trim()) ||
+    /\bdeepseek[-_\s]?v4(?:\.\d+)?/i.test(combined) ||
+    /\bdeepseek-flash\b/i.test(combined)
+  ) {
+    return 1_000_000;
+  }
+  if (/\bdeepseek-(?:v2(?:\.\d+)?|v3(?:\.\d+)?|r1|chat|reasoner)\b/i.test(combined)) {
+    return 128_000;
+  }
+  return undefined;
 }
 
 export interface AcpConfigOption {
@@ -68,11 +120,13 @@ export function flattenAcpConfigItems(entries: unknown): AcpConfigItem[] {
         });
       }
     } else if (typeof raw.value === "string") {
+      const contextWindow = parsePositiveContextWindow(raw);
       items.push({
         value: raw.value,
         ...(typeof raw.name === "string" ? { name: raw.name } : {}),
         ...(typeof raw.description === "string" ? { description: raw.description } : {}),
         ...(typeof raw.group === "string" ? { group: raw.group } : {}),
+        ...(contextWindow ? { contextWindow } : {}),
       });
     }
   }
@@ -102,7 +156,7 @@ function dshUsageModel(model: string | undefined): string | undefined {
  * Parses ACP `configOptions` into haoAgent's model and reasoning-effort catalog.
  * Opaque option values (e.g. DSH's JSON-encoded provider/model tuple) are preserved verbatim.
  */
-export function parseAcpConfigOptions(input: unknown, _runtimeType?: string): AcpConfigState {
+export function parseAcpConfigOptions(input: unknown, runtimeType?: string): AcpConfigState {
   const raw = Array.isArray(input)
     ? (input.filter((item): item is AcpConfigOption => Boolean(item) && typeof item === "object"))
     : [];
@@ -136,12 +190,16 @@ export function parseAcpConfigOptions(input: unknown, _runtimeType?: string): Ac
   for (const item of flattenAcpConfigItems(modelOption?.options)) {
     if (modelSeen.has(item.value)) continue;
     modelSeen.add(item.value);
+    const contextWindow =
+      item.contextWindow ??
+      (runtimeType === "dsh" ? inferDshModelContextWindow(item.value, item.name) : undefined);
     models.push({
       id: item.value,
       label: item.name?.trim() || item.value,
       ...(item.description?.trim() ? { description: item.description.trim() } : {}),
       ...(item.group ? { providerId: item.group } : {}),
       ...(item.groupName ? { providerLabel: item.groupName } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
       ...(effortOption ? { reasoningEffortOptions } : { reasoningEffortOptions: [] }),
       ...(currentReasoningEffort ? { defaultReasoningEffort: currentReasoningEffort as ReasoningEffort } : {}),
       ...(currentModel !== undefined && item.value === currentModel ? { isDefault: true } : {}),
@@ -289,7 +347,7 @@ export interface AcpClientPolicy {
   closeSessionOnClose?: boolean;
   /** Called whenever new/resume/set_config_option returns a config state. */
   onConfigState?: (state: AcpConfigState) => void;
-  onContextUsage?: (sessionId: string, usage: RuntimeContextUsage) => void;
+  onContextUsage?: (sessionId: string, usage: RuntimeContextUsage, modelId?: string) => void;
 }
 
 export class AcpRuntimeSession implements RuntimeSession {
@@ -383,8 +441,15 @@ export class AcpRuntimeSession implements RuntimeSession {
         const tokens = count(update.used);
         const window = count(update.size);
         const sessionId = this.externalSessionId;
-        if (sessionId && params.sessionId === sessionId && tokens !== undefined && window) {
-          this.policy.onContextUsage?.(sessionId, { tokens, window, lastCompaction: null });
+        const eventSessionId =
+          typeof params.sessionId === "string"
+            ? params.sessionId
+            : typeof update.sessionId === "string"
+              ? update.sessionId
+              : sessionId;
+        if (sessionId && eventSessionId === sessionId && tokens !== undefined && window) {
+          const activeModelId = this.configState?.currentModel ?? this.options.runtimeConfig.model;
+          this.policy.onContextUsage?.(sessionId, { tokens, window, lastCompaction: null }, activeModelId);
         }
         if (process.env.HAOAGENT_DEBUG_ACP_USAGE === "1") {
           console.debug(`[${this.policy.runtimeType}] context usage update`, update);

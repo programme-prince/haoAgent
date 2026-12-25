@@ -434,7 +434,7 @@
       "hiddenBadge": "已隐藏",
       "modesSupported": "支持模式：{{modes}}",
       "modesUnsupported": "不支持调节思考模式",
-      "contextWindow": "上下文 {{size}}k",
+      "contextWindow": "上下文 {{size}}",
       "notePlaceholder": "用途/性价比备注（如：免费、便宜快、代码审查主力）",
       "noteSavedToast": "已保存 {{model}} 备注",
       "noteClearedToast": "已清除 {{model}} 备注",

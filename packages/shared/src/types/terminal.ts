@@ -203,6 +203,14 @@ export interface TerminalSessionListResult {
   sessions: TerminalDaemonSessionInfo[];
 }
 
+export interface TerminalSystemInfo {
+  platform: string;
+  isAdmin?: boolean;
+  pwshPath?: string | null;
+  ptyMax?: number | null;
+  availableUnixShells?: string[];
+}
+
 export interface DesktopTerminal {
   windows: boolean;
   /** Restricted to the main desktop document. No SSH key bytes cross this bridge. */
@@ -218,6 +226,16 @@ export interface DesktopTerminal {
   saveClipboardImage(dataUrl: string): Promise<string>;
   home(): Promise<string>;
   shortcutFree(key: string): Promise<boolean>;
+  getSystemInfo?(): Promise<TerminalSystemInfo>;
+  setRuntimeConfig?(config: {
+    maxTerminals?: number;
+    powershellVersion?: "auto" | "windows-powershell" | "pwsh";
+    workspaceShellHistory?: boolean;
+  }): Promise<void>;
+  stopSession?(id: string): Promise<void>;
+  stopAllSessions?(): Promise<void>;
+  restartDaemon?(): Promise<{ ok: boolean; pid?: number }>;
+  relaunchAsAdmin?(): Promise<{ ok: boolean; error?: string }>;
   start(options: TerminalStart): Promise<void>;
   send(id: string, action: TerminalAction): void;
   listen(callback: (id: string, event: TerminalEvent) => void): () => void;

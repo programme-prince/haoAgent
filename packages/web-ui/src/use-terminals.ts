@@ -10,7 +10,7 @@ import type {
   TerminalRecoveryKind,
   TerminalShell,
 } from "@haoagent/shared";
-
+import { matchShortcutEvent } from "./shortcuts/registry.js";
 import { shellNames } from "./terminal-preferences.js";
 import { tr } from "./i18n/tr.js";
 import { confirmDialog } from "./app-dialog.js";
@@ -84,7 +84,8 @@ export function useTerminals(
   defaultShell: TerminalShell,
   floating = false,
   onActivate?: () => void,
-  remoteContext?: RemoteTerminalContext
+  remoteContext?: RemoteTerminalContext,
+  toggleDockChord?: string | null
 ) {
   const child = window.__HAOAGENT_WINDOW__?.channelId;
   const bridge = floating && child ? undefined : window.__HAOAGENT_TERMINAL__;
@@ -395,15 +396,19 @@ export function useTerminals(
   }
   useEffect(() => {
     if (!available || floating) return;
+    // toggleDockChord === null means the user explicitly unbound the action.
+    const chord = toggleDockChord === undefined ? "Mod+Backquote" : toggleDockChord;
+    if (!chord) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || !e.ctrlKey || e.altKey || e.shiftKey || e.code !== "Backquote" || document.querySelector('[aria-modal="true"]')) return;
+      if (e.isComposing || document.querySelector('[aria-modal="true"]')) return;
+      if (!matchShortcutEvent(e, chord)) return;
       e.preventDefault();
       e.stopPropagation();
       if (!e.repeat) toggle();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  });
+  }, [available, floating, toggle, toggleDockChord]);
   function inUse(path: string) {
     const normalize = (s: string) => bridge?.windows ? s.replaceAll("\\", "/").toLowerCase() : s;
     const root = normalize(path).replace(/\/+$/, "");

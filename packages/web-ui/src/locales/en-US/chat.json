@@ -472,6 +472,7 @@
   "composer": {
     "scrollBottom": "Scroll to bottom",
     "dropHint": "Release to attach images or files",
+    "dropTreeHint": "Release to reference paths in composer (images attach automatically; hold Shift for path only)",
     "quotingPrefix": "Quoting {{name}}: ",
     "cancelQuote": "Cancel quote",
     "attachmentsAria": "Attached files",

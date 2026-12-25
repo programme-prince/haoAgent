@@ -77,15 +77,139 @@ function buildCopyBaseName(name: string, index: number): string {
   return `${name}${suffix}`;
 }
 
+function validateRelativeDir(root: string, relative: unknown, managedNames: readonly string[]): { absDir: string; relDir: string } {
+  if (relative === "" || relative === undefined || relative === null) {
+    return { absDir: root, relDir: "" };
+  }
+  const absDir = getTarget(root, relative, managedNames);
+  const st = fs.lstatSync(absDir, { throwIfNoEntry: false });
+  if (!st || !st.isDirectory() || st.isSymbolicLink()) {
+    throw new Error("目标目录不存在或不是文件夹");
+  }
+  return { absDir, relDir: relative as string };
+}
+
+function moveEntryWithExdevFallback(source: string, next: string): void {
+  try {
+    fs.renameSync(source, next);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "EXDEV") throw error;
+    fs.cpSync(source, next, { recursive: true, errorOnExist: true });
+    fs.rmSync(source, { recursive: true });
+  }
+}
+
+function resolveMoveConflict(
+  root: string,
+  destDirRel: string,
+  baseName: string,
+  managedNames: readonly string[],
+  source: string,
+  conflictStrategy: "error" | "rename" | "overwrite",
+  claimedRels?: ReadonlySet<string>
+): { nextAbs: string; nextRel: string } {
+  const initialRel = destDirRel ? `${destDirRel}/${baseName}` : baseName;
+  const initialAbs = getTarget(root, initialRel, managedNames);
+  const existing = fs.lstatSync(initialAbs, { throwIfNoEntry: false });
+  // A name claimed earlier in the same batch must never be overwritten: the
+  // previous item's content is still on disk until its own move completes.
+  const claimedByBatch = claimedRels?.has(initialRel) ?? false;
+  if (!existing && !claimedByBatch) return { nextAbs: initialAbs, nextRel: initialRel };
+
+  const sourceStat = fs.lstatSync(source);
+  const caseOnly =
+    process.platform === "win32" &&
+    source.toLowerCase() === initialAbs.toLowerCase() &&
+    sourceStat.ino === existing.ino &&
+    sourceStat.dev === existing.dev;
+  if (caseOnly) return { nextAbs: initialAbs, nextRel: initialRel };
+
+  if (conflictStrategy === "error") {
+    throw new Error("目标名称已存在");
+  }
+  if (conflictStrategy === "overwrite" && !claimedByBatch) {
+    if (existing.isDirectory() !== sourceStat.isDirectory()) {
+      throw new Error("无法用文件覆盖目录或用目录覆盖文件");
+    }
+    fs.rmSync(initialAbs, { recursive: true });
+    return { nextAbs: initialAbs, nextRel: initialRel };
+  }
+  for (let idx = 1; idx <= 200; idx++) {
+    const candidateName = buildCopyBaseName(baseName, idx);
+    const candidateRel = destDirRel ? `${destDirRel}/${candidateName}` : candidateName;
+    const candidateAbs = getTarget(root, candidateRel, managedNames);
+    if (!fs.lstatSync(candidateAbs, { throwIfNoEntry: false })) {
+      return { nextAbs: candidateAbs, nextRel: candidateRel };
+    }
+  }
+  throw new Error("无法分配移动后的文件名");
+}
+
+function moveSingleLocalEntry(
+  root: string,
+  managedNames: readonly string[],
+  relative: string,
+  destDirInput: unknown,
+  explicitDest: unknown,
+  conflictStrategy: "error" | "rename" | "overwrite",
+  claimedRels?: ReadonlySet<string>
+): { path: string; skipped?: boolean } {
+  const source = getTarget(root, relative, managedNames);
+  if (!fs.lstatSync(source, { throwIfNoEntry: false })) {
+    throw new Error("文件或目录不存在，请刷新文件树");
+  }
+  let destDirRel = "";
+  let baseName = relative.slice(relative.lastIndexOf("/") + 1);
+  if (typeof explicitDest === "string" && explicitDest.length > 0) {
+    const slash = explicitDest.lastIndexOf("/");
+    destDirRel = slash >= 0 ? explicitDest.slice(0, slash) : "";
+    baseName = slash >= 0 ? explicitDest.slice(slash + 1) : explicitDest;
+  } else {
+    destDirRel = typeof destDirInput === "string" ? destDirInput : "";
+  }
+  validateRelativeDir(root, destDirRel, managedNames);
+
+  const normalizedSrc = relative.replace(/^\/+|\/+$/g, "");
+  const normalizedDestDir = destDirRel.replace(/^\/+|\/+$/g, "");
+  if (
+    normalizedDestDir === normalizedSrc ||
+    normalizedDestDir.startsWith(normalizedSrc + "/")
+  ) {
+    throw new Error("不能移动到自身或其子目录中");
+  }
+
+  const desiredRel = normalizedDestDir ? `${normalizedDestDir}/${baseName}` : baseName;
+  if (desiredRel === normalizedSrc) {
+    return { path: normalizedSrc, skipped: true };
+  }
+
+  const { nextAbs, nextRel } = resolveMoveConflict(
+    root,
+    normalizedDestDir,
+    baseName,
+    managedNames,
+    source,
+    conflictStrategy,
+    claimedRels
+  );
+  if (source === nextAbs) {
+    return { path: normalizedSrc, skipped: true };
+  }
+  moveEntryWithExdevFallback(source, nextAbs);
+  return { path: nextRel };
+}
+
 export function applyFileTreeBatchAction(
   rootDir: string,
   managedNames: readonly string[],
   input: unknown
 ): FileTreeBatchResult {
-  const { action, paths } = (input ?? {}) as Record<string, unknown>;
-  if (action !== "delete" && action !== "duplicate") {
-    throw new Error("批量操作仅支持删除或创建副本");
+  const { action, paths, destinationDir, conflictStrategy: rawStrategy } = (input ?? {}) as Record<string, unknown>;
+  if (action !== "delete" && action !== "duplicate" && action !== "move") {
+    throw new Error("批量操作仅支持删除、移动或创建副本");
   }
+  const conflictStrategy =
+    rawStrategy === "rename" || rawStrategy === "overwrite" ? rawStrategy : "error";
   if (!Array.isArray(paths) || paths.length === 0) {
     throw new Error("请至少选择一个文件或目录");
   }
@@ -94,11 +218,14 @@ export function applyFileTreeBatchAction(
   }
   const normalizedPaths = paths.map((entry) => (typeof entry === "string" ? entry : ""));
   const targets =
-    action === "delete"
+    action === "delete" || action === "move"
       ? dedupeNestedRelativePaths(normalizedPaths)
       : Array.from(new Set(normalizedPaths));
 
   const root = fs.realpathSync(rootDir);
+  if (action === "move") {
+    validateRelativeDir(root, destinationDir ?? "", managedNames);
+  }
   const results: FileTreeBatchItemResult[] = [];
   let succeeded = 0;
   let failed = 0;
@@ -118,38 +245,56 @@ export function applyFileTreeBatchAction(
     }
   }
 
+  // Destinations allocated earlier in this batch (rename fallbacks and claimed
+  // names) so a later item cannot overwrite the previous item's content.
+  const batchClaimedDests = new Set<string>();
+
   for (const relative of targets) {
     try {
-      const target = getTarget(root, relative, managedNames);
-      if (action === "delete") {
-        // Verify existence first so deleting a missing entry reports ENOENT cleanly.
-        fs.lstatSync(target);
-        fs.rmSync(target, { recursive: true });
-        results.push({ path: relative, ok: true });
+      if (action === "move") {
+        const moved = moveSingleLocalEntry(
+          root,
+          managedNames,
+          relative,
+          destinationDir ?? "",
+          undefined,
+          conflictStrategy,
+          batchClaimedDests
+        );
+        if (!moved.skipped) batchClaimedDests.add(moved.path);
+        results.push({ path: relative, destination: moved.path, ok: true });
       } else {
-        if (!sourceExisted.get(relative)) throw new Error("文件或目录不存在，请刷新文件树");
-        if (!fs.statSync(target).isFile()) throw new Error("只能复制文件");
-        const slash = relative.lastIndexOf("/");
-        const parentRel = slash >= 0 ? relative.slice(0, slash + 1) : "";
-        const baseName = slash >= 0 ? relative.slice(slash + 1) : relative;
-        let createdDest = "";
-        for (let idx = 1; idx <= 200; idx++) {
-          const candidateRel = parentRel + buildCopyBaseName(baseName, idx);
-          const next = getTarget(root, candidateRel, managedNames);
-          // A name already taken by a file, directory, or another live batch
-          // source must bump to the next suffix instead of clobbering/EISDIR.
-          if (fs.lstatSync(next, { throwIfNoEntry: false })) continue;
-          try {
-            fs.copyFileSync(target, next, fs.constants.COPYFILE_EXCL);
-            createdDest = candidateRel;
-            break;
-          } catch (copyError) {
-            if ((copyError as NodeJS.ErrnoException)?.code === "EEXIST") continue;
-            throw copyError;
+        const target = getTarget(root, relative, managedNames);
+        if (action === "delete") {
+          // Verify existence first so deleting a missing entry reports ENOENT cleanly.
+          fs.lstatSync(target);
+          fs.rmSync(target, { recursive: true });
+          results.push({ path: relative, ok: true });
+        } else {
+          if (!sourceExisted.get(relative)) throw new Error("文件或目录不存在，请刷新文件树");
+          if (!fs.statSync(target).isFile()) throw new Error("只能复制文件");
+          const slash = relative.lastIndexOf("/");
+          const parentRel = slash >= 0 ? relative.slice(0, slash + 1) : "";
+          const baseName = slash >= 0 ? relative.slice(slash + 1) : relative;
+          let createdDest = "";
+          for (let idx = 1; idx <= 200; idx++) {
+            const candidateRel = parentRel + buildCopyBaseName(baseName, idx);
+            const next = getTarget(root, candidateRel, managedNames);
+            // A name already taken by a file, directory, or another live batch
+            // source must bump to the next suffix instead of clobbering/EISDIR.
+            if (fs.lstatSync(next, { throwIfNoEntry: false })) continue;
+            try {
+              fs.copyFileSync(target, next, fs.constants.COPYFILE_EXCL);
+              createdDest = candidateRel;
+              break;
+            } catch (copyError) {
+              if ((copyError as NodeJS.ErrnoException)?.code === "EEXIST") continue;
+              throw copyError;
+            }
           }
+          if (!createdDest) throw new Error("无法分配副本文件名");
+          results.push({ path: relative, destination: createdDest, ok: true });
         }
-        if (!createdDest) throw new Error("无法分配副本文件名");
-        results.push({ path: relative, destination: createdDest, ok: true });
       }
       succeeded++;
     } catch (error) {
@@ -162,8 +307,20 @@ export function applyFileTreeBatchAction(
 }
 
 export function applyFileTreeAction(rootDir: string, managedNames: readonly string[], input: unknown) {
-  const { action, path: relative, destination } = (input ?? {}) as Record<string, unknown>;
+  const {
+    action,
+    path: relative,
+    destination,
+    destinationDir,
+    conflictStrategy: rawStrategy,
+  } = (input ?? {}) as Record<string, unknown>;
   const root = fs.realpathSync(rootDir);
+  if (action === "move") {
+    if (typeof relative !== "string") throw new Error("缺少文件路径");
+    const conflictStrategy =
+      rawStrategy === "rename" || rawStrategy === "overwrite" ? rawStrategy : "error";
+    return moveSingleLocalEntry(root, managedNames, relative, destinationDir, destination, conflictStrategy);
+  }
   const target = getTarget(root, relative, managedNames);
   switch (action) {
     case "create-file":

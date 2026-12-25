@@ -4,7 +4,11 @@
     "title": "智能体会话历史",
     "refresh": "刷新会话索引",
     "scopeLabel": "历史范围",
-    "scope": { "worktree": "当前工作树", "project": "当前项目", "all": "全部" },
+    "scope": {
+      "worktree": "当前工作树",
+      "project": "当前项目",
+      "all": "全部"
+    },
     "noWorktree": "当前会话未绑定工作树",
     "search": "搜索会话",
     "agentFilter": "按智能体筛选",
@@ -43,7 +47,11 @@
       "missing": "原会话已移动或删除。找回来源后可刷新索引。",
       "unreadable": "无法读取原会话。请检查智能体的会话存储后刷新。"
     },
-    "role": { "user": "用户", "assistant": "助手", "tool": "工具活动" },
+    "role": {
+      "user": "用户",
+      "assistant": "助手",
+      "tool": "工具活动"
+    },
     "otherProject": "请打开这条会话所属的项目后恢复。",
     "noProject": "将这条会话的工作目录加入项目并重新扫描后，即可尝试恢复。",
     "noBot": "恢复会话需要一个已启用的 Bot。",
@@ -382,7 +390,16 @@
     "fileTreeAria": "文件树",
     "noMatchingFiles": "暂无匹配文件",
     "duplicateFailed": "创建副本失败",
-    "revealFailed": "无法在文件资源管理器中定位"
+    "revealFailed": "无法在文件资源管理器中定位",
+    "moveFailed": "移动失败",
+    "movedItem": "已移动 {{name}} 至 {{dest}}",
+    "movedBatch": "已移动 {{count}} 项至 {{dest}}",
+    "rootFolderLabel": "根目录",
+    "moveConflictConfirm": "目标位置已存在同名项（{{error}}），是否自动重命名并保留两者？",
+    "uploadedToFolder": "已上传 {{count}} 个文件至 {{dest}}",
+    "uploadFailed": "上传文件失败",
+    "actionMove": "移动",
+    "uploadCapped": "仅上传了前 20 个文件（{{skipped}} 个未上传）"
   },
   "subviews": {
     "runtimeLabels": {
@@ -503,18 +520,48 @@
     "botSettings": {
       "saveFailed": "保存失败",
       "runtimeOptions": {
-        "claude-sdk": { "label": "Claude Code", "sublabel": "Anthropic Claude Code CLI" },
-        "codex-app": { "label": "Codex", "sublabel": "OpenAI Codex App Server" },
-        "antigravity": { "label": "Antigravity CLI", "sublabel": "Google Antigravity 终端智能体（agy）" },
-        "opencode": { "label": "OpenCode CLI", "sublabel": "开源多模型终端智能体（opencode）" },
-        "pi": { "label": "Pi", "sublabel": "极简终端编程智能体（pi.dev）" },
-        "dsh": { "label": "DeepSeek Harness", "sublabel": "DeepSeek Harness ACP 服务（dsh --profile acp）" },
-        "acp": { "label": "ACP 智能体", "sublabel": "自定义 ACP 兼容代理" }
+        "claude-sdk": {
+          "label": "Claude Code",
+          "sublabel": "Anthropic Claude Code CLI"
+        },
+        "codex-app": {
+          "label": "Codex",
+          "sublabel": "OpenAI Codex App Server"
+        },
+        "antigravity": {
+          "label": "Antigravity CLI",
+          "sublabel": "Google Antigravity 终端智能体（agy）"
+        },
+        "opencode": {
+          "label": "OpenCode CLI",
+          "sublabel": "开源多模型终端智能体（opencode）"
+        },
+        "pi": {
+          "label": "Pi",
+          "sublabel": "极简终端编程智能体（pi.dev）"
+        },
+        "dsh": {
+          "label": "DeepSeek Harness",
+          "sublabel": "DeepSeek Harness ACP 服务（dsh --profile acp）"
+        },
+        "acp": {
+          "label": "ACP 智能体",
+          "sublabel": "自定义 ACP 兼容代理"
+        }
       },
       "policyOptions": {
-        "ask-all": { "label": "请求批准", "sublabel": "写入文件或执行命令前弹窗确认" },
-        "auto-safe": { "label": "替我批准", "sublabel": "安全操作自动放行，高危仍询问" },
-        "full-auto": { "label": "完全权限", "sublabel": "免确认直接修改文件与运行命令" }
+        "ask-all": {
+          "label": "请求批准",
+          "sublabel": "写入文件或执行命令前弹窗确认"
+        },
+        "auto-safe": {
+          "label": "替我批准",
+          "sublabel": "安全操作自动放行，高危仍询问"
+        },
+        "full-auto": {
+          "label": "完全权限",
+          "sublabel": "免确认直接修改文件与运行命令"
+        }
       },
       "remoteSwitched": "已切换至远端 {{label}}，使用远端 CLI 默认模型",
       "runtimeSwitched": "已切换智能体为 {{label}}",

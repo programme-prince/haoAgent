@@ -5,6 +5,7 @@ import type {
   GitChange,
   GitCommitEntry,
   GitCompareResult,
+  GitPreferences,
   GitRefList,
   GitWorkspace,
 } from "@haoagent/shared";
@@ -489,11 +490,13 @@ export interface GitPanelProps {
   data: ReturnType<typeof useGitWorkspace>;
   channelId: string;
   pr: boolean;
+  gitPrefs?: GitPreferences;
   onAnalyzePull?: (text: string) => void;
   onWorktree: () => void;
-  onFile: (path: string) => void;
+  onFile: (path: string, line?: number) => void;
   onOpenChanges?: (opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }) => void;
   onToast?: (msg: string) => void;
+  onPrAlertChange?: (count: number) => void;
 }
 
 export function GitPanel(props: GitPanelProps) {
@@ -536,7 +539,11 @@ export function GitPanel(props: GitPanelProps) {
   const filterInputRef = useRef<HTMLInputElement>(null);
   const commitInputRef = useRef<HTMLTextAreaElement>(null);
 
-  const effectiveBaseRef = baseRef || git?.baseBranch || "main";
+  const defaultCompareTarget =
+    props.gitPrefs?.defaultCompareBase === "upstream" && git?.upstream
+      ? git.upstream
+      : git?.baseBranch || "main";
+  const effectiveBaseRef = baseRef || defaultCompareTarget;
 
   useEffect(() => {
     try {
@@ -616,7 +623,18 @@ export function GitPanel(props: GitPanelProps) {
     }
   };
 
-  if (!git && pr) return <GitHubPullPanel channelId={channelId} onAnalyze={props.onAnalyzePull} />;
+  if (!git && pr) {
+    return (
+      <GitHubPullPanel
+        channelId={channelId}
+        onAnalyze={props.onAnalyzePull}
+        onFile={props.onFile}
+        onWorktree={props.onWorktree}
+        onToast={props.onToast}
+        onAlertChange={props.onPrAlertChange}
+      />
+    );
+  }
   if (!git) {
     return (
       <div className="git-line">
@@ -999,7 +1017,16 @@ export function GitPanel(props: GitPanelProps) {
             <IconRefresh size={14} />
           </button>
         </div>
-        <GitHubPullPanel channelId={channelId} repo={git.githubRepo} onAnalyze={props.onAnalyzePull} />
+        <GitHubPullPanel
+          channelId={channelId}
+          repo={git.githubRepo}
+          branch={git.branch}
+          onAnalyze={props.onAnalyzePull}
+          onFile={props.onFile}
+          onWorktree={props.onWorktree}
+          onToast={props.onToast}
+          onAlertChange={props.onPrAlertChange}
+        />
         <div className="git-summary">
           <strong>
             {git.branch === git.baseBranch
@@ -1452,90 +1479,95 @@ export function GitPanel(props: GitPanelProps) {
       ) : (
         <>
           {/* Staged Changes Section */}
-          {stagedChanges.length > 0 && (
-            <div className="git-section">
-              <div className="git-section-header">
-                <button
-                  type="button"
-                  className="git-section-toggle"
-                  aria-expanded={stagedOpen}
-                  onClick={() => setStagedOpen((v) => !v)}
-                >
-                  <span>{t("panel.sections.staged")}</span>
-                  <span className="git-count-muted">{filteredStaged.length}</span>
-                  {stagedOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-                </button>
-                <div className="git-section-actions">
+          {(() => {
+            const stagedSection = stagedChanges.length > 0 ? (
+              <div key="staged" className="git-section">
+                <div className="git-section-header">
                   <button
                     type="button"
-                    className="git-row-btn"
-                    disabled={Boolean(busyAction)}
-                    title={t("common.unstageAll")}
-                    aria-label={t("common.unstageAll")}
-                    onClick={() => void handleUnstage()}
+                    className="git-section-toggle"
+                    aria-expanded={stagedOpen}
+                    onClick={() => setStagedOpen((v) => !v)}
                   >
-                    <IconMinus size={13} />
+                    <span>{t("panel.sections.staged")}</span>
+                    <span className="git-count-muted">{filteredStaged.length}</span>
+                    {stagedOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
                   </button>
-                  <button
-                    type="button"
-                    className="git-view-all-btn"
-                    onClick={() => openChangesView("staged")}
-                  >
-                    {t("common.viewAll")}
-                  </button>
+                  <div className="git-section-actions">
+                    <button
+                      type="button"
+                      className="git-row-btn"
+                      disabled={Boolean(busyAction)}
+                      title={t("common.unstageAll")}
+                      aria-label={t("common.unstageAll")}
+                      onClick={() => void handleUnstage()}
+                    >
+                      <IconMinus size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="git-view-all-btn"
+                      onClick={() => openChangesView("staged")}
+                    >
+                      {t("common.viewAll")}
+                    </button>
+                  </div>
                 </div>
+                {stagedOpen && renderFileCollection(filteredStaged, "staged")}
               </div>
-              {stagedOpen && renderFileCollection(filteredStaged, "staged")}
-            </div>
-          )}
+            ) : null;
 
-          {/* Unstaged Changes Section */}
-          {unstagedChanges.length > 0 && (
-            <div className="git-section">
-              <div className="git-section-header">
-                <button
-                  type="button"
-                  className="git-section-toggle"
-                  aria-expanded={unstagedOpen}
-                  onClick={() => setUnstagedOpen((v) => !v)}
-                >
-                  <span>{t("panel.sections.changes")}</span>
-                  <span className="git-count-muted">{filteredUnstaged.length}</span>
-                  {unstagedOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-                </button>
-                <div className="git-section-actions">
+            const unstagedSection = unstagedChanges.length > 0 ? (
+              <div key="unstaged" className="git-section">
+                <div className="git-section-header">
                   <button
                     type="button"
-                    className="git-row-btn danger"
-                    disabled={Boolean(busyAction)}
-                    title={t("panel.sections.discardAll")}
-                    aria-label={t("panel.sections.discardAll")}
-                    onClick={() => void handleDiscard()}
+                    className="git-section-toggle"
+                    aria-expanded={unstagedOpen}
+                    onClick={() => setUnstagedOpen((v) => !v)}
                   >
-                    <IconUndo size={13} />
+                    <span>{t("panel.sections.changes")}</span>
+                    <span className="git-count-muted">{filteredUnstaged.length}</span>
+                    {unstagedOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
                   </button>
-                  <button
-                    type="button"
-                    className="git-row-btn"
-                    disabled={Boolean(busyAction)}
-                    title={t("panel.sections.stageAll")}
-                    aria-label={t("panel.sections.stageAll")}
-                    onClick={() => void handleStage()}
-                  >
-                    <IconPlus size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="git-view-all-btn"
-                    onClick={() => openChangesView("unstaged")}
-                  >
-                    {t("common.viewAll")}
-                  </button>
+                  <div className="git-section-actions">
+                    <button
+                      type="button"
+                      className="git-row-btn danger"
+                      disabled={Boolean(busyAction)}
+                      title={t("panel.sections.discardAll")}
+                      aria-label={t("panel.sections.discardAll")}
+                      onClick={() => void handleDiscard()}
+                    >
+                      <IconUndo size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="git-row-btn"
+                      disabled={Boolean(busyAction)}
+                      title={t("panel.sections.stageAll")}
+                      aria-label={t("panel.sections.stageAll")}
+                      onClick={() => void handleStage()}
+                    >
+                      <IconPlus size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="git-view-all-btn"
+                      onClick={() => openChangesView("unstaged")}
+                    >
+                      {t("common.viewAll")}
+                    </button>
+                  </div>
                 </div>
+                {unstagedOpen && renderFileCollection(filteredUnstaged, "unstaged")}
               </div>
-              {unstagedOpen && renderFileCollection(filteredUnstaged, "unstaged")}
-            </div>
-          )}
+            ) : null;
+
+            return props.gitPrefs?.scmGroupOrder === "changes-first"
+              ? [unstagedSection, stagedSection]
+              : [stagedSection, unstagedSection];
+          })()}
 
           {allWorkingChanges.length === 0 && (
             <div className="git-empty-state">{t("panel.sections.cleanWorkingTree")}</div>

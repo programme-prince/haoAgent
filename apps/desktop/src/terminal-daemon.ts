@@ -22,6 +22,9 @@ export type DaemonStartPayload = TerminalStart & {
   spawnArgs?: string[];
   runAsNode?: boolean;
   gitBash?: string;
+  powershellExe?: string;
+  maxTerminals?: number;
+  historyDir?: string;
 };
 
 export type DaemonClientRequest =
@@ -221,8 +224,9 @@ function startSession(options: DaemonStartPayload, socket: net.Socket): void {
   if (sessions.has(options.id) && sessions.get(options.id)!.status === "running") {
     throw new Error("终端 ID 已存在");
   }
-  if (countRunning() >= 16) {
-    throw new Error("请先关闭不再使用的终端（最多 16 个）");
+  const maxAllowed = Math.max(4, Math.min(256, options.maxTerminals ?? 32));
+  if (countRunning() >= maxAllowed) {
+    throw new Error(`请先关闭不再使用的终端（最多 ${maxAllowed} 个）`);
   }
 
   const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as NodeJS.ProcessEnv;
@@ -232,6 +236,15 @@ function startSession(options: DaemonStartPayload, socket: net.Socket): void {
     }
   }
   if (options.runAsNode) env.ELECTRON_RUN_AS_NODE = "1";
+  if (options.historyDir && process.platform !== "win32" && !options.spawnFile) {
+    try {
+      fs.mkdirSync(options.historyDir, { recursive: true });
+      const wsHash = crypto.createHash("sha256").update(options.cwd).digest("hex").slice(0, 16);
+      env.HISTFILE = path.join(options.historyDir, `hist-${wsHash}`);
+    } catch {
+      // Ignore shell history directory setup failures.
+    }
+  }
 
   const system = path.join(env.SystemRoot || "C:\\Windows", "System32");
   const file = options.spawnFile
@@ -243,7 +256,7 @@ function startSession(options: DaemonStartPayload, socket: net.Socket): void {
         : options.shell === "cmd"
           ? path.join(system, "cmd.exe")
           : options.shell === "powershell"
-            ? path.join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+            ? (options.powershellExe || path.join(system, "WindowsPowerShell", "v1.0", "powershell.exe"))
             : env.SHELL || "/bin/sh";
 
   if (!options.spawnFile && options.shell === "git-bash") env.CHERE_INVOKING = "1";

@@ -1,7 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { GitHubPullAction, GitHubPullView } from "@haoagent/shared";
-import { GitHubError, parseGitHub, type GitHubReader } from "./github-read.js";
+import {
+  findPullRequestForBranch,
+  GitHubError,
+  parseGitHub,
+  type GitHubReader,
+} from "./github-read.js";
 import type { NotificationService } from "./notification-service.js";
 
 interface Link {
@@ -69,6 +74,19 @@ export class GitHubPulls {
       return {};
     }
     if (input.action === "bind" && old) throw new Error("请先解除此会话已有的 PR 关联");
+    if (!old && input.action === "refresh") {
+      if (background || !input.repo || !input.branch) return {};
+      try {
+        const discovered = await findPullRequestForBranch(input.repo, input.branch);
+        if (!discovered) return {};
+        const result = await this.read(discovered);
+        if (this.closed) return {};
+        return { url: discovered.url, watching: false, autoDiscovered: true, details: result.details };
+      } catch (err) {
+        const failure = err instanceof GitHubError ? err : new GitHubError("unknown", "读取失败，请重试");
+        return { failure: { code: failure.code, message: failure.message } };
+      }
+    }
     if (!old && input.action !== "bind") return {};
     if (input.action === "watch" && old?.url !== input.url) throw new Error("PR 关联已变化，请刷新");
     if (input.action === "watch" && !input.enabled) {

@@ -38,9 +38,17 @@ export function estimateTextTokens(text: string): number {
   return Math.ceil(cjk * 1.45 + other * 0.28);
 }
 
-export function getContextLimit(modelId?: string, runtimeType?: string): number {
-  const key = `${modelId || ""} ${runtimeType || ""}`.toLowerCase();
+export function getContextLimit(modelId?: string, runtimeType?: string, modelLabel?: string): number {
+  const key = `${modelId || ""} ${modelLabel || ""} ${runtimeType || ""}`.toLowerCase();
   if (key.includes("[1m]") || /\b1m\b/.test(key) || key.includes("gemini")) return 1_000_000;
+  // DeepSeek V4 / V4.1 Flash / Pro natively support a 1M context window; older V3 / R1 / chat / reasoner are 128K.
+  if (
+    /\bdeepseek[-_\s]?v4\b/i.test(key) ||
+    /\bdeepseek-v4(?:\.\d+)?(?:-[a-z0-9-]+)?\b/i.test(key) ||
+    /\bdeepseek-flash\b/i.test(key)
+  ) {
+    return 1_000_000;
+  }
   if (key.includes("deepseek") || (!modelId && runtimeType === "dsh")) return 128_000;
   if (key.includes("gpt-5") || key.includes("gpt-6")) return 400_000;
   if (key.includes("codex") || key.includes("o3") || key.includes("o4")) return 272_000;
@@ -81,6 +89,7 @@ export interface ContextBreakdown {
 export function computeContextBreakdown(params: {
   messages: MessageRecord[];
   modelId?: string;
+  modelLabel?: string;
   runtimeType?: string;
   systemPromptText?: string;
   mcpServerCount?: number;
@@ -90,6 +99,7 @@ export function computeContextBreakdown(params: {
   const {
     messages,
     modelId,
+    modelLabel,
     runtimeType,
     systemPromptText,
     mcpServerCount = 0,
@@ -97,7 +107,7 @@ export function computeContextBreakdown(params: {
     declaredWindow,
   } = params;
 
-  const limit = declaredWindow || getContextLimit(modelId, runtimeType);
+  const limit = declaredWindow || getContextLimit(modelId, runtimeType, modelLabel);
 
   const baseSystem =
     runtimeType === "claude-sdk" ? 1500 : runtimeType === "codex-app" ? 1200 : 1000;
@@ -278,6 +288,7 @@ export function ContextMeter(props: MeterProps) {
       computeContextBreakdown({
         messages: props.messages,
         modelId: contextModelId,
+        modelLabel: catalogModel?.label,
         runtimeType: props.runtimeType,
         systemPromptText: props.systemPromptText,
         mcpServerCount: props.mcpServerCount,
@@ -287,6 +298,7 @@ export function ContextMeter(props: MeterProps) {
     [
       props.messages,
       contextModelId,
+      catalogModel?.label,
       props.runtimeType,
       props.systemPromptText,
       props.mcpServerCount,

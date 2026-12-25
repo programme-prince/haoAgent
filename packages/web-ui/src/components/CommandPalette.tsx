@@ -4,6 +4,7 @@ import type { ProjectRecord, WorkItemRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import { buildCommands, commandLabels, findCommands, isPaletteKey, shortcutError, shortcutStorage,
   type Catalog, type Command, type Scope } from "../command-palette.js";
+import { matchShortcutEvent } from "../shortcuts/registry.js";
 import { executeProjectAction } from "../project-actions.js";
 import { IconArrowLeft, IconChat, IconCheckSquare, IconClose, IconFolder, IconListTree, IconSearch, IconSettings, IconTerminal } from "../icons.js";
 import { SETTINGS_TABS, type SettingsTab } from "./SettingsPage.js";
@@ -13,7 +14,7 @@ import "./command-palette.css";
 const symbols = { group: IconListTree, session: IconChat, project: IconFolder, action: IconTerminal,
   run: IconTerminal, new: IconFolder, item: IconCheckSquare, settings: IconSettings };
 
-export function useCommandPalette() {
+export function useCommandPalette(customChord?: string | null) {
   const [shortcut, setShortcut] = useState(() => {
     try {
       const saved = localStorage.getItem(shortcutStorage);
@@ -37,13 +38,22 @@ export function useCommandPalette() {
   };
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (!isPaletteKey(event, shortcut) || document.querySelector('[aria-modal="true"]')) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      if (customChord === null) return;
+      const matched =
+        typeof customChord === "string" && customChord.trim().length > 0
+          ? // Same exclusion as the legacy path: never hijack keys typed inside
+            // terminals or Monaco editors.
+            !(event.target as Element | null)?.closest?.(".xterm, .term-screen, .monaco-editor, .monaco-diff-editor, [role=menu]") &&
+            matchShortcutEvent(event, customChord)
+          : isPaletteKey(event, shortcut);
+      if (!matched) return;
       event.preventDefault();
       show();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [shortcut]);
+  }, [shortcut, customChord]);
   return { shortcut, setShortcut, open, show, close };
 }
 

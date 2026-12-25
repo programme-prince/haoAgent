@@ -50,6 +50,9 @@ import type {
   GitWorkspace,
   GitHubIssueAction,
   GitHubPullAction,
+  GitHubIssueDetail,
+  GitHubIssuesListResponse,
+  GitHubMergeMethod,
   GitHubPullView,
   ProjectRecord,
   ProjectRun,
@@ -114,8 +117,9 @@ export function getApiBase(): string {
 
 export type DocumentFormat = "pdf" | "docx" | "pptx" | "xlsx" | "xls";
 export type FileTreeScope = { kind: "bots" | "channels"; id: string; workspace?: boolean };
-export type FileTreeAction = "create-file" | "create-folder" | "duplicate" | "rename" | "delete";
-export type FileTreeBatchAction = "duplicate" | "delete";
+export type FileTreeAction = "create-file" | "create-folder" | "duplicate" | "rename" | "delete" | "move";
+export type FileTreeBatchAction = "duplicate" | "delete" | "move";
+export type FileTreeMoveConflictStrategy = "error" | "rename" | "overwrite";
 export interface FileTreeBatchItemResult {
   path: string;
   destination?: string;
@@ -272,6 +276,42 @@ export const api = {
     request<GitHubPullView>(`/api/v1/channels/${encodeURIComponent(channelId)}/github-pull`, {
       method: "POST", body: JSON.stringify(input),
     }),
+  githubCheckLog: (channelId: string, repo: string, params: { jobId?: string; runId?: string }) => {
+    const qs = new URLSearchParams({ repo });
+    if (params.jobId) qs.set("jobId", params.jobId);
+    if (params.runId) qs.set("runId", params.runId);
+    return request<{ log: string; truncated: boolean }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/github/check-log?${qs.toString()}`
+    );
+  },
+  githubMergePull: (channelId: string, repo: string, number: number, method: GitHubMergeMethod) =>
+    request<{ ok: boolean; output: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/github/pull/merge`,
+      { method: "POST", body: JSON.stringify({ repo, number, method }) }
+    ),
+  githubCommentPull: (channelId: string, repo: string, number: number, body: string) =>
+    request<{ ok: boolean; output: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/github/pull/comment`,
+      { method: "POST", body: JSON.stringify({ repo, number, body }) }
+    ),
+  githubListIssues: (
+    channelId: string,
+    repo: string,
+    opts?: { state?: "OPEN" | "CLOSED" | "ALL"; q?: string; label?: string; limit?: number }
+  ) => {
+    const qs = new URLSearchParams({ repo });
+    if (opts?.state) qs.set("state", opts.state);
+    if (opts?.q) qs.set("q", opts.q);
+    if (opts?.label) qs.set("label", opts.label);
+    if (opts?.limit) qs.set("limit", String(opts.limit));
+    return request<GitHubIssuesListResponse>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/github/issues?${qs.toString()}`
+    );
+  },
+  githubGetIssue: (channelId: string, repo: string, number: number) =>
+    request<GitHubIssueDetail>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/github/issues/${number}?repo=${encodeURIComponent(repo)}`
+    ),
   checkpoints: (channelId: string, turnId: string, signal: AbortSignal) =>
     request<{ checkpoints: CheckpointSummary[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/checkpoints?turn=${encodeURIComponent(turnId)}`, { signal }),
   recoverCheckpoint: (channelId: string, id: string, action: "restore" | "undo", confirmation: string, previewVersion: string) =>
@@ -871,15 +911,52 @@ export const api = {
     request<{ botId: string; dir: string; dirPath?: string; tree: BotFileNode[]; files?: BotFileEntry[] }>(
       `/api/v1/bots/${encodeURIComponent(botId)}/files${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`
     ),
-  applyFileTreeAction: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) =>
-    request<{ path: string }>(`/api/v1/${scope.kind}/${encodeURIComponent(scope.id)}/file-action`, {
+  applyFileTreeAction: (
+    scope: FileTreeScope,
+    action: FileTreeAction,
+    path: string,
+    destination?: string,
+    options?: { destinationDir?: string; conflictStrategy?: FileTreeMoveConflictStrategy }
+  ) =>
+    request<{ path: string; skipped?: boolean }>(`/api/v1/${scope.kind}/${encodeURIComponent(scope.id)}/file-action`, {
       method: "POST",
-      body: JSON.stringify({ action, path, destination, ...(scope.workspace ? { scope: "workspace" } : {}) }),
+      body: JSON.stringify({
+        action,
+        path,
+        destination,
+        ...(options?.destinationDir !== undefined ? { destinationDir: options.destinationDir } : {}),
+        ...(options?.conflictStrategy ? { conflictStrategy: options.conflictStrategy } : {}),
+        ...(scope.workspace ? { scope: "workspace" } : {}),
+      }),
     }),
-  applyFileTreeBatchAction: (scope: FileTreeScope, action: FileTreeBatchAction, paths: string[]) =>
+  applyFileTreeBatchAction: (
+    scope: FileTreeScope,
+    action: FileTreeBatchAction,
+    paths: string[],
+    options?: { destinationDir?: string; conflictStrategy?: FileTreeMoveConflictStrategy }
+  ) =>
     request<FileTreeBatchResult>(`/api/v1/${scope.kind}/${encodeURIComponent(scope.id)}/file-action`, {
       method: "POST",
-      body: JSON.stringify({ action, paths, ...(scope.workspace ? { scope: "workspace" } : {}) }),
+      body: JSON.stringify({
+        action,
+        paths,
+        ...(options?.destinationDir !== undefined ? { destinationDir: options.destinationDir } : {}),
+        ...(options?.conflictStrategy ? { conflictStrategy: options.conflictStrategy } : {}),
+        ...(scope.workspace ? { scope: "workspace" } : {}),
+      }),
+    }),
+  uploadFilesToTreeDir: (
+    scope: FileTreeScope,
+    dir: string,
+    files: Array<{ name: string; dataBase64: string }>
+  ) =>
+    request<{ paths: string[] }>(`/api/v1/${scope.kind}/${encodeURIComponent(scope.id)}/file-upload`, {
+      method: "POST",
+      body: JSON.stringify({
+        dir,
+        files,
+        ...(scope.workspace ? { scope: "workspace" } : {}),
+      }),
     }),
   readBotFile: (botId: string, relPath: string) =>
     request<{
@@ -904,6 +981,11 @@ export const api = {
     request<{ ok: boolean; path: string; content?: string }>(
       `/api/v1/bots/${encodeURIComponent(botId)}/file?path=${encodeURIComponent(relPath)}`,
       { method: "PUT", body: JSON.stringify({ content, originalContent }) }
+    ),
+
+  getGitIdentity: (cwd?: string) =>
+    request<{ name: string; email: string }>(
+      `/api/v1/git/identity${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`
     ),
 
   ensureBotHome: (botId: string) =>

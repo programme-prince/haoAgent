@@ -46,7 +46,7 @@ export const BROWSER_PROFILES: readonly BrowserProfileOption[] = [
   { id: "isolated", get label() { return browserText(() => i18n.t("browser:profiles.isolated"), zhCNBrowser.profiles.isolated); }, partition: "haoagent-browser-isolated" },
 ];
 
-export type BrowserSearchEngine = "bing" | "google";
+export type BrowserSearchEngine = "bing" | "google" | "duckduckgo" | "baidu";
 
 const SEARCH_ENGINE_STORAGE_KEY = "haoagent.browser.searchEngine";
 const HISTORY_STORAGE_KEY = "haoagent.browser.history.v1";
@@ -164,7 +164,8 @@ export function getBrowserProfileById(id?: BrowserProfileId): BrowserProfileOpti
 export function getBrowserSearchEngine(): BrowserSearchEngine {
   try {
     const val = localStorage.getItem(SEARCH_ENGINE_STORAGE_KEY);
-    return val === "google" ? "google" : "bing";
+    if (val === "google" || val === "duckduckgo" || val === "baidu") return val;
+    return "bing";
   } catch {
     return "bing";
   }
@@ -222,7 +223,11 @@ export function resolveBrowserAddressInput(
   const url =
     searchEngine === "google"
       ? `https://www.google.com/search?q=${q}`
-      : `https://www.bing.com/search?q=${q}`;
+      : searchEngine === "duckduckgo"
+        ? `https://duckduckgo.com/?q=${q}`
+        : searchEngine === "baidu"
+          ? `https://www.baidu.com/s?wd=${q}`
+          : `https://www.bing.com/search?q=${q}`;
   return { kind: "search", url };
 }
 

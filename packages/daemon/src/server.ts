@@ -119,6 +119,7 @@ import {
   type WorkItemStatus,
   type ResolvedUiLocale,
   type SharedMessageKey,
+  buildGitAiAuthorTrailer,
   resolveUiLocale,
   type WsClientMessage,
 } from "@haoagent/shared";
@@ -145,6 +146,7 @@ import { AntigravityTranscriptUsageResolver } from "./core/antigravity-usage.js"
 import { taskProject } from "./core/project-root.js";
 import {
   containsDirectory,
+  getGitUserIdentity,
   gitCommit,
   gitCompare,
   gitDiff,
@@ -169,7 +171,15 @@ import {
 } from "./core/composer-assist.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { GitHubPulls } from "./core/github-pulls.js";
-import { parseGitHub, readGitHub, type GitHubReader } from "./core/github-read.js";
+import {
+  mergeGitHubPull,
+  parseGitHub,
+  postGitHubPullComment,
+  readGitHub,
+  readGitHubCheckLog,
+  type GitHubReader,
+} from "./core/github-read.js";
+import { getGitHubIssueDetail, listGitHubIssues } from "./core/github-issues-read.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { NotificationService } from "./core/notification-service.js";
@@ -2316,11 +2326,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               return sendJson(res, 200, await gitWorkspace(directory));
             }
             if (action === "commit") {
+              const gitPrefs = settingsStore.getSettings().git;
+              const commitChannel = collabEngine.getChannel(id);
+              const botName =
+                commitChannel?.type === "dm"
+                  ? botRegistry.getBot(commitChannel.memberBotIds[0])?.name || "haoAgent"
+                  : "haoAgent";
+              const aiAuthorTrailer = gitPrefs ? buildGitAiAuthorTrailer(gitPrefs, botName) : null;
               const result = await gitCommit(directory, {
                 message: typeof body?.message === "string" ? body.message : "",
                 stageAll: Boolean(body?.stageAll),
                 amend: Boolean(body?.amend),
                 push: Boolean(body?.push),
+                aiAuthorTrailer,
               });
               const workspace = await gitWorkspace(directory);
               return sendJson(res, 200, { ...result, workspace });
@@ -2415,7 +2433,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const initializeWith = input.worktree && "branch" in input.worktree ? input.worktree.initializeWith : undefined;
         if (initializeWith && !projectId) throw new Error("只有项目 Worktree 可以选择初始化动作");
         const action = initializeWith && projectId ? projectRuns.action(projectId, initializeWith) : undefined;
-        const tree = input.worktree ? await resolveWorktree(base, input.worktree, dataDir, projectRoot) : undefined;
+        const gitSettings = settingsStore.getSettings().git;
+        const tree = input.worktree
+          ? await resolveWorktree(base, input.worktree, dataDir, projectRoot, {
+              updateLocalBaseBranch: gitSettings?.updateLocalBaseBranch,
+            })
+          : undefined;
         const workspaceRoot = tree?.directory ?? base;
         collabEngine.assertWorkspaceAvailable(workspaceRoot);
         const worktreeBranch = tree?.branch ?? source?.worktreeBranch;
@@ -2810,6 +2833,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
 
       // ── Bot 目录文件树浏览与任意相对路径文件读写 API ──
+      if (pathname === "/api/v1/git/identity" && req.method === "GET") {
+        // Git identity is sensitive: reject cross-origin readers (any website
+        // can hit this localhost endpoint via sendJson's permissive CORS).
+        const originHeader = req.headers.origin;
+        if (originHeader && originHeader !== "null" && originHeader !== getPreviewOrigin() &&
+            !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader)) {
+          return sendJson(res, 403, { error: "请在 haoAgent 中查看 Git 身份" });
+        }
+        const cwdParam = url.searchParams.get("cwd") || undefined;
+        const identity = await getGitUserIdentity(cwdParam);
+        return sendJson(res, 200, identity);
+      }
+
       const fileActionMatch = pathname.match(/^\/api\/v1\/(bots|channels)\/([^/]+)\/file-action$/);
       if (fileActionMatch && req.method === "POST") {
         if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
@@ -2871,6 +2907,123 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             fsError.code === "ENOENT" ? "文件或目录不存在，请刷新文件树" :
             error instanceof Error ? error.message : "文件操作失败";
           return sendJson(res, 400, { error: message });
+        }
+      }
+
+      const fileUploadMatch = pathname.match(/^\/api\/v1\/(bots|channels)\/([^/]+)\/file-upload$/);
+      if (fileUploadMatch && req.method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+          return sendJson(res, 415, { error: "请发送 JSON 请求" });
+        }
+        const id = decodeURIComponent(fileUploadMatch[2]);
+        const body = (await readJsonBody(req)) as {
+          dir?: unknown;
+          scope?: unknown;
+          files?: Array<{ name?: unknown; dataBase64?: unknown }>;
+        } | null;
+        const rawDir = typeof body?.dir === "string" ? body.dir.replace(/^\/+|\/+$/g, "") : "";
+        const rawFiles = Array.isArray(body?.files) ? body.files : [];
+        if (rawFiles.length === 0) return sendJson(res, 400, { error: "缺少待上传文件" });
+        if (rawFiles.length > 20) return sendJson(res, 400, { error: "单次最多上传 20 个文件" });
+        const workspaceScope = body?.scope === "workspace";
+        const MAX_TREE_UPLOAD_BYTES = 15 * 1024 * 1024;
+        const sanitizeName = (value: unknown): string => {
+          if (typeof value !== "string") throw new Error("文件名无效");
+          const trimmed = value.trim();
+          if (!trimmed || trimmed === "." || trimmed === ".." || /[\\/:"*?<>|\x00-\x1f]/.test(trimmed)) {
+            throw new Error(`文件名无效：${trimmed}`);
+          }
+          return trimmed;
+        };
+
+        if (fileUploadMatch[1] === "channels") {
+          const channel = collabEngine.getChannel(id);
+          if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+          if (channel.hostId) {
+            if (!ssh.authorized(req)) {
+              return sendJson(res, 403, { error: "请通过本机桌面主窗口操作远程项目文件" });
+            }
+            try {
+              const uploaded: string[] = [];
+              await ssh.withSftp(channel.hostId, async (sftp) => {
+                const fsImpl = createRemoteWorkspaceFs(sftp);
+                for (const item of rawFiles) {
+                  const name = sanitizeName(item.name);
+                  const buf = Buffer.from(String(item.dataBase64 ?? ""), "base64");
+                  if (buf.length > MAX_TREE_UPLOAD_BYTES) throw new Error(`文件过大：${name}`);
+                  let rel = rawDir ? `${rawDir}/${name}` : name;
+                  let abs = resolveSafeRemotePath(channel.workspaceRoot, rel);
+                  if (!abs) throw new Error(`路径无效：${rel}`);
+                  // Defense-in-depth: sibling file-action routes enforce this too.
+                  await assertRemoteParentWithinRoot(fsImpl, channel.workspaceRoot, abs);
+                  let idx = 1;
+                  while (await fsImpl.lstat(abs).then(() => true, () => false)) {
+                    const dot = name.lastIndexOf(".");
+                    const suffix = idx === 1 ? " 副本" : ` 副本 ${idx}`;
+                    const nextName = dot > 0 ? `${name.slice(0, dot)}${suffix}${name.slice(dot)}` : `${name}${suffix}`;
+                    rel = rawDir ? `${rawDir}/${nextName}` : nextName;
+                    abs = resolveSafeRemotePath(channel.workspaceRoot, rel);
+                    if (!abs) throw new Error(`路径无效：${rel}`);
+                    await assertRemoteParentWithinRoot(fsImpl, channel.workspaceRoot, abs);
+                    idx++;
+                  }
+                  await fsImpl.writeFile(abs, buf);
+                  uploaded.push(rel);
+                }
+              });
+              return sendJson(res, 200, { paths: uploaded });
+            } catch (error) {
+              return sendJson(res, 400, { error: error instanceof Error ? error.message : "远程文件上传失败" });
+            }
+          }
+        }
+
+        let dir: string;
+        if (fileUploadMatch[1] === "bots") {
+          if (!botRegistry.getBot(id)) return sendJson(res, 404, { error: "Bot 不存在" });
+          dir = getBotDir(id, dataDir);
+        } else {
+          const channel = collabEngine.getChannel(id);
+          if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+          if (channel.type === "dm") {
+            if (!workspaceScope) return sendJson(res, 400, { error: "请指定会话工作区" });
+            dir = previewRoot(channel);
+            if (!isWorkspaceEditable(channel, dir)) {
+              return sendJson(res, 403, { error: "当前会话工作区仅供浏览" });
+            }
+          } else {
+            const custom = channel.workspaceRoot &&
+              path.resolve(channel.workspaceRoot) !== path.resolve(getGroupWorkspaceDir(id, dataDir));
+            dir = custom ? channel.workspaceRoot : getGroupDir(id, dataDir);
+          }
+        }
+        try {
+          const realRoot = fs.realpathSync(dir);
+          const targetDirAbs = rawDir ? path.join(realRoot, ...rawDir.split("/")) : realRoot;
+          const realTargetDir = fs.realpathSync(targetDirAbs);
+          const relCheck = path.relative(realRoot, realTargetDir);
+          if (relCheck === ".." || relCheck.startsWith(".." + path.sep) || path.isAbsolute(relCheck)) {
+            return sendJson(res, 400, { error: "目标目录位于工作区外" });
+          }
+          const uploaded: string[] = [];
+          for (const item of rawFiles) {
+            const name = sanitizeName(item.name);
+            const buf = Buffer.from(String(item.dataBase64 ?? ""), "base64");
+            if (buf.length > MAX_TREE_UPLOAD_BYTES) throw new Error(`文件过大：${name}`);
+            let finalName = name;
+            let idx = 1;
+            while (fs.lstatSync(path.join(realTargetDir, finalName), { throwIfNoEntry: false })) {
+              const dot = name.lastIndexOf(".");
+              const suffix = idx === 1 ? " 副本" : ` 副本 ${idx}`;
+              finalName = dot > 0 ? `${name.slice(0, dot)}${suffix}${name.slice(dot)}` : `${name}${suffix}`;
+              idx++;
+            }
+            fs.writeFileSync(path.join(realTargetDir, finalName), buf, { flag: "wx" });
+            uploaded.push(rawDir ? `${rawDir}/${finalName}` : finalName);
+          }
+          return sendJson(res, 200, { paths: uploaded });
+        } catch (error) {
+          return sendJson(res, 400, { error: error instanceof Error ? error.message : "上传文件失败" });
         }
       }
 
@@ -3830,8 +3983,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendJson(res, 404, { error: "会话不存在" });
         }
         const body = await readJsonBody(req) as Record<string, unknown>;
-        const { action, url, enabled } = body;
-        if (action === "refresh") return sendJson(res, 200, await pulls.action(channelId, { action }));
+        const { action, url, enabled, repo, branch } = body;
+        if (action === "refresh") {
+          return sendJson(
+            res,
+            200,
+            await pulls.action(channelId, {
+              action,
+              ...(typeof repo === "string" && repo.trim() ? { repo: repo.trim() } : {}),
+              ...(typeof branch === "string" && branch.trim() ? { branch: branch.trim() } : {}),
+            })
+          );
+        }
         if (typeof url === "string" && url.length <= 2048) {
           if (action === "bind" || action === "unlink")
             return sendJson(res, 200, await pulls.action(channelId, { action, url }));
@@ -3839,6 +4002,79 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             return sendJson(res, 200, await pulls.action(channelId, { action, url, enabled }));
         }
         return sendJson(res, 400, { error: "无效的 PR 操作" });
+      }
+
+      const ghCheckLogMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/check-log$/);
+      if (ghCheckLogMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(ghCheckLogMatch[1]);
+        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        const repoParam = url.searchParams.get("repo") || "";
+        const jobId = url.searchParams.get("jobId") || undefined;
+        const runId = url.searchParams.get("runId") || undefined;
+        try {
+          const result = await readGitHubCheckLog(repoParam, { jobId, runId });
+          return sendJson(res, 200, result);
+        } catch (err) {
+          return sendJson(res, 400, { error: err instanceof Error ? err.message : "读取检查日志失败" });
+        }
+      }
+
+      const ghPullOpMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/pull\/(merge|comment)$/);
+      if (ghPullOpMatch && req.method === "POST") {
+        const origin = req.headers.origin;
+        if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+          return sendJson(res, 403, { error: "请在 haoAgent 中操作 GitHub PR" });
+        }
+        const channelId = decodeURIComponent(ghPullOpMatch[1]);
+        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const repoParam = typeof body?.repo === "string" ? body.repo : "";
+        const prNumber = Number(body?.number);
+        try {
+          if (ghPullOpMatch[2] === "merge") {
+            const method = body?.method === "squash" || body?.method === "rebase" ? body.method : "merge";
+            const result = await mergeGitHubPull(repoParam, prNumber, method);
+            return sendJson(res, 200, result);
+          }
+          const commentBody = typeof body?.body === "string" ? body.body : "";
+          const result = await postGitHubPullComment(repoParam, prNumber, commentBody);
+          return sendJson(res, 200, result);
+        } catch (err) {
+          return sendJson(res, 400, { error: err instanceof Error ? err.message : "PR 操作失败" });
+        }
+      }
+
+      const ghIssueDetailMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/issues\/(\d+)$/);
+      if (ghIssueDetailMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(ghIssueDetailMatch[1]);
+        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        const repoParam = url.searchParams.get("repo") || "";
+        const num = Number(ghIssueDetailMatch[2]);
+        try {
+          const detail = await getGitHubIssueDetail(repoParam, num);
+          return sendJson(res, 200, detail);
+        } catch (err) {
+          return sendJson(res, 400, { error: err instanceof Error ? err.message : "读取 Issue 详情失败" });
+        }
+      }
+
+      const ghIssuesListMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/issues$/);
+      if (ghIssuesListMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(ghIssuesListMatch[1]);
+        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        const repoParam = url.searchParams.get("repo") || "";
+        const stateParam = url.searchParams.get("state");
+        const state = stateParam === "CLOSED" || stateParam === "ALL" ? stateParam : "OPEN";
+        const q = url.searchParams.get("q") || undefined;
+        const label = url.searchParams.get("label") || undefined;
+        const limitRaw = Number(url.searchParams.get("limit") || 30);
+        const limit = Number.isFinite(limitRaw) ? limitRaw : 30;
+        try {
+          const result = await listGitHubIssues(repoParam, { state, query: q, label, limit });
+          return sendJson(res, 200, result);
+        } catch (err) {
+          return sendJson(res, 400, { error: err instanceof Error ? err.message : "读取 Issues 列表失败" });
+        }
       }
 
       if (pathname === "/api/v1/github-issue" && req.method === "POST") {

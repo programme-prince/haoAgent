@@ -119,6 +119,10 @@
         "bots": "Bots",
         "notifications": "Notifications",
         "appearance": "Appearance",
+        "shortcuts": "Keyboard Shortcuts",
+        "browser": "Browser",
+        "terminal": "Terminal",
+        "git": "Git & Code Review",
         "storage": "Storage & Paths"
       }
     },

@@ -14,6 +14,8 @@ import {
   mergePersistedHistory,
 } from "./history-importer.js";
 import {
+  addSavedPassword,
+  clearAllSavedPasswords,
   deleteSavedPassword,
   importPasswordsFromCsvFile,
   importPasswordsFromProfile,
@@ -174,5 +176,22 @@ export function registerBrowserImportIpc(
   win.webContents.ipc.handle("haoagent:browser-passwords-delete", async (event, id: unknown) => {
     verifySender(event);
     return typeof id === "string" ? deleteSavedPassword(id) : false;
+  });
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-passwords-add",
+    async (event, entry: { origin?: unknown; username?: unknown; password?: unknown } | undefined) => {
+      verifySender(event);
+      return addSavedPassword(
+        String(entry?.origin ?? ""),
+        String(entry?.username ?? ""),
+        String(entry?.password ?? "")
+      );
+    }
+  );
+
+  win.webContents.ipc.handle("haoagent:browser-passwords-clear-all", async (event) => {
+    verifySender(event);
+    return clearAllSavedPasswords();
   });
 }
