@@ -119,6 +119,10 @@
         "bots": "Bots 设置",
         "notifications": "通知",
         "appearance": "外观",
+        "shortcuts": "键盘快捷键",
+        "browser": "浏览器",
+        "terminal": "终端",
+        "git": "Git 与代码审查",
         "storage": "存储与路径"
       }
     },

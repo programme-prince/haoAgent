@@ -129,6 +129,7 @@ const ACTION_LABEL_KEYS = {
   duplicate: "fileTreeMenu.duplicate",
   rename: "fileTreeMenu.rename",
   delete: "fileTreeMenu.delete",
+  move: "inspector.actionMove",
 } as const satisfies Record<FileTreeAction, string>;
 
 export function FileTreeActionDialog({ action, node, nodes, onClose, onSubmit }: {

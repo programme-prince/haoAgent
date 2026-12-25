@@ -16,7 +16,21 @@ import {
   type SystemInfoResponse,
   type WorkItemRecord,
 } from "@haoagent/shared";
-import { api, type FileTreeAction, type FileTreeBatchAction, type FileTreeBatchResult, type FileTreeScope } from "../api.js";
+import { api, ApiError, type FileTreeAction, type FileTreeBatchAction, type FileTreeBatchResult, type FileTreeMoveConflictStrategy, type FileTreeScope } from "../api.js";
+import { confirmDialog } from "../app-dialog.js";
+import {
+  FILE_TREE_DRAG_MIME,
+  canDropTreeItemsOnDir,
+  clearActiveFileTreeDrag,
+  getActiveFileTreeDrag,
+  hasFileTreeDragMime,
+  parentDirOf,
+  parseFileTreeDragPayload,
+  rewriteMovedPath,
+  setActiveFileTreeDrag,
+  type DraggedTreeItem,
+  type FileTreeDragPayload,
+} from "../file-tree-drag.js";
 import { mergeLazySubtree } from "../chat-files.js";
 import { baseNameSelection, validateRename } from "../file-tree-rename.js";
 import {
@@ -280,11 +294,22 @@ export function Inspector(props: {
   onJumpToMessage?: (messageId: string) => void;
   onJumpToSession?: (sessionId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
-  onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean, scope?: "workspace" | "channel") => void;
+  onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean, scope?: "workspace" | "channel", line?: number) => void;
   onOpenGitChanges?: (channel: ChannelRecord, opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }) => void;
   onTerminal?: (directory: string) => void;
-  onFileTreeMutation?: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) => Promise<{ path: string }>;
-  onFileTreeBatchMutation?: (scope: FileTreeScope, action: FileTreeBatchAction, paths: string[]) => Promise<FileTreeBatchResult>;
+  onFileTreeMutation?: (
+    scope: FileTreeScope,
+    action: FileTreeAction,
+    path: string,
+    destination?: string,
+    options?: { destinationDir?: string; conflictStrategy?: FileTreeMoveConflictStrategy }
+  ) => Promise<{ path: string; skipped?: boolean }>;
+  onFileTreeBatchMutation?: (
+    scope: FileTreeScope,
+    action: FileTreeBatchAction,
+    paths: string[],
+    options?: { destinationDir?: string; conflictStrategy?: FileTreeMoveConflictStrategy }
+  ) => Promise<FileTreeBatchResult>;
   onChannelDeleted: (channelId: string) => void;
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
@@ -342,7 +367,26 @@ export function Inspector(props: {
   const [selection, setSelection] = useState<FileTreeSelectionState>(EMPTY_FILE_TREE_SELECTION);
   /** Path of the tree row currently edited in place, if any. */
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [prAlertCount, setPrAlertCount] = useState(0);
+  const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
+  const springExpandTimerRef = useRef<number | null>(null);
+  const springExpandPathRef = useRef<string | null>(null);
   const closeFileMenu = useCallback(() => setFileMenu(null), []);
+
+  const clearTreeDropState = useCallback(() => {
+    setDropTargetDir(null);
+    if (springExpandTimerRef.current !== null) {
+      window.clearTimeout(springExpandTimerRef.current);
+      springExpandTimerRef.current = null;
+    }
+    springExpandPathRef.current = null;
+  }, []);
+
+  useEffect(() => () => {
+    if (springExpandTimerRef.current !== null) {
+      window.clearTimeout(springExpandTimerRef.current);
+    }
+  }, []);
 
   const asideRef = useRef<HTMLElement>(null);
 
@@ -824,6 +868,225 @@ export function Inspector(props: {
     void copyText(text, t(relative ? "inspector.copiedRelPaths" : "inspector.copiedPaths", { count: nodes.length }));
   };
 
+  const scheduleSpringExpand = (dirPath: string) => {
+    if (!dirPath || expandedDirs[dirPath]) {
+      if (springExpandTimerRef.current !== null) {
+        window.clearTimeout(springExpandTimerRef.current);
+        springExpandTimerRef.current = null;
+      }
+      springExpandPathRef.current = null;
+      return;
+    }
+    if (springExpandPathRef.current === dirPath) return;
+    if (springExpandTimerRef.current !== null) {
+      window.clearTimeout(springExpandTimerRef.current);
+    }
+    springExpandPathRef.current = dirPath;
+    springExpandTimerRef.current = window.setTimeout(() => {
+      springExpandTimerRef.current = null;
+      springExpandPathRef.current = null;
+      toggleDir(dirPath);
+    }, 600);
+  };
+
+  const rewriteTreeUiStateAfterMoves = (moves: Array<{ from: string; to: string }>, targetDirRel: string) => {
+    if (moves.length === 0) return;
+    const isWin = navigator.platform.startsWith("Win");
+    setExpandedDirs((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const [key, open] of Object.entries(prev)) {
+        let updated = key;
+        for (const move of moves) {
+          const rewritten = rewriteMovedPath(updated, move.from, move.to, isWin);
+          if (rewritten !== null) {
+            updated = rewritten;
+            break;
+          }
+        }
+        next[updated] = open;
+      }
+      if (targetDirRel) next[targetDirRel] = true;
+      return next;
+    });
+    const nextSelected = new Set(moves.map((m) => m.to));
+    setSelection({ selected: nextSelected, anchor: moves[0]?.to ?? null });
+  };
+
+  const executeTreeMove = async (
+    items: readonly DraggedTreeItem[],
+    targetDirRel: string,
+    conflictStrategy: FileTreeMoveConflictStrategy = "error"
+  ) => {
+    const scope = fileActionScope();
+    const destLabel = targetDirRel || t("inspector.rootFolderLabel");
+    if (items.length === 1) {
+      const item = items[0];
+      const operation = props.onFileTreeMutation ?? api.applyFileTreeAction;
+      try {
+        const res = await operation(scope, "move", item.relPath, undefined, {
+          destinationDir: targetDirRel,
+          conflictStrategy,
+        });
+        if (fileSourceRef.current !== fileSource) return;
+        if (!res.skipped) {
+          rewriteTreeUiStateAfterMoves([{ from: item.relPath, to: res.path }], targetDirRel);
+          if (projectView) props.onRefreshProject?.();
+          else void loadFiles();
+          props.onToast(t("inspector.movedItem", { name: item.name, dest: destLabel }));
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : t("inspector.moveFailed");
+        // CodedError from the daemon carries a machine-readable code; fall back
+        // to the localized text for remote/legacy paths.
+        const isConflict =
+          (error instanceof ApiError && error.code === "core.targetNameExists") ||
+          /已存在|exists/i.test(message);
+        if (conflictStrategy === "error" && isConflict) {
+          if (await confirmDialog(t("inspector.moveConflictConfirm", { error: message }))) {
+            await executeTreeMove(items, targetDirRel, "rename");
+          }
+          return;
+        }
+        props.onToast(message);
+      }
+      return;
+    }
+
+    const operation = props.onFileTreeBatchMutation ?? api.applyFileTreeBatchAction;
+    try {
+      const paths = items.map((i) => i.relPath);
+      const res = await operation(scope, "move", paths, {
+        destinationDir: targetDirRel,
+        conflictStrategy,
+      });
+      if (fileSourceRef.current !== fileSource) return;
+      const movedPairs = res.results
+        .filter((entry) => entry.ok && entry.destination && entry.destination !== entry.path)
+        .map((entry) => ({ from: entry.path, to: entry.destination! }));
+      if (movedPairs.length > 0) {
+        rewriteTreeUiStateAfterMoves(movedPairs, targetDirRel);
+        if (projectView) props.onRefreshProject?.();
+        else void loadFiles();
+      }
+      if (res.failed === 0) {
+        props.onToast(t("inspector.movedBatch", { count: res.succeeded, dest: destLabel }));
+      } else {
+        const firstError = res.results.find((entry) => !entry.ok)?.error || t("inspector.partialFailure");
+        const hasBatchConflict =
+          res.results.some((entry) => !entry.ok && entry.errorCode === "core.targetNameExists") ||
+          /已存在|exists/i.test(firstError);
+        if (conflictStrategy === "error" && hasBatchConflict) {
+          const remaining = items.filter((item) =>
+            res.results.some((entry) => entry.path === item.relPath && !entry.ok)
+          );
+          if (remaining.length > 0 && (await confirmDialog(t("inspector.moveConflictConfirm", { error: firstError })))) {
+            await executeTreeMove(remaining, targetDirRel, "rename");
+            return;
+          }
+        }
+        if (res.succeeded > 0) {
+          props.onToast(t("inspector.batchSummary", { succeeded: res.succeeded, failed: res.failed, error: firstError }));
+        } else {
+          props.onToast(t("inspector.batchFailed", { action: t("inspector.actionMove"), error: firstError }));
+        }
+      }
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : t("inspector.moveFailed"));
+    }
+  };
+
+  const uploadDroppedExternalFiles = async (fileList: FileList, targetDirRel: string) => {
+    if (filesReadOnly || fileList.length === 0) return;
+    const readAsBase64 = (file: File) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = typeof reader.result === "string" ? reader.result : "";
+          const comma = result.indexOf(",");
+          resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.onerror = () => reject(reader.error ?? new Error("read failed"));
+        reader.readAsDataURL(file);
+      });
+    const payload: Array<{ name: string; dataBase64: string }> = [];
+    const allFiles = Array.from(fileList);
+    for (const file of allFiles.slice(0, 20)) {
+      if (!file.name) continue;
+      try {
+        const dataBase64 = await readAsBase64(file);
+        payload.push({ name: file.name, dataBase64 });
+      } catch {
+        // Directories or unreadable files are skipped gracefully.
+      }
+    }
+    if (payload.length === 0) return;
+    if (allFiles.length > 20) {
+      props.onToast(t("inspector.uploadCapped", { skipped: allFiles.length - 20 }));
+    }
+    try {
+      const res = await api.uploadFilesToTreeDir(fileActionScope(), targetDirRel, payload);
+      if (fileSourceRef.current !== fileSource) return;
+      if (targetDirRel) setExpandedDirs((prev) => ({ ...prev, [targetDirRel]: true }));
+      if (projectView) props.onRefreshProject?.();
+      else void loadFiles();
+      props.onToast(
+        t("inspector.uploadedToFolder", {
+          count: res.paths.length,
+          dest: targetDirRel || t("inspector.rootFolderLabel"),
+        })
+      );
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : t("inspector.uploadFailed"));
+    }
+  };
+
+  const handleTreeTargetDragOver = (event: React.DragEvent, targetDirRel: string, hoverDirForExpand?: string) => {
+    const scope = fileActionScope();
+    const internalDrag = getActiveFileTreeDrag();
+    if (internalDrag || hasFileTreeDragMime(event.dataTransfer)) {
+      // Always stop propagation so a rejected row drop never bubbles up to the
+      // root container and relocates the file to the workspace root.
+      event.stopPropagation();
+      if (!canDropTreeItemsOnDir(internalDrag, scope, targetDirRel, filesReadOnly)) {
+        if (dropTargetDir === targetDirRel) setDropTargetDir(null);
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      if (dropTargetDir !== targetDirRel) setDropTargetDir(targetDirRel);
+      if (hoverDirForExpand) scheduleSpringExpand(hoverDirForExpand);
+      return;
+    }
+    if (!filesReadOnly && event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes("Files")) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "copy";
+      if (dropTargetDir !== targetDirRel) setDropTargetDir(targetDirRel);
+      if (hoverDirForExpand) scheduleSpringExpand(hoverDirForExpand);
+    }
+  };
+
+  const handleTreeTargetDrop = (event: React.DragEvent, targetDirRel: string) => {
+    const scope = fileActionScope();
+    const internalPayload = parseFileTreeDragPayload(event.dataTransfer);
+    clearTreeDropState();
+    clearActiveFileTreeDrag();
+    if (internalPayload) {
+      // Always stop propagation so a rejected row drop never bubbles up to the
+      // root container (target "") and silently moves the item to the root.
+      event.stopPropagation();
+      if (!canDropTreeItemsOnDir(internalPayload, scope, targetDirRel, filesReadOnly)) return;
+      event.preventDefault();
+      void executeTreeMove(internalPayload.items, targetDirRel);
+      return;
+    }
+    if (!filesReadOnly && event.dataTransfer?.files && event.dataTransfer.files.length > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      void uploadDroppedExternalFiles(event.dataTransfer.files, targetDirRel);
+    }
+  };
+
   const renderTreeNodes = (nodes: BotFileNode[], depth = 0): React.ReactNode => {
     return nodes.map((node) => {
       const isDir = node.type === "dir";
@@ -851,7 +1114,7 @@ export function Inspector(props: {
               role="treeitem"
               aria-selected={isSelected}
               aria-expanded={isDir ? isExpanded : undefined}
-              className={`ins-file-row${isSelected ? " selected" : ""}${isActive ? " active" : ""}`}
+              className={`ins-file-row${isSelected ? " selected" : ""}${isActive ? " active" : ""}${isDir && dropTargetDir === node.path ? " drop-target" : ""}`}
               style={rowStyle}
               title={isDir ? node.name : t("inspector.rowTitle", { path: node.path })}
               onClick={event => {
@@ -876,15 +1139,57 @@ export function Inspector(props: {
                 if (event.ctrlKey || event.metaKey || event.shiftKey) return;
                 if (!isDir) openTreeFile(node.path, true);
               }}
-              draggable={!!props.onTerminal}
+              draggable={renaming !== node.path}
               onDragStart={event => {
-                if (isSelected && selectedNodes.length > 1) {
-                  const dragPaths = selectedNodes.map(item => fileMenuAbsolutePath(item.path));
-                  event.dataTransfer.setData(fileListDrag, JSON.stringify(dragPaths));
-                  event.dataTransfer.setData(fileDrag, dragPaths[0]);
-                } else {
-                  event.dataTransfer.setData(fileDrag, fileMenuAbsolutePath(node.path));
+                const dragNodes =
+                  isSelected && selectedNodes.length > 1
+                    ? dedupeNestedNodes(selectedNodes.filter((item) => !isManagedNode(item)))
+                    : [node];
+                const effectiveNodes = dragNodes.length > 0 ? dragNodes : [node];
+                const items: DraggedTreeItem[] = effectiveNodes.map((item) => ({
+                  relPath: item.path,
+                  absPath: fileMenuAbsolutePath(item.path),
+                  name: item.name,
+                  type: item.type,
+                }));
+                const payload: FileTreeDragPayload = {
+                  scope: fileActionScope(),
+                  rootDir: fileDirPath,
+                  remote: Boolean(
+                    currentFiles &&
+                      (("remote" in currentFiles && currentFiles.remote) ||
+                        ("hostId" in currentFiles && currentFiles.hostId))
+                  ),
+                  items,
+                };
+                setActiveFileTreeDrag(payload);
+                const dragPaths = items.map((item) => item.absPath);
+                event.dataTransfer.effectAllowed = filesReadOnly ? "copyLink" : "copyMove";
+                event.dataTransfer.setData(FILE_TREE_DRAG_MIME, JSON.stringify(payload));
+                event.dataTransfer.setData(fileListDrag, JSON.stringify(dragPaths));
+                event.dataTransfer.setData(fileDrag, dragPaths[0]);
+                event.dataTransfer.setData("text/plain", dragPaths.join("\n"));
+              }}
+              onDragEnd={() => {
+                clearActiveFileTreeDrag();
+                clearTreeDropState();
+              }}
+              onDragOver={event => {
+                const targetDirRel = isDir ? node.path : parentDirOf(node.path);
+                handleTreeTargetDragOver(event, targetDirRel, isDir ? node.path : undefined);
+              }}
+              onDragLeave={event => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  if (springExpandPathRef.current === node.path && springExpandTimerRef.current !== null) {
+                    window.clearTimeout(springExpandTimerRef.current);
+                    springExpandTimerRef.current = null;
+                    springExpandPathRef.current = null;
+                  }
                 }
+              }}
+              onDrop={event => {
+                const targetDirRel = isDir ? node.path : parentDirOf(node.path);
+                handleTreeTargetDrop(event, targetDirRel);
               }}
               onContextMenu={event => showFileMenu(event, node)}
               onKeyDown={event => {
@@ -1173,6 +1478,7 @@ export function Inspector(props: {
               <button role="tab" aria-label={t("inspector.tabs.pullRequests")} title={t("inspector.tabs.pullRequests")} aria-selected={effectiveTab === "pr"}
                 className={`ins-pill-tab ${effectiveTab === "pr" ? "active" : ""}`} onClick={() => props.onTabChange("pr")}>
                 <IconCheckSquare size={15} /><span>PR</span>
+                {prAlertCount > 0 && <span className="gh-wb-tab-dot" aria-hidden="true" />}
               </button>
             </>}
           </div>
@@ -1265,11 +1571,13 @@ export function Inspector(props: {
             data={git}
             channelId={gitChannel.id}
             pr={effectiveTab === "pr"}
+            gitPrefs={props.systemInfo?.settings.git}
             onAnalyzePull={props.onAnalyzePull}
             onWorktree={() => props.onWorktree(gitChannel)}
-            onFile={(file) => props.onOpenChannelFile?.(gitChannel, file, true, "workspace")}
+            onFile={(file, line) => props.onOpenChannelFile?.(gitChannel, file, true, "workspace", line)}
             onOpenChanges={(opts) => props.onOpenGitChanges?.(gitChannel, opts)}
             onToast={props.onToast}
+            onPrAlertChange={setPrAlertCount}
           />
         ) : effectiveTab === "overview" ? (
           /* ── Tab 1: 主页 (Home) ── */
@@ -1991,12 +2299,19 @@ export function Inspector(props: {
 
                 <div
                   ref={fileTreeScrollRef}
-                  className="ins-file-tree"
+                  className={`ins-file-tree${dropTargetDir === "" ? " drop-target-root" : ""}`}
                   role="tree"
                   aria-label={t("inspector.fileTreeAria")}
                   aria-multiselectable="true"
                   tabIndex={0}
                   onContextMenu={event => showFileMenu(event)}
+                  onDragOver={event => handleTreeTargetDragOver(event, "")}
+                  onDragLeave={event => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                      clearTreeDropState();
+                    }
+                  }}
+                  onDrop={event => handleTreeTargetDrop(event, "")}
                   onKeyDown={event => {
                     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
                     if (event.key === "Escape" && selection.selected.size > 0) {

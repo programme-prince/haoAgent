@@ -1,7 +1,7 @@
 import { type Annotate, type DiffAnchor, contentVersion, diffLabel, gitBases } from "../code-references.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { GitChange, GitCompareResult } from "@haoagent/shared";
+import type { GitChange, GitCompareResult, GitPreferences } from "@haoagent/shared";
 import { api } from "../api.js";
 import {
   IconChevronDown,
@@ -37,6 +37,7 @@ export interface GitChangesPaneProps {
   focusPath?: string;
   focusNonce?: number;
   hidden: boolean;
+  reviewDefaults?: GitPreferences["reviewDefaults"];
   onAnnotate?: Annotate;
   onOpenFile: (relPath: string) => void;
   onToast?: (msg: string) => void;
@@ -54,9 +55,13 @@ export function GitChangesPane(props: GitChangesPaneProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() =>
     focusPath ? new Set([focusPath]) : new Set()
   );
-  const [sideBySide, setSideBySide] = useState(false);
-  const [wordWrap, setWordWrap] = useState(true);
-  const [showWhitespace, setShowWhitespace] = useState(false);
+  const [sideBySide, setSideBySide] = useState(
+    () => props.reviewDefaults?.diffLayout === "side-by-side"
+  );
+  const [wordWrap, setWordWrap] = useState(() => props.reviewDefaults?.wordWrap ?? true);
+  const [showWhitespace, setShowWhitespace] = useState(
+    () => props.reviewDefaults?.showWhitespace ?? false
+  );
   const [diffs, setDiffs] = useState<Record<string, { loading?: boolean; text?: string; error?: string; guide?: GuideFile }>>({});
   const [busyPath, setBusyPath] = useState<string | null>(null);
 

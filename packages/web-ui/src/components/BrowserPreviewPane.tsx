@@ -114,6 +114,8 @@ export const BrowserPreviewPane = forwardRef<
     mode?: "preview" | "browser";
     initialUrl: string;
     initialProfileId?: BrowserProfileId;
+    defaultZoom?: number;
+    defaultSearchEngine?: BrowserSearchEngine;
     localFileUrl?: string;
     sourceRelPath?: string;
     fileName: string;
@@ -181,10 +183,12 @@ export const BrowserPreviewPane = forwardRef<
   const [loadError, setLoadError] = useState("");
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
-  const [zoomFactor, setZoomFactor] = useState(1);
+  const [zoomFactor, setZoomFactor] = useState(() => props.defaultZoom ?? 1);
   const [viewportId, setViewportId] = useState<ViewportPreset["id"]>("fit");
   const [appearance, setAppearance] = useState<"porcelain" | "ink">("porcelain");
-  const [searchEngine, setSearchEngine] = useState<BrowserSearchEngine>(() => getBrowserSearchEngine());
+  const [searchEngine, setSearchEngine] = useState<BrowserSearchEngine>(
+    () => props.defaultSearchEngine ?? getBrowserSearchEngine()
+  );
   const [history, setHistory] = useState<HistoryItem[]>(() =>
     props.initialUrl
       ? [{ url: props.initialUrl, title: props.fileName, visitedAt: Date.now() }]

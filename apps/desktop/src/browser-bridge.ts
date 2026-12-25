@@ -2,7 +2,17 @@ import { dtCurrent } from "./desktop-locale.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, ipcMain, shell, webContents, type BrowserWindow, type Rectangle } from "electron";
+import {
+  app,
+  dialog,
+  ipcMain,
+  session,
+  shell,
+  systemPreferences,
+  webContents,
+  type BrowserWindow,
+  type Rectangle,
+} from "electron";
 import type { BrowserAgentOpPayload } from "@haoagent/shared";
 import { executeBrowserAgentOp, fillCredentialsViaCdp } from "./browser/action-executor.js";
 import { disposeCdpSession } from "./browser/cdp-session.js";
@@ -12,7 +22,7 @@ import { matchPasswordsForOrigin, unsealPasswordEntry } from "./browser-import/p
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GUEST_AUTOFILL_PRELOAD = path.join(__dirname, "browser", "guest-autofill-preload.cjs");
 
-const ALLOWED_PARTITION_RE = /^(?:persist:)?haoagent-browser-[a-z0-9_-]{1,32}$/;
+const ALLOWED_PARTITION_RE = /^(?:persist:)?haoagent-browser-[a-z0-9_-]{1,48}$/;
 const DEFAULT_BROWSER_PARTITION = "persist:haoagent-browser-default";
 
 export function isAllowedBrowserExternalUrl(raw: unknown): raw is string {
@@ -83,6 +93,64 @@ export type WebviewShortcutAction =
   | "zoom-out"
   | "zoom-reset";
 
+const DEFAULT_WEBVIEW_SHORTCUTS: Record<WebviewShortcutAction, string> = {
+  find: "Mod+F",
+  "hard-reload": "Mod+Shift+R",
+  "toggle-grab": "Alt+C",
+  "zoom-in": "Mod+=",
+  "zoom-out": "Mod+-",
+  "zoom-reset": "Mod+0",
+};
+
+let activeWebviewShortcuts: Record<WebviewShortcutAction, string | null> = {
+  ...DEFAULT_WEBVIEW_SHORTCUTS,
+};
+
+function matchesWebviewChord(
+  input: { key?: string; control?: boolean; meta?: boolean; shift?: boolean; alt?: boolean },
+  chord: string | null
+): boolean {
+  if (!chord) return false;
+  const parts = chord.split("+").map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return false;
+  let mod = false;
+  let ctrl = false;
+  let alt = false;
+  let shift = false;
+  let expectedKey = "";
+  for (const part of parts) {
+    const low = part.toLowerCase();
+    if (low === "mod" || low === "meta" || low === "cmd") mod = true;
+    else if (low === "ctrl" || low === "control") ctrl = true;
+    else if (low === "alt" || low === "option") alt = true;
+    else if (low === "shift") shift = true;
+    else expectedKey = low;
+  }
+  const hasPrimary = Boolean(input.control || input.meta);
+  if (mod) {
+    if (!hasPrimary) return false;
+  } else {
+    if (Boolean(input.control) !== ctrl) return false;
+    if (Boolean(input.meta)) return false;
+  }
+  if (Boolean(input.alt) !== alt) return false;
+  if (Boolean(input.shift) !== shift) return false;
+  const actualKey = (input.key || "").toLowerCase();
+  if (expectedKey === "=") return actualKey === "=" || actualKey === "+";
+  return actualKey === expectedKey;
+}
+
+export function updateWebviewShortcuts(bindings: Record<string, string | null>): void {
+  const next: Record<WebviewShortcutAction, string | null> = { ...DEFAULT_WEBVIEW_SHORTCUTS };
+  for (const action of Object.keys(DEFAULT_WEBVIEW_SHORTCUTS) as WebviewShortcutAction[]) {
+    if (Object.prototype.hasOwnProperty.call(bindings, action)) {
+      const val = bindings[action];
+      next[action] = val === null ? null : typeof val === "string" && val.trim() ? val.trim() : DEFAULT_WEBVIEW_SHORTCUTS[action];
+    }
+  }
+  activeWebviewShortcuts = next;
+}
+
 export function matchWebviewShortcut(input: {
   type?: string;
   key?: string;
@@ -92,17 +160,11 @@ export function matchWebviewShortcut(input: {
   alt?: boolean;
 }): WebviewShortcutAction | null {
   if (input.type !== "keyDown") return null;
-  const key = (input.key || "").toLowerCase();
-  const primary = Boolean(input.control || input.meta);
-  const shift = Boolean(input.shift);
-  const alt = Boolean(input.alt);
-
-  if (primary && !alt && !shift && key === "f") return "find";
-  if (primary && !alt && shift && key === "r") return "hard-reload";
-  if (alt && !primary && !shift && key === "c") return "toggle-grab";
-  if (primary && !alt && !shift && (key === "=" || key === "+")) return "zoom-in";
-  if (primary && !alt && !shift && key === "-") return "zoom-out";
-  if (primary && !alt && !shift && key === "0") return "zoom-reset";
+  for (const action of Object.keys(activeWebviewShortcuts) as WebviewShortcutAction[]) {
+    if (matchesWebviewChord(input, activeWebviewShortcuts[action])) {
+      return action;
+    }
+  }
   return null;
 }
 
@@ -132,6 +194,55 @@ export function buildStandardBrowserUserAgent(rawUa: string): string {
 
 let webContentsGuardRegistered = false;
 const configuredUaSessions = new WeakSet<Electron.Session>();
+const configuredPermSessions = new WeakSet<Electron.Session>();
+const sessionPartitionMap = new WeakMap<Electron.Session, string>();
+let activeBrowserIdentityMode: "clean" | "native" = "clean";
+let sitePermissionRules: Array<{
+  partition: string;
+  origin: string;
+  permission: string;
+  decision: "allow" | "deny";
+}> = [];
+
+const GOOGLE_COOKIE_DOMAIN_RE =
+  /(?:^|\.)(?:google\.[a-z.]+|googleapis\.com|googleusercontent\.com|gstatic\.com|youtube\.com|youtu\.be|ggpht\.com|withgoogle\.com)$/i;
+
+/**
+ * Permissions an embedded browser may grant without an explicit user rule.
+ * Sensitive ones (geolocation, media, midi, openExternal, …) stay denied by
+ * default; the site-permissions settings page can allow or deny per origin.
+ */
+const DEFAULT_ALLOWED_PERMISSIONS = new Set([
+  "fullscreen",
+  "pointerLock",
+  "clipboard-sanitized-write",
+]);
+
+function attachPermissionHandler(ses: Electron.Session): void {
+  if (configuredPermSessions.has(ses)) return;
+  configuredPermSessions.add(ses);
+  ses.setPermissionRequestHandler((wc, permission, callback) => {
+    let origin = "";
+    try {
+      origin = new URL(wc.getURL()).origin;
+    } catch {
+      origin = "";
+    }
+    // Rules are stored per partition; never apply one profile's rules to another.
+    const partition = sessionPartitionMap.get(ses) || DEFAULT_BROWSER_PARTITION;
+    const match = sitePermissionRules.find(
+      (rule) =>
+        rule.partition === partition &&
+        (rule.origin === origin || rule.origin === "*") &&
+        (rule.permission === permission || rule.permission === "*")
+    );
+    if (match) {
+      callback(match.decision === "allow");
+      return;
+    }
+    callback(DEFAULT_ALLOWED_PERMISSIONS.has(permission));
+  });
+}
 
 export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): void {
   const verifySender = (event: Electron.IpcMainInvokeEvent) => {
@@ -155,6 +266,13 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     webPreferences.allowRunningInsecureContent = false;
     webPreferences.partition = sanitizeWebviewPartition(params.partition);
     params.partition = webPreferences.partition;
+    // Remember which partition each guest session belongs to so permission
+    // rules can be scoped per profile (Electron sessions carry no partition label).
+    // session.fromPartition returns the same Session instance the guest will use.
+    sessionPartitionMap.set(
+      session.fromPartition(webPreferences.partition),
+      webPreferences.partition
+    );
 
     if (!isAllowedWebviewAttachUrl(params.src)) {
       event.preventDefault();
@@ -178,15 +296,18 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
 
     app.on("web-contents-created", (_event, contents) => {
       if (contents.getType() !== "webview") return;
-      // Strip Electron/app tokens so embedded browser tabs report the real Chromium version cleanly.
+      // Strip Electron/app tokens in clean identity mode so embedded tabs report standard Chromium UA.
       const guestSession = contents.session;
-      if (!configuredUaSessions.has(guestSession)) {
-        configuredUaSessions.add(guestSession);
-        const cleanUa = buildStandardBrowserUserAgent(guestSession.getUserAgent());
-        if (cleanUa) guestSession.setUserAgent(cleanUa);
+      attachPermissionHandler(guestSession);
+      if (activeBrowserIdentityMode === "clean") {
+        if (!configuredUaSessions.has(guestSession)) {
+          configuredUaSessions.add(guestSession);
+          const cleanUa = buildStandardBrowserUserAgent(guestSession.getUserAgent());
+          if (cleanUa) guestSession.setUserAgent(cleanUa);
+        }
+        const cleanWebContentsUa = buildStandardBrowserUserAgent(contents.getUserAgent());
+        if (cleanWebContentsUa) contents.setUserAgent(cleanWebContentsUa);
       }
-      const cleanWebContentsUa = buildStandardBrowserUserAgent(contents.getUserAgent());
-      if (cleanWebContentsUa) contents.setUserAgent(cleanWebContentsUa);
       contents.once("destroyed", () => disposeCdpSession(contents.id));
       contents.setWindowOpenHandler(({ url }) => {
         if (isAllowedBrowserExternalUrl(url)) {
@@ -312,6 +433,137 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
         return { ok: false, error: dtCurrent("browser.originUnverified") };
       }
       return fillCredentialsViaCdp(guest, entry.username, entry.password);
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-update-shortcuts",
+    async (event, bindings: Record<string, string | null> | undefined) => {
+      verifySender(event);
+      if (bindings && typeof bindings === "object") {
+        updateWebviewShortcuts(bindings);
+      }
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-set-identity-mode",
+    async (event, mode: unknown) => {
+      verifySender(event);
+      activeBrowserIdentityMode = mode === "native" ? "native" : "clean";
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-clear-cookies",
+    async (event, payload: { partition?: unknown; scope?: unknown } | undefined) => {
+      verifySender(event);
+      const safePartition = sanitizeWebviewPartition(payload?.partition);
+      const ses = session.fromPartition(safePartition);
+      if (payload?.scope === "google") {
+        const allCookies = await ses.cookies.get({});
+        let removed = 0;
+        for (const cookie of allCookies) {
+          const domain = (cookie.domain || "").replace(/^\./, "");
+          if (!GOOGLE_COOKIE_DOMAIN_RE.test(domain)) continue;
+          const protocol = cookie.secure ? "https" : "http";
+          const cookieUrl = `${protocol}://${domain}${cookie.path || "/"}`;
+          try {
+            await ses.cookies.remove(cookieUrl, cookie.name);
+            removed += 1;
+          } catch {
+            // ignore individual cookie remove error
+          }
+        }
+        return { removed };
+      }
+      const existing = await ses.cookies.get({});
+      await ses.clearStorageData({ storages: ["cookies"] });
+      return { removed: existing.length };
+    }
+  );
+
+  win.webContents.ipc.handle("haoagent:browser-biometric-status", async (event) => {
+    verifySender(event);
+    if (process.platform === "darwin" && typeof systemPreferences.canPromptTouchID === "function") {
+      try {
+        return { supported: systemPreferences.canPromptTouchID() };
+      } catch {
+        return { supported: false, reasonKey: "browser.passwords.biometricUnsupported" };
+      }
+    }
+    return { supported: false, reasonKey: "browser.passwords.biometricUnsupported" };
+  });
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-set-site-permissions",
+    async (
+      event,
+      rules: Array<{ partition: string; origin: string; permission: string; decision: "allow" | "deny" }> | undefined
+    ) => {
+      verifySender(event);
+      sitePermissionRules = Array.isArray(rules) ? rules : [];
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-extensions-list",
+    async (event, partitionRaw: unknown) => {
+      verifySender(event);
+      const ses = session.fromPartition(sanitizeWebviewPartition(partitionRaw));
+      const all = ses.extensions?.getAllExtensions?.() ?? [];
+      return all.map((ext) => ({
+        id: ext.id,
+        name: ext.name,
+        path: ext.path,
+        version: ext.version,
+        enabled: true,
+      }));
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-extensions-load-unpacked",
+    async (event, partitionRaw: unknown) => {
+      verifySender(event);
+      const pick = await dialog.showOpenDialog(win, {
+        title: "选择已解压扩展目录",
+        properties: ["openDirectory"],
+      });
+      if (pick.canceled || !pick.filePaths[0]) {
+        return { ok: false, cancelled: true };
+      }
+      const ses = session.fromPartition(sanitizeWebviewPartition(partitionRaw));
+      try {
+        const ext = await ses.extensions.loadExtension(pick.filePaths[0], { allowFileAccess: false });
+        return {
+          ok: true,
+          extension: {
+            id: ext.id,
+            name: ext.name,
+            path: ext.path,
+            version: ext.version,
+            enabled: true,
+          },
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : "加载扩展失败" };
+      }
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-extensions-remove",
+    async (event, payload: { extensionId?: unknown; partition?: unknown } | undefined) => {
+      verifySender(event);
+      if (typeof payload?.extensionId !== "string" || !payload.extensionId) return { ok: false };
+      const ses = session.fromPartition(sanitizeWebviewPartition(payload?.partition));
+      try {
+        ses.extensions.removeExtension(payload.extensionId);
+        return { ok: true };
+      } catch {
+        return { ok: false };
+      }
     }
   );
 

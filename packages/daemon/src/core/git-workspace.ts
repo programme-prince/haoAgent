@@ -210,7 +210,88 @@ async function addProjectWorktree(root: string, projectDirectory: string, branch
   }
 }
 
-export async function resolveWorktree(directory: string, selection: NonNullable<CreateBotSessionInput["worktree"]>, dataDir: string, projectDirectory?: string) {
+export async function getGitUserIdentity(cwd?: string): Promise<{ name: string; email: string }> {
+  const readConfig = async (key: string): Promise<string> => {
+    if (cwd && fs.existsSync(cwd)) {
+      const local = await git(cwd, ["config", "--get", key]).catch(() => "");
+      if (local.trim()) return local.trim();
+    }
+    const globalVal = await git(process.cwd(), ["config", "--global", "--get", key]).catch(() => "");
+    return globalVal.trim();
+  };
+  const [name, email] = await Promise.all([readConfig("user.name"), readConfig("user.email")]);
+  return { name, email };
+}
+
+export async function fastForwardLocalBaseBranch(
+  root: string
+): Promise<{ updated: boolean; baseBranch?: string; reason?: string }> {
+  const remoteHead = await git(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).catch(() => "");
+  const match = remoteHead.trim().match(/^refs\/remotes\/origin\/(.+)$/);
+  let baseBranch = match?.[1] ?? "";
+  if (!baseBranch) {
+    for (const candidate of ["main", "master"]) {
+      const exists = await git(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${candidate}`]).catch(() => "");
+      if (exists.trim()) {
+        baseBranch = candidate;
+        break;
+      }
+    }
+  }
+  if (!baseBranch) return { updated: false, reason: "no-remote-base" };
+
+  try {
+    await git(root, ["fetch", "--no-tags", "origin", baseBranch], undefined, 15_000);
+  } catch {
+    return { updated: false, baseBranch, reason: "fetch-failed" };
+  }
+
+  const localRef = `refs/heads/${baseBranch}`;
+  const remoteRef = `refs/remotes/origin/${baseBranch}`;
+  const localHash = (await git(root, ["rev-parse", "--verify", "--quiet", localRef]).catch(() => "")).trim();
+  const remoteHash = (await git(root, ["rev-parse", "--verify", "--quiet", remoteRef]).catch(() => "")).trim();
+  if (!localHash || !remoteHash || localHash === remoteHash) {
+    return { updated: false, baseBranch, reason: "up-to-date" };
+  }
+
+  // Only fast-forward when local base is a strict ancestor of remote base.
+  const isAncestor = await git(root, ["merge-base", "--is-ancestor", localRef, remoteRef])
+    .then(() => true)
+    .catch(() => false);
+  if (!isAncestor) {
+    return { updated: false, baseBranch, reason: "diverged" };
+  }
+
+  const headRef = (await git(root, ["symbolic-ref", "--quiet", "HEAD"]).catch(() => "")).trim();
+  if (headRef === localRef) {
+    const dirty = (await git(root, ["status", "--porcelain"]).catch(() => "dirty")).trim();
+    if (dirty) {
+      return { updated: false, baseBranch, reason: "dirty-worktree" };
+    }
+    await git(root, ["merge", "--ff-only", remoteRef]);
+    return { updated: true, baseBranch };
+  }
+
+  // Moving the ref while the base branch is checked out in another linked
+  // worktree corrupts that worktree (its index keeps the old tree). Skip.
+  const worktreePath = (
+    await git(root, ["for-each-ref", localRef, "--format=%(worktreepath)"]).catch(() => "")
+  ).trim();
+  if (worktreePath && path.resolve(worktreePath) !== path.resolve(root)) {
+    return { updated: false, baseBranch, reason: "checked-out-elsewhere" };
+  }
+
+  await git(root, ["update-ref", localRef, remoteHash, localHash]);
+  return { updated: true, baseBranch };
+}
+
+export async function resolveWorktree(
+  directory: string,
+  selection: NonNullable<CreateBotSessionInput["worktree"]>,
+  dataDir: string,
+  projectDirectory?: string,
+  options?: { updateLocalBaseBranch?: boolean }
+) {
   const { root, prefix } = await repository(directory);
   if ("path" in selection) {
     const tree = availableWorktrees(await registeredWorktrees(root), prefix).find(t => !path.relative(t.path, selection.path));
@@ -221,6 +302,9 @@ export async function resolveWorktree(directory: string, selection: NonNullable<
   if (branch.startsWith("-") || branch.includes("@{") || branch === "HEAD") throw new CodedError("core.worktreeBranchInvalid", undefined, 400);
   await git(root, ["check-ref-format", "--branch", branch]);
   await git(root, ["rev-parse", "--verify", "HEAD"]).catch(() => { throw new CodedError("core.gitInitialCommitRequired", undefined, 400); });
+  if (options?.updateLocalBaseBranch) {
+    await fastForwardLocalBaseBranch(root).catch(() => {});
+  }
   if (prefix && (await git(root, ["cat-file", "-t", `HEAD:${prefix}`]).catch(() => "")).trim() !== "tree") {
     throw new CodedError("core.worktreeSubdirUncommitted", undefined, 400);
   }
@@ -446,11 +530,14 @@ export async function gitDiscard(directory: string, paths?: string[]) {
 
 export async function gitCommit(
   directory: string,
-  options: { message: string; stageAll?: boolean; amend?: boolean; push?: boolean }
+  options: { message: string; stageAll?: boolean; amend?: boolean; push?: boolean; aiAuthorTrailer?: string | null }
 ): Promise<{ hash: string; pushed: boolean; pushError?: string }> {
   await repository(directory);
-  const message = typeof options.message === "string" ? options.message.trim() : "";
+  let message = typeof options.message === "string" ? options.message.trim() : "";
   if (!message) throw new CodedError("core.gitCommitMessageRequired", undefined, 400);
+  if (options.aiAuthorTrailer && !message.includes(options.aiAuthorTrailer)) {
+    message = `${message}\n\n${options.aiAuthorTrailer}`;
+  }
   if (options.stageAll) {
     await git(directory, ["add", "-A", "--", "."]);
   }

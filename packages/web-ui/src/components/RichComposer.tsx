@@ -35,6 +35,7 @@ import { navigateComposerHistory } from "../composer-history.js";
 export interface RichComposerHandle {
   focus: () => void;
   insertMention: (token: string) => void;
+  insertText: (text: string) => void;
   containsNode: (node: Node | null) => boolean;
 }
 
@@ -222,6 +223,20 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
         containsNode: (node: Node | null) => {
           if (!node) return false;
           return Boolean(mountRef.current?.contains(node));
+        },
+        insertText: (text: string) => {
+          const editor = editorRef.current;
+          if (!editor || !text) return;
+          const { state, view } = editor;
+          const { $from } = state.selection;
+          const beforeChar =
+            $from.parent.isTextblock && $from.parentOffset > 0
+              ? $from.parent.textBetween($from.parentOffset - 1, $from.parentOffset, "\ufffc", "\ufffc")
+              : "";
+          const needsLeadingSpace = Boolean(beforeChar && !/\s/.test(beforeChar) && !/^\s/.test(text));
+          const insertion = `${needsLeadingSpace ? " " : ""}${text}${/\s$/.test(text) ? "" : " "}`;
+          view.dispatch(state.tr.insertText(insertion).scrollIntoView());
+          editor.commands.focus();
         },
         insertMention: (token: string) => {
           const editor = editorRef.current;

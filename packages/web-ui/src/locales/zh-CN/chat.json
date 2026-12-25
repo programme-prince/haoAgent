@@ -474,6 +474,7 @@
   "composer": {
     "scrollBottom": "回到底部",
     "dropHint": "松开鼠标以添加图片或文件附件",
+    "dropTreeHint": "松开鼠标以引用路径到输入框（图片将自动附带，按住 Shift 仅插路径）",
     "quotingPrefix": "引用 {{name}}：",
     "cancelQuote": "取消引用",
     "attachmentsAria": "已添加附件列表",

@@ -1107,3 +1107,60 @@ describe("DSH stdio MCP command absolutization", () => {
     }
   });
 });
+
+describe("DSH context window inference and usage calibration", () => {
+  it("infers 1M for DeepSeek V4/Flash models and 128K for legacy models when ACP omits contextWindow", () => {
+    const parsed = parseAcpConfigOptions(
+      [
+        {
+          id: "model",
+          category: "model",
+          currentValue: '["deepseek-official","deepseek-flash"]',
+          options: [
+            {
+              group: "deepseek-official",
+              name: "DeepSeek API",
+              options: [
+                { value: '["deepseek-official","deepseek-flash"]', name: "DeepSeek-V4.1-Flash" },
+                { value: '["deepseek-official","deepseek-v4-pro"]', name: "DeepSeek-V4-Pro" },
+                { value: '["deepseek-official","deepseek-chat"]', name: "DeepSeek-V3" },
+                { value: '["deepseek-official","custom-declared"]', name: "Custom", contextWindow: 512_000 },
+              ],
+            },
+          ],
+        },
+      ],
+      "dsh"
+    );
+    const byId = new Map(parsed.models.map((m) => [m.id, m.contextWindow]));
+    expect(byId.get('["deepseek-official","deepseek-flash"]')).toBe(1_000_000);
+    expect(byId.get('["deepseek-official","deepseek-v4-pro"]')).toBe(1_000_000);
+    expect(byId.get('["deepseek-official","deepseek-chat"]')).toBe(128_000);
+    expect(byId.get('["deepseek-official","custom-declared"]')).toBe(512_000);
+  });
+
+  it("calibrates cached DSH model contextWindow when usage_update reports a live window", async () => {
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-cal", configOptions: sampleConfigOptions(FLASH_OFFICIAL) };
+      }
+      if (method === "session/prompt") {
+        rpc.getNotification()?.("session/update", {
+          sessionId: "sid-cal",
+          update: { sessionUpdate: "usage_update", used: 12_345, size: 2_000_000 },
+        });
+        return { stopReason: "end_turn" };
+      }
+      return {};
+    });
+
+    const adapter = new DshAdapter();
+    const session = await adapter.createSession(startOptions());
+    await collectEvents(session as AcpRuntimeSession, "ping");
+    const cached = getCachedDshModels().find((m) => m.id === FLASH_OFFICIAL);
+    expect(cached?.contextWindow).toBe(2_000_000);
+  });
+});

@@ -20,6 +20,10 @@
       "bots": "Bots 设置",
       "notifications": "通知",
       "appearance": "外观",
+      "shortcuts": "键盘快捷键",
+      "browser": "浏览器",
+      "terminal": "终端",
+      "git": "Git 与代码审查",
       "storage": "存储与路径"
     }
   },
@@ -657,6 +661,389 @@
         "label": "微软雅黑 Light",
         "hint": "更细的雅黑字重"
       }
+    }
+  },
+  "shortcuts": {
+    "title": "键盘快捷键",
+    "description": "统一自定义全局、聊天、终端、内嵌浏览器与文件树的快捷键，自动检测同作用域冲突并同步至桌面端。",
+    "resetAll": "恢复全部默认",
+    "resetAllTitle": "恢复全部默认快捷键",
+    "resetAllConfirm": "确定要清除所有自定义快捷键并恢复为默认值吗？",
+    "resetAllDone": "已恢复全部默认快捷键",
+    "resetOneTitle": "恢复此项默认快捷键",
+    "searchPlaceholder": "搜索操作名称、说明或按键...",
+    "scopeFilterAria": "按作用域筛选快捷键",
+    "onlyModified": "仅显示已修改 ({{count}})",
+    "modifiedBadge": "已自定义",
+    "conflictBadge": "冲突",
+    "conflictTitle": "检测到快捷键冲突",
+    "conflictDetail": "{{chord}} 已被「{{names}}」使用，是否替换并解绑原操作？",
+    "replaceAndUnbind": "替换并解绑原操作",
+    "cancel": "取消",
+    "pressKeys": "按下组合键… (Esc 取消 / Backspace 解绑)",
+    "recorderHint": "点击录制快捷键；按 Esc 取消，按 Backspace 解绑",
+    "unbound": "未绑定",
+    "reservedChord": "{{chord}} 为系统编辑保留键，无法在当前作用域覆盖",
+    "saveFailed": "保存快捷键失败",
+    "scopes": {
+      "all": "全部作用域",
+      "global": "全局导航与布局",
+      "chat": "会话与聊天",
+      "terminal": "终端",
+      "browser": "内嵌浏览器",
+      "file-tree": "右侧文件树"
+    },
+    "actions": {
+      "app.commandPalette": { "label": "打开命令面板", "desc": "快速切换会话、项目、事项或设置页" },
+      "app.globalSearch": { "label": "全局搜索", "desc": "搜索所有会话与历史消息" },
+      "app.openSettings": { "label": "打开 / 关闭设置", "desc": "切换应用设置中心" },
+      "app.toggleSidebar": { "label": "切换左侧侧边栏", "desc": "展开或收起会话与项目导航栏" },
+      "app.toggleInspector": { "label": "切换右侧侧边栏", "desc": "展开或收起文件树、Git 与检查项面板" },
+      "app.reopenClosedTab": { "label": "重新打开最近关闭的标签页", "desc": "恢复刚关闭的文件或会话标签" },
+      "app.closeActiveTab": { "label": "关闭当前标签页", "desc": "关闭当前可关闭的文件或浏览器标签" },
+      "app.toggleSkillsView": { "label": "切换技能库视图", "desc": "打开或返回本机技能管理页" },
+      "chat.newBot": { "label": "新建 Bot", "desc": "在非输入态快速创建新智能体" },
+      "chat.newGroup": { "label": "新建协作群聊", "desc": "在非输入态快速创建多智能体群聊" },
+      "chat.focusComposer": { "label": "聚焦聊天输入框", "desc": "立即把光标移动到当前会话输入框" },
+      "terminal.toggleDock": { "label": "切换终端面板", "desc": "展开或收起当前会话终端" },
+      "terminal.toggleFloating": { "label": "切换浮动终端", "desc": "在任意页面唤起或隐藏全局浮动终端" },
+      "terminal.newTab": { "label": "新建终端标签页", "desc": "在终端停靠区创建新的 Shell 会话" },
+      "terminal.find": { "label": "终端内查找", "desc": "在当前终端缓冲区中搜索文本" },
+      "browser.openNewTab": { "label": "新建浏览器标签页", "desc": "在内嵌浏览器中打开新标签" },
+      "browser.find": { "label": "浏览器页内查找", "desc": "在内嵌网页中搜索文本" },
+      "browser.hardReload": { "label": "浏览器强制刷新", "desc": "忽略缓存重新加载当前网页" },
+      "browser.toggleGrab": { "label": "切换元素抓取", "desc": "点选网页元素并附带到聊天上下文" },
+      "browser.zoomIn": { "label": "浏览器放大", "desc": "提高当前内嵌网页缩放比例" },
+      "browser.zoomOut": { "label": "浏览器缩小", "desc": "降低当前内嵌网页缩放比例" },
+      "browser.zoomReset": { "label": "浏览器重置缩放", "desc": "恢复默认网页缩放比例" },
+      "files.rename": { "label": "文件重命名", "desc": "重命名右侧文件树中选中的文件或目录" },
+      "files.delete": { "label": "删除文件", "desc": "删除右侧文件树中选中的文件或目录" }
+    }
+  },
+  "git": {
+    "title": "Git 与代码审查",
+    "description": "配置 Worktree 分支命名规则、基准分支快进策略、源代码管理面板视图、AI 协作者与代码审查默认参数。",
+    "saveFailed": "保存 Git 设置失败",
+    "branchPrefix": {
+      "label": "分支前缀",
+      "preview": "新建 Worktree 分支将命名为 {{branch}}",
+      "customPlaceholder": "例如 feat 或用户名",
+      "modes": {
+        "git-user": "Git 用户名",
+        "custom": "自定义",
+        "none": "无"
+      }
+    },
+    "issueKeyCase": {
+      "label": "议题键大小写",
+      "desc": "自动格式化分支名中的 Issue 编号（如 {{sample}}），不影响已存在的分支名。",
+      "modes": {
+        "lower": "小写",
+        "upper": "大写键"
+      }
+    },
+    "updateLocalBaseBranch": {
+      "label": "更新本地基准分支",
+      "desc": "创建 Worktree 前安全 fetch 远端默认分支，仅在干净且可 fast-forward 时更新本地引用，绝不覆盖未提交改动。"
+    },
+    "scmGroupOrder": {
+      "label": "源代码管理分组顺序",
+      "desc": "调整右侧 Git 面板中「更改」与「已暂存」分组的先后展示顺序。",
+      "modes": {
+        "changes-first": "更改优先",
+        "staged-first": "已暂存优先"
+      }
+    },
+    "defaultCompareBase": {
+      "label": "默认对比基准",
+      "desc": "选择分支对比模式的默认目标分支，每个工作树仍可独立切换覆盖。",
+      "modes": {
+        "repo-default": "仓库默认",
+        "upstream": "分支上游"
+      }
+    },
+    "autoRenameWorktree": {
+      "label": "自动重命名分支和工作树",
+      "desc": "为系统自动生成的占位分支按首轮任务语义自动重命名（仅限未推送且未手动改名时）。"
+    },
+    "advanced": {
+      "title": "高级选项",
+      "subtitle": "Git AI Author 与代码审查默认视图"
+    },
+    "aiAuthor": {
+      "label": "Git AI Author",
+      "desc": "通过 Git 面板提交代码时，是否在提交信息末尾自动追加 AI 协作者标记。",
+      "templateLabel": "自定义 Trailer 模板",
+      "templateDesc": "支持 {{botName}} 占位符，例如 Co-Authored-By: {{botName}} <noreply@haoagent.local>",
+      "modes": {
+        "off": "关闭",
+        "co-author": "Co-Authored-By",
+        "custom": "自定义"
+      }
+    },
+    "review": {
+      "diffLayoutLabel": "默认 Diff 布局",
+      "diffLayoutDesc": "代码审查面板打开时的默认对比视图。",
+      "diffLayouts": {
+        "unified": "统一视图",
+        "side-by-side": "并排对比"
+      },
+      "wordWrapLabel": "默认自动换行",
+      "wordWrapDesc": "长代码行在 Diff 面板中自动折行显示。",
+      "showWhitespaceLabel": "默认显示空白字符",
+      "showWhitespaceDesc": "在 Diff 中可视化空格与制表符差异。",
+      "autoOpenGuideLabel": "默认展开 AI 审查向导",
+      "autoOpenGuideDesc": "进入代码审查视图时自动展开 AI 变更导读。"
+    }
+  },
+  "terminal": {
+    "title": "终端",
+    "description": "配置默认 Shell、渲染与对比度、鼠标与剪贴板交互、活跃 PTY 会话管理、回滚与上限以及常用快捷命令库。",
+    "saveFailed": "保存终端设置失败",
+    "sections": {
+      "shellAppearance": "Shell 与外观",
+      "rendering": "渲染",
+      "interaction": "终端交互",
+      "advanced": "高级"
+    },
+    "admin": {
+      "label": "Windows 管理员模式",
+      "desc": "以管理员权限重启应用以执行需要提权的命令行任务。",
+      "elevated": "管理员",
+      "standard": "标准用户",
+      "relaunchBtn": "以管理员身份重启",
+      "confirmTitle": "以管理员身份重启",
+      "confirmBody": "将通过 Windows UAC 提权启动新实例并关闭当前窗口，确认继续？",
+      "relaunchFailed": "无法以管理员身份重启"
+    },
+    "defaultShell": {
+      "label": "默认 Shell",
+      "desc": "新建本地终端标签页时使用的默认 Shell 环境。"
+    },
+    "defaultDir": {
+      "label": "默认工作目录",
+      "desc": "留空时默认使用当前会话工作区或用户主目录。",
+      "placeholder": "留空使用系统默认"
+    },
+    "theme": {
+      "label": "配色主题",
+      "desc": "切换终端面板的深色或浅色背景。",
+      "modes": { "dark": "深色", "light": "浅色" }
+    },
+    "font": {
+      "label": "字体与字号",
+      "desc": "终端等宽字体族与默认像素字号。",
+      "systemDefault": "系统等宽字体"
+    },
+    "gpu": {
+      "label": "GPU 加速",
+      "desc": "优先使用硬件加速渲染，异常时自动回退至 DOM 渲染。",
+      "modes": { "auto": "自动", "on": "开启", "off": "关闭" }
+    },
+    "contrast": {
+      "label": "色彩对比度",
+      "desc": "自动提升前景色与背景色的最小对比度，增强浅色/深色主题可读性。",
+      "modes": { "auto": "自动 (4.5)", "off": "关闭", "custom": "自定义" }
+    },
+    "boldBright": {
+      "label": "以亮色绘制粗体文本",
+      "desc": "将 ANSI 粗体文本渲染为更明亮的色彩变体。"
+    },
+    "imagePreview": {
+      "label": "窗格标题栏图片预览",
+      "desc": "在终端窗格顶部保留最近粘贴或拖入图片的快捷预览。"
+    },
+    "scrollSpeed": {
+      "label": "滚动速度",
+      "desc": "分别调整普通滚动、按住 Shift 快速滚动以及全屏 TUI 应用中的滚轮倍率。",
+      "reset": "重置默认",
+      "normal": "普通滚动",
+      "fast": "快速滚动",
+      "tui": "TUI 模式"
+    },
+    "toggles": {
+      "scrollOnUserInput": { "label": "输入时滚动到底部", "desc": "键入字符时自动滚回最新输出位置。" },
+      "rightClickPaste": { "label": "右键单击粘贴", "desc": "在终端内直接右键粘贴剪贴板文本（按住 Ctrl+右键可打开菜单）。" },
+      "focusFollowsMouse": { "label": "焦点跟随鼠标", "desc": "鼠标移入终端分屏时自动聚焦，无需额外点击。" },
+      "copyOnSelect": { "label": "选择时自动复制", "desc": "拖选终端文本松开鼠标后自动写入系统剪贴板。" },
+      "dedentOnCopy": { "label": "复制时去除公共缩进", "desc": "多行复制时自动剥离每行共有的前导空格。" },
+      "allowOsc52Clipboard": { "label": "允许写入剪贴板 (OSC 52)", "desc": "允许远端或本地 CLI 通过 OSC 52 序列安全写入剪贴板（禁止读取，单次上限 1MB）。" }
+    },
+    "sessions": {
+      "title": "管理活跃会话 ({{count}} 运行中)",
+      "refresh": "刷新",
+      "stopOne": "终止",
+      "stopAll": "终止全部",
+      "stopAllTitle": "终止全部终端会话",
+      "stopAllConfirm": "确定要终止所有运行中的本地 PTY 会话吗？",
+      "stoppedOne": "已终止该终端会话",
+      "stoppedAll": "已终止全部终端会话",
+      "restartDaemon": "重启守护进程",
+      "restartDaemonConfirm": "重启终端守护进程将断开所有本地持久终端并重新拉起服务，确认继续？",
+      "daemonRestarted": "终端守护进程已重启",
+      "daemonRestartFailed": "重启守护进程失败",
+      "exited": "已退出",
+      "empty": "当前没有活跃或已记录的本地 PTY 会话。"
+    },
+    "scrollback": {
+      "label": "回滚行数",
+      "desc": "单个终端在内存中保留的最大历史输出行数。"
+    },
+    "maxTerminals": {
+      "label": "运行中终端最大数量",
+      "desc": "允许同时保持运行状态的本地终端上限（4–256）。",
+      "systemLimit": "系统 PTY 上限 {{max}}",
+      "systemLimitUnavailable": "系统 PTY 上限：无法获取"
+    },
+    "wordSeparator": {
+      "label": "单词分隔符",
+      "desc": "双击选中文本时用于界定单词边界的字符集合。"
+    },
+    "workspaceHistory": {
+      "label": "按工作区保存 Shell 历史记录",
+      "desc": "在 macOS / Linux / WSL 下为每个项目工作区隔离独立的 Shell 命令历史文件。"
+    },
+    "powershell": {
+      "label": "PowerShell 版本",
+      "desc": "选择 Windows PowerShell 5.1 或跨平台 PowerShell 7+。",
+      "detected": "已检测到 PowerShell 7+：{{path}}",
+      "notDetected": "未检测到 PowerShell 7+ (pwsh.exe)。",
+      "downloadLink": "前往官方下载",
+      "modes": { "auto": "自动", "windows-powershell": "Windows PowerShell", "pwsh": "PowerShell 7+" }
+    },
+    "quickCommands": {
+      "title": "快捷命令库",
+      "addBtn": "添加命令",
+      "searchPlaceholder": "搜索命令名称或内容…",
+      "labelPlaceholder": "命令标题（如 启动开发服务）",
+      "commandPlaceholder": "命令内容（如 pnpm dev）",
+      "addedToast": "已添加快捷命令",
+      "deleteTitle": "删除快捷命令",
+      "empty": "暂无保存的快捷命令，点击右上角添加。",
+      "scopes": { "all": "全部范围", "global": "全局", "project": "项目", "host": "远程主机" }
+    }
+  },
+  "browser": {
+    "title": "浏览器",
+    "description": "配置内嵌浏览器的默认主页、搜索引擎、缩放比例、后台标签休眠、站点权限、链接路由、配置文件隔离、Cookie 清理、密码与扩展程序。",
+    "saveFailed": "保存浏览器设置失败",
+    "sections": {
+      "basic": "基础配置",
+      "links": "链路路由与链接点击",
+      "profilesCookies": "工作树、配置文件与 Cookie",
+      "passwords": "密码管理",
+      "extensions": "扩展程序"
+    },
+    "homepage": {
+      "label": "默认主页",
+      "desc": "留空时新建标签页展示导航新标签页；填写 http(s) 地址后新标签页将自动加载该主页。",
+      "invalidUrl": "请输入有效的 http:// 或 https:// 网址"
+    },
+    "searchEngine": {
+      "label": "默认搜索引擎",
+      "desc": "在地址栏输入关键词搜索时使用的搜索引擎。"
+    },
+    "defaultZoom": {
+      "label": "默认缩放",
+      "desc": "新打开网页标签的初始缩放比例。"
+    },
+    "memorySaver": {
+      "label": "内存节省（后台休眠）",
+      "desc": "自动休眠长时间未查看的后台浏览器标签页以释放内存（Agent 操控中的页面不会休眠）。",
+      "idleHoursLabel": "未查看时长",
+      "idleHoursDesc": "标签页处于后台超过该时长后自动进入休眠状态。",
+      "hoursUnit": "小时"
+    },
+    "identity": {
+      "label": "浏览器身份 (User-Agent)",
+      "desc": "清理模式隐藏 Electron / haoAgent 标识以获得最佳站点兼容性；切换后对新建标签页生效。",
+      "modes": { "clean": "清理模式", "native": "原生模式" }
+    },
+    "permissions": {
+      "label": "站点权限",
+      "desc": "按站点来源管理通知、摄像头/麦克风、定位与剪贴板权限决策。",
+      "addBtn": "添加规则",
+      "allow": "允许",
+      "deny": "拒绝",
+      "empty": "暂未配置自定义站点权限规则。",
+      "invalidOrigin": "请输入有效的站点 URL（如 https://example.com）或 *"
+    },
+    "linkRouting": {
+      "enabledLabel": "启用应用内链路路由",
+      "enabledDesc": "点击聊天或终端中的网页链接时优先在内嵌浏览器中打开。",
+      "shiftOpenLabel": "按住 Shift 在应用内打开",
+      "shiftOpenDesc": "外部链接按住 Shift 点击时强制在内嵌浏览器中打开。",
+      "backgroundLabel": "后台打开链接",
+      "backgroundDesc": "新打开的链接标签保持在后台，不打断当前阅读焦点。",
+      "openModeLabel": "链接打开方式",
+      "openModeDesc": "选择以侧边拆分视图或全屏标签页方式打开链接。",
+      "modes": { "split": "拆分视图", "tab": "标签页" }
+    },
+    "linkClick": {
+      "primaryLabel": "文件与 URL 链接单击行为",
+      "primaryDesc": "控制聊天和终端中左键点击文件或网址链接时的默认动作。",
+      "primaryModes": { "menu": "显示操作菜单", "open": "直接打开", "ctrl-files": "文件需 Ctrl+点击" },
+      "middleLabel": "中键单击行为",
+      "middleDesc": "控制鼠标中键点击链接时的动作。",
+      "middleModes": { "menu": "显示操作菜单", "open": "直接打开", "default": "系统默认" }
+    },
+    "worktree": {
+      "localhostBadgeLabel": "localhost 工作树标签",
+      "localhostBadgeDesc": "访问 localhost / 127.0.0.1 时在浏览器标签展示所属 Worktree 分支徽章。",
+      "profileScopeLabel": "新标签页使用的配置文件",
+      "profileScopeDesc": "选择所有会话共享 Cookie，或按仓库 / 工作区自动隔离登录态。",
+      "scopes": { "shared": "共享", "per-repo": "按仓库", "per-workspace": "按工作区" },
+      "sshRoutingLabel": "SSH 工作区流量路由",
+      "sshRoutingDesc": "选择远程 SSH 工作区的内嵌浏览器流量经由本机直连或 SSH 主机代理。",
+      "sshModes": { "local": "此设备", "ssh-host": "SSH 主机" }
+    },
+    "profiles": {
+      "label": "配置文件管理",
+      "desc": "选择要操作 Cookie / 扩展的配置文件，或新增自定义持久配置。",
+      "addBtn": "添加配置文件",
+      "namePlaceholder": "配置文件名称（如 测试账号）",
+      "addedToast": "已添加自定义浏览器配置文件",
+      "importedBadge": "已导入数据",
+      "importBtn": "导入数据"
+    },
+    "cookies": {
+      "suggestImportLabel": "登录页面建议导入登录信息",
+      "suggestImportDesc": "检测到站点登录框且尚无保存密码时提示从本机浏览器导入。",
+      "cleanupLabel": "清理当前配置文件 Cookie",
+      "cleanupDesc": "作用对象：{{partition}}",
+      "clearAllBtn": "清除全部 Cookie",
+      "clearGoogleBtn": "清除 Google Cookie",
+      "clearAllConfirm": "确定要清除当前浏览器配置文件的全部 Cookie 吗？你将需要重新登录已登录站点。",
+      "clearGoogleConfirm": "确定要清除当前配置文件下所有 Google / YouTube 相关域名的 Cookie 吗？",
+      "clearedToast": "已清除 {{count}} 条 Cookie"
+    },
+    "passwords": {
+      "promptSaveLabel": "提示保存密码",
+      "promptSaveDesc": "提交网页登录表单时提示加密保存至本机安全保险库。",
+      "biometricLabel": "生物识别验证",
+      "biometricDesc": "查看或自动填充已保存密码前需要通过系统生物识别验证。",
+      "biometricUnsupported": "当前操作系统平台暂不支持应用内生物识别弹窗验证，已自动停用。",
+      "importCsvBtn": "导入 CSV",
+      "addBtn": "添加密码",
+      "usernamePlaceholder": "用户名 / 邮箱",
+      "passwordPlaceholder": "密码",
+      "addFailed": "保存密码失败",
+      "addedToast": "已加密保存密码",
+      "deleteOne": "删除此条密码",
+      "empty": "暂未保存任何站点密码。",
+      "clearAllBtn": "删除所有密码数据",
+      "clearAllDesc": "永久清空本机加密保险库中的全部已保存密码。",
+      "clearAllConfirm": "确定要永久删除所有已保存的密码数据吗？此操作无法撤销。",
+      "clearedAllToast": "已删除 {{count}} 条密码记录",
+      "importedCsvToast": "已从 CSV 导入 {{count}} 条密码"
+    },
+    "extensions": {
+      "enableLabel": "启用扩展程序支持",
+      "enableDesc": "允许为当前配置文件加载已解压的 Chrome 扩展目录（受 Electron Webview API 边界约束）。",
+      "loadUnpackedBtn": "加载已解压扩展",
+      "loadFailed": "加载扩展失败",
+      "loadedToast": "已加载扩展：{{name}}",
+      "empty": "当前配置文件暂未加载扩展程序。"
     }
   }
 }

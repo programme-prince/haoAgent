@@ -409,6 +409,15 @@
     "noMatchingFiles": "暂无匹配文件",
     "duplicateFailed": "创建副本失败",
     "revealFailed": "无法在文件资源管理器中定位",
+    "moveFailed": "移动失败",
+    "movedItem": "已移动 {{name}} 至 {{dest}}",
+    "movedBatch": "已移动 {{count}} 项至 {{dest}}",
+    "rootFolderLabel": "根目录",
+    "moveConflictConfirm": "目标位置已存在同名项（{{error}}），是否自动重命名并保留两者？",
+    "uploadedToFolder": "已上传 {{count}} 个文件至 {{dest}}",
+    "uploadFailed": "上传文件失败",
+    "actionMove": "移动",
+    "uploadCapped": "仅上传了前 20 个文件（{{skipped}} 个未上传）",
     "deletedBatch_one": "已删除 {{count}} 项",
     "deletedBatch_other": "已删除 {{count}} 项",
     "duplicatedBatch_one": "已创建 {{count}} 个副本",
@@ -420,8 +429,7 @@
     "copyPathsTitle_one": "复制 {{count}} 个路径",
     "copyPathsTitle_other": "复制 {{count}} 个路径",
     "deleteItemsTitle_one": "删除 {{count}} 项",
-    "deleteItemsTitle_other": "删除 {{count}} 项"
-  },
+    "deleteItemsTitle_other": "删除 {{count}} 项"  },
   "subviews": {
     "runtimeLabels": {
       "acp": "ACP 智能体",

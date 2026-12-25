@@ -128,6 +128,30 @@ export function deleteSavedPassword(entryId: string): boolean {
   return true;
 }
 
+export function addSavedPassword(
+  originRaw: string,
+  username: string,
+  password: string
+): { ok: boolean; id?: string; error?: string } {
+  const origin = normalizeOrigin(originRaw);
+  if (!origin) return { ok: false, error: "请输入有效的 http:// 或 https:// 站点地址" };
+  if (!password) return { ok: false, error: "密码不能为空" };
+  try {
+    upsertVaultEntries([{ origin, username: username.trim(), password }]);
+    const saved = readVault().find((e) => e.origin === origin && e.username === username.trim());
+    return { ok: true, id: saved?.id };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "保存密码失败" };
+  }
+}
+
+export function clearAllSavedPasswords(): { removed: number } {
+  const vault = readVault();
+  const count = vault.length;
+  writeVault([]);
+  return { removed: count };
+}
+
 export async function importPasswordsFromProfile(
   browserId: BrowserImportSourceId,
   profileDir: string

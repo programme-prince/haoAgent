@@ -32,8 +32,13 @@ function makeMsg(content: string): MessageRecord {
 }
 
 describe("ContextMeter", () => {
-  it("uses the DeepSeek 128K fallback for DSH models and common non-Claude families", () => {
-    expect(getContextLimit('["deepseek-account","deepseek-flash"]', "dsh")).toBe(128_000);
+  it("uses 1M for DeepSeek V4/Flash models and 128K for legacy DeepSeek models", () => {
+    expect(getContextLimit('["deepseek-official","deepseek-flash"]', "dsh")).toBe(1_000_000);
+    expect(getContextLimit('["deepseek-account","deepseek-flash"]', "dsh", "DeepSeek-V4.1-Flash")).toBe(1_000_000);
+    expect(getContextLimit('["deepseek-official","deepseek-v4-pro"]', "dsh")).toBe(1_000_000);
+    expect(getContextLimit("deepseek-chat", "dsh")).toBe(128_000);
+    expect(getContextLimit("deepseek-reasoner", "dsh")).toBe(128_000);
+    expect(getContextLimit("deepseek-v3", "dsh")).toBe(128_000);
     expect(getContextLimit(undefined, "dsh")).toBe(128_000);
     expect(getContextLimit("glm-5.3-flash", "claude-sdk")).toBe(128_000);
     expect(getContextLimit("qwen3-coder", "opencode")).toBe(128_000);

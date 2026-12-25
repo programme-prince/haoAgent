@@ -81,7 +81,7 @@ export const ZH_CN_CORE_ERRORS = {
   "core.fileManagedByApp": "该文件由 haoAgent 管理，请在应用设置中修改",
   "core.fileOutsideDir": "文件位于当前目录外",
   "core.symlinkNotEditable": "无法直接修改符号链接",
-  "core.batchActionUnsupported": "批量操作仅支持删除或创建副本",
+  "core.batchActionUnsupported": "批量操作仅支持删除、移动或创建副本",
   "core.batchSelectionEmpty": "请至少选择一个文件或目录",
   "core.batchActionLimit": "单次批量操作不能超过 {{limit}} 项",
   "core.fileMissingRefresh": "文件或目录不存在，请刷新文件树",
@@ -90,6 +90,11 @@ export const ZH_CN_CORE_ERRORS = {
   "core.sameDirRenameRequired": "请选择同一目录下的名称",
   "core.targetNameExists": "目标名称已存在",
   "core.unknownFileAction": "未知的文件操作",
+  "core.moveDestDirInvalid": "目标目录不存在或不是文件夹",
+  "core.moveIntoSelf": "不能移动到自身或其子目录中",
+  "core.moveOverwriteTypeMismatch": "无法用文件覆盖目录或用目录覆盖文件",
+  "core.moveNameAllocFailed": "无法分配移动后的文件名",
+  "core.moveBaseCheckedOutElsewhere": "本地基础分支正在其他 Worktree 中使用，跳过更新",
 
   // git-workspace.ts
   "core.gitOutputTooLarge": "Git 输出过大，无法预览",
@@ -277,7 +282,7 @@ export const EN_US_CORE_ERRORS: Record<keyof typeof ZH_CN_CORE_ERRORS, string> =
   "core.fileManagedByApp": "This file is managed by haoAgent. Edit it in app settings.",
   "core.fileOutsideDir": "File is outside the current directory",
   "core.symlinkNotEditable": "Cannot modify symbolic links directly",
-  "core.batchActionUnsupported": "Batch actions only support delete or duplicate",
+  "core.batchActionUnsupported": "Batch actions only support delete, move, or duplicate",
   "core.batchSelectionEmpty": "Select at least one file or folder",
   "core.batchActionLimit": "Batch action cannot exceed {{limit}} items",
   "core.fileMissingRefresh": "File or folder does not exist. Refresh the file tree.",
@@ -286,6 +291,11 @@ export const EN_US_CORE_ERRORS: Record<keyof typeof ZH_CN_CORE_ERRORS, string> =
   "core.sameDirRenameRequired": "Choose a name in the same directory",
   "core.targetNameExists": "Target name already exists",
   "core.unknownFileAction": "Unknown file action",
+  "core.moveDestDirInvalid": "Target directory does not exist or is not a folder",
+  "core.moveIntoSelf": "Cannot move into itself or its own subdirectory",
+  "core.moveOverwriteTypeMismatch": "Cannot overwrite a directory with a file or vice versa",
+  "core.moveNameAllocFailed": "Unable to allocate a filename for the move",
+  "core.moveBaseCheckedOutElsewhere": "Local base branch is checked out in another worktree; skipping update",
 
   // git-workspace.ts
   "core.gitOutputTooLarge": "Git output is too large to preview",

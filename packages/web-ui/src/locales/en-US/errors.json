@@ -245,7 +245,7 @@
     "fileManagedByApp": "This file is managed by haoAgent. Edit it in app settings.",
     "fileOutsideDir": "File is outside the current directory",
     "symlinkNotEditable": "Cannot modify symbolic links directly",
-    "batchActionUnsupported": "Batch actions only support delete or duplicate",
+    "batchActionUnsupported": "Batch actions only support delete, move, or duplicate",
     "batchSelectionEmpty": "Select at least one file or folder",
     "batchActionLimit": "Batch action cannot exceed {{limit}} items",
     "fileMissingRefresh": "File or folder does not exist. Refresh the file tree.",
@@ -335,7 +335,12 @@
     "terminalCrossSessionDenied": "Terminal ID is already bound to another session and cannot be reused",
     "activeTerminalNotFound": "Active terminal not found",
     "exitedTerminalNoAuth": "Cannot grant Bot permissions to an exited terminal",
-    "sideChatUnsupportedRuntime": "{{runtime}} does not support tool-free side chat yet. Switch session engine."
+    "sideChatUnsupportedRuntime": "{{runtime}} does not support tool-free side chat yet. Switch session engine.",
+    "moveDestDirInvalid": "Target directory does not exist or is not a folder",
+    "moveIntoSelf": "Cannot move into itself or its own subdirectory",
+    "moveOverwriteTypeMismatch": "Cannot overwrite a directory with a file or vice versa",
+    "moveNameAllocFailed": "Unable to allocate a filename for the move",
+    "moveBaseCheckedOutElsewhere": "Local base branch is checked out in another worktree; skipping update"
   },
   "collab": {
     "remoteCliUnsupported": "Engine {{type}} does not support remote CLI. Switch engines or use a local proxy.",

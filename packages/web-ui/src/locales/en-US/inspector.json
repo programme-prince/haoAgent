@@ -409,6 +409,15 @@
     "noMatchingFiles": "No matching files",
     "duplicateFailed": "Duplicate failed",
     "revealFailed": "Unable to reveal in File Explorer",
+    "moveFailed": "Move failed",
+    "movedItem": "Moved {{name}} to {{dest}}",
+    "movedBatch": "Moved {{count}} items to {{dest}}",
+    "rootFolderLabel": "root folder",
+    "moveConflictConfirm": "An item with the same name already exists ({{error}}). Auto-rename and keep both?",
+    "uploadedToFolder": "Uploaded {{count}} file(s) to {{dest}}",
+    "uploadFailed": "Failed to upload files",
+    "actionMove": "Move",
+    "uploadCapped": "Only the first 20 files were uploaded ({{skipped}} skipped)",
     "deletedBatch_one": "Deleted {{count}} item",
     "deletedBatch_other": "Deleted {{count}} items",
     "duplicatedBatch_one": "Duplicated {{count}} file",
@@ -420,8 +429,7 @@
     "copyPathsTitle_one": "Copy {{count}} path",
     "copyPathsTitle_other": "Copy {{count}} paths",
     "deleteItemsTitle_one": "Delete {{count}} item",
-    "deleteItemsTitle_other": "Delete {{count}} items"
-  },
+    "deleteItemsTitle_other": "Delete {{count}} items"  },
   "subviews": {
     "runtimeLabels": {
       "acp": "ACP Agent",

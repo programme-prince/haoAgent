@@ -388,9 +388,17 @@ async function removeRemoteRecursive(fsImpl: WorkspaceFs, target: string): Promi
 export async function applyRemoteFileTreeAction(
   fsImpl: WorkspaceFs,
   rootDir: string,
-  input: unknown
-): Promise<{ path: string }> {
-  const { action, path: rawPath, destination: rawDest } = (input ?? {}) as Record<string, unknown>;
+  input: unknown,
+  claimedRels?: ReadonlySet<string>
+): Promise<{ path: string; skipped?: boolean }> {
+  const {
+    action,
+    path: rawPath,
+    destination: rawDest,
+    destinationDir: rawDestDir,
+    conflictStrategy: rawStrategy,
+    claimedRels: rawClaimedRels,
+  } = (input ?? {}) as Record<string, unknown>;
   const rel = assertValidRemoteTreeRel(rawPath);
   const target = resolveSafeRemotePath(rootDir, rel);
   if (!target) throw new SshError("config", "文件路径无效");
@@ -408,6 +416,76 @@ export async function applyRemoteFileTreeAction(
       if (existingTarget) throw new SshError("config", "目标名称已存在");
       await fsImpl.mkdir(target);
       break;
+    }
+    case "move": {
+      if (!existingTarget) throw new SshError("config", "文件或目录不存在，请刷新文件树");
+      const conflictStrategy =
+        rawStrategy === "rename" || rawStrategy === "overwrite" ? rawStrategy : "error";
+      const claimedRels =
+        rawClaimedRels instanceof Set ? (rawClaimedRels as Set<string>) : undefined;
+      let destDirRel = "";
+      let baseName = rel.slice(rel.lastIndexOf("/") + 1);
+      if (typeof rawDest === "string" && rawDest.length > 0) {
+        const destRel = assertValidRemoteTreeRel(rawDest);
+        const slash = destRel.lastIndexOf("/");
+        destDirRel = slash >= 0 ? destRel.slice(0, slash) : "";
+        baseName = slash >= 0 ? destRel.slice(slash + 1) : destRel;
+      } else if (typeof rawDestDir === "string" && rawDestDir.length > 0) {
+        destDirRel = assertValidRemoteTreeRel(rawDestDir);
+      }
+      if (destDirRel === rel || destDirRel.startsWith(rel + "/")) {
+        throw new SshError("config", "不能移动到自身或其子目录中");
+      }
+      if (destDirRel) {
+        const destDirAbs = resolveSafeRemotePath(rootDir, destDirRel);
+        if (!destDirAbs) throw new SshError("config", "目标路径无效");
+        const destDirStat = await remoteEntryExists(fsImpl, destDirAbs);
+        if (!destDirStat || !destDirStat.isDirectory || destDirStat.isSymbolicLink) {
+          throw new SshError("config", "目标目录不存在或不是文件夹");
+        }
+      }
+      let finalRel = destDirRel ? `${destDirRel}/${baseName}` : baseName;
+      if (finalRel === rel) return { path: rel, skipped: true };
+      let next = resolveSafeRemotePath(rootDir, finalRel);
+      if (!next) throw new SshError("config", "目标路径无效");
+      await assertRemoteParentWithinRoot(fsImpl, rootDir, next);
+      const existingDest = await remoteEntryExists(fsImpl, next);
+      // A name claimed earlier in the same batch must never be overwritten: the
+      // previous item's content is still on disk until its own move completes.
+      const claimedByBatch = claimedRels?.has(finalRel) ?? false;
+      if (existingDest || claimedByBatch) {
+        if (conflictStrategy === "error") {
+          throw new SshError("config", "目标名称已存在");
+        }
+        if (conflictStrategy === "overwrite" && existingDest && !claimedByBatch) {
+          if (existingDest.isDirectory !== existingTarget.isDirectory) {
+            throw new SshError("config", "无法用文件覆盖目录或用目录覆盖文件");
+          }
+          await removeRemoteRecursive(fsImpl, next);
+        } else {
+          const dot = baseName.lastIndexOf(".");
+          let allocated = "";
+          for (let idx = 1; idx <= 200; idx++) {
+            const suffix = idx === 1 ? " 副本" : ` 副本 ${idx}`;
+            const candidateName =
+              dot > 0 && dot < baseName.length - 1
+                ? `${baseName.slice(0, dot)}${suffix}${baseName.slice(dot)}`
+                : `${baseName}${suffix}`;
+            const candidateRel = destDirRel ? `${destDirRel}/${candidateName}` : candidateName;
+            if (claimedRels?.has(candidateRel)) continue;
+            const candidateAbs = resolveSafeRemotePath(rootDir, candidateRel);
+            if (candidateAbs && !(await remoteEntryExists(fsImpl, candidateAbs))) {
+              allocated = candidateRel;
+              next = candidateAbs;
+              break;
+            }
+          }
+          if (!allocated) throw new SshError("config", "无法分配移动后的文件名");
+          finalRel = allocated;
+        }
+      }
+      await fsImpl.rename(target, next);
+      return { path: finalRel };
     }
     case "rename":
     case "duplicate": {
@@ -469,9 +547,9 @@ export async function applyRemoteFileTreeBatchAction(
   rootDir: string,
   input: unknown
 ): Promise<{ results: Array<{ path: string; destination?: string; ok: boolean; error?: string }>; succeeded: number; failed: number }> {
-  const { action, paths } = (input ?? {}) as Record<string, unknown>;
-  if (action !== "delete" && action !== "duplicate") {
-    throw new SshError("config", "批量操作仅支持删除或创建副本");
+  const { action, paths, destinationDir, conflictStrategy } = (input ?? {}) as Record<string, unknown>;
+  if (action !== "delete" && action !== "duplicate" && action !== "move") {
+    throw new SshError("config", "批量操作仅支持删除、移动或创建副本");
   }
   if (!Array.isArray(paths) || paths.length === 0) {
     throw new SshError("config", "请至少选择一个文件或目录");
@@ -480,15 +558,30 @@ export async function applyRemoteFileTreeBatchAction(
     throw new SshError("config", `单次批量操作不能超过 ${MAX_BATCH_FILE_ACTIONS} 项`);
   }
   const normalizedPaths = paths.map((entry) => (typeof entry === "string" ? entry : ""));
-  const targets = action === "delete" ? dedupeNestedRemotePaths(normalizedPaths) : Array.from(new Set(normalizedPaths));
+  const targets =
+    action === "delete" || action === "move"
+      ? dedupeNestedRemotePaths(normalizedPaths)
+      : Array.from(new Set(normalizedPaths));
   const results: Array<{ path: string; destination?: string; ok: boolean; error?: string }> = [];
   let succeeded = 0;
   let failed = 0;
+  // Destinations allocated earlier in this batch (rename fallbacks and claimed
+  // names) so a later item cannot overwrite the previous item's content.
+  const batchClaimedDests = new Set<string>();
   for (const rel of targets) {
     try {
       if (action === "delete") {
         await applyRemoteFileTreeAction(fsImpl, rootDir, { action: "delete", path: rel });
         results.push({ path: rel, ok: true });
+      } else if (action === "move") {
+        const moved = await applyRemoteFileTreeAction(fsImpl, rootDir, {
+          action: "move",
+          path: rel,
+          destinationDir: typeof destinationDir === "string" ? destinationDir : "",
+          conflictStrategy,
+        }, batchClaimedDests);
+        if (!moved.skipped) batchClaimedDests.add(moved.path);
+        results.push({ path: rel, destination: moved.path, ok: true });
       } else {
         const slash = rel.lastIndexOf("/");
         const parentRel = slash >= 0 ? rel.slice(0, slash + 1) : "";

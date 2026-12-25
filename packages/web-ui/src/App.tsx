@@ -8,6 +8,7 @@ import { formatMessageError, localizeDaemonError } from "./i18n/daemon-compat.js
 import { localizeNotification } from "./i18n/localize-notification.js";
 import {
   cloneDefaultNotificationPreferences,
+  cloneDefaultKeyboardShortcuts,
   CODEX_THREAD_BUSY_NOTICE,
   DEFAULT_COMPOSER_ASSIST_PREFERENCES,
   EMPTY_REPLY_NOTICE,
@@ -59,10 +60,20 @@ import {
   syncUiLocaleToDaemon,
   type FileTreeAction,
   type FileTreeBatchAction,
+  type FileTreeMoveConflictStrategy,
   type FileTreeScope,
   type DaemonWsHandle,
   type WsConnectionState,
 } from "./api.js";
+import {
+  clearActiveFileTreeDrag,
+  formatTreeDropReferences,
+  hasFileTreeDragMime,
+  isImageFileName,
+  parseFileTreeDragPayload,
+  rewriteMovedPath,
+  type FileTreeDragPayload,
+} from "./file-tree-drag.js";
 import {
   buildPastedImageName,
   copyRichMessageToClipboard,
@@ -94,6 +105,11 @@ import { ProjectSettings } from "./components/ProjectSettings.js";
 import { BotActions } from "./components/SidebarActions.js";
 import { SessionGroups, SessionGroupDialog, useSessionGroups } from "./components/SessionGroups.js";
 import { CommandPalette, useCommandPalette } from "./components/CommandPalette.js";
+import {
+  getBrowserShortcutBindings,
+  matchShortcutEvent,
+  resolveShortcutChord,
+} from "./shortcuts/registry.js";
 import { SessionSearch, SidebarMessageSearch } from "./components/SessionSearch.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
@@ -587,7 +603,32 @@ export function App() {
   const [botsOpen, setBotsOpen] = useState(true);
   const [paletteQuery, setPaletteQuery] = useState("");
   const sidebarSearchRef = useRef<HTMLInputElement>(null);
-  const palette = useCommandPalette();
+  const shortcutPrefs = systemInfo?.settings.shortcuts ?? cloneDefaultKeyboardShortcuts();
+  const shortcutPrefsRef = useRef(shortcutPrefs);
+  shortcutPrefsRef.current = shortcutPrefs;
+  // undefined: no user binding (fall back to each consumer's built-in default);
+  // null: user explicitly unbound the action.
+  const hasOwnBinding = (prefs: typeof shortcutPrefs, id: string) =>
+    Object.prototype.hasOwnProperty.call(prefs.bindings ?? {}, id);
+  const commandPaletteChord = hasOwnBinding(shortcutPrefs, "app.commandPalette")
+    ? resolveShortcutChord("app.commandPalette", shortcutPrefs)
+    : undefined;
+  const palette = useCommandPalette(commandPaletteChord);
+
+  const browserSettingsConfig = systemInfo?.settings.browser;
+  useEffect(() => {
+    const bridge = (window as Window & { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+    if (!bridge || !browserSettingsConfig) return;
+    void bridge.setIdentityMode?.(browserSettingsConfig.identityMode).catch(() => {});
+    void bridge.setSitePermissions?.(browserSettingsConfig.sitePermissions).catch(() => {});
+  }, [browserSettingsConfig?.identityMode, browserSettingsConfig?.sitePermissions]);
+
+  useEffect(() => {
+    const bridge = (window as Window & { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+    if (bridge?.updateShortcuts) {
+      void bridge.updateShortcuts(getBrowserShortcutBindings(shortcutPrefs)).catch(() => {});
+    }
+  }, [shortcutPrefs]);
   const [searchText, setSearchText] = useState("");
   const [itemTarget, setItemTarget] = useState<{ id: string; closed: boolean }>();
   const [searchScope, setSearchScope] = useState<string | null>(null);
@@ -679,7 +720,7 @@ export function App() {
   const [inspectedRevision, setInspectedRevision] = useState<InspectedRevisionState | null>(null);
   const [activeJumpMsgId, setActiveJumpMsgId] = useState<string>("");
   const [uploadingFiles, setUploadingFiles] = useState(false);
-  const [composerDragOver, setComposerDragOver] = useState(false);
+  const [composerDragOver, setComposerDragOver] = useState<null | "files" | "tree">(null);
   const composerDragDepthRef = useRef(0);
   const [lightboxState, setLightboxState] = useState<{
     images: LightboxImageItem[];
@@ -764,20 +805,44 @@ export function App() {
   const currentSendInputs = useRef(sendInputs);
   currentSendInputs.current = sendInputs;
   const terminalPrefs = useTerminalPreferences();
+  const terminalSettingsConfig = systemInfo?.settings.terminal;
+  useEffect(() => {
+    if (!terminalSettingsConfig || !window.__HAOAGENT_TERMINAL__?.setRuntimeConfig) return;
+    void window.__HAOAGENT_TERMINAL__.setRuntimeConfig({
+      maxTerminals: terminalSettingsConfig.maxTerminals,
+      powershellVersion: terminalSettingsConfig.powershellVersion,
+      workspaceShellHistory: terminalSettingsConfig.workspaceShellHistory,
+    }).catch(() => {});
+  }, [
+    terminalSettingsConfig?.maxTerminals,
+    terminalSettingsConfig?.powershellVersion,
+    terminalSettingsConfig?.workspaceShellHistory,
+  ]);
   const { prefs: chatAppearance } = useChatAppearance();
   const floating = useTerminals("floating", terminalPrefs.value.directory || terminalPrefs.home, true, terminalPrefs.value.shell, true);
   useEffect(() => {
-    if (!floating.available || !terminalPrefs.value.key) return;
+    if (!floating.available) return;
+    const configured = resolveShortcutChord("terminal.toggleFloating", shortcutPrefs);
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.getModifierState("AltGraph") || e.metaKey || e.shiftKey || !e.ctrlKey || !e.altKey ||
-        e.code !== `Key${terminalPrefs.value.key}` || document.querySelector('[aria-modal="true"]')) return;
+      if (e.isComposing || e.getModifierState("AltGraph") || document.querySelector('[aria-modal="true"]')) return;
+      const matched = configured
+        ? matchShortcutEvent(e, configured)
+        : Boolean(
+            terminalPrefs.value.key &&
+              !e.metaKey &&
+              !e.shiftKey &&
+              e.ctrlKey &&
+              e.altKey &&
+              e.code === `Key${terminalPrefs.value.key}`
+          );
+      if (!matched) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       if (!e.repeat) floating.toggle();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  });
+  }, [floating.available, floating.toggle, shortcutPrefs, terminalPrefs.value.key]);
   const toolOutputsRef = useRef<ReturnType<typeof useToolOutputs> | null>(null);
   const terminalOpHandlerRef = useRef<((op: TerminalBotOperationRequest) => void) | null>(null);
   const remote = useRemoteHosts(op => {
@@ -811,8 +876,7 @@ export function App() {
     false,
     () => toolOutputsRef.current?.select(""),
     activeChannel?.hostId
-      ? {
-          hostId: activeChannel.hostId,
+      ? {          hostId: activeChannel.hostId,
           host: activeChannelRemoteHost,
           onDisconnected: (hostId) => {
             const target = remote.hosts.find((h) => h.id === hostId);
@@ -830,6 +894,9 @@ export function App() {
             });
           },
         }
+      : undefined,
+    hasOwnBinding(shortcutPrefs, "terminal.toggleDock")
+      ? resolveShortcutChord("terminal.toggleDock", shortcutPrefs)
       : undefined
   );
   const terminalsSelectRef = useRef(terminals.select);
@@ -1134,38 +1201,63 @@ export function App() {
   useEffect(() => {
     if (child) return;
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod || e.altKey || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
-          (e.target as HTMLElement | null)?.closest?.(".monaco-editor, .monaco-diff-editor, .xterm, .term-screen")) return;
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        (e.target as HTMLElement | null)?.closest?.(".monaco-editor, .monaco-diff-editor, .xterm, .term-screen")
+      ) {
+        return;
+      }
+      if (document.querySelector("[aria-modal=true]")) return;
       const target = e.target as HTMLElement | null;
       const isEditing =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         Boolean(target?.isContentEditable);
+      const prefs = shortcutPrefsRef.current;
 
-      const key = e.key.toLowerCase();
-      if (document.querySelector("[aria-modal=true]")) return;
-      if (key === "f" && e.shiftKey) {
+      if (matchShortcutEvent(e, resolveShortcutChord("app.globalSearch", prefs))) {
         e.preventDefault();
         setSearchScope("");
         return;
       }
-      if (key === "b" && !e.shiftKey) {
+      if (matchShortcutEvent(e, resolveShortcutChord("app.toggleSidebar", prefs))) {
         e.preventDefault();
         setShowSidebar((v) => !v);
-      } else if (key === "," && !e.shiftKey) {
+        return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("app.toggleInspector", prefs))) {
+        e.preventDefault();
+        setShowInspector((v) => !v);
+        return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("app.openSettings", prefs))) {
         e.preventDefault();
         toggleSettings();
-      } else if (key === "t" && e.shiftKey) {
+        return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("app.reopenClosedTab", prefs))) {
         e.preventDefault();
         reopenLastClosedTabRef.current();
-      } else if (!isEditing && key === "n" && e.shiftKey) {
+        return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("chat.focusComposer", prefs))) {
+        e.preventDefault();
+        requestAnimationFrame(() => composerRef.current?.focus());
+        return;
+      }
+      if (!isEditing && matchShortcutEvent(e, resolveShortcutChord("chat.newGroup", prefs))) {
         e.preventDefault();
         setShowCreateGroup(true);
-      } else if (!isEditing && key === "n" && !e.shiftKey) {
+        return;
+      }
+      if (!isEditing && matchShortcutEvent(e, resolveShortcutChord("chat.newBot", prefs))) {
         e.preventDefault();
         setShowCreateBot(true);
-      } else if (!isEditing && key === "k" && !e.shiftKey) {
+        return;
+      }
+      if (!isEditing && matchShortcutEvent(e, resolveShortcutChord("app.toggleSkillsView", prefs))) {
         e.preventDefault();
         closeSettings();
         setWorkspaceView((v) => (v === "skills" ? "chat" : "skills"));
@@ -3290,34 +3382,98 @@ export function App() {
     showToastMsg(tc("toast.attachedToComposer"));
   };
 
+  const detectComposerDropKind = (dt: DataTransfer | null): null | "files" | "tree" => {
+    if (!dt) return null;
+    if (hasFileTreeDragMime(dt)) return "tree";
+    if (dt.types && Array.from(dt.types).includes("Files")) return "files";
+    return null;
+  };
+
   const handleComposerDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
+    const kind = detectComposerDropKind(e.dataTransfer);
+    if (!kind) return;
     e.preventDefault();
     composerDragDepthRef.current += 1;
-    setComposerDragOver(true);
+    setComposerDragOver(kind);
   };
 
   const handleComposerDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
+    const kind = detectComposerDropKind(e.dataTransfer);
+    if (!kind) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
-    if (!composerDragOver) setComposerDragOver(true);
+    if (composerDragOver !== kind) setComposerDragOver(kind);
   };
 
   const handleComposerDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
+    const kind = detectComposerDropKind(e.dataTransfer);
+    if (!kind) return;
     e.preventDefault();
     composerDragDepthRef.current = Math.max(0, composerDragDepthRef.current - 1);
     if (composerDragDepthRef.current === 0) {
-      setComposerDragOver(false);
+      setComposerDragOver(null);
+    }
+  };
+
+  const handleTreePayloadDroppedInComposer = async (payload: FileTreeDragPayload, forcePathOnly: boolean) => {
+    const sameWorkspace =
+      Boolean(activeChannel) &&
+      payload.scope.kind === "channels" &&
+      payload.scope.id === activeChannel!.id;
+    const imageItems = forcePathOnly
+      ? []
+      : payload.items.filter((item) => item.type === "file" && isImageFileName(item.name));
+    const refItems = forcePathOnly
+      ? payload.items
+      : payload.items.filter((item) => !(item.type === "file" && isImageFileName(item.name)));
+
+    const fallbackRefItems = [...refItems];
+    if (imageItems.length > 0) {
+      const filesToAttach: File[] = [];
+      for (const item of imageItems) {
+        try {
+          const url =
+            payload.scope.kind === "channels"
+              ? getChannelFileRawUrl(payload.scope.id, item.relPath, payload.scope.workspace ? "workspace" : undefined)
+              : `${getApiBase()}/api/v1/bots/${encodeURIComponent(payload.scope.id)}/file/raw?path=${encodeURIComponent(item.relPath)}`;
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          filesToAttach.push(new File([blob], item.name, { type: blob.type || "image/png" }));
+        } catch {
+          fallbackRefItems.push(item);
+        }
+      }
+      if (filesToAttach.length > 0) {
+        void handleUploadFiles(filesToAttach);
+      }
+    }
+
+    if (fallbackRefItems.length > 0) {
+      const text = formatTreeDropReferences(fallbackRefItems, !sameWorkspace);
+      if (composerRef.current) {
+        composerRef.current.insertText(text);
+      } else {
+        setDraft((prior) => `${prior}${prior && !/\s$/.test(prior) ? " " : ""}${text} `);
+      }
+      requestAnimationFrame(() => composerRef.current?.focus());
     }
   };
 
   const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer?.types?.includes("Files")) return;
+    const kind = detectComposerDropKind(e.dataTransfer);
+    if (!kind) return;
     e.preventDefault();
     composerDragDepthRef.current = 0;
-    setComposerDragOver(false);
+    setComposerDragOver(null);
+    if (kind === "tree") {
+      const payload = parseFileTreeDragPayload(e.dataTransfer);
+      clearActiveFileTreeDrag();
+      if (payload && payload.items.length > 0) {
+        void handleTreePayloadDroppedInComposer(payload, e.shiftKey);
+      }
+      return;
+    }
     const { files, skippedDirectoryCount } = extractClipboardFiles(e.dataTransfer);
     if (skippedDirectoryCount > 0) {
       showToastMsg(files.length > 0 ? tc("toast.skippedFoldersSome") : tc("toast.folderDropUnsupported"));
@@ -4215,8 +4371,59 @@ export function App() {
     }
   };
 
-  const handleFileTreeBatchMutation = async (scope: FileTreeScope, action: FileTreeBatchAction, paths: string[]) => {
-    if (action !== "delete") return api.applyFileTreeBatchAction(scope, action, paths);
+  const rewriteOpenTabsForMoves = (
+    scope: FileTreeScope,
+    moves: Array<{ from: string; to: string }>
+  ) => {
+    if (moves.length === 0) return;
+    const isWin = navigator.platform.startsWith("Win");
+    const sameScope = (tab: OpenFileTab) =>
+      scope.kind === "bots"
+        ? tab.botId === scope.id
+        : tab.channelId === scope.id && tab.scope === (scope.workspace ? "workspace" : "channel");
+    const makeTabId = (tab: OpenFileTab, relPath: string) =>
+      scope.kind === "bots"
+        ? `file:${tab.botId}:${relPath}`
+        : `${scope.workspace ? "wsfile" : "chfile"}:${tab.channelId}:${relPath}`;
+    const idMap = new Map<string, string>();
+    setOpenFileTabs((previous) =>
+      previous.map((tab) => {
+        if (!sameScope(tab)) return tab;
+        for (const move of moves) {
+          const nextRel = rewriteMovedPath(tab.relPath, move.from, move.to, isWin);
+          if (nextRel !== null && nextRel !== tab.relPath) {
+            const nextTabId = makeTabId(tab, nextRel);
+            idMap.set(tab.tabId, nextTabId);
+            return {
+              ...tab,
+              tabId: nextTabId,
+              relPath: nextRel,
+              fileName: nextRel.split("/").pop() || nextRel,
+            };
+          }
+        }
+        return tab;
+      })
+    );
+    if (idMap.size > 0) {
+      setActiveFileTabId((current) => idMap.get(current) ?? current);
+      setPinnedTabKeys((previous) =>
+        previous.map((tabKey) =>
+          tabKey.startsWith("ft:") && idMap.has(tabKey.slice(3))
+            ? `ft:${idMap.get(tabKey.slice(3))}`
+            : tabKey
+        )
+      );
+    }
+  };
+
+  const handleFileTreeBatchMutation = async (
+    scope: FileTreeScope,
+    action: FileTreeBatchAction,
+    paths: string[],
+    options?: { destinationDir?: string; conflictStrategy?: FileTreeMoveConflictStrategy }
+  ) => {
+    if (action !== "delete" && action !== "move") return api.applyFileTreeBatchAction(scope, action, paths, options);
     const key = (value: string) => navigator.platform.startsWith("Win") ? value.toLowerCase() : value;
     const matchesAny = (roots: string[]) => (tab: OpenFileTab) => {
       const sameScope = scope.kind === "bots"
@@ -4230,7 +4437,14 @@ export function App() {
     if (openFileTabs.some(tab => matchesAny(requestedRoots)(tab) && tab.isDirty)) {
       throw new Error(tc("toast.saveOpenedInSelection"));
     }
-    const result = await api.applyFileTreeBatchAction(scope, "delete", paths);
+    const result = await api.applyFileTreeBatchAction(scope, action, paths, options);
+    if (action === "move") {
+      const movedPairs = result.results
+        .filter((entry) => entry.ok && entry.destination && entry.destination !== entry.path)
+        .map((entry) => ({ from: entry.path, to: entry.destination! }));
+      rewriteOpenTabsForMoves(scope, movedPairs);
+      return result;
+    }
     const deletedRoots = result.results.filter(entry => entry.ok).map(entry => key(entry.path));
     if (deletedRoots.length > 0) {
       const matchesDeleted = matchesAny(deletedRoots);
@@ -4243,8 +4457,16 @@ export function App() {
     return result;
   };
 
-  const handleFileTreeMutation = async (scope: FileTreeScope, action: FileTreeAction, relative: string, destination?: string) => {
-    if (action !== "rename" && action !== "delete") return api.applyFileTreeAction(scope, action, relative, destination);
+  const handleFileTreeMutation = async (
+    scope: FileTreeScope,
+    action: FileTreeAction,
+    relative: string,
+    destination?: string,
+    options?: { destinationDir?: string; conflictStrategy?: FileTreeMoveConflictStrategy }
+  ) => {
+    if (action !== "rename" && action !== "delete" && action !== "move") {
+      return api.applyFileTreeAction(scope, action, relative, destination, options);
+    }
     const key = (value: string) => navigator.platform.startsWith("Win") ? value.toLowerCase() : value;
     const root = key(relative);
     const matches = (tab: OpenFileTab) => {
@@ -4257,7 +4479,13 @@ export function App() {
     if (openFileTabs.some(tab => matches(tab) && tab.isDirty)) {
       throw new Error(tc("toast.saveOpenedInTarget"));
     }
-    const result = await api.applyFileTreeAction(scope, action, relative, destination);
+    const result = await api.applyFileTreeAction(scope, action, relative, destination, options);
+    if (action === "move" || action === "rename") {
+      if (!result.skipped && result.path && result.path !== relative) {
+        rewriteOpenTabsForMoves(scope, [{ from: relative, to: result.path }]);
+      }
+      return result;
+    }
     const removed = new Set(openFileTabs.filter(matches).map(tab => tab.tabId));
     setOpenFileTabs(previous => previous.filter(tab => !matches(tab)));
     setActiveFileTabId(current => removed.has(current) ? "" : current);
@@ -7776,7 +8004,7 @@ export function App() {
                 >
                   {composerDragOver && (
                     <div className="composer-drop-overlay" aria-hidden="true">
-                      {tc("composer.dropHint")}
+                      {composerDragOver === "tree" ? tc("composer.dropTreeHint") : tc("composer.dropHint")}
                     </div>
                   )}
                   <input
@@ -8299,7 +8527,7 @@ export function App() {
               />
             );
           })}
-          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
+          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
             remoteHosts={remote.hosts} onOpenRemoteTerminal={openRemoteTerminal}
             onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         </main>
@@ -8308,6 +8536,7 @@ export function App() {
           tabs={openBrowserTabs}
           activeTabId={activeBrowserTabId}
           hidden={showSettings || workspaceView !== "chat" || !activeBrowserTabId || Boolean(expandedTerminal)}
+          browserPrefs={browserSettingsConfig}
           layoutMode={browserLayoutMode}
           splitWidth={browserSplitWidth}
           resizeHandle={
@@ -8360,7 +8589,7 @@ export function App() {
           />
         )}
 
-        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
+        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         {/* Right Inspector Panel */}
         {sideVisible && sideSource && activeChannel && (
           <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name}

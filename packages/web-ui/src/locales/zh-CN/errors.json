@@ -245,7 +245,7 @@
     "fileManagedByApp": "该文件由 haoAgent 管理，请在应用设置中修改",
     "fileOutsideDir": "文件位于当前目录外",
     "symlinkNotEditable": "无法直接修改符号链接",
-    "batchActionUnsupported": "批量操作仅支持删除或创建副本",
+    "batchActionUnsupported": "批量操作仅支持删除、移动或创建副本",
     "batchSelectionEmpty": "请至少选择一个文件或目录",
     "batchActionLimit": "单次批量操作不能超过 {{limit}} 项",
     "fileMissingRefresh": "文件或目录不存在，请刷新文件树",
@@ -335,7 +335,12 @@
     "terminalCrossSessionDenied": "终端 ID 已绑定到其他会话，禁止跨会话复用",
     "activeTerminalNotFound": "未找到对应的活跃终端",
     "exitedTerminalNoAuth": "已退出的终端无法授予 Bot 操作权限",
-    "sideChatUnsupportedRuntime": "{{runtime}} 暂不支持无工具旁聊，请切换会话引擎"
+    "sideChatUnsupportedRuntime": "{{runtime}} 暂不支持无工具旁聊，请切换会话引擎",
+    "moveDestDirInvalid": "目标目录不存在或不是文件夹",
+    "moveIntoSelf": "不能移动到自身或其子目录中",
+    "moveOverwriteTypeMismatch": "无法用文件覆盖目录或用目录覆盖文件",
+    "moveNameAllocFailed": "无法分配移动后的文件名",
+    "moveBaseCheckedOutElsewhere": "本地基础分支正在其他 Worktree 中使用，跳过更新"
   },
   "collab": {
     "remoteCliUnsupported": "引擎 {{type}} 不支持远端 CLI，请切换引擎或使用本地代理",

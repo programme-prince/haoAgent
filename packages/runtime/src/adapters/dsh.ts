@@ -62,6 +62,7 @@ interface DshProbeFailureEntry {
 }
 
 const dshModelsCache = new Map<string, DshModelsCacheEntry>();
+const dshCalibratedWindows = new Map<string, number>();
 const dshProbeFailures = new Map<string, DshProbeFailureEntry>();
 const dshProbeInFlight = new Map<string, Promise<{ models: RuntimeModelOption[]; message?: string }>>();
 
@@ -78,14 +79,40 @@ export function getCachedDshModels(bin?: string): RuntimeModelOption[] {
   return dshModelsCache.get(cacheKey(bin))?.models ?? [];
 }
 
+function applyCalibratedWindows(models: RuntimeModelOption[]): RuntimeModelOption[] {
+  if (dshCalibratedWindows.size === 0) return models;
+  return models.map((model) => {
+    const calibrated = dshCalibratedWindows.get(model.id);
+    return calibrated ? { ...model, contextWindow: calibrated } : model;
+  });
+}
+
 export function cacheDshModels(bin: string | undefined, models: RuntimeModelOption[]): void {
   if (models.length === 0) return;
-  dshModelsCache.set(cacheKey(bin), { models, probedAt: Date.now() });
+  dshModelsCache.set(cacheKey(bin), { models: applyCalibratedWindows(models), probedAt: Date.now() });
   dshProbeFailures.delete(cacheKey(bin));
+}
+
+export function updateCachedDshModelContextWindow(
+  bin: string | undefined,
+  modelId: string | undefined,
+  contextWindow: number
+): void {
+  if (!modelId || !Number.isFinite(contextWindow) || contextWindow <= 0) return;
+  const rounded = Math.round(contextWindow);
+  dshCalibratedWindows.set(modelId, rounded);
+  const key = cacheKey(bin);
+  const entry = dshModelsCache.get(key);
+  if (!entry) return;
+  const updated = entry.models.map((m) =>
+    m.id === modelId ? { ...m, contextWindow: rounded } : m
+  );
+  dshModelsCache.set(key, { ...entry, models: updated });
 }
 
 export function clearDshModelsCache(): void {
   dshModelsCache.clear();
+  dshCalibratedWindows.clear();
   dshProbeFailures.clear();
   dshProbeInFlight.clear();
   commandPathCache.clear();
@@ -935,10 +962,13 @@ export class DshAdapter implements AgentRuntimeAdapter {
       onConfigState: (state: AcpConfigState) => {
         cacheDshModels(bin, state.models);
       },
-      onContextUsage: (sessionId, usage) => {
+      onContextUsage: (sessionId, usage, modelId) => {
         const key = `${cwd}\0${sessionId}`;
         this.latestContextUsage.delete(key);
         this.latestContextUsage.set(key, usage);
+        if (usage.window && usage.window > 0) {
+          updateCachedDshModelContextWindow(bin, modelId, usage.window);
+        }
         if (this.latestContextUsage.size > DSH_CONTEXT_CACHE_LIMIT) {
           const oldestKey = this.latestContextUsage.keys().next().value;
           if (oldestKey !== undefined) this.latestContextUsage.delete(oldestKey);
