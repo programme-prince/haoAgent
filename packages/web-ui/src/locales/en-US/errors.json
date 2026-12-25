@@ -1,4 +1,5 @@
 {
+  "FEISHU_ACCOUNT_IN_USE": "This Feishu app is still referenced by {{count}} channel mapping(s). Remove those mappings first.",
   "agentHistory": {
     "desktopOnly": "Open the main desktop window to view agent session history.",
     "projectRemoved": "The project was removed. Refresh this view.",

@@ -108,6 +108,7 @@ describe("FeishuGatewayAdapter", () => {
     expect(received).toHaveLength(2);
     expect(received[0]).toEqual({
       platform: "feishu",
+      accountId: "feishu_default",
       externalId: "oc_group_1",
       externalMessageId: "om_1",
       text: "hello world",
@@ -209,6 +210,7 @@ describe("FeishuGatewayAdapter", () => {
     expect(okRes.card?.type).toBe("raw");
     expect(decisions[0]).toEqual({
       platform: "feishu",
+      accountId: "feishu_default",
       externalId: "oc_1",
       approvalId: "apr_1",
       decision: "allow",
@@ -371,6 +373,41 @@ describe("FeishuGatewayAdapter", () => {
     await adapter.stop();
     expect(adapter.isRunning()).toBe(false);
     expect(fakeWs.close).toHaveBeenCalledWith({ force: true });
+  });
+
+  it("propagates custom accountId into inbound and approval decision events", async () => {
+    const inbound: ImInboundMessageEvent[] = [];
+    const decisions: ImApprovalDecisionEvent[] = [];
+    const adapter = new FeishuGatewayAdapter({
+      accountId: "fapp_custom_42",
+      appId: "cli_custom",
+      appSecret: "sec_custom",
+      enableWs: false,
+      onInboundMessage: (ev) => {
+        inbound.push(ev);
+      },
+      onApprovalDecision: async (ev) => {
+        decisions.push(ev);
+        return { ok: true, message: "Approved" };
+      },
+    });
+    expect(adapter.accountId).toBe("fapp_custom_42");
+    await adapter.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: {
+        message_id: "om_c1",
+        chat_id: "oc_shared",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "hi bot" }),
+      },
+    });
+    await adapter.processCardActionEvent({
+      context: { open_chat_id: "oc_shared", open_message_id: "om_card" },
+      action: { value: { approvalId: "apr_c1", decision: "deny" } },
+    });
+    expect(inbound[0]?.accountId).toBe("fapp_custom_42");
+    expect(decisions[0]?.accountId).toBe("fapp_custom_42");
   });
 
   it("rejects invalid App ID format loudly instead of reporting running=true", async () => {

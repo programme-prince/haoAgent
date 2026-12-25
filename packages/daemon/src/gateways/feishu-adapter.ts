@@ -1,5 +1,5 @@
 import * as lark from "@larksuiteoapi/node-sdk";
-import type { FeishuChatSummary } from "@haoagent/shared";
+import { DEFAULT_FEISHU_ACCOUNT_ID, type FeishuChatSummary } from "@haoagent/shared";
 import type {
   ImApprovalCardPayload,
   ImApprovalDecisionEvent,
@@ -13,6 +13,8 @@ export interface FeishuWsClientLike {
 }
 
 export interface FeishuAdapterOptions {
+  /** Stable account ID distinguishing multiple Feishu apps/bots. */
+  accountId?: string;
   appId: string;
   appSecret: string;
   fetchImpl?: typeof fetch;
@@ -183,6 +185,7 @@ function parseCardActionValue(raw: unknown): { approvalId: string; decision: "al
  */
 export class FeishuGatewayAdapter implements ImGatewayAdapter {
   readonly platform = "feishu" as const;
+  readonly accountId: string;
   readonly mode = "bidirectional" as const;
   private readonly fetchImpl: typeof fetch;
   private readonly apiBaseUrl: string;
@@ -200,6 +203,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
   private readonly approvalCardsByMessageId = new Map<string, ImApprovalCardPayload>();
 
   constructor(private readonly options: FeishuAdapterOptions) {
+    this.accountId = options.accountId?.trim() || DEFAULT_FEISHU_ACCOUNT_ID;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.apiBaseUrl = (options.apiBaseUrl ?? "https://open.feishu.cn").replace(/\/+$/, "");
     this.enableWs = options.enableWs ?? true;
@@ -241,11 +245,11 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     return {
       error: (...msg: unknown[]) => {
         const line = format(msg);
-        if (line) console.warn(`[FeishuWS] ${line}`);
+        if (line) console.warn(`[FeishuWS:${this.accountId}] ${line}`);
       },
       warn: (...msg: unknown[]) => {
         const line = format(msg);
-        if (line) console.warn(`[FeishuWS] ${line}`);
+        if (line) console.warn(`[FeishuWS:${this.accountId}] ${line}`);
       },
       info: () => {},
       debug: () => {},
@@ -283,7 +287,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
         } catch (err) {
           const safe = this.redactError(err);
           this.lastError = safe.message;
-          console.warn("[FeishuGatewayAdapter] Failed to handle inbound message:", safe.message);
+          console.warn(`[FeishuGatewayAdapter:${this.accountId}] Failed to handle inbound message:`, safe.message);
         }
       },
       "card.action.trigger": async (data: FeishuCardActionEvent) => {
@@ -313,7 +317,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
           // Ignore close errors after terminal WS error.
         }
       }
-      console.warn("[FeishuGatewayAdapter] WebSocket error:", safe.message);
+      console.warn(`[FeishuGatewayAdapter:${this.accountId}] WebSocket error:`, safe.message);
     };
     const onReconnecting = () => {
       // Keep running flag true while SDK reconnects automatically.
@@ -483,6 +487,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
 
     await this.options.onInboundMessage?.({
       platform: "feishu",
+      accountId: this.accountId,
       externalId: chatId,
       externalMessageId: messageId,
       text: text.slice(0, MAX_INBOUND_TEXT_LENGTH),
@@ -543,6 +548,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     try {
       outcome = await this.options.onApprovalDecision({
         platform: "feishu",
+        accountId: this.accountId,
         externalId: chatId,
         approvalId: parsed.approvalId,
         decision: parsed.decision,

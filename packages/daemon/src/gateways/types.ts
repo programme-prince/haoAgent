@@ -5,6 +5,7 @@ export type ImPlatform = "telegram" | "feishu";
 export interface ImChannelMapping {
   id: string;
   platform: ImPlatform;
+  accountId: string;
   externalId: string;
   botId: string;
   channelId: string;
@@ -19,6 +20,7 @@ export interface ImApprovalCardPayload {
 
 export interface ImInboundMessageEvent {
   platform: ImPlatform;
+  accountId?: string;
   externalId: string;
   externalMessageId: string;
   text: string;
@@ -27,6 +29,7 @@ export interface ImInboundMessageEvent {
 
 export interface ImApprovalDecisionEvent {
   platform: ImPlatform;
+  accountId?: string;
   externalId: string;
   approvalId: string;
   decision: "allow" | "deny";
@@ -37,6 +40,7 @@ export interface ImApprovalDecisionEvent {
 
 export interface ImGatewayAdapter {
   readonly platform: ImPlatform;
+  readonly accountId?: string;
   readonly mode: ImGatewayPlatformStatus["mode"];
   start(): Promise<void>;
   stop(): Promise<void>;
