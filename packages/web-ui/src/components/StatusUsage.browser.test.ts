@@ -302,6 +302,7 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
           const dshExpandedAfterSwitch = dshChip.getAttribute("aria-expanded");
           const claudeExpandedAfterSwitch = chip.getAttribute("aria-expanded");
           const dshPopoverLeft = Math.round(popover().getBoundingClientRect().left);
+          const dshPopoverStyleLeft = popover().style.left;
           const dshChipLeft = Math.round(dshChip.getBoundingClientRect().left);
           const viewportWidth = document.documentElement.clientWidth;
           const claudeChipLeft = Math.round(chipRect.left);
@@ -374,7 +375,7 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
             statusbarText, parentRuntime, afterIcon, beforeNextIcon, barCount, providersWithChip,
             fillStyle, fillTone, agyFill, dshText, dshTitle,
             popoverCountAfterSwitch, dshExpandedAfterSwitch, claudeExpandedAfterSwitch,
-            dshPopoverLeft, dshChipLeft, claudeChipLeft, viewportWidth,
+            dshPopoverLeft, dshPopoverStyleLeft, dshChipLeft, claudeChipLeft, viewportWidth,
             chipExpandedBefore, popoverBeforeOpen, expandedAfterOpen,
             rows, links, updatedNote, aboveChip, insideViewport,
             closedAfterLink, openedAfterLink, closedAfterEscape, closedAfterOutside,
@@ -469,6 +470,7 @@ it("attaches a bare usage bar to the matching engine icon and opens the quota po
       Math.abs(result.dshPopoverLeft - expectedDshLeft),
       JSON.stringify({
         dshPopoverLeft: result.dshPopoverLeft,
+        dshPopoverStyleLeft: result.dshPopoverStyleLeft,
         expectedDshLeft,
         dshChipLeft: result.dshChipLeft,
         claudeChipLeft: result.claudeChipLeft,

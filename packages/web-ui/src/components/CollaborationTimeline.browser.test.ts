@@ -172,40 +172,41 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
           const duration = () => document.querySelector(".tl-duration-pill").textContent;
           const firstDuration = duration(), firstReads = historyReads;
           Date.now = () => start + 11000;
-          setTimeout(async () => {
+          setTimeout(() => {
             const tick = { firstDuration, nextDuration: duration(), reads: historyReads - firstReads };
             flushSync(() => filters[2].click());
-            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-            const after = geometry();
-            const issue = document.querySelector(".tl-row .tl-card-summary").textContent;
-            const pressed = filters.map(b => b.getAttribute("aria-pressed"));
-            const finding = { ...messages[4].blocks[0], kind: "blocker", title: "review", summary: "short summary" };
-            const fullText = "finding evidence ".repeat(12) + "specific remedy beyond the preview";
-            render([messages[4], { ...messages[1], id: "finding-source", senderType: "system", content: fullText, blocks: [finding] }]);
-            [...document.querySelectorAll(".tl-action-link")].find(b => b.textContent.includes("查看阻碍原文")).click();
-            const findingTarget = jumpedTo;
-            const report = { ...finding, kind: "report", state: "error" };
-            render([messages[4], { ...messages[1], id: "report-source", senderType: "system", content: fullText, blocks: [report] }]);
-            [...document.querySelectorAll(".tl-action-link")].find(b => b.textContent.includes("查看回报原文")).click();
-            const reportTarget = jumpedTo;
-            render([]);
-            const empty = document.querySelector(".tl-empty-title").textContent;
-            let sessionJumps = 0;
-            flushSync(() => root.render(React.createElement(SubsessionCard, {
-              block: { ...finding, taskId: undefined }, targetChannel: { ...child, session: { ...child.session, busy: true } },
-              fullText, revealFullText: reportTarget === "report-source",
-              onJumpToSession: () => { sessionJumps++; }
-            })));
-            setTimeout(async () => {
-              const revealed = document.querySelector(".subsession-card-body")?.textContent.includes(fullText);
-              const legacyLive = Boolean(document.querySelector(".subsession-live-pill"));
-              const expand = document.querySelector(".subsession-expand-btn");
-              const keyboardDefault = expand.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-              const result = { before, after, pressed, tick, issue, empty, findingTarget, reportTarget, revealed, legacyLive, keyboardDefault, sessionJumps };
-              try { result.questions = await checkQuestions(); }
-              catch (error) { result.questionError = String(error); }
-              document.querySelector("body > pre").textContent = JSON.stringify(result);
-            }, 100);
+            setTimeout(() => {
+              const after = geometry();
+              const issue = document.querySelector(".tl-row .tl-card-summary").textContent;
+              const pressed = filters.map(b => b.getAttribute("aria-pressed"));
+              const finding = { ...messages[4].blocks[0], kind: "blocker", title: "review", summary: "short summary" };
+              const fullText = "finding evidence ".repeat(12) + "specific remedy beyond the preview";
+              render([messages[4], { ...messages[1], id: "finding-source", senderType: "system", content: fullText, blocks: [finding] }]);
+              [...document.querySelectorAll(".tl-action-link")].find(b => b.textContent.includes("查看阻碍原文")).click();
+              const findingTarget = jumpedTo;
+              const report = { ...finding, kind: "report", state: "error" };
+              render([messages[4], { ...messages[1], id: "report-source", senderType: "system", content: fullText, blocks: [report] }]);
+              [...document.querySelectorAll(".tl-action-link")].find(b => b.textContent.includes("查看回报原文")).click();
+              const reportTarget = jumpedTo;
+              render([]);
+              const empty = document.querySelector(".tl-empty-title").textContent;
+              let sessionJumps = 0;
+              flushSync(() => root.render(React.createElement(SubsessionCard, {
+                block: { ...finding, taskId: undefined }, targetChannel: { ...child, session: { ...child.session, busy: true } },
+                fullText, revealFullText: reportTarget === "report-source",
+                onJumpToSession: () => { sessionJumps++; }
+              })));
+              setTimeout(async () => {
+                const revealed = document.querySelector(".subsession-card-body")?.textContent.includes(fullText);
+                const legacyLive = Boolean(document.querySelector(".subsession-live-pill"));
+                const expand = document.querySelector(".subsession-expand-btn");
+                const keyboardDefault = expand.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+                const result = { before, after, pressed, tick, issue, empty, findingTarget, reportTarget, revealed, legacyLive, keyboardDefault, sessionJumps };
+                try { result.questions = await checkQuestions(); }
+                catch (error) { result.questionError = String(error); }
+                document.querySelector("body > pre").textContent = JSON.stringify(result);
+              }, 100);
+            }, 50);
           }, 1500);
         `;
       },

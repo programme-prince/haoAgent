@@ -317,6 +317,7 @@ export const StatusUsagePopover: React.FC<StatusUsagePopoverProps> = ({
 
   return createPortal(
     <div
+      key={anchorEl?.dataset.provider ?? "popover"}
       ref={popoverRef}
       className="status-usage-popover"
       role="dialog"
