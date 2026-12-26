@@ -25,6 +25,7 @@ beforeEach(async () => {
   const dbPath = path.join(dir, "test.db");
   daemon = await startDaemonServer({ dataDir: dir, dbPath, port: 0, seedDefaults: false,
     startAutomationScheduler: false, watchMemoryFiles: false });
+  daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
   const db = new DatabaseSync(dbPath);
   try {
     db.prepare(`INSERT INTO remote_hosts (id,label,host,port,username,auth_method,source,created_at,updated_at)
