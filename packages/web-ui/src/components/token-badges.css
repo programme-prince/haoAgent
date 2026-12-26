@@ -496,6 +496,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  transform-origin: top center;
+  animation: token-wall-container-enter 320ms var(--motion-surface-enter-easing) backwards;
 }
 
 .token-wall-head {
@@ -560,6 +562,8 @@
     border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
     background var(--motion-state-change-duration) var(--motion-state-change-easing),
     box-shadow var(--motion-state-change-duration) var(--motion-state-change-easing);
+  animation: token-wall-card-enter 380ms var(--motion-surface-enter-easing) backwards;
+  animation-delay: calc(60ms + min(var(--wall-index, 0), 16) * 35ms);
 }
 
 .token-wall-card::before {
@@ -574,12 +578,19 @@
   background: radial-gradient(circle, var(--wall-aura, rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.16)) 0%, transparent 72%);
   opacity: 0;
   pointer-events: none;
+  z-index: 0;
   transition: opacity var(--motion-state-change-duration) var(--motion-state-change-easing);
 }
 
 .token-wall-card.is-unlocked::before,
-.token-wall-card:hover::before {
+.token-wall-card:hover::before,
+.token-wall-card:focus-visible::before {
   opacity: 1;
+}
+
+.token-wall-card.is-unlocked::before {
+  animation: token-wall-aura-breathe 4.8s ease-in-out infinite;
+  animation-delay: calc(0.6s + min(var(--wall-index, 0), 16) * 0.42s);
 }
 
 .token-wall-card.is-unlocked {
@@ -589,10 +600,33 @@
 }
 
 .token-wall-card.is-current {
-  border-color: rgba(197, 155, 73, 0.48);
+  border-color: rgba(197, 155, 73, 0.56);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    0 4px 16px rgba(20, 20, 19, 0.07);
+    inset 0 1px 0 rgba(255, 255, 255, 0.86),
+    0 6px 20px rgba(20, 20, 19, 0.08);
+}
+
+.token-wall-card.is-current::before {
+  top: -22px;
+  width: 118px;
+  height: 92px;
+  background:
+    radial-gradient(circle at 50% 48%, var(--wall-aura, rgba(217, 169, 78, 0.34)) 0%, transparent 66%),
+    radial-gradient(circle at 50% 56%, var(--wall-aura-secondary, rgba(197, 155, 73, 0.22)) 0%, transparent 76%);
+  animation: token-wall-current-aura-breathe 3.8s ease-in-out infinite;
+}
+
+.token-wall-card.is-current::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+  box-shadow:
+    inset 0 0 0 1px rgba(197, 155, 73, 0.52),
+    inset 0 2px 16px var(--wall-aura, rgba(217, 169, 78, 0.24));
+  animation: token-wall-current-rim 3.6s ease-in-out infinite;
 }
 
 .token-wall-charge-ring {
@@ -601,7 +635,9 @@
   left: 50%;
   transform: translateX(-50%);
   pointer-events: none;
+  z-index: 1;
   filter: drop-shadow(0 0 4px rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.28));
+  animation: token-wall-charge-breathe 2.8s ease-in-out infinite;
 }
 
 .token-wall-card.is-next {
@@ -610,9 +646,27 @@
   background: rgba(255, 255, 255, 0.78);
 }
 
+.token-wall-card.is-next .token-wall-medal::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 60px;
+  height: 60px;
+  margin-left: -30px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.38);
+  pointer-events: none;
+  z-index: 0;
+  animation: token-wall-charge-ripple 2.8s ease-out infinite;
+  animation-delay: 0.9s;
+}
+
 .token-wall-card.is-locked .token-wall-medal {
   opacity: 0.42;
   filter: saturate(0.35);
+  animation: token-wall-medal-pop-subtle 360ms var(--motion-surface-enter-easing) backwards;
+  animation-delay: calc(110ms + min(var(--wall-index, 0), 16) * 35ms);
 }
 
 .token-wall-card.is-next .token-wall-medal {
@@ -620,26 +674,139 @@
   filter: saturate(0.7);
 }
 
-.token-wall-card:hover {
-  transform: translateY(-2px);
+.token-wall-card:hover,
+.token-wall-card:focus-visible {
+  transform: translateY(-4px);
   border-color: var(--color-accent);
   background: var(--color-surface-elevated);
-  box-shadow: 0 8px 20px rgba(20, 20, 19, 0.08);
+  box-shadow: 0 10px 24px rgba(20, 20, 19, 0.10);
 }
 
-.token-wall-card:hover .token-wall-medal {
+.token-wall-card:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.token-wall-card:hover .token-wall-medal,
+.token-wall-card:focus-visible .token-wall-medal {
   opacity: 1;
   filter: none;
+  transform: scale(1.07) rotate(-3deg);
+}
+
+.token-wall-card:hover .token-wall-charge-ring,
+.token-wall-card:focus-visible .token-wall-charge-ring {
+  opacity: 1;
+}
+
+.token-wall-card.is-current:hover .token-wall-medal::before,
+.token-wall-card.is-current:focus-visible .token-wall-medal::before {
+  opacity: 1;
 }
 
 .token-wall-medal {
   position: relative;
+  z-index: 1;
+  isolation: isolate;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   transition:
+    transform var(--motion-control-toggle-duration) var(--motion-control-toggle-easing),
     opacity var(--motion-state-change-duration) var(--motion-state-change-easing),
     filter var(--motion-state-change-duration) var(--motion-state-change-easing);
+  animation: token-wall-medal-pop 440ms var(--motion-surface-enter-easing) backwards;
+  animation-delay: calc(110ms + min(var(--wall-index, 0), 16) * 35ms);
+}
+
+.token-wall-medal-art {
+  position: relative;
+  z-index: 1;
+}
+
+.token-wall-card.is-current .token-wall-medal::before {
+  content: "";
+  position: absolute;
+  top: -1.5px;
+  left: 50%;
+  width: 62px;
+  height: 62px;
+  margin-left: -31px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    var(--wall-aura, rgba(217, 169, 78, 0.36)) 55deg,
+    rgba(255, 244, 204, 0.85) 95deg,
+    rgba(217, 169, 78, 0.50) 125deg,
+    transparent 175deg,
+    transparent 225deg,
+    var(--wall-aura-secondary, rgba(217, 169, 78, 0.28)) 280deg,
+    rgba(255, 244, 204, 0.65) 315deg,
+    transparent 355deg
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2.5px),
+    rgba(0, 0, 0, 1) calc(100% - 2px)
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2.5px),
+    rgba(0, 0, 0, 1) calc(100% - 2px)
+  );
+  opacity: 0.9;
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+  animation: token-wall-halo-spin 8.5s linear infinite;
+}
+
+.token-wall-sheen {
+  position: absolute;
+  top: 4.5px;
+  left: 50%;
+  width: 50px;
+  height: 50px;
+  margin-left: -25px;
+  border-radius: 50%;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.token-wall-sheen::before {
+  content: "";
+  position: absolute;
+  top: -25%;
+  left: 0;
+  width: 62%;
+  height: 150%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 252, 240, 0.42) 45%,
+    rgba(255, 255, 255, 0.68) 52%,
+    rgba(255, 252, 240, 0.36) 58%,
+    transparent 100%
+  );
+  mix-blend-mode: screen;
+  opacity: 0;
+  transform: translateX(-165%) skewX(-24deg);
+  animation: token-wall-sheen-sweep 5.4s ease-in-out infinite;
+  animation-delay: calc(0.95s + min(var(--wall-index, 0), 16) * 0.55s);
+}
+
+.token-wall-card.is-current .token-wall-sheen::before {
+  animation-duration: 4.2s;
+  animation-delay: 0.55s;
+}
+
+.token-wall-card:hover .token-wall-sheen::before,
+.token-wall-card:focus-visible .token-wall-sheen::before,
+.token-wall-card.is-current:hover .token-wall-sheen::before,
+.token-wall-card.is-current:focus-visible .token-wall-sheen::before {
+  animation: token-wall-sheen-hover 720ms ease-out 1 both;
 }
 
 .token-wall-check {
@@ -654,9 +821,14 @@
   border: 2px solid var(--color-surface-elevated);
   display: inline-grid;
   place-items: center;
+  z-index: 3;
+  animation: token-wall-check-pop 320ms var(--motion-surface-enter-easing) backwards;
+  animation-delay: calc(230ms + min(var(--wall-index, 0), 16) * 35ms);
 }
 
 .token-wall-meta {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -677,6 +849,8 @@
 }
 
 .token-wall-status {
+  position: relative;
+  z-index: 1;
   font-size: 11px;
   color: var(--color-muted);
   line-height: 1.3;
@@ -691,6 +865,8 @@
 }
 
 .token-wall-progress-wrap {
+  position: relative;
+  z-index: 1;
   width: 100%;
   display: flex;
   flex-direction: column;
@@ -806,14 +982,211 @@
   }
 }
 
+@keyframes token-wall-container-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes token-wall-card-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  68% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.012);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes token-wall-medal-pop {
+  0% {
+    transform: scale(0.72) rotate(-6deg);
+  }
+  62% {
+    transform: scale(1.06) rotate(2deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes token-wall-medal-pop-subtle {
+  0% {
+    transform: scale(0.88);
+  }
+  65% {
+    transform: scale(1.02);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes token-wall-check-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.2) rotate(-18deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.18) rotate(4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes token-wall-sheen-sweep {
+  0%,
+  70% {
+    opacity: 0;
+    transform: translateX(-165%) skewX(-24deg);
+  }
+  78% {
+    opacity: 0.72;
+  }
+  92% {
+    opacity: 0.62;
+    transform: translateX(265%) skewX(-24deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(265%) skewX(-24deg);
+  }
+}
+
+@keyframes token-wall-sheen-hover {
+  0% {
+    opacity: 0;
+    transform: translateX(-165%) skewX(-24deg);
+  }
+  20% {
+    opacity: 0.88;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(265%) skewX(-24deg);
+  }
+}
+
+@keyframes token-wall-aura-breathe {
+  0%,
+  100% {
+    opacity: 0.62;
+    transform: translateX(-50%) scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.08);
+  }
+}
+
+@keyframes token-wall-current-aura-breathe {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: translateX(-50%) scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.12);
+  }
+}
+
+@keyframes token-wall-current-rim {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes token-wall-halo-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes token-wall-charge-breathe {
+  0%,
+  100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes token-wall-charge-ripple {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.96);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .token-badge-backdrop,
   .token-badge-modal,
-  .token-badge-medal-wrap.has-shimmer::after {
+  .token-badge-medal-wrap.has-shimmer::after,
+  .token-wall,
+  .token-wall-card,
+  .token-wall-card.is-unlocked::before,
+  .token-wall-card.is-current::before,
+  .token-wall-card.is-current::after,
+  .token-wall-card.is-current .token-wall-medal::before,
+  .token-wall-card.is-next .token-wall-medal::before,
+  .token-wall-card.is-locked .token-wall-medal,
+  .token-wall-charge-ring,
+  .token-wall-medal,
+  .token-wall-check,
+  .token-wall-sheen::before,
+  .token-wall-card:hover .token-wall-sheen::before,
+  .token-wall-card:focus-visible .token-wall-sheen::before,
+  .token-wall-card.is-current:hover .token-wall-sheen::before,
+  .token-wall-card.is-current:focus-visible .token-wall-sheen::before {
     animation: none;
   }
-  .token-badge-medal-wrap {
+  .token-badge-medal-wrap,
+  .token-wall-card:hover,
+  .token-wall-card:focus-visible,
+  .token-wall-card:hover .token-wall-medal,
+  .token-wall-card:focus-visible .token-wall-medal {
     transform: none !important;
+  }
+  .token-badge-medal-wrap {
     transition: none;
+  }
+  .token-wall-card,
+  .token-wall-medal {
+    transition:
+      border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
+      background var(--motion-state-change-duration) var(--motion-state-change-easing),
+      box-shadow var(--motion-state-change-duration) var(--motion-state-change-easing),
+      opacity var(--motion-state-change-duration) var(--motion-state-change-easing);
+  }
+  .token-wall-sheen,
+  .token-wall-card.is-next .token-wall-medal::before {
+    display: none;
   }
 }
