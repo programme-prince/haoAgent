@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { resolveAgentLanguage, type AgentLanguagePref } from "@haoagent/shared";
 import {
   useLanguagePref,
   type LanguagePref,
@@ -11,14 +12,32 @@ const LOCALE_NATIVE_NAME: Record<ResolvedLocale, string> = {
   "en-US": "English",
 };
 
-export function LanguageSettings() {
+export interface LanguageSettingsProps {
+  agentLanguage?: AgentLanguagePref;
+  onChangeAgentLanguage?: (next: AgentLanguagePref) => void | Promise<void>;
+  savingAgentLanguage?: boolean;
+}
+
+export function LanguageSettings({
+  agentLanguage = "auto",
+  onChangeAgentLanguage,
+  savingAgentLanguage = false,
+}: LanguageSettingsProps) {
   const { t } = useTranslation("common");
   const { pref, locale, setPref } = useLanguagePref();
+
+  const resolvedAgentLocale = resolveAgentLanguage(agentLanguage, pref, locale);
 
   const options: Array<{ value: LanguagePref; label: string }> = [
     { value: "system", label: t("settings.appearance.language.options.system") },
     { value: "zh-CN", label: t("settings.appearance.language.options.zh-CN") },
     { value: "en-US", label: t("settings.appearance.language.options.en-US") },
+  ];
+
+  const agentOptions: Array<{ value: AgentLanguagePref; label: string }> = [
+    { value: "auto", label: t("settings.appearance.language.agentOptions.auto") },
+    { value: "zh-CN", label: t("settings.appearance.language.agentOptions.zh-CN") },
+    { value: "en-US", label: t("settings.appearance.language.agentOptions.en-US") },
   ];
 
   return (
@@ -61,6 +80,36 @@ export function LanguageSettings() {
                 options={options}
                 onChange={(value) => {
                   setPref(value as LanguagePref);
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="bgfx-setting-row">
+            <div className="bgfx-setting-copy">
+              <div className="bgfx-setting-label" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span>{t("settings.appearance.language.agentLabel")}</span>
+                <span className="status-pill muted">
+                  {t("settings.appearance.language.agentCurrentBadge", {
+                    locale: LOCALE_NATIVE_NAME[resolvedAgentLocale],
+                  })}
+                </span>
+              </div>
+              <div className="bgfx-setting-desc">
+                {t("settings.appearance.language.agentDescription")}
+              </div>
+            </div>
+            <div className="chat-font-select">
+              <InspectorCompactSelect
+                ariaLabel={t("settings.appearance.language.agentAriaLabel")}
+                popoverTitle={t("settings.appearance.language.agentPopoverTitle")}
+                value={agentLanguage}
+                options={agentOptions}
+                disabled={savingAgentLanguage || !onChangeAgentLanguage}
+                onChange={(value) => {
+                  if (onChangeAgentLanguage) {
+                    void onChangeAgentLanguage(value as AgentLanguagePref);
+                  }
                 }}
               />
             </div>

@@ -10,6 +10,7 @@ const HAN_RE = /[\u4e00-\u9fff]/;
 // Native language endonyms legitimately stay in Chinese inside en-US resources.
 const ALLOWED_EN_HAN_KEYS = new Set([
   "common:settings.appearance.language.options.zh-CN",
+  "common:settings.appearance.language.agentOptions.zh-CN",
 ]);
 
 // Locale-specific magnitude units intentionally differ between zh-CN ({{yi}}) and en-US ({{bn}}).
