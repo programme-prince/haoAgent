@@ -117,6 +117,13 @@ export function BrowserSettings(props: {
       if (patch.sitePermissions && bridge?.setSitePermissions) {
         await bridge.setSitePermissions(patch.sitePermissions);
       }
+      if (patch.passwords?.requireBiometric !== undefined && bridge?.setRequireBiometric) {
+        await bridge.setRequireBiometric(patch.passwords.requireBiometric);
+      }
+      if (patch.extensions?.enabled !== undefined && bridge?.setExtensionsEnabled) {
+        await bridge.setExtensionsEnabled(patch.extensions.enabled);
+        await refreshExtensions();
+      }
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : t("browser.saveFailed"));
     } finally {
@@ -688,26 +695,6 @@ export function BrowserSettings(props: {
             </div>
           </div>
 
-          <div className="settings-kv-row">
-            <div className="settings-kv-info">
-              <div className="settings-kv-label">{t("browser.worktree.sshRoutingLabel")}</div>
-              <div className="settings-kv-desc">{t("browser.worktree.sshRoutingDesc")}</div>
-            </div>
-            <div className="settings-segmented">
-              {(["local", "ssh-host"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  disabled={saving}
-                  className={`settings-seg-btn ${prefs.sshTrafficRouting === m ? "active" : ""}`}
-                  onClick={() => void save({ sshTrafficRouting: m })}
-                >
-                  {t(`browser.worktree.sshModes.${m}`)}
-                </button>
-              ))}
-            </div>
-          </div>
-
           <div className="settings-kv-row" style={{ flexDirection: "column", alignItems: "stretch" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
               <div>
@@ -837,22 +824,6 @@ export function BrowserSettings(props: {
           )}
         </div>
         <div className="settings-kv-list">
-          <div className="settings-kv-row">
-            <div className="settings-kv-info">
-              <div className="settings-kv-label">{t("browser.passwords.promptSaveLabel")}</div>
-              <div className="settings-kv-desc">{t("browser.passwords.promptSaveDesc")}</div>
-            </div>
-            <label className="settings-switch">
-              <input
-                type="checkbox"
-                checked={prefs.passwords.promptToSave}
-                disabled={saving}
-                onChange={(e) => void save({ passwords: { promptToSave: e.target.checked } })}
-              />
-              <span className="settings-switch-slider" />
-            </label>
-          </div>
-
           <div className="settings-kv-row">
             <div className="settings-kv-info">
               <div className="settings-kv-label">{t("browser.passwords.biometricLabel")}</div>

@@ -13,6 +13,7 @@ export interface BrowserTabDescriptor {
   guestId?: number;
   loading?: boolean;
   isNewTab?: boolean;
+  worktreeBranch?: string;
   controlOwner?: BrowserControlOwner;
   agentControlled?: boolean;
 }
@@ -241,6 +242,7 @@ export interface BrowserAutofillMatch {
   guestId: number;
   origin: string;
   entries: Array<{ id: string; username: string }>;
+  suggestImport?: boolean;
 }
 
 export interface DesktopBrowserBridge {
@@ -274,6 +276,8 @@ export interface DesktopBrowserBridge {
   onAutofillPrompt?: (cb: (match: BrowserAutofillMatch | null) => void) => () => void;
   updateShortcuts?: (bindings: Record<string, string | null>) => Promise<void>;
   setIdentityMode?: (mode: "clean" | "native") => Promise<void>;
+  setRequireBiometric?: (enabled: boolean) => Promise<void>;
+  setExtensionsEnabled?: (enabled: boolean) => Promise<void>;
   clearCookies?: (partition: string, scope: "all" | "google") => Promise<{ removed: number }>;
   getBiometricStatus?: () => Promise<{ supported: boolean; reasonKey?: string }>;
   addSavedPassword?: (entry: { origin: string; username: string; password: string }) => Promise<{ ok: boolean; id?: string; error?: string }>;

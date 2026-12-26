@@ -19,12 +19,18 @@ export function BrowserNewTabPage(props: {
   history: BrowserHistoryEntry[];
   profileLabel: string;
   canImport: boolean;
+  suggestImportOnLogin?: boolean;
   onNavigate: (input: string) => void;
   onOpenImport?: () => void;
 }) {
   const { t } = useTranslation("browser");
   const [query, setQuery] = useState("");
   const [hintDismissed, setHintDismissed] = useState(() => isImportHintDismissed());
+  const showImportBanner =
+    props.canImport &&
+    Boolean(props.onOpenImport) &&
+    props.suggestImportOnLogin !== false &&
+    !hintDismissed;
 
   const topSites = useMemo(() => {
     const sites = getTopSites(props.history, 8);
@@ -71,7 +77,7 @@ export function BrowserNewTabPage(props: {
           </button>
         </form>
 
-        {props.canImport && props.onOpenImport && !hintDismissed && (
+        {showImportBanner && (
           <div className="browser-ntp-import-banner">
             <button
               type="button"

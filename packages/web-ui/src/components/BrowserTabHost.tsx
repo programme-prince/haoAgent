@@ -468,8 +468,12 @@ export const BrowserTabHost = React.forwardRef<
             mode="browser"
             initialUrl={tab.url}
             initialProfileId={tab.profileId}
+            initialPartition={tab.profilePartition}
             defaultZoom={props.browserPrefs?.defaultZoom}
             defaultSearchEngine={props.browserPrefs?.searchEngine}
+            suggestImportOnLogin={props.browserPrefs?.suggestImportOnLogin ?? true}
+            worktreeBranch={tab.worktreeBranch}
+            showLocalhostWorktreeBadge={props.browserPrefs?.localhostWorktreeBadge !== false}
             fileName={tab.title || t("tabs.newTab")}
             hidden={!isActive}
             layoutMode={layoutMode}

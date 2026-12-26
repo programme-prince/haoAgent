@@ -645,7 +645,14 @@ export function App() {
     if (!bridge || !browserSettingsConfig) return;
     void bridge.setIdentityMode?.(browserSettingsConfig.identityMode).catch(() => {});
     void bridge.setSitePermissions?.(browserSettingsConfig.sitePermissions).catch(() => {});
-  }, [browserSettingsConfig?.identityMode, browserSettingsConfig?.sitePermissions]);
+    void bridge.setRequireBiometric?.(Boolean(browserSettingsConfig.passwords?.requireBiometric)).catch(() => {});
+    void bridge.setExtensionsEnabled?.(Boolean(browserSettingsConfig.extensions?.enabled)).catch(() => {});
+  }, [
+    browserSettingsConfig?.identityMode,
+    browserSettingsConfig?.sitePermissions,
+    browserSettingsConfig?.passwords?.requireBiometric,
+    browserSettingsConfig?.extensions?.enabled,
+  ]);
 
   useEffect(() => {
     const bridge = (window as Window & { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
@@ -2034,6 +2041,7 @@ export function App() {
         profilePartition: resolvedPart.partition || fallbackProfile.partition,
         loading: Boolean(effectiveUrl),
         isNewTab: !effectiveUrl,
+        worktreeBranch: targetChannel?.worktreeBranch,
         controlOwner: "user",
         agentControlled: false,
       };

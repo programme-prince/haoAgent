@@ -104,7 +104,7 @@ export function ChromeRelaySection(props: {
               <input
                 type="radio"
                 name="browser-backend"
-                checked={props.browserBackend === "embedded"}
+                checked
                 onChange={() => {
                   void props.onSave({ browserBackend: "embedded" }).catch((err) => {
                     props.onToast(err instanceof Error ? err.message : t("chromeRelay.rotateFailed"));
@@ -113,18 +113,16 @@ export function ChromeRelaySection(props: {
               />
               <span>{t("chromeRelay.backendEmbedded")}</span>
             </label>
-            <label className="settings-check">
+            <label className="settings-check" style={{ opacity: 0.6 }} title={t("chromeRelay.backendSystemChromeReserved")}>
               <input
                 type="radio"
                 name="browser-backend"
-                checked={props.browserBackend === "system-chrome"}
-                onChange={() => {
-                  void props.onSave({ browserBackend: "system-chrome", chromeRelayEnabled: true }).catch((err) => {
-                    props.onToast(err instanceof Error ? err.message : t("chromeRelay.rotateFailed"));
-                  });
-                }}
+                checked={false}
+                disabled
+                readOnly
               />
               <span>{t("chromeRelay.backendSystemChrome")}</span>
+              <span className="settings-mini-pill">{t("chromeRelay.reservedBadge")}</span>
             </label>
           </div>
         </div>

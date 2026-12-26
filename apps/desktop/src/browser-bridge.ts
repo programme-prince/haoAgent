@@ -197,6 +197,10 @@ const configuredUaSessions = new WeakSet<Electron.Session>();
 const configuredPermSessions = new WeakSet<Electron.Session>();
 const sessionPartitionMap = new WeakMap<Electron.Session, string>();
 let activeBrowserIdentityMode: "clean" | "native" = "clean";
+let activeRequireBiometric = false;
+let activeExtensionsEnabled = false;
+const trackedExtensionPartitions = new Set<string>();
+const disabledExtensionPathsByPartition = new Map<string, Set<string>>();
 let sitePermissionRules: Array<{
   partition: string;
   origin: string;
@@ -288,9 +292,17 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       if (event.senderFrame !== sender.mainFrame) return;
       const origin = event.senderFrame.origin || sender.getURL();
       const entries = matchPasswordsForOrigin(origin);
-      if (entries.length === 0) return;
       const host = sender.hostWebContents;
       if (!host || host.isDestroyed()) return;
+      if (entries.length === 0) {
+        host.send("haoagent:browser-autofill-prompt", {
+          guestId: sender.id,
+          origin,
+          entries: [],
+          suggestImport: true,
+        });
+        return;
+      }
       host.send("haoagent:browser-autofill-prompt", { guestId: sender.id, origin, entries });
     });
 
@@ -422,6 +434,21 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       if (typeof payload?.entryId !== "string" || !payload.entryId) {
         return { ok: false, error: dtCurrent("browser.invalidCredId") };
       }
+      if (activeRequireBiometric && process.platform === "darwin" && typeof systemPreferences.canPromptTouchID === "function") {
+        let canPrompt = false;
+        try {
+          canPrompt = systemPreferences.canPromptTouchID();
+        } catch {
+          canPrompt = false;
+        }
+        if (canPrompt) {
+          try {
+            await systemPreferences.promptTouchID(dtCurrent("browser.biometricPromptReason"));
+          } catch {
+            return { ok: false, error: dtCurrent("browser.biometricFailed") };
+          }
+        }
+      }
       const entry = unsealPasswordEntry(payload.entryId);
       if (!entry) return { ok: false, error: dtCurrent("browser.credNotFound") };
       try {
@@ -451,6 +478,57 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     async (event, mode: unknown) => {
       verifySender(event);
       activeBrowserIdentityMode = mode === "native" ? "native" : "clean";
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-set-require-biometric",
+    async (event, enabled: unknown) => {
+      verifySender(event);
+      activeRequireBiometric = Boolean(enabled);
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-set-extensions-enabled",
+    async (event, enabled: unknown) => {
+      verifySender(event);
+      const nextEnabled = Boolean(enabled);
+      activeExtensionsEnabled = nextEnabled;
+      const partitions = new Set<string>([DEFAULT_BROWSER_PARTITION, ...trackedExtensionPartitions]);
+      if (!nextEnabled) {
+        for (const partition of partitions) {
+          const ses = session.fromPartition(partition);
+          const all = ses.extensions?.getAllExtensions?.() ?? [];
+          if (all.length === 0) continue;
+          let saved = disabledExtensionPathsByPartition.get(partition);
+          if (!saved) {
+            saved = new Set<string>();
+            disabledExtensionPathsByPartition.set(partition, saved);
+          }
+          for (const ext of all) {
+            if (ext.path) saved.add(ext.path);
+            try {
+              ses.extensions.removeExtension(ext.id);
+            } catch {
+              // ignore removal error
+            }
+          }
+        }
+      } else {
+        for (const [partition, paths] of disabledExtensionPathsByPartition.entries()) {
+          const ses = session.fromPartition(partition);
+          const loadedPaths = new Set((ses.extensions?.getAllExtensions?.() ?? []).map((e) => e.path));
+          for (const extPath of paths) {
+            if (loadedPaths.has(extPath) || !fs.existsSync(extPath)) continue;
+            try {
+              await ses.extensions.loadExtension(extPath, { allowFileAccess: false });
+            } catch {
+              // ignore reload error
+            }
+          }
+        }
+      }
     }
   );
 
@@ -510,14 +588,16 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     "haoagent:browser-extensions-list",
     async (event, partitionRaw: unknown) => {
       verifySender(event);
-      const ses = session.fromPartition(sanitizeWebviewPartition(partitionRaw));
+      const safePartition = sanitizeWebviewPartition(partitionRaw);
+      trackedExtensionPartitions.add(safePartition);
+      const ses = session.fromPartition(safePartition);
       const all = ses.extensions?.getAllExtensions?.() ?? [];
       return all.map((ext) => ({
         id: ext.id,
         name: ext.name,
         path: ext.path,
         version: ext.version,
-        enabled: true,
+        enabled: activeExtensionsEnabled,
       }));
     }
   );
@@ -533,7 +613,9 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       if (pick.canceled || !pick.filePaths[0]) {
         return { ok: false, cancelled: true };
       }
-      const ses = session.fromPartition(sanitizeWebviewPartition(partitionRaw));
+      const safePartition = sanitizeWebviewPartition(partitionRaw);
+      trackedExtensionPartitions.add(safePartition);
+      const ses = session.fromPartition(safePartition);
       try {
         const ext = await ses.extensions.loadExtension(pick.filePaths[0], { allowFileAccess: false });
         return {
@@ -543,7 +625,7 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
             name: ext.name,
             path: ext.path,
             version: ext.version,
-            enabled: true,
+            enabled: activeExtensionsEnabled,
           },
         };
       } catch (err) {
@@ -557,8 +639,13 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     async (event, payload: { extensionId?: unknown; partition?: unknown } | undefined) => {
       verifySender(event);
       if (typeof payload?.extensionId !== "string" || !payload.extensionId) return { ok: false };
-      const ses = session.fromPartition(sanitizeWebviewPartition(payload?.partition));
+      const safePartition = sanitizeWebviewPartition(payload?.partition);
+      const ses = session.fromPartition(safePartition);
       try {
+        const target = ses.extensions?.getAllExtensions?.().find((e) => e.id === payload.extensionId);
+        if (target?.path) {
+          disabledExtensionPathsByPartition.get(safePartition)?.delete(target.path);
+        }
         ses.extensions.removeExtension(payload.extensionId);
         return { ok: true };
       } catch {

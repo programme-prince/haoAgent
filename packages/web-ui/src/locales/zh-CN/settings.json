@@ -1214,6 +1214,8 @@
     "backendLabel": "浏览器控制后端",
     "backendEmbedded": "内置浏览器",
     "backendSystemChrome": "真实 Chrome（扩展中继）",
+    "backendSystemChromeReserved": "自动切换尚未接入浏览器工具链，当前仅保留扩展中继连接状态与令牌管理。",
+    "reservedBadge": "暂未切换",
     "wsUrlLabel": "WebSocket 地址",
     "tokenLabel": "中继令牌",
     "show": "显示",

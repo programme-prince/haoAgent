@@ -1214,6 +1214,8 @@
     "backendLabel": "Browser backend",
     "backendEmbedded": "Embedded browser",
     "backendSystemChrome": "Real Chrome (Extension relay)",
+    "backendSystemChromeReserved": "Automatic backend switching is not wired into the browser toolchain yet; relay status and token remain available.",
+    "reservedBadge": "Reserved",
     "wsUrlLabel": "WebSocket URL",
     "tokenLabel": "Relay token",
     "show": "Show",
