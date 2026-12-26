@@ -23,6 +23,7 @@ import { formatByteCount, shortCommandTitle, stripAnsiForPreview, unwrapCommandL
 import { decodeOsc52ClipboardPayload, dedentSelection } from "../terminal-copy.js";
 import {
   resolveTerminalContrastRatio,
+  type KeyboardShortcutPreferences,
   type RemoteHostSummary,
   type TerminalAgentId,
   type TerminalBotOperationRequest,
@@ -45,6 +46,7 @@ import {
   TerminalSignalTracker,
 } from "../terminal-status.js";
 import { shellNames, systemMonoFont, type TerminalPreferences } from "../terminal-preferences.js";
+import { matchShortcutEvent, resolveShortcutChord } from "../shortcuts/registry.js";
 import { IconBook, IconBot, IconChat, IconZap, IconSettings, IconShield, IconColumns, IconChevronUp, IconChevronDown, IconClose, IconMinus, IconPlus, IconSearch, IconTerminal, IconTrash, ShellBrandIcon } from "../icons.js";
 import "./terminal.css";
 
@@ -93,6 +95,7 @@ function AiOutputScreen({
   find,
   dismiss,
   wsPhase,
+  shortcutPrefs,
 }: DraftAction & {
   entry: ToolOutputEntry;
   botName?: string;
@@ -102,8 +105,11 @@ function AiOutputScreen({
   find: boolean;
   dismiss: () => void;
   wsPhase: WsConnectionPhase;
+  shortcutPrefs?: KeyboardShortcutPreferences;
 }) {
   const { t } = useTranslation("terminal");
+  const shortcutPrefsRef = useRef(shortcutPrefs);
+  shortcutPrefsRef.current = shortcutPrefs;
   const currentOpen = useRef(openFile);
   currentOpen.current = openFile;
   const linkRouting = useLinkRouting();
@@ -185,7 +191,12 @@ function AiOutputScreen({
         void navigator.clipboard.writeText(term.getSelection());
         return false;
       }
-      if (e.ctrlKey && e.shiftKey && e.code === "KeyF") return false;
+      if (
+        matchShortcutEvent(e, resolveShortcutChord("terminal.find", shortcutPrefsRef.current)) ||
+        matchShortcutEvent(e, resolveShortcutChord("terminal.newTab", shortcutPrefsRef.current))
+      ) {
+        return false;
+      }
       // Strictly read-only: never let keyboard input write into the AI output screen.
       return false;
     });
@@ -443,11 +454,13 @@ function readTerminalBufferTail(term: Terminal, maxLines = 80): string {
 
 type TerminalOpHandler = (op: TerminalBotOperationRequest) => TerminalBotOperationResult;
 
-function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, tab, box, focused, state, expanded, update, find, dismiss, onOpenRuntimeSettings, opRegistry, paneGrants, focusRegistry }: DraftAction & {
-  openFile: OpenTerminalFile; prefs: TerminalPreferences; terminalConfig?: TerminalPreferencesConfig; tab: Pane; box?: Box; focused: boolean; state: TerminalState; expanded: boolean; update: TerminalState["update"]; find: boolean; dismiss: () => void; onOpenRuntimeSettings?: () => void; opRegistry?: MutableRefObject<Map<string, TerminalOpHandler>>; paneGrants?: TerminalGrantRecord[]; focusRegistry?: MutableRefObject<Map<string, () => void>>;
+function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcutPrefs, tab, box, focused, state, expanded, update, find, dismiss, onOpenRuntimeSettings, opRegistry, paneGrants, focusRegistry }: DraftAction & {
+  openFile: OpenTerminalFile; prefs: TerminalPreferences; terminalConfig?: TerminalPreferencesConfig; shortcutPrefs?: KeyboardShortcutPreferences; tab: Pane; box?: Box; focused: boolean; state: TerminalState; expanded: boolean; update: TerminalState["update"]; find: boolean; dismiss: () => void; onOpenRuntimeSettings?: () => void; opRegistry?: MutableRefObject<Map<string, TerminalOpHandler>>; paneGrants?: TerminalGrantRecord[]; focusRegistry?: MutableRefObject<Map<string, () => void>>;
 }) {
   const terminalConfigRef = useRef(terminalConfig);
   terminalConfigRef.current = terminalConfig;
+  const shortcutPrefsRef = useRef(shortcutPrefs);
+  shortcutPrefsRef.current = shortcutPrefs;
   const { t } = useTranslation("terminal");
   const tRef = useRef(t);
   tRef.current = t;
@@ -638,13 +651,20 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, tab, box
     node.addEventListener("mouseup", onMouseUp);
     node.addEventListener("contextmenu", onContextMenu);
     term.attachCustomKeyEventHandler(e => {
-      if (e.type !== "keydown" || !e.ctrlKey) return true;
+      if (e.type !== "keydown") return true;
+      if (
+        matchShortcutEvent(e, resolveShortcutChord("terminal.find", shortcutPrefsRef.current)) ||
+        matchShortcutEvent(e, resolveShortcutChord("terminal.newTab", shortcutPrefsRef.current))
+      ) {
+        return false;
+      }
+      if (!e.ctrlKey) return true;
       if (e.code === "KeyC" && term.hasSelection()) {
         e.preventDefault();
         copyTextWithPrefs(term.getSelection());
         return false;
       }
-      if (e.code === "KeyV" || (e.shiftKey && e.code === "KeyF")) return false;
+      if (e.code === "KeyV") return false;
       return true;
     });
     const unsubscribe = api.listen((target, event) => {
@@ -1390,6 +1410,7 @@ export default function TerminalDock({
   terminalOpHandlerRef,
   prefs,
   terminalConfig,
+  shortcutPrefs,
   openFile,
   insertDraft,
 }: DraftAction & RemoteTerminalActions & {
@@ -1404,6 +1425,7 @@ export default function TerminalDock({
   terminalOpHandlerRef?: MutableRefObject<((op: TerminalBotOperationRequest) => void) | null>;
   prefs: TerminalPreferences;
   terminalConfig?: TerminalPreferencesConfig;
+  shortcutPrefs?: KeyboardShortcutPreferences;
 }) {
   const { t } = useTranslation("terminal");
   const tRef = useRef(t);
@@ -1568,9 +1590,14 @@ export default function TerminalDock({
     className={`term-dock${state.floating ? " floating" : ""}${isExpanded ? " full" : ""}${floatingInteraction ? ` is-${floatingInteraction}` : ""}`}
     style={floatingStyle} onKeyDown={e => {
       e.stopPropagation();
-      if (e.ctrlKey && e.shiftKey && e.code === "KeyF") {
+      if (matchShortcutEvent(e.nativeEvent, resolveShortcutChord("terminal.find", shortcutPrefs))) {
         if (aiActive) { e.preventDefault(); setFindId(`ai:${aiActive.key}`); }
         else if (manualActive) { e.preventDefault(); setFindId(manualActive.focus); }
+        return;
+      }
+      if (matchShortcutEvent(e.nativeEvent, resolveShortcutChord("terminal.newTab", shortcutPrefs))) {
+        e.preventDefault();
+        create();
       }
     }}>
     {!isExpanded && !state.floating && <div className="term-divider" role="separator" aria-label={t("dock.resizeHeightAria")} onPointerDown={e => {
@@ -1782,7 +1809,7 @@ export default function TerminalDock({
       document.body
     )}
     <div className="term-stage" data-dark={prefs.value.dark} ref={stage}>
-      {tabs.flatMap(t => t.panes).filter(p => p.status !== "exited" || boxes.has(p.id)).map(p => <TerminalScreen key={p.id} insertDraft={insertDraft} openFile={openFile} prefs={prefs} terminalConfig={terminalConfig} tab={p} box={boxes.get(p.id)} state={state}
+      {tabs.flatMap(t => t.panes).filter(p => p.status !== "exited" || boxes.has(p.id)).map(p => <TerminalScreen key={p.id} insertDraft={insertDraft} openFile={openFile} prefs={prefs} terminalConfig={terminalConfig} shortcutPrefs={shortcutPrefs} tab={p} box={boxes.get(p.id)} state={state}
         focused={manualActive?.focus === p.id} expanded={isExpanded} update={update} find={findId === p.id} dismiss={() => setFindId("")} onOpenRuntimeSettings={agentContext?.onOpenRuntimeSettings} opRegistry={opRegistryRef} paneGrants={terminalGrants?.[p.id]} focusRegistry={focusRegistryRef} />)}
       {!state.floating && aiOutputs && aiActive && (
         <AiOutputScreen
@@ -1796,6 +1823,7 @@ export default function TerminalDock({
           find={findId === `ai:${aiActive.key}`}
           dismiss={() => setFindId("")}
           wsPhase={aiOutputs.wsPhase}
+          shortcutPrefs={shortcutPrefs}
         />
       )}
       {dividers.map(({ id, axis, box, start, span, ratio }) => <div key={`split:${id}`} className={`term-split ${axis}`}

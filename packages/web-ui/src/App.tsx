@@ -538,6 +538,10 @@ export function App() {
   const openBrowserTabsRef = useRef<BrowserTabDescriptor[]>([]);
   openBrowserTabsRef.current = openBrowserTabs;
   const activeBrowserTabIdRef = useRef(activeBrowserTabId);
+  const closeFileTabRef = useRef<((tabId: string) => void)>(() => {});
+  const closeBrowserTabRef = useRef<((tabId: string) => void)>(() => {});
+  const openBrowserTabRef = useRef<(() => void)>(() => {});
+  const createTerminalTabRef = useRef<(() => void)>(() => {});
   activeBrowserTabIdRef.current = activeBrowserTabId;
   const browserHostRef = useRef<BrowserTabHostHandle | null>(null);
   const [browserHistory, setBrowserHistory] = useState<BrowserHistoryEntry[]>(() => loadBrowserHistory());
@@ -1267,6 +1271,28 @@ export function App() {
         e.preventDefault();
         reopenLastClosedTabRef.current();
         return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("browser.openNewTab", prefs))) {
+        e.preventDefault();
+        openBrowserTabRef.current();
+        return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("terminal.newTab", prefs))) {
+        e.preventDefault();
+        createTerminalTabRef.current();
+        return;
+      }
+      if (!isEditing && matchShortcutEvent(e, resolveShortcutChord("app.closeActiveTab", prefs))) {
+        if (activeBrowserTabIdRef.current) {
+          e.preventDefault();
+          closeBrowserTabRef.current(activeBrowserTabIdRef.current);
+          return;
+        }
+        if (activeFileTabIdRef.current) {
+          e.preventDefault();
+          closeFileTabRef.current(activeFileTabIdRef.current);
+          return;
+        }
       }
       if (matchShortcutEvent(e, resolveShortcutChord("chat.focusComposer", prefs))) {
         e.preventDefault();
@@ -2039,6 +2065,15 @@ export function App() {
     setActiveBrowserTabId((curr) => (curr === tabId ? next[next.length - 1]?.tabId ?? "" : curr));
     setPinnedTabKeys((prev) => prev.filter((k) => k !== browserTabKey(tabId)));
   }, []);
+
+  closeFileTabRef.current = (tabId: string) => { void closeFileTab(tabId); };
+  closeBrowserTabRef.current = (tabId: string) => closeBrowserTab(tabId);
+  openBrowserTabRef.current = () => {
+    openBrowserTab("", "default", undefined, "full", { applyHomepage: true });
+  };
+  createTerminalTabRef.current = () => {
+    if (terminals.available) terminals.create();
+  };
 
   const handleBrowserMetaChange = useCallback((tabId: string, meta: BrowserPaneMeta) => {
     setOpenBrowserTabs((prev) =>
@@ -8654,7 +8689,7 @@ export function App() {
               />
             );
           })}
-          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
+          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
             remoteHosts={remote.hosts} onOpenRemoteTerminal={openRemoteTerminal}
             onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         </main>
@@ -8678,6 +8713,7 @@ export function App() {
           activeTabId={activeBrowserTabId}
           hidden={showSettings || workspaceView !== "chat" || !activeBrowserTabId || Boolean(expandedTerminal)}
           browserPrefs={browserSettingsConfig}
+          shortcutPrefs={shortcutPrefs}
           layoutMode={browserLayoutMode}
           splitWidth={browserSplitWidth}
           resizeHandle={
@@ -8731,7 +8767,7 @@ export function App() {
           />
         )}
 
-        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
+        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         {/* Right Inspector Panel */}
         {sideVisible && sideSource && activeChannel && (
           <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name}

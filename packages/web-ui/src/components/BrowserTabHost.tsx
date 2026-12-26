@@ -9,7 +9,9 @@ import type {
   BrowserProfileId,
   BrowserTabDescriptor,
   DesktopBrowserBridge,
+  KeyboardShortcutPreferences,
 } from "@haoagent/shared";
+import { matchShortcutEvent, resolveShortcutChord } from "../shortcuts/registry.js";
 import {
   BrowserPreviewPane,
   type BrowserChatCapturePayload,
@@ -38,6 +40,7 @@ export const BrowserTabHost = React.forwardRef<
     activeTabId: string;
     hidden: boolean;
     browserPrefs?: BrowserPreferences;
+    shortcutPrefs?: KeyboardShortcutPreferences;
     layoutMode?: "full" | "split" | "pip";
     splitWidth?: number | null;
     resizeHandle?: React.ReactNode;
@@ -324,10 +327,25 @@ export const BrowserTabHost = React.forwardRef<
   activeTabIdRef.current = props.activeTabId;
   const hiddenRef = useRef(props.hidden);
   hiddenRef.current = props.hidden;
+  const shortcutPrefsRef = useRef(props.shortcutPrefs);
+  shortcutPrefsRef.current = props.shortcutPrefs;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (hiddenRef.current) return;
+      if (matchShortcutEvent(e, resolveShortcutChord("browser.openNewTab", shortcutPrefsRef.current))) {
+        e.preventDefault();
+        onNewTabRef.current();
+        return;
+      }
+      if (
+        activeTabIdRef.current &&
+        matchShortcutEvent(e, resolveShortcutChord("app.closeActiveTab", shortcutPrefsRef.current))
+      ) {
+        e.preventDefault();
+        onCloseTabRef.current(activeTabIdRef.current);
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       const key = e.key.toLowerCase();
       if (key === "l" && activeTabIdRef.current) {
@@ -336,9 +354,6 @@ export const BrowserTabHost = React.forwardRef<
       } else if (key === "t") {
         e.preventDefault();
         onNewTabRef.current();
-      } else if (key === "w" && activeTabIdRef.current) {
-        e.preventDefault();
-        onCloseTabRef.current(activeTabIdRef.current);
       }
     };
     window.addEventListener("keydown", onKeyDown);
