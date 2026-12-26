@@ -821,6 +821,10 @@ export class ImGatewayManager {
           try {
             const noticeSent = await adapter.sendMessage(m.externalId, noticeText, { signal: options.signal });
             this.sentReplyIds.add(sentMessageKey(noticeReceipt, accountId));
+            if (this.sentReplyIds.size > 500) {
+              const first = this.sentReplyIds.values().next().value;
+              if (first) this.sentReplyIds.delete(first);
+            }
             if (noticeSent?.messageId) {
               this.recordSentMessage({ ...noticeReceipt, messageId: noticeSent.messageId });
             }

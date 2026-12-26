@@ -97,6 +97,18 @@ export function resolveAttachmentFilePath(
       continue;
     }
     if (!stat.isFile()) {
+      if (lstat.isSymbolicLink()) {
+        try {
+          const rel = path.relative(resolveRealPath(root), resolveRealPath(candidate));
+          if (!rel || rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+            sawOutsideRoot = true;
+            continue;
+          }
+        } catch {
+          sawOutsideRoot = true;
+          continue;
+        }
+      }
       return { ok: false, reason: "not_a_file", detail: "Attachment target is not a regular file" };
     }
     if (!isWithinRealDir(root, candidate, stat)) {

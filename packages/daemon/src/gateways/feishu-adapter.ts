@@ -1156,7 +1156,21 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     if (signal?.aborted) {
       throw this.redactError(signal.reason ?? new Error("Upload aborted"));
     }
-    const handle = await fs.open(filePath, "r");
+    const readErrorMessage = formatMessage("imAttachment.reason.read_error", locale ?? "zh-CN");
+    const toSafeReadError = (err: unknown): Error => {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const safe = new Error(
+        typeof code === "string" && code ? `${readErrorMessage} (${code})` : readErrorMessage
+      );
+      this.lastError = safe.message;
+      return safe;
+    };
+    let handle: fs.FileHandle;
+    try {
+      handle = await fs.open(filePath, "r");
+    } catch (err) {
+      throw toSafeReadError(err);
+    }
     try {
       const stat = await handle.stat();
       if (!stat.isFile()) {
@@ -1178,6 +1192,10 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
         throw new CodedError("feishu.outboundFileTooLarge", { limit }, 413, locale);
       }
       return { bytes, size: bytes.byteLength };
+    } catch (err) {
+      if (err instanceof CodedError) throw err;
+      if (err instanceof Error && err.message === "Attachment target is not a regular file") throw err;
+      throw toSafeReadError(err);
     } finally {
       await handle.close().catch(() => {});
     }
@@ -1231,11 +1249,22 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       this.lastError = this.redactString(err.message);
       throw err;
     }
-    const data = (await res.json()) as {
+    let data: {
       code?: number;
       msg?: string;
       data?: { file_key?: string };
     };
+    try {
+      data = (await res.json()) as {
+        code?: number;
+        msg?: string;
+        data?: { file_key?: string };
+      };
+    } catch {
+      const err = new CodedError("feishu.outboundUploadFailed", { reason: "invalid JSON response" }, 502, locale);
+      this.lastError = this.redactString(err.message);
+      throw err;
+    }
     if ((data.code !== undefined && data.code !== 0) || !data.data?.file_key) {
       const reason = this.redactString(String(data.msg || data.code || "missing file_key"));
       const err = new CodedError("feishu.outboundUploadFailed", { reason }, 502, locale);
@@ -1292,11 +1321,22 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       this.lastError = this.redactString(err.message);
       throw err;
     }
-    const data = (await res.json()) as {
+    let data: {
       code?: number;
       msg?: string;
       data?: { image_key?: string };
     };
+    try {
+      data = (await res.json()) as {
+        code?: number;
+        msg?: string;
+        data?: { image_key?: string };
+      };
+    } catch {
+      const err = new CodedError("feishu.outboundUploadFailed", { reason: "invalid JSON response" }, 502, locale);
+      this.lastError = this.redactString(err.message);
+      throw err;
+    }
     if ((data.code !== undefined && data.code !== 0) || !data.data?.image_key) {
       const reason = this.redactString(String(data.msg || data.code || "missing image_key"));
       const err = new CodedError("feishu.outboundUploadFailed", { reason }, 502, locale);

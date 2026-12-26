@@ -1152,4 +1152,51 @@ describe("FeishuGatewayAdapter", () => {
       adapter.sendAttachment("oc_abort", { name: "a.txt", bytes: Buffer.from("hi") }, { signal: ac.signal })
     ).rejects.toThrow("user cancelled");
   });
+
+  it("hides host paths on local read errors and handles non-JSON upload responses", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-feishu-err-"));
+    const missingPath = path.join(tmpDir, "private-dir", "secret.pdf");
+    try {
+      const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+        const u = String(url);
+        if (u.includes("tenant_access_token")) {
+          return jsonResponse({ code: 0, tenant_access_token: "tok_nonjson", expire: 7200 });
+        }
+        return new Response("<html>gateway error</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      });
+
+      const adapter = new FeishuGatewayAdapter({
+        appId: "cli_0123456789abcdef",
+        appSecret: "sec_nonjson",
+        fetchImpl,
+        enableWs: false,
+        getLocale: () => "en-US",
+      });
+
+      let readErr = "";
+      try {
+        await adapter.sendAttachment("oc_missing", { name: "secret.pdf", filePath: missingPath });
+      } catch (err) {
+        readErr = err instanceof Error ? err.message : String(err);
+      }
+      expect(readErr).toContain("ENOENT");
+      expect(readErr).not.toContain(tmpDir);
+      expect(readErr).not.toContain("private-dir");
+
+      await expect(
+        adapter.uploadFile({ fileName: "a.txt", bytes: Buffer.from("hi") })
+      ).rejects.toThrow("invalid JSON response");
+      expect(adapter.getLastError()).toContain("invalid JSON response");
+
+      await expect(
+        adapter.uploadImage({ fileName: "a.png", bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47]) })
+      ).rejects.toThrow("invalid JSON response");
+      expect(adapter.getLastError()).toContain("invalid JSON response");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

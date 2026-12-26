@@ -115,4 +115,19 @@ describe("resolveAttachmentFilePath", () => {
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.reason).toBe("outside_root");
   });
+
+  it("rejects directory symlinks escaping the allowed root as outside_root", () => {
+    const linkDir = path.join(workspaceRoot, "escape-dir");
+    try {
+      fs.symlinkSync(outsideDir, linkDir, process.platform === "win32" ? "junction" : "dir");
+    } catch {
+      return;
+    }
+    const res = resolveAttachmentFilePath(
+      { type: "file", path: "escape-dir", scope: "workspace" },
+      { baseRoot, workspaceRoot }
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toBe("outside_root");
+  });
 });
