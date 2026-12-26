@@ -1079,6 +1079,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   let actualPort = requestedPort;
   let previewPort = 0;
   const getPreviewOrigin = () => `http://${host}:${previewPort}`;
+  const isLoopbackRemote = (r: http.IncomingMessage): boolean =>
+    ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(r.socket.remoteAddress ?? "");
+  const isTrustedLocalOrigin = (r: http.IncomingMessage): boolean => {
+    const origin = r.headers.origin;
+    if (!origin || origin === "null" || origin === "file://") return true;
+    if (origin === getPreviewOrigin()) return false;
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  };
   const collabEngine = new CollabEngine(
     db,
     botRegistry,
@@ -2789,6 +2797,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/messages/search" && req.method === "POST") {
         const parsed = MessageSearchSchema.parse(await readJsonBody(req));
         return sendJson(res, 200, collabEngine.conversationSearch.searchForUser(parsed));
+      }
+      if (pathname === "/api/v1/messages/search/stats" && req.method === "GET") {
+        if (!isLoopbackRemote(req) || !isTrustedLocalOrigin(req)) {
+          return sendJson(res, 403, { error: "Forbidden" });
+        }
+        const rawLimit = Number(url.searchParams.get("limit") ?? 20);
+        const recentLimit = Number.isFinite(rawLimit)
+          ? Math.min(200, Math.max(0, Math.floor(rawLimit)))
+          : 20;
+        return sendJson(res, 200, collabEngine.conversationSearch.getSearchStats({ recentLimit }));
       }
       const addWorktreeMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/git\/worktrees\/add$/);
       if (addWorktreeMatch && req.method === "POST") {
@@ -5159,14 +5177,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
 
       // ── Alma Modular Routes (P1–P9) ──
-      const isLoopbackRemote = (r: http.IncomingMessage): boolean =>
-        ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(r.socket.remoteAddress ?? "");
-      const isTrustedLocalOrigin = (r: http.IncomingMessage): boolean => {
-        const origin = r.headers.origin;
-        if (!origin || origin === "null" || origin === "file://") return true;
-        if (origin === getPreviewOrigin()) return false;
-        return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
-      };
       const formatLoopbackHost = (h: string): string => {
         if (h === "0.0.0.0" || h === "" || h === "::") return h === "::" ? "[::1]" : "127.0.0.1";
         return h.includes(":") && !h.startsWith("[") ? `[${h}]` : h;

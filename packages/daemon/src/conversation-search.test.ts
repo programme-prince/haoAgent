@@ -397,5 +397,30 @@ describe("Conversation search (Phase 1 FTS5 + permissions + redaction & Phase 2 
       body: JSON.stringify({ query: "旦 计算机" }),
     });
     expect(((await singleCjkMulti.json()) as { hits: Array<{ id: string }> }).hits.some((h) => h.id === "msg_002")).toBe(true);
+
+    // 9. Search telemetry stats endpoint exposes aggregate metadata without plaintext and blocks untrusted origins
+    const statsRes = await fetch(`${daemon.baseUrl}/api/v1/messages/search/stats?limit=10`);
+    expect(statsRes.status).toBe(200);
+    const statsBody = await statsRes.text();
+    const statsJson = JSON.parse(statsBody) as {
+      totalQueries: number;
+      byCategory: { single_cjk: { total: number }; multi_term: { total: number } };
+      index: { messageCount: number | null; ftsVersion: string };
+      recent: unknown[];
+    };
+    expect(statsJson.totalQueries).toBeGreaterThanOrEqual(6);
+    expect(statsJson.byCategory.single_cjk.total).toBeGreaterThanOrEqual(2);
+    expect(statsJson.byCategory.multi_term.total).toBeGreaterThanOrEqual(2);
+    expect(statsJson.index.messageCount).toBeGreaterThanOrEqual(6);
+    expect(statsJson.index.ftsVersion).toBe("v2");
+    expect(statsJson.recent.length).toBeGreaterThan(0);
+    for (const leaked of ["复旦", "计算机", "GitHub", "gith", "13911112222"]) {
+      expect(statsBody).not.toContain(leaked);
+    }
+
+    const forbiddenRes = await fetch(`${daemon.baseUrl}/api/v1/messages/search/stats`, {
+      headers: { Origin: "https://evil.example" },
+    });
+    expect(forbiddenRes.status).toBe(403);
   });
 });

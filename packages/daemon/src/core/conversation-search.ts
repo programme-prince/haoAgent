@@ -18,6 +18,11 @@ import type {
   MessageHit,
   MessageSearch,
 } from "@haoagent/shared";
+import {
+  SearchTelemetry,
+  type SearchStatsResponse,
+  type SearchTelemetryRecord,
+} from "./search-telemetry.js";
 
 const FTS_INDEX_VERSION = "v2";
 const FTS_VERSION_KEY = "messages_fts_version";
@@ -36,6 +41,9 @@ export interface ConversationSearchOptions {
   embeddingConfig?: EmbeddingConfig;
   embedder?: TurnEmbedder;
   embeddingModel?: string;
+  slowQueryThresholdMs?: number;
+  telemetryWindowSize?: number;
+  onSlowQuery?: (record: SearchTelemetryRecord, thresholdMs: number) => void;
 }
 
 interface MessageIndexCandidate {
@@ -185,6 +193,7 @@ export class ConversationSearchIndex {
   private stopped = false;
   private backfillTimer: ReturnType<typeof setTimeout> | null = null;
   private lastIndexedRowid = 0;
+  readonly telemetry: SearchTelemetry;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -194,6 +203,11 @@ export class ConversationSearchIndex {
     this.embedder = options.embedder;
     this.embeddingModel =
       options.embeddingModel ?? options.embeddingConfig?.model ?? (options.embedder ? "custom-embedder" : "");
+    this.telemetry = new SearchTelemetry({
+      slowThresholdMs: options.slowQueryThresholdMs,
+      windowSize: options.telemetryWindowSize,
+      onSlowQuery: options.onSlowQuery,
+    });
     this.loadSyncState();
   }
 
@@ -962,12 +976,63 @@ export class ConversationSearchIndex {
 
   // ── Sidebar User Search (Shared FTS5 Accelerated + Literal Wildcard Safe) ──
 
+  getSearchStats(options?: { recentLimit?: number }): SearchStatsResponse {
+    let messageCount: number | null = null;
+    try {
+      const row = this.db.prepare("SELECT COUNT(*) AS n FROM messages").get() as { n?: number } | undefined;
+      if (typeof row?.n === "number" && Number.isFinite(row.n)) messageCount = row.n;
+    } catch {
+      messageCount = null;
+    }
+    return {
+      ...this.telemetry.snapshot(options),
+      index: {
+        messageCount,
+        ftsVersion: FTS_INDEX_VERSION,
+        lastIndexedRowid: this.lastIndexedRowid,
+      },
+    };
+  }
+
   searchForUser(input: MessageSearch): { hits: MessageHit[]; more: boolean } {
+    const start = this.telemetry.startTimer();
     const query = input.query.trim();
-    if (!query) return { hits: [], more: false };
+    const hasChannelFilter = Boolean(input.channelId);
+    const hasProjectFilter = Boolean(input.projectId);
+    const paginated = Boolean(input.before);
+    const includeArchived = input.includeArchived !== false;
+
+    if (!query) {
+      this.telemetry.record({
+        durationMs: this.telemetry.elapsedMs(start),
+        syncMs: 0,
+        syncIndexed: 0,
+        queryLength: 0,
+        termCount: 0,
+        hasWhitespace: false,
+        hasSingleCjk: false,
+        hitCount: 0,
+        hasMore: false,
+        paginated,
+        ftsBoundaryAttempted: false,
+        usedFtsBoundary: false,
+        ftsBoundaryError: false,
+        usedMultiTermFallback: false,
+        includeArchived,
+        hasChannelFilter,
+        hasProjectFilter,
+      });
+      return { hits: [], more: false };
+    }
+
+    const hasWhitespace = /\s/.test(query);
+    const hasSingleCjk = hasSingleCjkRun(query);
+    const termCount = hasWhitespace ? query.split(/\s+/).filter(Boolean).length : 1;
 
     // Catch up any directly inserted rows so FTS5 never lags behind messages
-    this.syncUnindexedBatch(1000);
+    const syncStart = this.telemetry.startTimer();
+    const syncResult = this.syncUnindexedBatch(1000);
+    const syncMs = this.telemetry.elapsedMs(syncStart);
 
     const filters = ["m.sender_type IN ('user', 'bot')"];
     if (input.includeArchived === false) filters.push("c.archived = 0");
@@ -999,7 +1064,12 @@ export class ConversationSearchIndex {
     });
 
     const strictMatch = buildStrictFtsAndQuery(query);
-    const needsInfixFallback = /[a-zA-Z0-9_]/.test(query) || hasSingleCjkRun(query);
+    const needsInfixFallback = /[a-zA-Z0-9_]/.test(query) || hasSingleCjk;
+    let ftsBoundaryAttempted = false;
+    let usedFtsBoundary = false;
+    let ftsBoundaryError = false;
+    let usedMultiTermFallback = false;
+
     const searchPage = (terms: string[]) => {
       const checks = terms.map(() => "instr(lower(m.content), lower(?)) > 0").join(" AND ");
       const args = [...values, ...terms];
@@ -1007,6 +1077,7 @@ export class ConversationSearchIndex {
       // can omit newer matches inside truncated text, so page on the original messages.
       let oldest: string | undefined;
       if (strictMatch && !needsInfixFallback) {
+        ftsBoundaryAttempted = true;
         try {
           const boundary = this.db.prepare(
             `SELECT m.id FROM messages_fts
@@ -1015,8 +1086,12 @@ export class ConversationSearchIndex {
              WHERE messages_fts MATCH ? AND ${whereBase} AND ${checks}
              ORDER BY m.id DESC LIMIT 1 OFFSET 30`
           ).get(strictMatch, ...args);
-          if (typeof boundary?.id === "string") oldest = boundary.id;
+          if (typeof boundary?.id === "string") {
+            oldest = boundary.id;
+            usedFtsBoundary = true;
+          }
         } catch {
+          ftsBoundaryError = true;
           // Malformed FTS tokens must not prevent literal search.
         }
       }
@@ -1033,8 +1108,35 @@ export class ConversationSearchIndex {
     };
 
     const literalRows = searchPage([query]);
-    if (literalRows.length || !strictMatch || !/\s/.test(query)) return formatRows(literalRows, [query]);
-    const terms = query.split(/\s+/).filter(Boolean);
-    return formatRows(searchPage(terms), terms);
+    let result: { hits: MessageHit[]; more: boolean };
+    if (literalRows.length || !strictMatch || !hasWhitespace) {
+      result = formatRows(literalRows, [query]);
+    } else {
+      usedMultiTermFallback = true;
+      const terms = query.split(/\s+/).filter(Boolean);
+      result = formatRows(searchPage(terms), terms);
+    }
+
+    this.telemetry.record({
+      durationMs: this.telemetry.elapsedMs(start),
+      syncMs,
+      syncIndexed: syncResult.indexed,
+      queryLength: query.length,
+      termCount,
+      hasWhitespace,
+      hasSingleCjk,
+      hitCount: result.hits.length,
+      hasMore: result.more,
+      paginated,
+      ftsBoundaryAttempted,
+      usedFtsBoundary,
+      ftsBoundaryError,
+      usedMultiTermFallback,
+      includeArchived,
+      hasChannelFilter,
+      hasProjectFilter,
+    });
+
+    return result;
   }
 }
