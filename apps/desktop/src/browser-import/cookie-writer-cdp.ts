@@ -66,7 +66,7 @@ export interface CookieWriteResult {
 }
 
 function cookieKey(c: { domain: string; path?: string; name: string }): string {
-  return `${c.domain}|${c.path || "/"}|${c.name}`;
+  return `${c.domain.toLowerCase()}|${c.path || "/"}|${c.name}`;
 }
 
 function matchesExpectedCookie(actual: CdpCookieSnapshot | undefined, expected: CdpCookieInput): boolean {
@@ -93,13 +93,17 @@ export function classifyCookieWriteReadback(
   const afterMap = new Map<string, CdpCookieSnapshot>();
   for (const c of afterCookies) afterMap.set(cookieKey(c), c);
 
+  const uniqueCandidates = new Map<string, CdpCookieInput>();
+  for (const candidate of candidates) {
+    uniqueCandidates.set(cookieKey(candidate), candidate);
+  }
+
   let created = 0;
   let updated = 0;
   let failed = 0;
   const missing: CdpCookieInput[] = [];
 
-  for (const candidate of candidates) {
-    const key = cookieKey(candidate);
+  for (const [key, candidate] of uniqueCandidates.entries()) {
     const actual = afterMap.get(key);
     if (!matchesExpectedCookie(actual, candidate)) {
       failed += 1;

@@ -67,12 +67,17 @@ export function registerBrowserImportIpc(
 
       let cookies: BrowserImportResult["cookies"];
       if (req.categories?.cookies) {
-        cookies = await importCookiesFromProfile({
-          browserId: req.browserId,
-          profileDir: req.profileDir,
-          partition,
-          cookieSites: req.cookieSites,
-        });
+        if (!Array.isArray(req.cookieSites) || req.cookieSites.length === 0) {
+          // Fail closed at the IPC boundary so omitted/empty cookieSites never falls back to all sites.
+          cookies = { imported: 0, created: 0, updated: 0, skipped: 0, failed: 0, v20SkippedCount: 0 };
+        } else {
+          cookies = await importCookiesFromProfile({
+            browserId: req.browserId,
+            profileDir: req.profileDir,
+            partition,
+            cookieSites: req.cookieSites,
+          });
+        }
         if (cookies.locked) locked = true;
         if (cookies.imported > 0) messages.push(dtCurrent("browserImport.cookiesImported", { count: cookies.imported }));
         if (cookies.v20SkippedCount && cookies.v20SkippedCount > 0) {

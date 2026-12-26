@@ -173,6 +173,7 @@ export function BrowserDataImportModal(props: {
 
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<BrowserImportResult | null>(null);
+  const siteScanReqIdRef = useRef(0);
   const [lastImport, setLastImport] = useState<LastBrowserImportRecord | null>(() =>
     loadLastBrowserImport(props.partition)
   );
@@ -220,6 +221,8 @@ export function BrowserDataImportModal(props: {
 
   // Clear selected sites and categories whenever the source profile or target partition changes
   useEffect(() => {
+    siteScanReqIdRef.current += 1;
+    setLoadingSites(false);
     setSelectedSites(new Set());
     setSites([]);
     setSiteQuery("");
@@ -235,6 +238,7 @@ export function BrowserDataImportModal(props: {
     if (!selectedProfile || !bridge?.listImportCookieSites) return;
     setSitePickerOpen(true);
     if (sites.length > 0) return;
+    const reqId = ++siteScanReqIdRef.current;
     setLoadingSites(true);
     setSiteError("");
     try {
@@ -242,12 +246,14 @@ export function BrowserDataImportModal(props: {
         browserId: selectedProfile.browserId,
         profileDir: selectedProfile.profileDir,
       });
+      if (siteScanReqIdRef.current !== reqId) return;
       if (res.error) setSiteError(res.error);
       setSites(res.sites ?? []);
     } catch (err) {
+      if (siteScanReqIdRef.current !== reqId) return;
       setSiteError(err instanceof Error ? err.message : t("import.errors.scanSitesFailed"));
     } finally {
-      setLoadingSites(false);
+      if (siteScanReqIdRef.current === reqId) setLoadingSites(false);
     }
   };
 
@@ -411,15 +417,25 @@ export function BrowserDataImportModal(props: {
       if (res.cancelled) return;
       if (res.ok) {
         const count = res.imported > 0 ? Math.floor(res.imported) >>> 0 : 0;
-        props.onToast(t("import.passwordCsv.toastSuccess", { count }));
-        recordImport({
-          sourceKind: "password-csv",
-          importedAt: Date.now(),
-          autofillImported: count,
-        });
+        const csvStatus: BrowserImportStatus =
+          count > 0 ? (res.skipped > 0 ? "partial" : "success") : "none";
+        if (csvStatus === "success") {
+          props.onToast(t("import.passwordCsv.toastSuccess", { count }));
+        } else if (csvStatus === "partial") {
+          props.onToast(t("import.result.toastPartial"));
+        } else {
+          props.onToast(t("import.result.toastNone"));
+        }
+        if (count > 0) {
+          recordImport({
+            sourceKind: "password-csv",
+            importedAt: Date.now(),
+            autofillImported: count,
+          });
+        }
         setReport({
           ok: count > 0,
-          status: count > 0 ? (res.skipped > 0 ? "partial" : "success") : "none",
+          status: csvStatus,
           browserName: t("import.passwordCsv.browserName"),
           profileName: "csv",
           passwords: { imported: count, skipped: res.skipped, failed: 0 },

@@ -129,6 +129,21 @@ describe("browser-import helpers", () => {
     expect(res.missing.map((c) => c.name)).toEqual(["stale"]);
   });
 
+  it("matches cookie domains case-insensitively and deduplicates repeated candidate keys", () => {
+    const candidates = [
+      { name: "tok", value: "v1", domain: "Example.COM", path: "/", httpOnly: true, secure: true },
+      { name: "tok", value: "v2", domain: "example.com", path: "/", httpOnly: true, secure: true },
+    ];
+    const after = [
+      { name: "tok", value: "v2", domain: "example.com", path: "/", httpOnly: true, secure: true },
+    ];
+    const res = classifyCookieWriteReadback(candidates, [], after);
+    expect(res.created).toBe(1);
+    expect(res.updated).toBe(0);
+    expect(res.failed).toBe(0);
+    expect(res.missing).toEqual([]);
+  });
+
   it("returns ok=false and status='none' when a cookie file has only filtered records", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-cookie-test-"));
     const filePath = path.join(tmpDir, "cookies.json");
