@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   generateFeishuAccountId,
@@ -14,7 +14,14 @@ import {
   type ImPlatform,
 } from "@haoagent/shared";
 import { api } from "../api.js";
-import { IconPlus, IconRefresh, IconTrash } from "../icons.js";
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconPlus,
+  IconRefresh,
+  IconTrash,
+} from "../icons.js";
+import { ImPlatformLogo } from "./ImPlatformLogo.js";
 import { InspectorCompactSelect } from "./InspectorSelect.js";
 
 interface FeishuAppDraft {
@@ -52,19 +59,46 @@ function formatFeishuAppLabel(
   return name || appId || accountId;
 }
 
+function isFeishuDraftsDirty(
+  visibleDrafts: FeishuAppDraft[],
+  savedApps: FeishuAppConfig[],
+  removedIds: string[]
+): boolean {
+  if (removedIds.length > 0) return true;
+  if (visibleDrafts.some((d) => d.isNew || d.appSecretDraft.trim().length > 0)) return true;
+  if (visibleDrafts.length !== savedApps.length) return true;
+  for (const draft of visibleDrafts) {
+    const saved = savedApps.find((s) => s.id === draft.id);
+    if (!saved) return true;
+    if (
+      draft.name.trim() !== (saved.name ?? "").trim() ||
+      draft.enabled !== Boolean(saved.enabled) ||
+      draft.appId.trim() !== (saved.appId ?? "").trim()
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function IntegrationsSettings(props: {
   preferences?: ImGatewayPreferences;
   bots: BotConfig[];
   channels: ChannelRecord[];
   onSave: (patch: ImGatewayPreferencesPatch) => Promise<void>;
   onToast: (msg: string) => void;
+  /** Optional initial platform view (defaults to overview). */
+  initialPlatform?: ImPlatform | null;
 }) {
   const { t } = useTranslation("settings");
+  const uid = useId().replace(/:/g, "");
   const prefs = props.preferences;
   const onToastRef = useRef(props.onToast);
   onToastRef.current = props.onToast;
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feishuChatsRequestRef = useRef(0);
+
+  const [activePlatform, setActivePlatform] = useState<ImPlatform | null>(props.initialPlatform ?? null);
 
   const [tgEnabled, setTgEnabled] = useState(Boolean(prefs?.telegram.enabled));
   const [tgTokenDraft, setTgTokenDraft] = useState("");
@@ -77,9 +111,11 @@ export function IntegrationsSettings(props: {
 
   const [statuses, setStatuses] = useState<ImGatewayPlatformStatus[]>([]);
   const [mappings, setMappings] = useState<ImChannelMappingRecord[]>([]);
-  const [newPlatform, setNewPlatform] = useState<ImPlatform>("telegram");
   const [selectedFeishuAccountId, setSelectedFeishuAccountId] = useState(prefs?.feishuApps?.[0]?.id ?? "");
-  const [newExternalId, setNewExternalId] = useState("");
+  const [newExternalIds, setNewExternalIds] = useState<Record<ImPlatform, string>>({
+    telegram: "",
+    feishu: "",
+  });
   const [newBotId, setNewBotId] = useState(props.bots[0]?.id ?? "");
   const [newChannelId, setNewChannelId] = useState(props.channels.find((c) => !c.archived)?.id ?? "");
   const [feishuChats, setFeishuChats] = useState<FeishuChatSummary[]>([]);
@@ -188,6 +224,18 @@ export function IntegrationsSettings(props: {
     [feishuDrafts, removedFeishuIds]
   );
 
+  const tgDirty =
+    tgEnabled !== Boolean(prefs?.telegram.enabled) || tgTokenDraft.trim().length > 0;
+  const feishuDirty = useMemo(
+    () => isFeishuDraftsDirty(visibleFeishuDrafts, savedFeishuApps, removedFeishuIds),
+    [visibleFeishuDrafts, savedFeishuApps, removedFeishuIds]
+  );
+  const notificationsDirty =
+    notifyOnBotReply !== (prefs?.notifyOnBotReply ?? true) ||
+    notifyOnDispatch !== (prefs?.notifyOnDispatch ?? true) ||
+    notifyOnApproval !== (prefs?.notifyOnApproval ?? true);
+  const hasAnyUnsavedChanges = tgDirty || feishuDirty || notificationsDirty;
+
   const saveConfig = async (extra?: ImGatewayPreferencesPatch) => {
     const seenAppIds = new Set<string>();
     for (const row of visibleFeishuDrafts) {
@@ -254,22 +302,23 @@ export function IntegrationsSettings(props: {
     }
   };
 
-  const handleAddMapping = async (e: React.FormEvent) => {
+  const handleAddMapping = async (e: React.FormEvent, platform: ImPlatform) => {
     e.preventDefault();
-    if (!newExternalId.trim() || !newBotId || !newChannelId) return;
-    if (newPlatform === "feishu" && !selectedFeishuAccountId) {
+    const externalId = newExternalIds[platform].trim();
+    if (!externalId || !newBotId || !newChannelId) return;
+    if (platform === "feishu" && !selectedFeishuAccountId) {
       props.onToast(t("integrations.feishuNoAppForMapping"));
       return;
     }
     try {
       await api.saveImMapping({
-        platform: newPlatform,
-        ...(newPlatform === "feishu" ? { accountId: selectedFeishuAccountId } : {}),
-        externalId: newExternalId.trim(),
+        platform,
+        ...(platform === "feishu" ? { accountId: selectedFeishuAccountId } : {}),
+        externalId,
         botId: newBotId,
         channelId: newChannelId,
       });
-      setNewExternalId("");
+      setNewExternalIds((prev) => ({ ...prev, [platform]: "" }));
       props.onToast(t("integrations.mappingAdded"));
       await refresh();
     } catch (err) {
@@ -322,7 +371,7 @@ export function IntegrationsSettings(props: {
 
   useEffect(() => {
     if (
-      newPlatform === "feishu" &&
+      activePlatform === "feishu" &&
       selectedFeishuAccountId &&
       selectedFsAccountStatus?.running &&
       feishuChatsLoadedFor !== selectedFeishuAccountId &&
@@ -331,7 +380,7 @@ export function IntegrationsSettings(props: {
       void refreshFeishuChats(selectedFeishuAccountId);
     }
   }, [
-    newPlatform,
+    activePlatform,
     selectedFeishuAccountId,
     selectedFsAccountStatus?.running,
     feishuChatsLoadedFor,
@@ -339,231 +388,455 @@ export function IntegrationsSettings(props: {
     refreshFeishuChats,
   ]);
 
-  return (
-    <div className="settings-section">
-      <div className="settings-section-head">
-        <div>
-          <h3>{t("integrations.title")}</h3>
-          <p className="settings-desc">{t("integrations.description")}</p>
-        </div>
-      </div>
+  const fsConfiguredCount = savedFeishuApps.length;
+  const fsRunningCount = savedFeishuApps.filter((app) =>
+    fsAccountStatuses.some((st) => st.accountId === app.id && st.running)
+  ).length;
+  const fsHasError = Boolean(fsStatus?.lastError) || fsAccountStatuses.some((st) => Boolean(st.lastError));
 
-      {/* Telegram */}
-      <div className="settings-card">
-        <div className="settings-card-head">
-          <div>
-            <div className="settings-card-title-row">
-              <span className="settings-card-title">{t("integrations.telegramTitle")}</span>
-              <span className={`status-pill ${tgStatus?.running ? "ok" : ""}`}>
-                {tgStatus?.running ? t("integrations.running") : t("integrations.stopped")}
-              </span>
-            </div>
-            <p className="settings-card-desc">{t("integrations.telegramHint")}</p>
-          </div>
-          <label className="settings-check">
-            <input type="checkbox" checked={tgEnabled} onChange={(e) => setTgEnabled(e.target.checked)} />
-            <span>{t("integrations.enable")}</span>
-          </label>
-        </div>
-        <div className="settings-hstack settings-hstack--wrap settings-card--mt">
-          <input
-            type="password"
-            className="input settings-grow-input"
-            value={tgTokenDraft}
-            onChange={(e) => setTgTokenDraft(e.target.value)}
-            placeholder={
-              prefs?.telegram.hasBotToken
-                ? t("integrations.tokenConfiguredPlaceholder")
-                : t("integrations.tokenPlaceholder")
-            }
-          />
-          {prefs?.telegram.hasBotToken && (
-            <button
-              type="button"
-              className="btn sm"
-              disabled={saving}
-              onClick={() => void clearSecretOnly({ telegram: { clearBotToken: true } })}
-            >
-              {t("integrations.clearSecret")}
-            </button>
-          )}
-        </div>
-        {tgStatus?.lastError && (
-          <p className="settings-error-note">{tgStatus.lastError}</p>
-        )}
-      </div>
-
-      {/* Feishu multi-app list */}
-      <div className="settings-card">
-        <div className="settings-card-head">
-          <div>
-            <div className="settings-card-title-row">
-              <span className="settings-card-title">{t("integrations.feishuTitle")}</span>
-              <span className={`status-pill ${fsStatus?.running ? "ok" : ""}`}>
-                {fsStatus?.running ? t("integrations.running") : t("integrations.stopped")}
-              </span>
-            </div>
-            <p className="settings-card-desc">{t("integrations.feishuHint")}</p>
-          </div>
-          <button type="button" className="btn sm" disabled={saving} onClick={handleAddFeishuApp}>
-            <IconPlus size={14} />
-            <span>{t("integrations.addFeishuApp")}</span>
+  const renderSaveBar = () => (
+    <div className="settings-card">
+      <div className="im-save-bar">
+        <div className="im-save-actions">
+          <button type="button" className="btn primary sm" disabled={saving} onClick={() => void saveConfig()}>
+            {t("integrations.saveAndReconnect")}
+          </button>
+          <button
+            type="button"
+            className="btn sm"
+            title={t("integrations.refreshStatus")}
+            aria-label={t("integrations.refreshStatus")}
+            onClick={() => void refresh()}
+          >
+            <IconRefresh size={14} />
           </button>
         </div>
+        {hasAnyUnsavedChanges && (
+          <span className="settings-page-note">{t("integrations.unsavedChangesHint")}</span>
+        )}
+      </div>
+    </div>
+  );
 
-        {visibleFeishuDrafts.length === 0 ? (
-          <p className="settings-page-note settings-card--mt">{t("integrations.feishuAppsEmpty")}</p>
-        ) : (
-          <div className="settings-kv-list settings-card--mt">
-            {visibleFeishuDrafts.map((app) => {
-              const acctStatus = fsAccountStatuses.find((a) => a.accountId === app.id);
-              return (
-                <div key={app.id} className="settings-kv-row settings-kv-row--loose">
-                  <div className="settings-vstack settings-grow-input">
-                    <div className="settings-hstack settings-hstack--wrap">
-                      <input
-                        type="text"
-                        className="input settings-grow-input"
-                        value={app.name}
-                        onChange={(e) => updateFeishuDraft(app.id, { name: e.target.value })}
-                        placeholder={t("integrations.feishuAppNamePlaceholder")}
-                      />
-                      <span className={`status-pill ${acctStatus?.running ? "ok" : ""}`}>
-                        {app.isNew
-                          ? t("integrations.unsaved")
-                          : acctStatus?.running
-                            ? t("integrations.running")
-                            : t("integrations.stopped")}
-                      </span>
-                      <label className="settings-check">
-                        <input
-                          type="checkbox"
-                          checked={app.enabled}
-                          onChange={(e) => updateFeishuDraft(app.id, { enabled: e.target.checked })}
-                        />
-                        <span>{t("integrations.enable")}</span>
-                      </label>
-                      <button
-                        type="button"
-                        className="btn sm"
-                        disabled={saving}
-                        title={t("integrations.feishuDeleteApp")}
-                        aria-label={t("integrations.feishuDeleteApp")}
-                        onClick={() => handleRemoveFeishuApp(app)}
-                      >
-                        <IconTrash size={14} />
-                      </button>
-                    </div>
-                    <div className="settings-hstack settings-hstack--wrap">
-                      <input
-                        type="text"
-                        className="input settings-grow-input"
-                        value={app.appId}
-                        onChange={(e) => updateFeishuDraft(app.id, { appId: e.target.value })}
-                        placeholder={t("integrations.feishuAppIdPlaceholder")}
-                      />
-                      <input
-                        type="password"
-                        className="input settings-grow-input"
-                        value={app.appSecretDraft}
-                        onChange={(e) => updateFeishuDraft(app.id, { appSecretDraft: e.target.value })}
-                        placeholder={
-                          app.hasAppSecret
-                            ? t("integrations.secretConfiguredPlaceholder")
-                            : t("integrations.feishuSecretPlaceholder")
-                        }
-                      />
-                      {!app.isNew && app.hasAppSecret && (
+  // ── Overview (Platform list + global notification preferences) ──
+  if (activePlatform === null) {
+    const platformCards: Array<{
+      platform: ImPlatform;
+      name: string;
+      running: boolean;
+      dirty: boolean;
+      hasError: boolean;
+      description: string;
+      summary: string;
+    }> = [
+      {
+        platform: "telegram",
+        name: t("integrations.telegramName"),
+        running: Boolean(tgStatus?.running),
+        dirty: tgDirty,
+        hasError: Boolean(tgStatus?.lastError),
+        description: t("integrations.telegramSummary"),
+        summary: prefs?.telegram.hasBotToken
+          ? t("integrations.telegramTokenConfigured")
+          : t("integrations.telegramTokenNotConfigured"),
+      },
+      {
+        platform: "feishu",
+        name: t("integrations.feishuName"),
+        running: Boolean(fsStatus?.running),
+        dirty: feishuDirty,
+        hasError: fsHasError,
+        description: t("integrations.feishuSummary"),
+        summary:
+          fsConfiguredCount === 0
+            ? t("integrations.feishuNotConfigured")
+            : t("integrations.feishuAppsSummary", {
+                total: fsConfiguredCount,
+                running: fsRunningCount,
+              }),
+      },
+    ];
+
+    return (
+      <div className="settings-section">
+        <div className="settings-section-head">
+          <div>
+            <h3>{t("integrations.title")}</h3>
+            <p className="settings-desc">{t("integrations.description")}</p>
+          </div>
+        </div>
+
+        <div className="im-platform-grid">
+          {platformCards.map((card) => (
+            <button
+              key={card.platform}
+              type="button"
+              className="im-platform-card"
+              data-platform={card.platform}
+              onClick={() => setActivePlatform(card.platform)}
+            >
+              <div className="im-platform-card-head">
+                <ImPlatformLogo platform={card.platform} size={40} />
+                <div className="im-platform-card-title-group">
+                  <div className="im-platform-card-title-row">
+                    <span className="im-platform-card-name">{card.name}</span>
+                    <span className={`status-pill ${card.running ? "ok" : ""}`}>
+                      {card.running ? t("integrations.running") : t("integrations.stopped")}
+                    </span>
+                    {card.dirty && (
+                      <span className="status-pill warn">{t("integrations.unsaved")}</span>
+                    )}
+                    {card.hasError && (
+                      <span className="status-pill error">{t("integrations.hasError")}</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <p className="im-platform-card-desc">{card.description}</p>
+              <div className="im-platform-card-foot">
+                <span className="im-platform-card-meta">{card.summary}</span>
+                <span className="im-platform-card-action">
+                  <span>{t("integrations.configure")}</span>
+                  <IconChevronRight size={14} />
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+
+        {/* Global notification switches & save */}
+        <div className="settings-card">
+          <div className="settings-card-head">
+            <div>
+              <div className="settings-card-title-row">
+                <span className="settings-card-title">{t("integrations.notificationsTitle")}</span>
+              </div>
+              <p className="settings-card-desc">{t("integrations.notificationsDesc")}</p>
+            </div>
+          </div>
+          <div className="im-notify-list">
+            <label className="settings-check">
+              <input
+                type="checkbox"
+                checked={notifyOnBotReply}
+                onChange={(e) => setNotifyOnBotReply(e.target.checked)}
+              />
+              <span>{t("integrations.notifyOnBotReply")}</span>
+            </label>
+            <label className="settings-check">
+              <input
+                type="checkbox"
+                checked={notifyOnDispatch}
+                onChange={(e) => setNotifyOnDispatch(e.target.checked)}
+              />
+              <span>{t("integrations.notifyOnDispatch")}</span>
+            </label>
+            <label className="settings-check">
+              <input
+                type="checkbox"
+                checked={notifyOnApproval}
+                onChange={(e) => setNotifyOnApproval(e.target.checked)}
+              />
+              <span>{t("integrations.notifyOnApproval")}</span>
+            </label>
+          </div>
+          <div className="im-save-bar settings-card--mt">
+            <div className="im-save-actions">
+              <button type="button" className="btn primary sm" disabled={saving} onClick={() => void saveConfig()}>
+                {t("integrations.saveAndReconnect")}
+              </button>
+              <button
+                type="button"
+                className="btn sm"
+                title={t("integrations.refreshStatus")}
+                aria-label={t("integrations.refreshStatus")}
+                onClick={() => void refresh()}
+              >
+                <IconRefresh size={14} />
+              </button>
+            </div>
+            {hasAnyUnsavedChanges && (
+              <span className="settings-page-note">{t("integrations.unsavedChangesHint")}</span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Platform Detail View ──
+  const isFeishu = activePlatform === "feishu";
+  const currentStatus = isFeishu ? fsStatus : tgStatus;
+  const currentDirty = isFeishu ? feishuDirty : tgDirty;
+  const currentName = isFeishu ? t("integrations.feishuName") : t("integrations.telegramName");
+  const currentTitle = isFeishu ? t("integrations.feishuTitle") : t("integrations.telegramTitle");
+  const currentHint = isFeishu ? t("integrations.feishuHint") : t("integrations.telegramHint");
+  const platformMappings = mappings.filter((m) => m.platform === activePlatform);
+  const currentExternalId = newExternalIds[activePlatform];
+  const externalIdInputId = `im-mapping-external-${activePlatform}-${uid}`;
+  const tgTokenInputId = `im-tg-token-${uid}`;
+
+  return (
+    <div className="settings-section">
+      {/* Breadcrumb back to overview */}
+      <div className="bot-detail-breadcrumb">
+        <button
+          type="button"
+          className="bot-detail-back-btn"
+          onClick={() => setActivePlatform(null)}
+        >
+          <IconChevronLeft size={15} />
+          <span>{t("integrations.title")}</span>
+        </button>
+        <span className="bot-detail-sep">/</span>
+        <span className="bot-detail-crumb-cur">{currentName}</span>
+      </div>
+
+      {/* Platform hero card */}
+      <div className="settings-card">
+        <div className="im-detail-hero">
+          <div className="im-detail-hero-main">
+            <ImPlatformLogo platform={activePlatform} size={44} />
+            <div className="im-detail-hero-copy">
+              <div className="settings-card-title-row">
+                <span className="settings-card-title">{currentTitle}</span>
+                <span className={`status-pill ${currentStatus?.running ? "ok" : ""}`}>
+                  {currentStatus?.running ? t("integrations.running") : t("integrations.stopped")}
+                </span>
+                {currentDirty && (
+                  <span className="status-pill warn">{t("integrations.unsaved")}</span>
+                )}
+              </div>
+              <p className="settings-card-desc">{currentHint}</p>
+            </div>
+          </div>
+          <div className="im-detail-hero-actions">
+            {isFeishu ? (
+              <button type="button" className="btn sm" disabled={saving} onClick={handleAddFeishuApp}>
+                <IconPlus size={14} />
+                <span>{t("integrations.addFeishuApp")}</span>
+              </button>
+            ) : (
+              <label className="settings-check">
+                <input type="checkbox" checked={tgEnabled} onChange={(e) => setTgEnabled(e.target.checked)} />
+                <span>{t("integrations.enable")}</span>
+              </label>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Platform configuration card */}
+      {isFeishu ? (
+        <div className="settings-card">
+          <div className="settings-card-head">
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("integrations.feishuAppsSectionTitle")}</span>
+              <span className="status-pill">{visibleFeishuDrafts.length}</span>
+            </div>
+          </div>
+
+          {visibleFeishuDrafts.length === 0 ? (
+            <p className="settings-page-note settings-card--mt">{t("integrations.feishuAppsEmpty")}</p>
+          ) : (
+            <div className="im-feishu-app-list">
+              {visibleFeishuDrafts.map((app) => {
+                const acctStatus = fsAccountStatuses.find((a) => a.accountId === app.id);
+                const appNameId = `im-fs-name-${app.id}-${uid}`;
+                const appIdInputId = `im-fs-appid-${app.id}-${uid}`;
+                const appSecretInputId = `im-fs-secret-${app.id}-${uid}`;
+                const appDisplayTitle = app.name.trim() || t("integrations.feishuUntitledApp");
+
+                return (
+                  <div key={app.id} className="im-feishu-app-card">
+                    <div className="im-feishu-app-head">
+                      <div className="im-feishu-app-title">
+                        <span>{appDisplayTitle}</span>
+                        <span className={`status-pill ${acctStatus?.running ? "ok" : ""}`}>
+                          {app.isNew
+                            ? t("integrations.unsaved")
+                            : acctStatus?.running
+                              ? t("integrations.running")
+                              : t("integrations.stopped")}
+                        </span>
+                      </div>
+                      <div className="im-feishu-app-actions">
+                        <label className="settings-check">
+                          <input
+                            type="checkbox"
+                            checked={app.enabled}
+                            onChange={(e) => updateFeishuDraft(app.id, { enabled: e.target.checked })}
+                          />
+                          <span>{t("integrations.enable")}</span>
+                        </label>
                         <button
                           type="button"
                           className="btn sm"
                           disabled={saving}
-                          onClick={() =>
-                            void clearSecretOnly({
-                              feishuApps: { upsert: [{ id: app.id, clearAppSecret: true }] },
-                            })
-                          }
+                          title={t("integrations.feishuDeleteApp")}
+                          aria-label={t("integrations.feishuDeleteApp")}
+                          onClick={() => handleRemoveFeishuApp(app)}
                         >
-                          {t("integrations.clearSecret")}
+                          <IconTrash size={14} />
                         </button>
-                      )}
+                      </div>
                     </div>
+
+                    <div className="im-form-grid">
+                      <div className="im-field-group">
+                        <label htmlFor={appNameId} className="im-field-label">
+                          {t("integrations.feishuAppNameLabel")}
+                        </label>
+                        <input
+                          id={appNameId}
+                          type="text"
+                          className="input"
+                          value={app.name}
+                          onChange={(e) => updateFeishuDraft(app.id, { name: e.target.value })}
+                          placeholder={t("integrations.feishuAppNamePlaceholder")}
+                        />
+                      </div>
+
+                      <div className="im-field-group">
+                        <label htmlFor={appIdInputId} className="im-field-label">
+                          {t("integrations.feishuAppIdLabel")}
+                        </label>
+                        <input
+                          id={appIdInputId}
+                          type="text"
+                          className="input"
+                          value={app.appId}
+                          onChange={(e) => updateFeishuDraft(app.id, { appId: e.target.value })}
+                          placeholder={t("integrations.feishuAppIdPlaceholder")}
+                        />
+                      </div>
+
+                      <div className="im-field-group im-form-grid-full">
+                        <label htmlFor={appSecretInputId} className="im-field-label">
+                          {t("integrations.feishuSecretLabel")}
+                        </label>
+                        <div className="im-field-row">
+                          <input
+                            id={appSecretInputId}
+                            type="password"
+                            className="input settings-grow-input"
+                            value={app.appSecretDraft}
+                            onChange={(e) => updateFeishuDraft(app.id, { appSecretDraft: e.target.value })}
+                            placeholder={
+                              app.hasAppSecret
+                                ? t("integrations.secretConfiguredPlaceholder")
+                                : t("integrations.feishuSecretPlaceholder")
+                            }
+                          />
+                          {!app.isNew && app.hasAppSecret && (
+                            <button
+                              type="button"
+                              className="btn sm"
+                              disabled={saving}
+                              onClick={() =>
+                                void clearSecretOnly({
+                                  feishuApps: { upsert: [{ id: app.id, clearAppSecret: true }] },
+                                })
+                              }
+                            >
+                              {t("integrations.clearSecret")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
                     {acctStatus?.lastError && (
-                      <p className="settings-error-note">{acctStatus.lastError}</p>
+                      <p className="im-error-banner">{acctStatus.lastError}</p>
                     )}
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                );
+              })}
+            </div>
+          )}
 
-        {removedFeishuIds.length > 0 && (
-          <div className="settings-hstack settings-hstack--wrap settings-page-note--mt">
-            <span className="settings-page-note">
-              {t("integrations.feishuPendingRemoval", { count: removedFeishuIds.length })}
-            </span>
-            <button type="button" className="btn sm" onClick={() => setRemovedFeishuIds([])}>
-              {t("integrations.undoRemove")}
-            </button>
-          </div>
-        )}
-      </div>
+          {removedFeishuIds.length > 0 && (
+            <div className="im-pending-removal">
+              <span className="settings-page-note">
+                {t("integrations.feishuPendingRemoval", { count: removedFeishuIds.length })}
+              </span>
+              <button type="button" className="btn sm" onClick={() => setRemovedFeishuIds([])}>
+                {t("integrations.undoRemove")}
+              </button>
+            </div>
+          )}
 
-      {/* Notifications & Save */}
-      <div className="settings-card">
-        <div className="settings-hstack settings-hstack--wrap">
-          <label className="settings-check">
-            <input
-              type="checkbox"
-              checked={notifyOnBotReply}
-              onChange={(e) => setNotifyOnBotReply(e.target.checked)}
-            />
-            <span>{t("integrations.notifyOnBotReply")}</span>
-          </label>
-          <label className="settings-check">
-            <input
-              type="checkbox"
-              checked={notifyOnDispatch}
-              onChange={(e) => setNotifyOnDispatch(e.target.checked)}
-            />
-            <span>{t("integrations.notifyOnDispatch")}</span>
-          </label>
-          <label className="settings-check">
-            <input
-              type="checkbox"
-              checked={notifyOnApproval}
-              onChange={(e) => setNotifyOnApproval(e.target.checked)}
-            />
-            <span>{t("integrations.notifyOnApproval")}</span>
-          </label>
+          {fsStatus?.lastError && (
+            <p className="im-error-banner">{fsStatus.lastError}</p>
+          )}
         </div>
-        <div className="settings-hstack settings-card--mt">
-          <button type="button" className="btn primary sm" disabled={saving} onClick={() => void saveConfig()}>
-            {t("integrations.saveAndReconnect")}
-          </button>
-          <button type="button" className="btn sm" onClick={() => void refresh()}>
-            <IconRefresh size={14} />
-          </button>
+      ) : (
+        <div className="settings-card">
+          <div className="im-field-group">
+            <div className="im-field-label-row">
+              <label htmlFor={tgTokenInputId} className="im-field-label">
+                {t("integrations.telegramTokenLabel")}
+              </label>
+              <span className={`status-pill ${prefs?.telegram.hasBotToken ? "ok" : "muted"}`}>
+                {prefs?.telegram.hasBotToken
+                  ? t("integrations.telegramTokenConfigured")
+                  : t("integrations.telegramTokenNotConfigured")}
+              </span>
+            </div>
+            <div className="im-field-row">
+              <input
+                id={tgTokenInputId}
+                type="password"
+                className="input settings-grow-input"
+                value={tgTokenDraft}
+                onChange={(e) => setTgTokenDraft(e.target.value)}
+                placeholder={
+                  prefs?.telegram.hasBotToken
+                    ? t("integrations.tokenConfiguredPlaceholder")
+                    : t("integrations.tokenPlaceholder")
+                }
+              />
+              {prefs?.telegram.hasBotToken && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={saving}
+                  onClick={() => void clearSecretOnly({ telegram: { clearBotToken: true } })}
+                >
+                  {t("integrations.clearSecret")}
+                </button>
+              )}
+            </div>
+          </div>
+          {tgStatus?.lastError && (
+            <p className="im-error-banner">{tgStatus.lastError}</p>
+          )}
         </div>
-      </div>
+      )}
 
-      {/* Mappings */}
+      {/* Channel mappings scoped to activePlatform */}
       <div className="settings-card">
         <div className="settings-card-head">
           <div>
             <div className="settings-card-title-row">
               <span className="settings-card-title">{t("integrations.mappingsTitle")}</span>
+              {platformMappings.length > 0 && (
+                <span className="status-pill">{platformMappings.length}</span>
+              )}
             </div>
-            <p className="settings-card-desc">{t("integrations.mappingsDesc")}</p>
+            <p className="settings-card-desc">
+              {isFeishu ? t("integrations.feishuMappingsDesc") : t("integrations.telegramMappingsDesc")}
+            </p>
           </div>
         </div>
-        {mappings.length > 0 && (
-          <div className="settings-kv-list settings-card--mt">
-            {mappings.map((m) => (
-              <div key={m.id} className="settings-kv-row settings-kv-row--loose">
-                <div className="settings-hstack settings-hstack--wrap">
-                  <span className="status-pill">{m.platform}</span>
+
+        {platformMappings.length === 0 ? (
+          <p className="settings-page-note settings-card--mt">{t("integrations.mappingsEmpty")}</p>
+        ) : (
+          <div className="im-mapping-list">
+            {platformMappings.map((m) => (
+              <div key={m.id} className="im-mapping-row">
+                <div className="im-mapping-main">
                   {m.platform === "feishu" && m.accountId && (
                     <span className="status-pill">
                       {formatFeishuAppLabel(m.accountId, savedFeishuApps, fsAccountStatuses)}
@@ -571,18 +844,27 @@ export function IntegrationsSettings(props: {
                   )}
                   <code className="settings-code-inline">{m.externalId}</code>
                   <span className="settings-page-note">
-                    → {props.bots.find((b) => b.id === m.botId)?.name || m.botId} · {props.channels.find((c) => c.id === m.channelId)?.name || m.channelId}
+                    → {props.bots.find((b) => b.id === m.botId)?.name || m.botId} ·{" "}
+                    {props.channels.find((c) => c.id === m.channelId)?.name || m.channelId}
                   </span>
                 </div>
-                <button type="button" className="btn sm" onClick={() => void handleDeleteMapping(m.id)}>
+                <button
+                  type="button"
+                  className="btn sm"
+                  title={t("integrations.deleteMapping")}
+                  aria-label={t("integrations.deleteMapping")}
+                  onClick={() => void handleDeleteMapping(m.id)}
+                >
                   <IconTrash size={14} />
                 </button>
               </div>
             ))}
           </div>
         )}
-        {newPlatform === "feishu" && (
-          <div className="settings-vstack settings-vstack--tight settings-card--mt">
+
+        {isFeishu && (
+          <div className="im-feishu-discover-box">
+            <span className="im-field-label">{t("integrations.feishuDiscoverTitle")}</span>
             {savedFeishuApps.length === 0 ? (
               <p className="settings-page-note">{t("integrations.feishuNoAppForMapping")}</p>
             ) : (
@@ -613,7 +895,11 @@ export function IntegrationsSettings(props: {
                   {feishuChats.length > 0 && (
                     <InspectorCompactSelect
                       ariaLabel={t("integrations.feishuChatSelectPlaceholder")}
-                      value={feishuChats.some((c) => c.chatId === newExternalId.trim()) ? newExternalId.trim() : ""}
+                      value={
+                        feishuChats.some((c) => c.chatId === currentExternalId.trim())
+                          ? currentExternalId.trim()
+                          : ""
+                      }
                       options={[
                         { value: "", label: t("integrations.feishuChatSelectPlaceholder") },
                         ...feishuChats.map((chat) => ({
@@ -627,12 +913,12 @@ export function IntegrationsSettings(props: {
                         })),
                       ]}
                       onChange={(val) => {
-                        if (val) setNewExternalId(val);
+                        if (val) setNewExternalIds((prev) => ({ ...prev, feishu: val }));
                       }}
                     />
                   )}
                 </div>
-                {feishuChatsError && <p className="settings-error-note">{feishuChatsError}</p>}
+                {feishuChatsError && <p className="im-error-banner">{feishuChatsError}</p>}
                 {feishuChatsLoadedFor === selectedFeishuAccountId &&
                   !feishuChatsError &&
                   feishuChats.length === 0 && (
@@ -642,50 +928,68 @@ export function IntegrationsSettings(props: {
             )}
           </div>
         )}
-        <form
-          onSubmit={(e) => void handleAddMapping(e)}
-          className="settings-hstack settings-hstack--wrap settings-card--mt"
-        >
-          <InspectorCompactSelect
-            value={newPlatform}
-            options={[
-              { value: "telegram", label: "Telegram" },
-              { value: "feishu", label: t("integrations.feishuName") },
-            ]}
-            onChange={(val) => setNewPlatform(val as ImPlatform)}
-          />
-          <input
-            type="text"
-            className="input settings-grow-input"
-            value={newExternalId}
-            onChange={(e) => setNewExternalId(e.target.value)}
-            placeholder={t("integrations.externalIdPlaceholder")}
-          />
-          <InspectorCompactSelect
-            value={newBotId}
-            options={props.bots.map((b) => ({ value: b.id, label: b.name }))}
-            onChange={(val) => setNewBotId(val)}
-          />
-          <InspectorCompactSelect
-            value={newChannelId}
-            options={activeChannels.map((c) => ({ value: c.id, label: c.name }))}
-            onChange={(val) => setNewChannelId(val)}
-          />
-          <button
-            type="submit"
-            className="btn sm"
-            disabled={
-              !newExternalId.trim() ||
-              !newBotId ||
-              !newChannelId ||
-              (newPlatform === "feishu" && !selectedFeishuAccountId)
-            }
-          >
-            <IconPlus size={14} />
-            <span>{t("integrations.addMapping")}</span>
-          </button>
+
+        <form onSubmit={(e) => void handleAddMapping(e, activePlatform)} className="im-mapping-form">
+          <div className="im-mapping-fields">
+            <div className="im-field-group">
+              <label htmlFor={externalIdInputId} className="im-field-label">
+                {t("integrations.externalIdPlaceholder")}
+              </label>
+              <input
+                id={externalIdInputId}
+                type="text"
+                className="input"
+                value={currentExternalId}
+                onChange={(e) =>
+                  setNewExternalIds((prev) => ({ ...prev, [activePlatform]: e.target.value }))
+                }
+                placeholder={
+                  isFeishu
+                    ? t("integrations.feishuExternalIdPlaceholder")
+                    : t("integrations.telegramExternalIdPlaceholder")
+                }
+              />
+            </div>
+
+            <div className="im-field-group">
+              <span className="im-field-label">{t("integrations.botLabel")}</span>
+              <InspectorCompactSelect
+                ariaLabel={t("integrations.botLabel")}
+                value={newBotId}
+                options={props.bots.map((b) => ({ value: b.id, label: b.name }))}
+                onChange={(val) => setNewBotId(val)}
+              />
+            </div>
+
+            <div className="im-field-group">
+              <span className="im-field-label">{t("integrations.channelLabel")}</span>
+              <InspectorCompactSelect
+                ariaLabel={t("integrations.channelLabel")}
+                value={newChannelId}
+                options={activeChannels.map((c) => ({ value: c.id, label: c.name }))}
+                onChange={(val) => setNewChannelId(val)}
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="btn sm"
+              disabled={
+                !currentExternalId.trim() ||
+                !newBotId ||
+                !newChannelId ||
+                (isFeishu && !selectedFeishuAccountId)
+              }
+            >
+              <IconPlus size={14} />
+              <span>{t("integrations.addMapping")}</span>
+            </button>
+          </div>
         </form>
       </div>
+
+      {/* Save & reconnect */}
+      {renderSaveBar()}
     </div>
   );
 }
