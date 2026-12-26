@@ -78,7 +78,7 @@ it("measures the timeline rail, follows the latest rows and preserves history br
           let historyReads = 0;
           Object.defineProperty(messages[0], "content", { get() { historyReads++; return "message"; } });
           const root = createRoot(document.querySelector("#app"));
-          function checkTimelineScroll() {
+          async function checkTimelineScroll() {
             const primary = { ...channel, name: "Primary" };
             const secondary = { ...channel, id: "secondary", name: "Secondary" };
             const channels = [primary, secondary];
@@ -148,8 +148,19 @@ it("measures the timeline rail, follows the latest rows and preserves history br
             const overviewAfter = body.scrollTop;
             tab("时间线");
             const reopened = snapshot();
+            document.querySelector(".inspector").style.height = "120px";
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const resized = snapshot();
+            document.querySelector(".inspector").style.height = "200px";
+            tab("文件");
+            const filesAfterTimeline = body.scrollTop;
+            tab("时间线");
+            activeChannel = primary;
+            flushSync(render);
+            tab("主页");
+            const primaryOverviewRestored = body.scrollTop;
             return { overviewBefore, overviewAfter, opened, filtered, collab, historyTop, history,
-              nearGap, followed, switched, empty, loaded, reset, reopened };
+              nearGap, followed, switched, empty, loaded, reset, reopened, resized, filesAfterTimeline, primaryOverviewRestored };
           }
           async function checkQuestions() {
             let socket, desktopClick;
@@ -276,7 +287,7 @@ it("measures the timeline rail, follows the latest rows and preserves history br
                 const expand = document.querySelector(".subsession-expand-btn");
                 const keyboardDefault = expand.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
                 const result = { before, after, pressed, tick, issue, empty, findingTarget, reportTarget, revealed, legacyLive, keyboardDefault, sessionJumps };
-                try { result.scroll = checkTimelineScroll(); }
+                try { result.scroll = await checkTimelineScroll(); }
                 catch (error) { result.scrollError = error.stack ?? String(error); }
                 try { result.questions = await checkQuestions(); }
                 catch (error) { result.questionError = String(error); }
@@ -349,7 +360,7 @@ it("measures the timeline rail, follows the latest rows and preserves history br
     expect(result.empty).toBe("已加载的记录中没有异常");
     expect(result.scrollError).toBeUndefined();
     const scroll = result.scroll;
-    for (const view of [scroll.opened, scroll.filtered, scroll.collab, scroll.followed, scroll.switched, scroll.loaded, scroll.reset, scroll.reopened]) {
+    for (const view of [scroll.opened, scroll.filtered, scroll.collab, scroll.followed, scroll.switched, scroll.loaded, scroll.reset, scroll.reopened, scroll.resized]) {
       expect(view.top).toBeGreaterThan(0);
       expect(Math.abs(view.gap)).toBeLessThanOrEqual(1);
     }
@@ -367,7 +378,9 @@ it("measures the timeline rail, follows the latest rows and preserves history br
     expect(scroll.reset).toMatchObject({ count: 26, latest: "Secondary 25" });
     expect(scroll.reopened).toEqual(scroll.reset);
     expect(scroll.overviewBefore).toBeGreaterThan(0);
-    expect(scroll.overviewAfter).toBe(scroll.overviewBefore);
+    expect(scroll.overviewAfter).toBe(0);
+    expect(scroll.filesAfterTimeline).toBe(0);
+    expect(scroll.primaryOverviewRestored).toBe(scroll.overviewBefore);
   } finally {
     server.closeAllConnections();
     server.close();

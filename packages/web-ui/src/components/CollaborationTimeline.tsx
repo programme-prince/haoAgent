@@ -131,6 +131,7 @@ export function CollaborationTimeline(props: {
 
   const panelRef = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
+  const programmaticScrollTop = useRef<number | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -156,14 +157,33 @@ export function CollaborationTimeline(props: {
 
   useLayoutEffect(() => {
     followLatest.current = true;
+    programmaticScrollTop.current = null;
     const scrollBody = panelRef.current?.closest<HTMLElement>(".ins-scroll-body");
     if (!scrollBody || !hasNodes) return;
 
+    const pinBottom = () => {
+      scrollBody.scrollTop = scrollBody.scrollHeight;
+      programmaticScrollTop.current = scrollBody.scrollTop;
+    };
     const trackScroll = () => {
+      if (
+        programmaticScrollTop.current !== null &&
+        Math.abs(scrollBody.scrollTop - programmaticScrollTop.current) <= 1
+      ) {
+        return;
+      }
+      programmaticScrollTop.current = null;
       followLatest.current = isNearBottom(scrollBody.scrollHeight, scrollBody.scrollTop, scrollBody.clientHeight);
     };
+    const ro = new ResizeObserver(() => {
+      if (followLatest.current) pinBottom();
+    });
     scrollBody.addEventListener("scroll", trackScroll, { passive: true });
-    return () => scrollBody.removeEventListener("scroll", trackScroll);
+    ro.observe(scrollBody);
+    return () => {
+      scrollBody.removeEventListener("scroll", trackScroll);
+      ro.disconnect();
+    };
   }, [activeChannel?.id, filter, hasNodes]);
 
   const railWidth =
@@ -221,7 +241,13 @@ export function CollaborationTimeline(props: {
   useLayoutEffect(() => {
     const scrollBody = panelRef.current?.closest<HTMLElement>(".ins-scroll-body");
     if (scrollBody && followLatest.current) {
-      scrollBody.scrollTop = hasNodes ? scrollBody.scrollHeight : 0;
+      if (hasNodes) {
+        scrollBody.scrollTop = scrollBody.scrollHeight;
+        programmaticScrollTop.current = scrollBody.scrollTop;
+      } else {
+        scrollBody.scrollTop = 0;
+        programmaticScrollTop.current = null;
+      }
     }
   }, [activeChannel?.id, filter, hasNodes, data.nodes, geom]);
 
