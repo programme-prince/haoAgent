@@ -10,6 +10,20 @@
     "untitled": "Untitled task",
     "interrupted": "The task was interrupted when the service restarted."
   },
+  "imAttachment": {
+    "sendFailed": "Failed to send attachment(s): {{items}}",
+    "reason": {
+      "invalid_path": "invalid path",
+      "outside_root": "path outside allowed directory",
+      "not_found": "file not found",
+      "not_a_file": "not a file",
+      "read_error": "file is unreadable",
+      "upload_error": "upload failed"
+    }
+  },
+  "artifact": {
+    "defaultCaption": "📎 Delivered file: **{{name}}**"
+  },
   "agentHistory": {
     "desktopOnly": "Open the main desktop window to view agent session history.",
     "projectRemoved": "The project was removed. Refresh this view.",
@@ -117,7 +131,11 @@
     "fileDownloadFailed": "Feishu file download failed ({{reason}})",
     "fileDownloadEmpty": "Feishu returned an empty file",
     "fileDownloadTimeout": "Feishu file download timed out",
-    "invalidMediaResponse": "Feishu returned an invalid video or audio resource response"
+    "invalidMediaResponse": "Feishu returned an invalid video or audio resource response",
+    "outboundFileTooLarge": "Feishu outbound file exceeds {{limit}} MiB",
+    "outboundImageTooLarge": "Feishu outbound image exceeds {{limit}} MiB",
+    "outboundFileEmpty": "Cannot send an empty file to Feishu",
+    "outboundUploadFailed": "Feishu file upload failed ({{reason}})"
   },
   "server": {
     "documentTooLarge": "Document exceeds 50 MB. Open it in the desktop app.",
@@ -600,6 +618,20 @@
     "statusWaitingForIdle": "Desktop control channel is connected; restart is waiting for active tasks and terminals to become idle.",
     "statusWaitingForIdleWithReason": "Desktop control channel is connected; waiting to restart when idle (current: {{reason}}).",
     "unavailable": "Desktop control service is unavailable in this environment.",
-    "feishuBusyHint": "Send {{cmd}} to force restart (warning: this interrupts running tasks and may kill non-preserved terminals)."
+    "feishuBusyHint": "Send {{cmd}} to force restart (warning: this interrupts running tasks and may kill non-preserved terminals).",
+    "restartCompleted": "✅ haoAgent restart completed (took about {{seconds}}s, started at {{startedAt}}).",
+    "daemonStatus": "🟢 haoAgent is online\n• Uptime: {{uptime}}\n• Control channel: {{control}}\n• Pending restart: {{pending}}",
+    "daemonStatusControlConnected": "connected",
+    "daemonStatusControlUnmanaged": "not managed by desktop app",
+    "daemonStatusNoPending": "none",
+    "daemonStatusPendingWaiting": "waiting for idle before restarting",
+    "daemonStatusPendingWaitingWithReason": "waiting for idle before restarting ({{reason}})",
+    "daemonStatusPendingScheduled": "scheduled in about {{seconds}}s",
+    "uptimeSeconds": "{{seconds}}s",
+    "uptimeMinutes": "{{minutes}}m",
+    "uptimeMinutesSeconds": "{{minutes}}m {{seconds}}s",
+    "uptimeHours": "{{hours}}h",
+    "uptimeHoursMinutes": "{{hours}}h {{minutes}}m",
+    "uptimeDaysHoursMinutes": "{{days}}d {{hours}}h {{minutes}}m"
   }
 }

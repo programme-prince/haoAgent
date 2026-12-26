@@ -10,6 +10,20 @@
     "untitled": "未命名任务",
     "interrupted": "服务重启时任务中断。"
   },
+  "imAttachment": {
+    "sendFailed": "附件发送失败：{{items}}",
+    "reason": {
+      "invalid_path": "路径无效",
+      "outside_root": "路径超出允许范围",
+      "not_found": "文件不存在",
+      "not_a_file": "不是有效文件",
+      "read_error": "文件不可读",
+      "upload_error": "上传失败"
+    }
+  },
+  "artifact": {
+    "defaultCaption": "📎 已交付文件：**{{name}}**"
+  },
   "agentHistory": {
     "desktopOnly": "请在本机桌面主窗口查看智能体会话历史。",
     "projectRemoved": "项目已移除，请刷新。",
@@ -117,7 +131,11 @@
     "fileDownloadFailed": "飞书文件下载失败（{{reason}}）",
     "fileDownloadEmpty": "飞书返回的文件内容为空",
     "fileDownloadTimeout": "飞书文件下载超时",
-    "invalidMediaResponse": "飞书返回了无效的视频或语音资源响应"
+    "invalidMediaResponse": "飞书返回了无效的视频或语音资源响应",
+    "outboundFileTooLarge": "飞书出站文件超过 {{limit}} MiB",
+    "outboundImageTooLarge": "飞书出站图片超过 {{limit}} MiB",
+    "outboundFileEmpty": "不能向飞书发送空文件",
+    "outboundUploadFailed": "飞书文件上传失败（{{reason}}）"
   },
   "server": {
     "documentTooLarge": "文档超过 50 MB，请在桌面端定位查看",
@@ -600,6 +618,20 @@
     "statusWaitingForIdle": "桌面端控制通道已连接，已安排在当前任务与终端全部空闲后自动重启。",
     "statusWaitingForIdleWithReason": "桌面端控制通道已连接，正在等待空闲后自动重启（当前：{{reason}}）。",
     "unavailable": "当前环境未启用桌面端控制服务。",
-    "feishuBusyHint": "如需强制重启，请发送 {{cmd}}（注意：强制重启会中断正在运行的任务并可能关闭未保留的终端）。"
+    "feishuBusyHint": "如需强制重启，请发送 {{cmd}}（注意：强制重启会中断正在运行的任务并可能关闭未保留的终端）。",
+    "restartCompleted": "✅ haoAgent 已重启完成（用时约 {{seconds}} 秒，启动时间 {{startedAt}}）。",
+    "daemonStatus": "🟢 haoAgent 在线\n• 已运行时长：{{uptime}}\n• 控制通道：{{control}}\n• 待执行重启：{{pending}}",
+    "daemonStatusControlConnected": "已连接",
+    "daemonStatusControlUnmanaged": "未由桌面端托管",
+    "daemonStatusNoPending": "无",
+    "daemonStatusPendingWaiting": "等待空闲后自动重启",
+    "daemonStatusPendingWaitingWithReason": "等待空闲后自动重启（{{reason}}）",
+    "daemonStatusPendingScheduled": "已安排约 {{seconds}} 秒后重启",
+    "uptimeSeconds": "{{seconds}} 秒",
+    "uptimeMinutes": "{{minutes}} 分",
+    "uptimeMinutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
+    "uptimeHours": "{{hours}} 小时",
+    "uptimeHoursMinutes": "{{hours}} 小时 {{minutes}} 分",
+    "uptimeDaysHoursMinutes": "{{days}} 天 {{hours}} 小时 {{minutes}} 分"
   }
 }
