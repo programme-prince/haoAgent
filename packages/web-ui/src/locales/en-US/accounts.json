@@ -677,6 +677,29 @@
     "loading": "Loading usage…",
     "loadError": "Unable to load usage right now",
     "empty": "No token usage recorded in this period",
+    "milestones": {
+      "title": "Token Badges",
+      "count": "{{unlocked}}/{{total}} unlocked",
+      "nextHint": "{{remaining}} left to {{target}}",
+      "allDone": "All milestones unlocked · {{total}} total",
+      "expand": "Expand badges",
+      "collapse": "Collapse badges",
+      "progressAria": "Progress to next token badge: {{pct}}%"
+    },
+    "filter": {
+      "botAria": "Filter by Bot",
+      "modelAria": "Filter by model",
+      "allBots": "All Bots",
+      "allModels": "All models",
+      "modelSearchPlaceholder": "Search models…",
+      "botChip": "Bot: {{name}}",
+      "modelChip": "Model: {{name}}",
+      "removeBotAria": "Remove Bot filter: {{name}}",
+      "removeModelAria": "Remove model filter: {{name}}",
+      "clear": "Clear filters",
+      "activeAria": "Active filters",
+      "empty": "No usage records match the current filters"
+    },
     "cost": {
       "tooltip": "Estimated at official pricing: {{primary}} ({{secondary}}){{unpricedNote}}\nClick to toggle ¥ / $",
       "unpricedNote": "\nSome models lack official pricing and are excluded",
@@ -706,7 +729,9 @@
       "bot": "Bot",
       "other": "Other",
       "tooltipWithCost": "{{name}} · {{tokens}} tokens · Cost {{cost}}",
-      "tooltip": "{{name}} · {{tokens}} tokens"
+      "tooltip": "{{name}} · {{tokens}} tokens",
+      "filterHint": "Click to filter by this item",
+      "clearHint": "Click again to clear this filter"
     },
     "trend": {
       "title": "Token trend · by {{unit}}",
@@ -733,6 +758,9 @@
     },
     "details": {
       "title": "Usage details",
+      "count": "{{count}} records",
+      "count_one": "{{count}} record",
+      "count_other": "{{count}} records",
       "prevPage": "Previous page",
       "nextPage": "Next page",
       "columns": {

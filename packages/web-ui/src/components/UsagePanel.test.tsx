@@ -1,0 +1,201 @@
+import type { BotConfig, TokenMilestonesResponse } from "@haoagent/shared";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import {
+  buildUsageFilterOptions,
+  buildUsageQueryParams,
+  computeUsageLastPage,
+  UsageFilterChips,
+  UsageMilestoneCard,
+  UsagePanel,
+} from "./UsagePanel.js";
+
+const sampleBots: BotConfig[] = [
+  {
+    id: "maomao",
+    name: "毛毛",
+    role: "dev",
+    persona: "",
+    personaPath: "",
+    memoryPath: "",
+    avatar: "",
+    runtimeType: "mock",
+    runtimeConfig: {},
+    workspaceRoot: "",
+    isMaster: false,
+    extraMcpServers: [],
+    approvalPolicy: "ask-all",
+    enabled: true,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+  },
+];
+
+const sampleMilestones: TokenMilestonesResponse = {
+  totalTokens: 12_500_000,
+  totalInput: 10_000_000,
+  totalOutput: 2_500_000,
+  highestUnlockedId: "10m",
+  celebratedId: "10m",
+  recentDailyAverage: 1_000_000,
+  platforms: [
+    {
+      runtime: "claude-sdk",
+      label: "Claude",
+      tokens: 12_500_000,
+      input: 10_000_000,
+      output: 2_500_000,
+      share: 1,
+    },
+  ],
+  milestones: [
+    { id: "1m", threshold: 1_000_000, unlocked: true, achievedAt: "2026-12-01T00:00:00Z" },
+    { id: "10m", threshold: 10_000_000, unlocked: true, achievedAt: "2026-12-10T00:00:00Z" },
+    { id: "100m", threshold: 100_000_000, unlocked: false, achievedAt: null },
+  ],
+};
+
+describe("UsagePanel helpers", () => {
+  it("builds server query params with botId and model only in non-compact mode", () => {
+    const full = buildUsageQueryParams({
+      from: "2026-12-01T00:00:00.000Z",
+      to: "2026-12-08T00:00:00.000Z",
+      compact: false,
+      page: 2,
+      botFilter: "maomao",
+      modelFilter: "claude-sonnet-4-5",
+    });
+    expect(full.get("from")).toBe("2026-12-01T00:00:00.000Z");
+    expect(full.get("to")).toBe("2026-12-08T00:00:00.000Z");
+    expect(full.get("page")).toBe("2");
+    expect(full.get("botId")).toBe("maomao");
+    expect(full.get("model")).toBe("claude-sonnet-4-5");
+
+    const empty = buildUsageQueryParams({ compact: false, page: 0, botFilter: "", modelFilter: "" });
+    expect(empty.get("page")).toBe("0");
+    expect(empty.has("botId")).toBe(false);
+    expect(empty.has("model")).toBe(false);
+
+    const compact = buildUsageQueryParams({
+      from: "2026-12-01T00:00:00.000Z",
+      compact: true,
+      page: 3,
+      botFilter: "maomao",
+      modelFilter: "claude-sonnet-4-5",
+    });
+    expect(compact.get("from")).toBe("2026-12-01T00:00:00.000Z");
+    expect(compact.has("page")).toBe(false);
+    expect(compact.has("botId")).toBe(false);
+    expect(compact.has("model")).toBe(false);
+  });
+
+  it("keeps facet dropdown options stable and retains active selection across time ranges", () => {
+    const botOptions = buildUsageFilterOptions(
+      ["maomao", "haohao"],
+      "ghost",
+      (id) => (id === "maomao" ? "毛毛" : id),
+      "全部 Bot"
+    );
+    expect(botOptions.map((o) => o.value)).toEqual(["", "maomao", "haohao", "ghost"]);
+    expect(botOptions[0].label).toBe("全部 Bot");
+    expect(botOptions[1]).toMatchObject({ value: "maomao", label: "毛毛", keywords: "毛毛 maomao" });
+    expect(botOptions[3]).toMatchObject({ value: "ghost", label: "ghost" });
+
+    // Does not duplicate when active value is already present
+    const modelOptions = buildUsageFilterOptions(
+      ["gpt-5", "claude-sonnet-4-5"],
+      "gpt-5",
+      (m) => m,
+      "全部模型"
+    );
+    expect(modelOptions.map((o) => o.value)).toEqual(["", "gpt-5", "claude-sonnet-4-5"]);
+  });
+
+  it("clamps last page using server total when available and falls back to rows.records", () => {
+    expect(computeUsageLastPage({ rows: [], total: 0 })).toBe(0);
+    expect(computeUsageLastPage({ rows: [], total: 20 })).toBe(0);
+    expect(computeUsageLastPage({ rows: [], total: 21 })).toBe(1);
+    expect(
+      computeUsageLastPage({
+        rows: [
+          { botId: "a", channelId: "c", runtime: "mock", model: "m", at: "", input: 1, output: 1, cached: 0, records: 45 },
+        ],
+      })
+    ).toBe(2);
+  });
+});
+
+describe("UsagePanel subcomponents", () => {
+  it("renders collapsed milestone progress card by default and expands full badge wall on demand", () => {
+    const collapsedHtml = renderToStaticMarkup(
+      <UsageMilestoneCard
+        data={sampleMilestones}
+        expanded={false}
+        onToggleExpanded={() => {}}
+        onOpenBadge={() => {}}
+      />
+    );
+    expect(collapsedHtml).toContain("usage-milestone-strip");
+    expect(collapsedHtml).toContain('aria-expanded="false"');
+    expect(collapsedHtml).toContain('role="progressbar"');
+    expect(collapsedHtml).not.toContain("token-wall-grid");
+
+    const expandedHtml = renderToStaticMarkup(
+      <UsageMilestoneCard
+        data={sampleMilestones}
+        expanded
+        onToggleExpanded={() => {}}
+        onOpenBadge={() => {}}
+      />
+    );
+    expect(expandedHtml).toContain('aria-expanded="true"');
+    expect(expandedHtml).toContain("token-wall-grid");
+  });
+
+  it("renders dismissible active filter chips and clear action only when filters are active", () => {
+    const noneHtml = renderToStaticMarkup(
+      <UsageFilterChips
+        botFilter=""
+        modelFilter=""
+        botLabel={(id) => id}
+        onClearBot={() => {}}
+        onClearModel={() => {}}
+        onClearAll={() => {}}
+      />
+    );
+    expect(noneHtml).toBe("");
+
+    const activeHtml = renderToStaticMarkup(
+      <UsageFilterChips
+        botFilter="maomao"
+        modelFilter="claude-sonnet-4-5"
+        botLabel={(id) => (id === "maomao" ? "毛毛" : id)}
+        onClearBot={() => {}}
+        onClearModel={() => {}}
+        onClearAll={() => {}}
+      />
+    );
+    expect(activeHtml).toContain("usage-active-filters");
+    expect(activeHtml).toContain("毛毛");
+    expect(activeHtml).toContain("claude-sonnet-4-5");
+    expect(activeHtml).toContain("usage-filter-clear");
+  });
+
+  it("keeps compact mode free of settings-only milestone strip and uses no native select", () => {
+    const compactHtml = renderToStaticMarkup(
+      <UsagePanel compact bots={sampleBots} milestones={sampleMilestones} />
+    );
+    expect(compactHtml).toContain("usage-compact");
+    expect(compactHtml).not.toContain("usage-milestone-strip");
+    expect(compactHtml).not.toContain("usage-filter-select");
+
+    const fullHtml = renderToStaticMarkup(
+      <UsagePanel bots={sampleBots} milestones={sampleMilestones} />
+    );
+    expect(fullHtml).toContain("usage-milestone-strip");
+    expect(fullHtml).toContain('aria-expanded="false"');
+    expect(fullHtml).toContain("usage-currency-btn");
+    expect(fullHtml).toContain("usage-toolbar");
+    expect(fullHtml).not.toContain("<select");
+  });
+});

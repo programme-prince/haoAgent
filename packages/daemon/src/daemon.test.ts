@@ -9,6 +9,7 @@ const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { Data
 import { parseMcpServerInput } from "@haoagent/shared";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { ModelPricingService } from "./core/model-pricing.js";
+import { MagpieUsageResolver } from "./core/magpie-usage.js";
 import { backfillUsage } from "./core/usage-history.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 import { DAEMON_SCHEMA_SQL, openDaemonDatabase } from "./db/schema.js";
@@ -213,6 +214,123 @@ describe("haoAgent Daemon end-to-end", () => {
       });
       expect(daemon.collabEngine.getChannelStats(channelId).totalCostUsd).toBeCloseTo(4.875, 6);
     } finally {
+      pricing.mockRestore();
+    }
+  });
+
+  it("filters /api/v1/usage by botId and model with stable facets, pagination, and routed group records", async () => {
+    const botA = daemon.botRegistry.createBot({ id: "alpha", name: "Alpha", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const botB = daemon.botRegistry.createBot({ id: "beta", name: "Beta", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const chA = `ch_dm_${botA.id}`;
+    const chB = `ch_dm_${botB.id}`;
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      const insert = db.prepare(`INSERT INTO token_usage
+        (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, aggregated, at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, NULL, ?)`);
+      // 22 records for botA + claude-sonnet-4-5 (exceeds page size 20)
+      for (let i = 0; i < 22; i++) {
+        const minute = String(i).padStart(2, "0");
+        insert.run(`a-claude-${i}`, "e1", chA, botA.id, "claude-sdk", "claude-sonnet-4-5", 100, 50, `2026-06-01T10:${minute}:00Z`);
+      }
+      // 2 records for botB + gpt-5
+      for (let i = 0; i < 2; i++) {
+        insert.run(`b-gpt-${i}`, "e1", chB, botB.id, "codex-app", "gpt-5", 200, 100, `2026-06-01T11:0${i}:00Z`);
+      }
+      // 1 resolved routed group/* record for botB with 2 segments (claude-sonnet-4-5 + gemini-2.5-pro)
+      insert.run("b-group-resolved", "magpie:r1", chB, botB.id, "claude-sdk", "group/coding", 500, 200, "2026-06-01T12:00:00Z");
+      // 1 unresolved routed group/* record for botA (e.g. remote-cli)
+      insert.run("a-group-unresolved", "remote:r2", chA, botA.id, "claude-sdk", "group/remote", 80, 20, "2026-06-01T12:05:00Z");
+    } finally {
+      db.close();
+    }
+
+    const resolveSpy = vi.spyOn(MagpieUsageResolver.prototype, "resolveGroupUsage").mockImplementation((params) => {
+      if (params.reqModel === "group/coding") {
+        return [
+          { actualModel: "claude-sonnet-4-5", input: 300, output: 100, cached: 0, cacheWrite: 0 },
+          { actualModel: "gemini-2.5-pro", input: 200, output: 100, cached: 0, cacheWrite: 0 },
+        ];
+      }
+      return null;
+    });
+    const offlinePricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+    const resolveCost = offlinePricing.resolveUsageCost.bind(offlinePricing);
+    const pricing = vi.spyOn(ModelPricingService.prototype, "resolveUsageCost").mockImplementation(resolveCost);
+
+    try {
+      // Unfiltered query returns full stable facets and total (22 + 2 + 1 + 1 = 26)
+      resolveSpy.mockClear();
+      const allRes = await (await fetch(`${daemon.baseUrl}/api/v1/usage?page=0&botId=&model=%20%20`)).json();
+      expect(allRes.total).toBe(26);
+      expect(allRes.details).toHaveLength(20);
+      expect(allRes.facets.bots).toEqual(["alpha", "beta"]);
+      expect(allRes.facets.models).toEqual(["claude-sonnet-4-5", "gpt-5", "gemini-2.5-pro", "group/remote"]);
+      expect(allRes.rows.reduce((n: number, r: { records: number }) => n + r.records, 0)).toBe(26);
+      // Reuses resolvedRouted in detail formatting instead of resolving group/coding twice
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+
+      // Filter by botId only keeps total/rows/details aligned and preserves full facets
+      const betaOnly = await (await fetch(`${daemon.baseUrl}/api/v1/usage?botId=beta&page=0`)).json();
+      expect(betaOnly.total).toBe(3);
+      expect(betaOnly.details).toHaveLength(3);
+      expect(betaOnly.rows.reduce((n: number, r: { records: number }) => n + r.records, 0)).toBe(3);
+      expect(betaOnly.details.every((d: { botId: string }) => d.botId === "beta")).toBe(true);
+      expect(betaOnly.facets).toEqual(allRes.facets);
+
+      // Facets stay scoped to the requested time range
+      const scopedRange = await (
+        await fetch(`${daemon.baseUrl}/api/v1/usage?from=2026-06-01T11:00:00Z&to=2026-06-01T11:59:00Z&page=0`)
+      ).json();
+      expect(scopedRange.total).toBe(2);
+      expect(scopedRange.facets).toEqual({ bots: ["beta"], models: ["gpt-5"] });
+
+      // Invalid params return 400
+      expect((await fetch(`${daemon.baseUrl}/api/v1/usage?page=-1`)).status).toBe(400);
+      expect((await fetch(`${daemon.baseUrl}/api/v1/usage?from=not-a-date`)).status).toBe(400);
+
+      // Filter by botId=alpha & model=claude-sonnet-4-5 -> 22 rows, paginated (20 on page 0, 2 on page 1)
+      const page0 = await (await fetch(`${daemon.baseUrl}/api/v1/usage?botId=alpha&model=claude-sonnet-4-5&page=0`)).json();
+      const page1 = await (await fetch(`${daemon.baseUrl}/api/v1/usage?botId=alpha&model=claude-sonnet-4-5&page=1`)).json();
+      expect(page0.total).toBe(22);
+      expect(page0.details).toHaveLength(20);
+      expect(page0.rows.reduce((n: number, r: { records: number }) => n + r.records, 0)).toBe(22);
+      expect(page0.facets).toEqual(allRes.facets);
+      expect(page1.total).toBe(22);
+      expect(page1.details).toHaveLength(2);
+      expect(page1.details.every((d: { botId: string; model: string }) => d.botId === "alpha" && d.model === "claude-sonnet-4-5")).toBe(true);
+
+      // Filter by the 1st resolved model across bots includes both non-routed & group/coding rows
+      const sonnetAll = await (await fetch(`${daemon.baseUrl}/api/v1/usage?model=claude-sonnet-4-5&page=0`)).json();
+      expect(sonnetAll.total).toBe(23);
+      expect(sonnetAll.rows.reduce((n: number, r: { records: number }) => n + r.records, 0)).toBe(23);
+      expect(sonnetAll.details[0]).toMatchObject({ botId: "beta", model: "claude-sonnet-4-5 + gemini-2.5-pro (group/coding)" });
+      expect(sonnetAll.facets).toEqual(allRes.facets);
+
+      // Filter by the 2nd resolved segment (gemini-2.5-pro) stays consistent between rows & details
+      const geminiRes = await (await fetch(`${daemon.baseUrl}/api/v1/usage?model=gemini-2.5-pro&page=0`)).json();
+      expect(geminiRes.total).toBe(1);
+      expect(geminiRes.rows).toHaveLength(1);
+      expect(geminiRes.rows[0]).toMatchObject({ botId: "beta", model: "gemini-2.5-pro", input: 200, output: 100, records: 1 });
+      expect(geminiRes.details).toHaveLength(1);
+      expect(geminiRes.details[0]).toMatchObject({ botId: "beta", model: "claude-sonnet-4-5 + gemini-2.5-pro (group/coding)" });
+
+      // Unresolved routed model remains directly filterable by its raw name
+      const remoteRes = await (await fetch(`${daemon.baseUrl}/api/v1/usage?model=group%2Fremote&page=0`)).json();
+      expect(remoteRes.total).toBe(1);
+      expect(remoteRes.details).toHaveLength(1);
+      expect(remoteRes.details[0]).toMatchObject({ botId: "alpha", model: "group/remote", input: 80, output: 20 });
+
+      // Non-matching botId + model combination returns empty results with full facets preserved
+      const emptyRes = await (await fetch(`${daemon.baseUrl}/api/v1/usage?botId=alpha&model=gpt-5&page=0`)).json();
+      expect(emptyRes.total).toBe(0);
+      expect(emptyRes.rows).toEqual([]);
+      expect(emptyRes.details).toEqual([]);
+      expect(emptyRes.facets).toEqual(allRes.facets);
+    } finally {
+      resolveSpy.mockRestore();
       pricing.mockRestore();
     }
   });

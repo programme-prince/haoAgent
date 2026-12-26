@@ -544,6 +544,19 @@ export interface UsageRow extends TokenUsage {
   costSource?: CostSource;
 }
 
+export interface UsageFacets {
+  bots: string[];
+  models: string[];
+}
+
+export interface UsageResponse {
+  rows: UsageRow[];
+  details: UsageRow[];
+  usdToCnyRate?: number;
+  facets?: UsageFacets;
+  total?: number;
+}
+
 export interface ModelCostBreakdown {
   model: string;
   runtime: string;

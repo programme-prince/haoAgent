@@ -1834,6 +1834,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const from = normalizeAt(url.searchParams.get("from"), "");
         const to = normalizeAt(url.searchParams.get("to"), "9999");
         const page = Number(url.searchParams.get("page") ?? 0);
+        const botFilter = url.searchParams.get("botId")?.trim() ?? "";
+        const modelFilter = url.searchParams.get("model")?.trim() ?? "";
         if (from === undefined || to === undefined) return sendError(res, req, 400, "server.invalidTimeRange", undefined, resolveRequestLocale(req));
         if (!Number.isSafeInteger(page) || page < 0 || page > 1e8) return sendError(res, req, 400, "server.invalidPage", undefined, resolveRequestLocale(req));
         const dimensions = "bot_id AS botId, channel_id AS channelId, runtime, model";
@@ -1844,6 +1846,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           cache_write AS cacheWrite, reported_cost_usd AS reportedCostUsd,
           aggregated, event_key AS eventKey, 1 AS records`;
         type RawUsageRow = {
+          rowId?: number;
           botId: string;
           channelId: string;
           runtime: string;
@@ -1922,13 +1925,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           ${range} AND NOT ${routedUsage}
           GROUP BY 1,2,3,4,5, cached IS NULL, reported_cost_usd IS NULL ORDER BY 5`).all(from, to) as RawUsageRow[];
 
-        const rawRoutedRows = db.prepare(`SELECT ${detailColumns}
-          ${range} AND ${routedUsage}`).all(from, to) as RawUsageRow[];
+        const rawRoutedRows = db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+          ${range} AND ${routedUsage} ORDER BY at DESC, rowid DESC`).all(from, to) as RawUsageRow[];
 
-        const hourlyBuckets = new Map<string, ReturnType<typeof enrichRow>>();
         const bucketKey = (r: RawUsageRow) =>
           `${r.botId}\0${r.channelId}\0${r.runtime}\0${r.model}\0${r.at}\0${r.cached === null}\0${r.reportedCostUsd === null}`;
-        for (const r of rawNonGroupRows) hourlyBuckets.set(bucketKey(r), enrichRow(r));
         const remoteCliChannels = new Set(db.prepare(
           "SELECT channel_id FROM dm_session_settings WHERE remote_execution_mode = 'remote-cli'"
         ).all().map(row => row.channel_id));
@@ -1960,9 +1961,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return null;
         };
 
+        type ResolvedSegs = ReturnType<typeof resolveVirtualUsage>;
+        const resolvedRouted = new Map<number, ResolvedSegs>();
         for (const r of rawRoutedRows) {
-          const hourIso = `${r.at.slice(0, 13)}:00:00Z`;
           const segs = resolveVirtualUsage(r);
+          const normalized = segs && segs.length > 0 ? segs : null;
+          if (typeof r.rowId === "number") resolvedRouted.set(r.rowId, normalized);
+        }
+
+        const addRoutedToBuckets = (
+          target: Map<string, ReturnType<typeof enrichRow>>,
+          r: RawUsageRow,
+          segs: ResolvedSegs,
+          onlyModel?: string
+        ) => {
+          const hourIso = `${r.at.slice(0, 13)}:00:00Z`;
           const pieces = segs
             ? segs.map((s) => ({
                 model: s.actualModel,
@@ -1973,8 +1986,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               }))
             : [{ model: r.model, input: Number(r.input) || 0, output: Number(r.output) || 0, cached: r.cached, cacheWrite: r.cacheWrite }];
 
+          let assignedRecord = false;
           for (let i = 0; i < pieces.length; i++) {
             const p = pieces[i];
+            if (onlyModel && p.model !== onlyModel) continue;
+            // Keep record count aligned with original token_usage rows so pagination matches.
+            const records = onlyModel ? (assignedRecord ? 0 : 1) : (i === 0 ? 1 : 0);
+            assignedRecord = true;
             const row = {
               ...r,
               model: p.model,
@@ -1984,14 +2002,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               cached: p.cached,
               cacheWrite: p.cacheWrite,
               reportedCostUsd: segs ? null : r.reportedCostUsd,
-              // Keep record count aligned with original token_usage rows so pagination matches
-              records: i === 0 ? 1 : 0,
+              records,
             };
             const enriched = enrichRow(row, segs ? false : undefined);
             const key = bucketKey(row);
-            const existing = hourlyBuckets.get(key);
+            const existing = target.get(key);
             if (!existing) {
-              hourlyBuckets.set(key, enriched);
+              target.set(key, enriched);
             } else {
               existing.input += enriched.input;
               existing.output += enriched.output;
@@ -2004,18 +2021,54 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               }
             }
           }
+        };
+
+        // Always build unfiltered buckets for the time range so facet options stay stable.
+        const unfilteredBuckets = new Map<string, ReturnType<typeof enrichRow>>();
+        for (const r of rawNonGroupRows) unfilteredBuckets.set(bucketKey(r), enrichRow(r));
+        for (const r of rawRoutedRows) {
+          const segs = typeof r.rowId === "number" ? resolvedRouted.get(r.rowId) ?? null : null;
+          addRoutedToBuckets(unfilteredBuckets, r, segs);
         }
 
-        const rows = [...hourlyBuckets.values()].sort((a, b) =>
-          a.at.localeCompare(b.at)
-        );
+        const botTotals = new Map<string, number>();
+        const modelTotals = new Map<string, number>();
+        for (const row of unfilteredBuckets.values()) {
+          const tok = row.input + row.output;
+          botTotals.set(row.botId, (botTotals.get(row.botId) ?? 0) + tok);
+          modelTotals.set(row.model, (modelTotals.get(row.model) ?? 0) + tok);
+        }
+        const sortFacet = (sums: Map<string, number>) =>
+          [...sums.entries()]
+            .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+            .map(([key]) => key);
+        const facets = {
+          bots: sortFacet(botTotals),
+          models: sortFacet(modelTotals),
+        };
 
-        const rawDetails = url.searchParams.has("page")
-          ? (db.prepare(`SELECT ${detailColumns}
-              ${range} ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, page * 20) as RawUsageRow[])
-          : [];
-        const details = rawDetails.map((r) => {
-          const segs = resolveVirtualUsage(r);
+        let rows: ReturnType<typeof enrichRow>[];
+        if (modelFilter) {
+          const filteredBuckets = new Map<string, ReturnType<typeof enrichRow>>();
+          for (const r of rawNonGroupRows) {
+            if (botFilter && r.botId !== botFilter) continue;
+            if (r.model !== modelFilter) continue;
+            filteredBuckets.set(bucketKey(r), enrichRow(r));
+          }
+          for (const r of rawRoutedRows) {
+            if (botFilter && r.botId !== botFilter) continue;
+            const segs = typeof r.rowId === "number" ? resolvedRouted.get(r.rowId) ?? null : null;
+            addRoutedToBuckets(filteredBuckets, r, segs, modelFilter);
+          }
+          rows = [...filteredBuckets.values()].sort((a, b) => a.at.localeCompare(b.at));
+        } else {
+          rows = [...unfilteredBuckets.values()]
+            .filter((row) => !botFilter || row.botId === botFilter)
+            .sort((a, b) => a.at.localeCompare(b.at));
+        }
+
+        const formatDetailRow = (r: RawUsageRow, preResolved?: ResolvedSegs) => {
+          const segs = preResolved !== undefined ? preResolved : resolveVirtualUsage(r);
           if (!segs || segs.length === 0) return enrichRow(r);
           const distinctModels = [...new Set(segs.map((s) => s.actualModel))];
           let totalCost = 0;
@@ -2054,8 +2107,48 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             costUsd: anyPriced ? totalCost : null,
             costSource: anyPriced ? source : ("unknown" as const),
           };
-        });
-        return sendJson(res, 200, { rows, details, usdToCnyRate: pricingService.getUsdToCnyRate() });
+        };
+
+        let details: ReturnType<typeof formatDetailRow>[] = [];
+        let total = rows.reduce((n, r) => n + r.records, 0);
+        if (url.searchParams.has("page")) {
+          if (modelFilter) {
+            const allDetails = (botFilter
+              ? db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                  ${range} AND bot_id = ? ORDER BY at DESC, rowid DESC`).all(from, to, botFilter)
+              : db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                  ${range} ORDER BY at DESC, rowid DESC`).all(from, to)) as RawUsageRow[];
+            const matchingDetails = allDetails.filter((r) => {
+              if (typeof r.rowId === "number" && resolvedRouted.has(r.rowId)) {
+                const segs = resolvedRouted.get(r.rowId);
+                return segs && segs.length > 0
+                  ? segs.some((s) => s.actualModel === modelFilter)
+                  : r.model === modelFilter;
+              }
+              return r.model === modelFilter;
+            });
+            total = matchingDetails.length;
+            details = matchingDetails.slice(page * 20, page * 20 + 20).map((r) => {
+              const pre = typeof r.rowId === "number" && resolvedRouted.has(r.rowId)
+                ? resolvedRouted.get(r.rowId)
+                : undefined;
+              return formatDetailRow(r, pre);
+            });
+          } else {
+            const rawDetails = (botFilter
+              ? db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                  ${range} AND bot_id = ? ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, botFilter, page * 20)
+              : db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                  ${range} ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, page * 20)) as RawUsageRow[];
+            details = rawDetails.map((r) => {
+              const pre = typeof r.rowId === "number" && resolvedRouted.has(r.rowId)
+                ? resolvedRouted.get(r.rowId)
+                : undefined;
+              return formatDetailRow(r, pre);
+            });
+          }
+        }
+        return sendJson(res, 200, { rows, details, total, facets, usdToCnyRate: pricingService.getUsdToCnyRate() });
       }
       if (pathname === "/api/v1/usage/milestones" && req.method === "GET") {
         return sendJson(res, 200, getTokenMilestones(db));
