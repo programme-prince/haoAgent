@@ -97,6 +97,7 @@ import {
   ReorderInputSchema,
   UpdateProjectSchema,
   ProjectRunRequestSchema,
+  readUserQuestions,
   SendMessageInputSchema,
   UpdateAppSettingsInputSchema,
   UpdateAutomationInputSchema,
@@ -106,6 +107,7 @@ import {
   UpdateWorkItemInputSchema,
   type AiAccountsSnapshot,
   type AiProviderAccountGroup,
+  type AttachmentRecord,
   type BotFileNode,
   type ChannelRecord,
   type OfferStatus,
@@ -612,6 +614,33 @@ function getImageMime(filePath: string): string | null {
   if (ext === ".avif") return "image/avif";
   if (ext === ".ico") return "image/x-icon";
   return null;
+}
+
+async function saveChannelUpload(
+  { targetDir, relPrefix }: { targetDir: string; relPrefix: string },
+  name: string,
+  bytes: Buffer,
+  mimeType?: string
+): Promise<AttachmentRecord> {
+  const safeName = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 120) || "upload";
+  await fs.promises.mkdir(targetDir, { recursive: true });
+  let finalName = safeName;
+  try {
+    await fs.promises.writeFile(path.join(targetDir, finalName), bytes, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const { name: stem, ext } = path.parse(safeName);
+    finalName = `${stem}-${randomUUID()}${ext}`;
+    await fs.promises.writeFile(path.join(targetDir, finalName), bytes, { flag: "wx" });
+  }
+  const imageMime = getImageMime(finalName);
+  return {
+    type: mimeType?.startsWith("image/") || imageMime ? "image" : "file",
+    path: `${relPrefix}/${finalName}`,
+    name,
+    mimeType: mimeType || imageMime || undefined,
+    size: bytes.length,
+  };
 }
 
 type Model3dFormat = "glb" | "gltf" | "stl" | "obj";
@@ -1226,6 +1255,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     },
   });
   const imGatewayManager = new ImGatewayManager(db, outboundSecretGuard);
+  const getChannelUploadLocation = (channel: ChannelRecord) => {
+    if (channel.type === "group") {
+      collabEngine.ensureGroupScaffold(channel.id);
+      const defaultWs = getGroupWorkspaceDir(channel.id, dataDir);
+      const custom = channel.workspaceRoot && path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+      return {
+        targetDir: path.join(custom ? channel.workspaceRoot : defaultWs, "uploads"),
+        relPrefix: custom ? "uploads" : "workspace/uploads",
+      };
+    }
+    const botId = channel.memberBotIds[0];
+    if (!botId) return undefined;
+    botRegistry.ensureBotScaffold(botId);
+    return {
+      targetDir: path.join(getBotWorkspaceDir(botId, dataDir), "uploads"),
+      relPrefix: "workspace/uploads",
+    };
+  };
   const swarmPrefsInit = initialSettings.swarm;
   const swarmStallSentinel = new SwarmStallSentinel({
     stallThresholdMs: (swarmPrefsInit?.stallThresholdMinutes ?? 3) * 60_000,
@@ -1285,13 +1332,25 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           accountId: app.id,
           appId: app.appId,
           appSecret: app.appSecret,
+          acceptsInboundAttachment: (chatId) => gen === imConfigGeneration && Boolean(imGatewayManager.getMapping("feishu", chatId, app.id)),
+          redactQuestionText: (text) => outboundSecretGuard.redact(text),
           onInboundMessage: async (ev) => {
+            if (gen !== imConfigGeneration) return;
             const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
             if (!mapping) return;
+            const attachments: AttachmentRecord[] = [];
+            if (ev.attachments?.length) {
+              const channel = collabEngine.getChannel(mapping.channelId);
+              const location = channel && getChannelUploadLocation(channel);
+              if (!location) return;
+              for (const file of ev.attachments) {
+                attachments.push(await saveChannelUpload(location, file.name, file.bytes, file.mimeType));
+              }
+            }
             await collabEngine.handleUserMessage(mapping.channelId, {
               content: ev.text,
               mode: "normal",
-              attachments: [],
+              attachments,
               sourceGateway: "feishu",
             });
           },
@@ -1308,7 +1367,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               }
               return { ok: false, message: "Not found in this channel" };
             }
-            const decided = await approvalHub.decide(ev.approvalId, ev.decision, "feishu", "");
+            const decided = await approvalHub.decide(ev.approvalId, ev.decision, "feishu", "", ev.answers);
             if (!decided) return { ok: false, message: "Already resolved" };
             return { ok: true, message: ev.decision === "allow" ? "Approved" : "Denied" };
           },
@@ -4298,35 +4357,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const files = Array.isArray(body.files) ? body.files : [];
         if (files.length === 0) return sendJson(res, 400, { error: "No files provided" });
 
-        let targetDir: string;
-        let relPrefix: string;
-        if (channel.type === "group") {
-          collabEngine.ensureGroupScaffold(channelId);
-          const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
-          const useCustomDir =
-            Boolean(channel.workspaceRoot) &&
-            path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-          targetDir = path.join(useCustomDir ? channel.workspaceRoot : defaultWs, "uploads");
-          relPrefix = useCustomDir ? "uploads" : "workspace/uploads";
-        } else {
-          const botId = channel.memberBotIds[0];
-          if (!botId) return sendJson(res, 400, { error: "Direct channel has no bot" });
-          botRegistry.ensureBotScaffold(botId);
-          const botDir = getBotDir(botId, dataDir);
-          targetDir = path.join(botDir, "workspace", "uploads");
-          relPrefix = "workspace/uploads";
-        }
-        fs.mkdirSync(targetDir, { recursive: true });
-
-        const attachments: { type: "image" | "file"; path: string; name: string; mimeType?: string; size: number }[] = [];
-        const stamp = Date.now().toString(36);
+        const location = getChannelUploadLocation(channel);
+        if (!location) return sendJson(res, 400, { error: "Direct channel has no bot" });
+        const attachments: AttachmentRecord[] = [];
         for (let i = 0; i < files.length; i++) {
           const item = files[i];
           const rawName = path.basename(String(item.name || `upload-${i + 1}`));
-          const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 120) || `upload-${i + 1}`;
-          const finalName = fs.existsSync(path.join(targetDir, safeName))
-            ? `${path.parse(safeName).name}-${stamp}${path.parse(safeName).ext}`
-            : safeName;
           const b64 = String(item.dataBase64 || "")
             .replace(/^data:[^,]*;base64,/, "")
             .replace(/^data:,?$/, "");
@@ -4334,16 +4370,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (buf.length > 25 * 1024 * 1024) {
             return sendError(res, req, 413, "server.uploadFileTooLarge", { name: rawName }, resolveRequestLocale(req));
           }
-          fs.writeFileSync(path.join(targetDir, finalName), buf);
-          const mime = item.mimeType || getImageMime(finalName) || undefined;
-          const isImg = Boolean(mime?.startsWith("image/")) || Boolean(getImageMime(finalName));
-          attachments.push({
-            type: isImg ? "image" : "file",
-            path: `${relPrefix}/${finalName}`,
-            name: rawName,
-            mimeType: mime,
-            size: buf.length,
-          });
+          attachments.push(await saveChannelUpload(location, rawName, buf, item.mimeType));
         }
         return sendJson(res, 201, { attachments });
       }
@@ -5222,11 +5249,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         )
         .catch(() => {});
       if (settingsStore.getSettings().imGateways?.notifyOnApproval !== false) {
+        const questions = apr.detail?.toolName === "AskUserQuestion" ? readUserQuestions(apr.detail.input) : [];
         void imGatewayManager
           .broadcastApproval(envelope.channelId, {
             approvalId: apr.id,
             summary: apr.summary.slice(0, 240),
             danger: apr.actionType === "command",
+            ...(questions.length > 0 && { questions }),
           })
           .catch(() => {});
       }

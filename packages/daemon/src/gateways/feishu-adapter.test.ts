@@ -1,15 +1,45 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   FeishuGatewayAdapter,
+  type FeishuMessageEvent,
   type FeishuWsClientLike,
 } from "./feishu-adapter.js";
-import type { ImApprovalDecisionEvent, ImInboundMessageEvent } from "./types.js";
+import type { ImApprovalCardPayload, ImApprovalDecisionEvent, ImInboundMessageEvent } from "./types.js";
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
     headers: { "content-type": "application/json" },
   });
+}
+
+function imageEvent(messageId = "om_image", imageKey = "img_/1"): FeishuMessageEvent {
+  return {
+    sender: { sender_type: "user" },
+    message: {
+      message_id: messageId,
+      chat_id: "oc_image",
+      chat_type: "p2p",
+      message_type: "image",
+      content: JSON.stringify({ image_key: imageKey }),
+    },
+  };
+}
+
+const questionCard: ImApprovalCardPayload = {
+  approvalId: "apr_questions",
+  summary: "Please choose",
+  questions: [
+    { question: "Where?", header: "Destination", multiSelect: false, options: [{ label: "Home", description: "Closest" }] },
+    { question: "What to bring?", multiSelect: true, options: [{ label: "Water" }, { label: "Food" }, { label: "Book" }] },
+  ],
+};
+
+function cardButton(card: Record<string, unknown> | undefined, label: string): unknown {
+  const elements = card?.elements as Array<{ actions?: Array<{ text: { content: string }; value: unknown }> }> | undefined;
+  const button = elements?.flatMap((element) => element.actions ?? []).find((action) => action.text.content === label);
+  if (!button) throw new Error(`Missing card button: ${label}`);
+  return button.value;
 }
 
 describe("FeishuGatewayAdapter", () => {
@@ -66,17 +96,17 @@ describe("FeishuGatewayAdapter", () => {
     expect(botMsg).toBe(false);
 
     // Non-text p2p message ignored, but still discovers the p2p chat
-    const imgMsg = await adapter.processMessageEvent({
+    const unsupported = await adapter.processMessageEvent({
       sender: { sender_type: "user" },
       message: {
         message_id: "om_3",
         chat_id: "oc_p2p_1",
         chat_type: "p2p",
-        message_type: "image",
-        content: JSON.stringify({ image_key: "img_1" }),
+        message_type: "sticker",
+        content: JSON.stringify({ file_key: "sticker_1" }),
       },
     });
-    expect(imgMsg).toBe(false);
+    expect(unsupported).toBe(false);
 
     // Malformed JSON ignored
     const badJson = await adapter.processMessageEvent({
@@ -116,6 +146,134 @@ describe("FeishuGatewayAdapter", () => {
     expect(received[1].externalId).toBe("oc_p2p_1");
     expect(received[1].text).toHaveLength(8000);
     expect(received[1].text).toBe("a".repeat(8000));
+  });
+
+  it("downloads encoded image resources with the tenant token, recognizes binary images, and deduplicates", async () => {
+    const png = Uint8Array.from(Buffer.from("89504e470d0a1a0a00000000", "hex"));
+    const inbound = vi.fn();
+    const fetchImpl = vi.fn(async (url: RequestInfo | URL) => String(url).includes("tenant_access_token")
+      ? jsonResponse({ code: 0, tenant_access_token: "tt_image" })
+      : new Response(png, { headers: { "content-type": "application/octet-stream" } }));
+    const adapter = new FeishuGatewayAdapter({ appId: "cli_test", appSecret: "secret", fetchImpl, onInboundMessage: inbound });
+    const event = imageEvent("om_image/1");
+    expect(await Promise.all([adapter.processMessageEvent(event), adapter.processMessageEvent(event)])).toEqual([true, false]);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenLastCalledWith(
+      "https://open.feishu.cn/open-apis/im/v1/messages/om_image%2F1/resources/img_%2F1?type=image",
+      expect.objectContaining({ method: "GET", headers: { Authorization: "Bearer tt_image" } })
+    );
+    expect(inbound).toHaveBeenCalledExactlyOnceWith({
+      platform: "feishu", accountId: "feishu_default", externalId: "oc_image", externalMessageId: "om_image/1", text: "",
+      attachments: [{ name: "feishu-om_image_1.png", mimeType: "image/png", bytes: Buffer.from(png) }],
+    });
+  });
+
+  it("ignores malformed image events and avoids downloading images from unbound chats", async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const inbound = vi.fn();
+    const acceptsInboundAttachment = vi.fn(() => false);
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "secret", fetchImpl, onInboundMessage: inbound, acceptsInboundAttachment,
+    });
+    expect(await adapter.processMessageEvent(imageEvent("om_malformed", ""))).toBe(false);
+    expect(acceptsInboundAttachment).not.toHaveBeenCalled();
+    expect(await adapter.processMessageEvent(imageEvent())).toBe(false);
+    expect(acceptsInboundAttachment).toHaveBeenCalledWith("oc_image");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(inbound).not.toHaveBeenCalled();
+  });
+
+  it("bounds image downloads by declared and actual size and retries a failed delivery", async () => {
+    const inbound = vi.fn();
+    const cancel = vi.fn();
+    const resource = vi.fn<() => Response>()
+      .mockImplementationOnce(() => new Response("too big", { headers: { "content-length": "27000000" } }))
+      .mockImplementationOnce(() => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          const chunk = new Uint8Array(1024 * 1024);
+          for (let index = 0; index < 26; index++) controller.enqueue(chunk);
+        },
+        cancel,
+      })))
+      .mockImplementationOnce(() => jsonResponse({ code: 1 }, 403))
+      .mockImplementationOnce(() => jsonResponse({ code: 1 }))
+      .mockImplementationOnce(() => new Response("GIF89a"));
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "secret", onInboundMessage: inbound,
+      fetchImpl: async (url) => String(url).includes("tenant_access_token")
+        ? jsonResponse({ code: 0, tenant_access_token: "tt_image" }) : resource(),
+    });
+    const event = imageEvent();
+    for (const error of [/25 MB/, /25 MB/, /HTTP 403/, /Unsupported Feishu image/]) {
+      expect(await adapter.processMessageEvent(event)).toBe(false);
+      expect(adapter.getLastError()).toMatch(error);
+      expect(inbound).not.toHaveBeenCalled();
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(await adapter.processMessageEvent(event)).toBe(true);
+    expect(inbound).toHaveBeenCalledOnce();
+    expect(adapter.getLastError()).toBeUndefined();
+  });
+
+  it("renders and advances a question card with single and multiple choices", async () => {
+    const decide = vi.fn(async (_event: ImApprovalDecisionEvent) => ({ ok: true }));
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "secret", onApprovalDecision: decide,
+      redactQuestionText: (text) => text.replace("Closest", "[REDACTED]"),
+      fetchImpl: async () => jsonResponse({ code: 0, tenant_access_token: "tt_1", data: { message_id: "om_questions" } }),
+    });
+    const first = adapter.buildApprovalCardPayload(questionCard);
+    expect(first.header).toMatchObject({ title: { content: "haoAgent 提问 / Question" } });
+    expect(first.elements).toContainEqual({ tag: "div", text: { tag: "plain_text", content: "1 / 2  Destination\nWhere?" } });
+    expect(JSON.stringify(first)).toContain("[REDACTED]");
+    expect(JSON.stringify(first)).not.toContain("Closest");
+
+    await adapter.sendApprovalCard("oc_questions", questionCard);
+    const click = (value: unknown, chatId = "oc_questions") => adapter.processCardActionEvent({
+      context: { open_chat_id: chatId, open_message_id: "om_questions" }, action: { value },
+    });
+
+    const home = cardButton(first, "Home");
+    expect((await click(home, "oc_other")).toast?.type).toBe("warning");
+    expect((await click({ ...(home as object), optionIndex: 8 })).toast?.type).toBe("error");
+    const second = (await click(home)).card?.data;
+    expect(JSON.stringify(second)).toContain("What to bring?");
+    expect(JSON.stringify(second)).toContain("✓ Destination");
+    const water = cardButton(second, "☐ Water");
+    const selected = (await click(water)).card?.data;
+    expect((await click(water)).card?.data).toEqual(selected);
+    const two = (await click(cardButton(selected, "☐ Food"))).card?.data;
+    const three = (await click(cardButton(two, "☐ Book"))).card?.data;
+    const finalDraft = (await click(cardButton(three, "☑ Book"))).card?.data;
+    expect(decide).not.toHaveBeenCalled();
+
+    const completed = await click(cardButton(finalDraft, "确认选择 / Confirm selection"));
+    expect(decide).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      approvalId: questionCard.approvalId, decision: "allow", answers: { "Where?": "Home", "What to bring?": "Water, Food" },
+    }));
+    expect(completed.toast?.i18n?.zh_cn).toBe("已提交答案");
+    expect(completed.card?.data.elements).not.toContainEqual(expect.objectContaining({ tag: "action" }));
+  });
+
+  it("can skip a question that requires a typed answer", async () => {
+    const decide = vi.fn(async (_event: ImApprovalDecisionEvent) => ({ ok: true }));
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "secret", onApprovalDecision: decide,
+      fetchImpl: async () => jsonResponse({ code: 0, tenant_access_token: "tt_1", data: { message_id: "om_skip" } }),
+    });
+    const request = { ...questionCard, questions: [{ question: "What name?", multiSelect: false, options: [] }] };
+    const initial = adapter.buildApprovalCardPayload(request);
+    expect(JSON.stringify(initial)).toContain("Enter your answer in haoAgent");
+    await adapter.sendApprovalCard("oc_questions", request);
+    const response = await adapter.processCardActionEvent({
+      context: { open_chat_id: "oc_questions", open_message_id: "om_skip" },
+      action: { value: cardButton(initial, "跳过 / Skip") },
+    });
+    expect(decide).toHaveBeenCalledExactlyOnceWith({
+      platform: "feishu", accountId: "feishu_default", externalId: "oc_questions", approvalId: request.approvalId,
+      decision: "deny", messageId: "om_skip",
+    });
+    expect(response.toast?.i18n?.en_us).toBe("Question skipped");
   });
 
   it("sends interactive approval cards and updates cards via PATCH preserving summary", async () => {

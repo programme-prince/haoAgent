@@ -1,4 +1,4 @@
-import type { ImGatewayPlatformStatus } from "@haoagent/shared";
+import type { ImGatewayPlatformStatus, UserQuestion } from "@haoagent/shared";
 
 export type ImPlatform = "telegram" | "feishu";
 
@@ -16,6 +16,13 @@ export interface ImApprovalCardPayload {
   approvalId: string;
   summary: string;
   danger?: boolean;
+  questions?: UserQuestion[];
+}
+
+export interface ImInboundAttachment {
+  name: string;
+  mimeType: string;
+  bytes: Buffer;
 }
 
 export interface ImInboundMessageEvent {
@@ -24,6 +31,7 @@ export interface ImInboundMessageEvent {
   externalId: string;
   externalMessageId: string;
   text: string;
+  attachments?: ImInboundAttachment[];
   senderName?: string;
 }
 
@@ -33,6 +41,7 @@ export interface ImApprovalDecisionEvent {
   externalId: string;
   approvalId: string;
   decision: "allow" | "deny";
+  answers?: Record<string, string>;
   messageId?: string;
   senderId?: string;
   senderName?: string;
