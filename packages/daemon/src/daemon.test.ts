@@ -476,10 +476,25 @@ describe("haoAgent Daemon end-to-end", () => {
         expect(Buffer.from(await downloaded.arrayBuffer())).toEqual(bytes);
         await runBotTurn.mock.results.at(-1)?.value;
       }
-      const unavailable = await fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?path=SOUL.md&download=1`, {
-        headers: { origin: "null" },
-      });
-      expect(unavailable.status).toBe(403);
+      for (const badPath of [
+        "SOUL.md",
+        "",
+        "workspace/uploads/../SOUL.md",
+        "workspace/uploads/nested/飞书视频.mp4",
+        "workspace/uploads\\..\\SOUL.md",
+        "uploads/飞书视频.mp4",
+      ]) {
+        const unavailable = await fetch(
+          `${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?path=${encodeURIComponent(badPath)}&download=1`,
+          { headers: { origin: "null" } },
+        );
+        expect(unavailable.status, badPath).toBe(403);
+      }
+      const missing = await fetch(
+        `${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?path=${encodeURIComponent("workspace/uploads/missing.mp4")}&download=1`,
+        { headers: { origin: "null" } },
+      );
+      expect(missing.status).toBe(404);
       const db = openDaemonDatabase(path.join(tmpDir, "haoagent.db"));
       try {
         expect(pruneOrphanUploads(db, tmpDir, { now: Date.now() + UPLOAD_ORPHAN_TTL_MS + 1000 })).toMatchObject({

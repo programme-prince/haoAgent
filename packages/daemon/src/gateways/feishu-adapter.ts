@@ -143,6 +143,16 @@ const audioExtensions = new Map([
   ["audio/flac", ".flac"],
 ]);
 
+const videoExtensions = new Map([
+  ["video/mp4", ".mp4"],
+  ["video/quicktime", ".mov"],
+  ["video/webm", ".webm"],
+  ["video/x-matroska", ".mkv"],
+  ["video/x-msvideo", ".avi"],
+  ["video/mpeg", ".mpeg"],
+  ["video/3gpp", ".3gp"],
+]);
+
 interface QuestionCardState extends FeishuQuestionDraft {
   chatId: string;
   card: ImApprovalCardPayload & { questions: UserQuestion[] };
@@ -603,8 +613,9 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
           if (!image) throw new Error("无法识别飞书图片格式 / Unsupported Feishu image format");
           attachment = { name: `${stem}.${image.extension}`, mimeType: image.mimeType, bytes };
         } else if (type === "media") {
-          const name = sanitizeInboundFileName(content?.file_name, stem, ".mp4");
-          attachment = { name, mimeType: mimeType.startsWith("video/") ? mimeType : "video/mp4", bytes };
+          const videoMime = mimeType.startsWith("video/") ? mimeType : "video/mp4";
+          const name = sanitizeInboundFileName(content?.file_name, stem, videoExtensions.get(videoMime) ?? ".mp4");
+          attachment = { name, mimeType: videoMime, bytes };
         } else if (type === "audio") {
           // Feishu voice messages use Opus, even if the download has a generic Content-Type.
           const audioMime = mimeType === "application/ogg" ? "audio/ogg" : mimeType;
