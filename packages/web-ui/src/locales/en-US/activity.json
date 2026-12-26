@@ -292,6 +292,7 @@
     "enterMainSession": "Open main session ↗",
     "promptLabel": "Lead Bot dispatch prompt",
     "pendingApprovalsLabel": "Pending approvals / questions ({{count}})",
+    "openApproval": "Review request",
     "allow": "Allow",
     "deny": "Deny",
     "resultLabel": "Delivery summary",

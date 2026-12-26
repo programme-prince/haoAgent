@@ -301,13 +301,17 @@
     "notWritten": "尚未写入",
     "notExecuted": "尚未执行",
     "proposed": "提议：",
+    "proposedBy": "{{botName}} 提议",
     "willUpdateSameName": "将更新同名配置",
+    "envKeys": "环境变量：{{keys}}",
+    "headerKeys": "请求头：{{keys}}",
     "editFeedbackDraft": "编辑反馈草稿",
     "selectedToast": "已选择：{{option}}",
     "mcpConfiguredToast": "已配置 MCP（新会话或重置当前会话后生效）",
     "executedToast": "已执行提议：{{title}}",
     "confirmConfigure": "一键确认配置",
     "confirmExecute": "一键确认执行",
+    "confirmDecision": "确认选择",
     "rejectedToast": "已拒绝该提议",
     "reject": "拒绝"
   },
@@ -455,8 +459,20 @@
   "approvals": {
     "regionAria": "待确认操作",
     "requestConfirm": "请求确认：{{summary}}",
+    "requestHeading": "{{botName}} 请求确认",
+    "submitOption": "提交选择",
     "allow": "允许",
     "deny": "拒绝"
+  },
+  "prompts": {
+    "queueAria": "待处理的提问和确认",
+    "position": "{{current}} / {{total}}",
+    "previous": "上一条提示",
+    "next": "下一条提示",
+    "openSession": "打开来源会话",
+    "submitting": "提交中…",
+    "actionFailed": "无法提交回复。",
+    "expired": "该请求已处理或过期。"
   },
   "mention": {
     "menuAria": "选择提及成员",

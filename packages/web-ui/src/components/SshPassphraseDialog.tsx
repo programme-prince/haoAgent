@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { RemoteHost, SshPrompt } from "@haoagent/shared";
 import { IconShieldSafe } from "../icons.js";
 import { submitRemoteHostCredential } from "../use-remote-hosts.js";
+import { PromptCard } from "./PromptCard.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./ssh-dialogs.css";
 
@@ -25,26 +26,27 @@ export function SshPassphraseDialog({ request, host }: {
     try { await submitRemoteHostCredential(request.hostId, request.requestId, reply); }
     catch { setBusy(false); setError(t("sshPassphrase.submitError")); }
   };
-  const ref = useWorkspaceDialog<HTMLFormElement>(() => void answer(null), busy);
+  const ref = useWorkspaceDialog<HTMLDivElement>(() => void answer(null), busy);
+  const title = t(`sshPassphrase.titles.${request.kind}`);
   return createPortal(
     <div className="modal-backdrop ssh-dialog-layer">
-      <form className="modal ssh-dialog" ref={ref} tabIndex={-1} role="dialog" aria-modal="true"
-        aria-labelledby="ssh-credential-title" autoComplete="off" onSubmit={e => { e.preventDefault(); void answer(value); }}>
-        <div className="modal-header"><h3 id="ssh-credential-title"><IconShieldSafe size={17} />{t(`sshPassphrase.titles.${request.kind}`)}</h3></div>
-        <div className="modal-body">
+      <div className="prompt-modal ssh-dialog" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}>
+        <PromptCard
+          label={title}
+          heading={<span className="ssh-prompt-heading"><IconShieldSafe size={14} />{title}</span>}
+          error={error}
+          onSubmit={event => { event.preventDefault(); void answer(value); }}
+          secondaryAction={<button type="button" className="btn ghost xs" disabled={busy} onClick={() => void answer(null)}>{t("sshPassphrase.cancel")}</button>}
+          actions={<button type="submit" className="btn primary xs" disabled={busy || (!value && request.kind !== "keyboard-interactive")}>{t("sshPassphrase.continue")}</button>}
+        >
           {host && <div className="ssh-dialog-endpoint">{host.username}@{host.host}:{host.port}</div>}
-          {(!host || request.kind !== "password") && <p className="ssh-challenge">{request.detail}</p>}
+          {(!host || request.kind !== "password") && <p className="question-detail ssh-challenge">{request.detail}</p>}
           <label>{t(`sshPassphrase.labels.${request.kind}`)}
             <input autoFocus className="input" type={request.kind === "keyboard-interactive" && request.echo ? "text" : "password"}
               disabled={busy} value={value} onChange={e => setValue(e.target.value)} maxLength={16384} autoComplete="off" spellCheck={false} />
           </label>
-          <p className="modal-sub">{t("sshPassphrase.ephemeralHint")}</p>
-          {error && <p role="alert">{error}</p>}
-        </div>
-        <div className="modal-footer">
-          <button type="button" className="btn" disabled={busy} onClick={() => void answer(null)}>{t("sshPassphrase.cancel")}</button>
-          <button className="btn primary" disabled={busy || (!value && request.kind !== "keyboard-interactive")}>{t("sshPassphrase.continue")}</button>
-        </div>
-      </form>
+          <p className="question-detail">{t("sshPassphrase.ephemeralHint")}</p>
+        </PromptCard>
+      </div>
     </div>, document.body);
 }

@@ -1690,10 +1690,11 @@ export const api = {
       body: JSON.stringify({ status, reason }),
     }),
 
-  listOffers: (params?: { channelId?: string; status?: string }) => {
+  listOffers: (params?: { channelId?: string; status?: string; allPending?: boolean }) => {
     const qs = new URLSearchParams();
     if (params?.channelId) qs.set("channelId", params.channelId);
     if (params?.status) qs.set("status", params.status);
+    if (params?.allPending) qs.set("allPending", "1");
     const q = qs.toString();
     return request<{ offers: OfferRecord[] }>(`/api/v1/offers${q ? `?${q}` : ""}`);
   },

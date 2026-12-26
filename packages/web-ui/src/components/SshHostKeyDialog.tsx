@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { HostKeyDecision, SshPrompt } from "@haoagent/shared";
 import { IconShieldAsk } from "../icons.js";
 import { submitHostKeyDecision } from "../use-remote-hosts.js";
+import { PromptCard } from "./PromptCard.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./ssh-dialogs.css";
 
@@ -21,24 +22,27 @@ export function SshHostKeyDialog({ request }: {
   };
   const ref = useWorkspaceDialog<HTMLDivElement>(() => void decide("reject"), busy);
   const name = request.host.includes(":") ? "[" + request.host + "]" : request.host;
+  const title = t("sshHostKey.title");
   return createPortal(
     <div className="modal-backdrop ssh-dialog-layer">
-      <div className="modal ssh-dialog" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="ssh-trust-title">
-        <div className="modal-header"><h3 id="ssh-trust-title"><IconShieldAsk size={17} />{t("sshHostKey.title")}</h3></div>
-        <div className="modal-body">
+      <div className="prompt-modal ssh-dialog" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}>
+        <PromptCard
+          label={title}
+          heading={<span className="ssh-prompt-heading"><IconShieldAsk size={14} />{title}</span>}
+          error={error}
+          secondaryAction={<button type="button" className="btn ghost xs" autoFocus disabled={busy} onClick={() => void decide("reject")}>{t("sshHostKey.reject")}</button>}
+          actions={<>
+            <button type="button" className="btn xs" disabled={busy} onClick={() => void decide("accept")}>{t("sshHostKey.acceptOnce")}</button>
+            <button type="button" className="btn primary xs" disabled={busy} onClick={() => void decide("accept-and-remember")}>{t("sshHostKey.acceptAndRemember")}</button>
+          </>}
+        >
           <div className="ssh-dialog-endpoint">{name}:{request.port}</div>
-          <p>{t("sshHostKey.description")}</p>
+          <p className="question-detail">{t("sshHostKey.description")}</p>
           <div className="ssh-fingerprint">
             <span>{request.keyType}</span>
             <code>{request.fingerprint}</code>
           </div>
-          {error && <p role="alert">{error}</p>}
-        </div>
-        <div className="modal-footer">
-          <button className="btn ssh-reject" autoFocus disabled={busy} onClick={() => void decide("reject")}>{t("sshHostKey.reject")}</button>
-          <button className="btn" disabled={busy} onClick={() => void decide("accept")}>{t("sshHostKey.acceptOnce")}</button>
-          <button className="btn primary" disabled={busy} onClick={() => void decide("accept-and-remember")}>{t("sshHostKey.acceptAndRemember")}</button>
-        </div>
+        </PromptCard>
       </div>
     </div>, document.body);
 }

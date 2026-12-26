@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import type { ChannelRecord, ProjectAction, ProjectRecord } from "@haoagent/shared";
 import { active, cancelProjectRun, executeProjectAction, listProjectActions, skipInitialization, useProjectRun, waiting } from "../project-actions.js";
 import { IconChevronRight, IconClose, IconPlus, IconTerminal, IconTrash } from "../icons.js";
+import { PromptCard } from "./PromptCard.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./project-actions.css";
 
@@ -57,15 +58,21 @@ function ActionsDialog({ project, channel, close, onSettings }: Props & { close:
       <div className="modal-header"><h3>{t("actions.title")}</h3><button className="icon-btn" onClick={close} aria-label={t("actions.closeAria")}><IconClose /></button></div>
       <div className="modal-body">
         <div className="project-location">{t("actions.localSettingsHeader", { name: project.name })}<div>{channel.workspaceRoot}</div></div>
-        {run && waiting(run) && <section className="project-location">
-          <strong>{t("actions.initTitle", { name: run.action.name })}</strong>
-          <div>{t("actions.initQueueHint")}</div>
-          {run.channelId !== channel.id ? <div>{t("actions.initOtherChannelHint")}</div> : !active(run) && <div className="action-row">
-            <button className="btn" onClick={() => perform(skipInitialization(run))}>{t("actions.skipAndContinue")}</button>
-            <button className="btn primary" onClick={() => perform(executeProjectAction(project, channel, run.action.id, run))}>
-              {run.status === "pending" ? t("actions.confirmInit") : t("actions.retryInit")}</button>
-          </div>}
-        </section>}
+        {run && waiting(run) && <PromptCard
+          label={t("actions.initTitle", { name: run.action.name })}
+          heading={t("actions.initTitle", { name: run.action.name })}
+          secondaryAction={run.channelId === channel.id && !active(run) && (
+            <button type="button" className="btn ghost xs" onClick={() => perform(skipInitialization(run))}>{t("actions.skipAndContinue")}</button>
+          )}
+          actions={run.channelId === channel.id && !active(run) && (
+            <button type="button" className="btn primary xs" onClick={() => perform(executeProjectAction(project, channel, run.action.id, run))}>
+              {run.status === "pending" ? t("actions.confirmInit") : t("actions.retryInit")}
+            </button>
+          )}
+        >
+          <p className="question-detail">{t("actions.initQueueHint")}</p>
+          {run.channelId !== channel.id && <p className="question-detail">{t("actions.initOtherChannelHint")}</p>}
+        </PromptCard>}
         {!waiting(run) && listProjectActions(project).map(action => <div className="action-row" key={action.id}>
           <div><strong>{action.name}</strong><div className="mono">{action.command}</div></div>
           {action.previewUrl && <button className="btn" title={action.previewUrl} onClick={() => window.open(action.previewUrl, "_blank", "noopener,noreferrer")}>{t("actions.preview")}</button>}

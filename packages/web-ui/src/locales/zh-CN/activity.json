@@ -292,6 +292,7 @@
     "enterMainSession": "进入主会话 ↗",
     "promptLabel": "主 Bot 派发指令",
     "pendingApprovalsLabel": "待处理审批 / 提问（{{count}}）",
+    "openApproval": "查看待处理请求",
     "allow": "允许",
     "deny": "拒绝",
     "resultLabel": "交付摘要",
