@@ -41,14 +41,14 @@ function imageEvent(messageId = "om_image", imageKey = "img_/1"): FeishuMessageE
   };
 }
 
-function fileEvent(content: Record<string, unknown>, messageId = "om_file/1"): FeishuMessageEvent {
+function fileEvent(content: Record<string, unknown>, messageId = "om_file/1", type: "file" | "media" | "audio" = "file"): FeishuMessageEvent {
   return {
     sender: { sender_type: "user" },
     message: {
       message_id: messageId,
       chat_id: "oc_file",
       chat_type: "p2p",
-      message_type: "file",
+      message_type: type,
       content: JSON.stringify(content),
     },
   };
@@ -266,7 +266,7 @@ describe("FeishuGatewayAdapter", () => {
     });
   });
 
-  it("acknowledges the WebSocket file event before the download completes", async () => {
+  it.each(["file", "media", "audio"] as const)("acknowledges the WebSocket %s event before the download completes", async (type) => {
     const resource = Promise.withResolvers<Response>();
     const delivered = Promise.withResolvers<ImInboundMessageEvent>();
     const start = vi.fn<FeishuWsClientLike["start"]>().mockResolvedValue();
@@ -282,15 +282,50 @@ describe("FeishuGatewayAdapter", () => {
       const { eventDispatcher } = start.mock.calls[0][0];
       const result = await eventDispatcher.invoke({
         schema: "2.0", header: { event_type: "im.message.receive_v1" },
-        event: fileEvent({ file_key: "file_1", file_name: "test.txt" }),
+        event: fileEvent({ file_key: "file_1", file_name: "test.mp4" }, "om_ws", type),
       }, { needCheck: false });
       expect(result).toBeUndefined();
       resource.resolve(new Response("ok"));
-      expect(await delivered.promise).toMatchObject({ attachments: [{ name: "test.txt" }] });
+      expect(await delivered.promise).toMatchObject({
+        attachments: [{ name: type === "audio" ? "feishu-om_ws.opus" : "test.mp4" }],
+      });
     } finally {
       resource.resolve(new Response("ok"));
       await adapter.stop();
     }
+  });
+
+  it.each([
+    ["media", "C:\\Temp\\..\\NUL.mp4", "Video/MP4", "_NUL.mp4", "video/mp4"],
+    ["media", `${"影".repeat(100)}?`, undefined, `${"影".repeat(38)}.mp4`, "video/mp4"],
+    ["media", "../../..", undefined, "feishu-om_clip_1.mp4", "video/mp4"],
+    ["media", undefined, "video/webm; codecs=vp9", "feishu-om_clip_1.webm", "video/webm"],
+    ["media", "clip", "video/quicktime", "clip.mov", "video/quicktime"],
+    ["media", "clip.mov", "Video/QuickTime", "clip.mov", "video/quicktime"],
+    ["audio", undefined, undefined, "feishu-om_clip_1.opus", "audio/ogg"],
+    ["audio", "ignored.exe", "Audio/AMR; charset=binary", "feishu-om_clip_1.amr", "audio/amr"],
+    ["audio", undefined, "application/ogg", "feishu-om_clip_1.ogg", "audio/ogg"],
+  ] as const)("delivers a %s resource with safe file name %j and Content-Type %j", async (type, name, contentType, safeName, mimeType) => {
+    const bytes = Uint8Array.of(0, 1, 128, 255);
+    const inbound = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: 0, tenant_access_token: "tt_resources" }))
+      .mockResolvedValueOnce(new Response(bytes, { headers: contentType ? { "content-type": contentType } : {} }));
+    const adapter = new FeishuGatewayAdapter({
+      accountId: "fapp_resources", appId: "cli_test", appSecret: "secret", fetchImpl,
+      onInboundMessage: inbound, acceptsInboundAttachment: () => true,
+    });
+    const event = fileEvent({ file_key: "file_/1", image_key: "img_cover", file_name: name, duration: 1000 }, "om_clip/1", type);
+    expect(await Promise.all([adapter.processMessageEvent(event), adapter.processMessageEvent(event)])).toEqual([true, false]);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenLastCalledWith(
+      "https://open.feishu.cn/open-apis/im/v1/messages/om_clip%2F1/resources/file_%2F1?type=file",
+      expect.objectContaining({ method: "GET", headers: { Authorization: "Bearer tt_resources" }, signal: expect.any(AbortSignal) })
+    );
+    expect(inbound).toHaveBeenCalledExactlyOnceWith({
+      platform: "feishu", accountId: "fapp_resources", externalId: "oc_file", externalMessageId: "om_clip/1", text: "",
+      attachments: [{ name: safeName, mimeType, bytes: Buffer.from(bytes) }],
+    });
   });
 
   it.each([
@@ -314,16 +349,16 @@ describe("FeishuGatewayAdapter", () => {
     }));
   });
 
-  it("skips file downloads without a resource key or an accepting binding", async () => {
+  it.each(["file", "media", "audio"] as const)("skips %s downloads without a resource key or an accepting binding", async (type) => {
     const fetchImpl = vi.fn<typeof fetch>();
     const inbound = vi.fn();
     const acceptsInboundAttachment = vi.fn(() => false);
     const options = { appId: "cli_test", appSecret: "secret", fetchImpl, onInboundMessage: inbound };
     const adapter = new FeishuGatewayAdapter({ ...options, acceptsInboundAttachment });
-    expect(await adapter.processMessageEvent(fileEvent({ file_name: "report.pdf" }, "om_no_key"))).toBe(false);
-    expect(await adapter.processMessageEvent(fileEvent({ file_key: "  " }, "om_blank_key"))).toBe(false);
+    expect(await adapter.processMessageEvent(fileEvent({ image_key: "img_cover" }, "om_no_key", type))).toBe(false);
+    expect(await adapter.processMessageEvent(fileEvent({ file_key: "  " }, "om_blank_key", type))).toBe(false);
     expect(acceptsInboundAttachment).not.toHaveBeenCalled();
-    const event = fileEvent({ file_key: "file_1" });
+    const event = fileEvent({ file_key: "file_1" }, "om_unbound", type);
     expect(await adapter.processMessageEvent(event)).toBe(false);
     expect(acceptsInboundAttachment).toHaveBeenCalledExactlyOnceWith("oc_file");
     expect(await new FeishuGatewayAdapter(options).processMessageEvent(event)).toBe(false);
@@ -331,7 +366,7 @@ describe("FeishuGatewayAdapter", () => {
     expect(inbound).not.toHaveBeenCalled();
   });
 
-  it("enforces the file limit on event metadata, the HTTP header, and the streamed bytes", async () => {
+  it.each(["file", "media", "audio"] as const)("enforces the %s limit on event metadata, HTTP header, and streamed bytes", async (type) => {
     const inbound = vi.fn();
     const cancel = vi.fn();
     const limit = 25 * 1024 * 1024;
@@ -349,10 +384,10 @@ describe("FeishuGatewayAdapter", () => {
       appId: "cli_test", appSecret: "secret", fetchImpl, acceptsInboundAttachment: () => true,
       onInboundMessage: inbound, getLocale: () => "en-US",
     });
-    expect(await adapter.processMessageEvent(fileEvent({ file_key: "file_1", file_size: String(limit + 1) }))).toBe(false);
+    expect(await adapter.processMessageEvent(fileEvent({ file_key: "file_1", file_size: String(limit + 1) }, "om_oversized", type))).toBe(false);
     expect(adapter.getLastError()).toBe("Feishu file exceeds 25 MiB");
     expect(fetchImpl).not.toHaveBeenCalled();
-    const event = fileEvent({ file_key: "file_1", file_size: 1 });
+    const event = fileEvent({ file_key: "file_1", file_size: 1 }, "om_stream", type);
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(await adapter.processMessageEvent(event)).toBe(false);
       expect(adapter.getLastError()).toBe("Feishu file exceeds 25 MiB");
@@ -361,28 +396,43 @@ describe("FeishuGatewayAdapter", () => {
     expect(inbound).not.toHaveBeenCalled();
   });
 
-  it("reports file HTTP, empty-body, network, and timeout failures and accepts redelivery", async () => {
+  it.each(["file", "media", "audio"] as const)("reports %s HTTP, empty-body, network, and timeout failures and accepts redelivery", async (type) => {
     const inbound = vi.fn();
     const fetchImpl = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ code: 0, tenant_access_token: "tt_file" }))
       .mockResolvedValueOnce(jsonResponse({ code: 1 }, 403))
       .mockResolvedValueOnce(new Response(""))
-      .mockRejectedValueOnce(new Error("connection closed"))
+      .mockRejectedValueOnce(new Error("connection closed with secret and tt_file"))
       .mockRejectedValueOnce(new DOMException("expired", "TimeoutError"))
       .mockResolvedValueOnce(new Response("ok"));
     const adapter = new FeishuGatewayAdapter({
       appId: "cli_test", appSecret: "secret", fetchImpl, acceptsInboundAttachment: () => true,
       onInboundMessage: inbound, getLocale: () => "zh-CN",
     });
-    const event = fileEvent({ file_key: "file_1", file_name: "notes.txt" });
+    const event = fileEvent({ file_key: "file_1", file_name: "test.mp4" }, "om_retry", type);
     for (const error of [/下载失败.*HTTP 403/, /内容为空/, /下载失败.*connection closed/, /下载超时/]) {
       expect(await adapter.processMessageEvent(event)).toBe(false);
       expect(adapter.getLastError()).toMatch(error);
+      expect(adapter.getLastError()).not.toMatch(/secret|tt_file/);
       expect(inbound).not.toHaveBeenCalled();
     }
     expect(await adapter.processMessageEvent(event)).toBe(true);
     expect(inbound).toHaveBeenCalledOnce();
     expect(adapter.getLastError()).toBeUndefined();
+  });
+
+  it.each(["media", "audio"] as const)("rejects an HTTP 200 API error body for %s", async (type) => {
+    const inbound = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: 0, tenant_access_token: "tt_file" }))
+      .mockResolvedValueOnce(jsonResponse({ code: 234043, msg: "internal details" }));
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "secret", fetchImpl, onInboundMessage: inbound,
+      acceptsInboundAttachment: () => true, getLocale: () => "en-US",
+    });
+    expect(await adapter.processMessageEvent(fileEvent({ file_key: "file_1" }, "om_api_error", type))).toBe(false);
+    expect(adapter.getLastError()).toBe("Feishu returned an invalid video or audio resource response");
+    expect(inbound).not.toHaveBeenCalled();
   });
 
   it("renders and advances a question card with single and multiple choices", async () => {

@@ -123,7 +123,35 @@ const MAX_INBOUND_RESOURCE_BYTES = MAX_INBOUND_RESOURCE_MIB * 1024 * 1024;
 // Fit the channel upload name limit and leave room for its collision suffix on disk.
 const MAX_INBOUND_FILE_NAME_BYTES = 120;
 
-type InboundResourceType = "image" | "file";
+type InboundAttachmentType = "image" | "file" | "media" | "audio";
+
+function isInboundAttachmentType(type: unknown): type is InboundAttachmentType {
+  return type === "image" || type === "file" || type === "media" || type === "audio";
+}
+
+const audioExtensions = new Map([
+  ["audio/opus", ".opus"],
+  ["audio/ogg", ".ogg"],
+  ["audio/amr", ".amr"],
+  ["audio/amr-wb", ".awb"],
+  ["audio/aac", ".aac"],
+  ["audio/mpeg", ".mp3"],
+  ["audio/mp4", ".m4a"],
+  ["audio/wav", ".wav"],
+  ["audio/x-wav", ".wav"],
+  ["audio/webm", ".webm"],
+  ["audio/flac", ".flac"],
+]);
+
+const videoExtensions = new Map([
+  ["video/mp4", ".mp4"],
+  ["video/quicktime", ".mov"],
+  ["video/webm", ".webm"],
+  ["video/x-matroska", ".mkv"],
+  ["video/x-msvideo", ".avi"],
+  ["video/mpeg", ".mpeg"],
+  ["video/3gpp", ".3gp"],
+]);
 
 interface QuestionCardState extends FeishuQuestionDraft {
   chatId: string;
@@ -240,7 +268,8 @@ function identifyImage(bytes: Buffer): { extension: string; mimeType: string } |
   return undefined;
 }
 
-function sanitizeInboundFileName(value: unknown, fallback: string): string {
+function sanitizeInboundFileName(value: unknown, fallbackStem: string, defaultExtension = ""): string {
+  const fallback = `${fallbackStem}${defaultExtension}`;
   const original = typeof value === "string" ? toUSVString(value) : "";
   // Windows basename also recognizes forward slashes, regardless of the daemon's platform.
   const name = windowsPath.basename(original).replace(/[<>:"|?*\x00-\x1f\x7f]/g, "_").trim().replace(/[. ]+$/, "");
@@ -248,9 +277,9 @@ function sanitizeInboundFileName(value: unknown, fallback: string): string {
 
   const extension = windowsPath.extname(name);
   // Allow space for a four-byte stem character and a possible device-name prefix.
-  const preserveExtension = Buffer.byteLength(extension) <= MAX_INBOUND_FILE_NAME_BYTES - 5;
-  const suffix = preserveExtension ? extension : "";
-  const stem = suffix ? name.slice(0, -suffix.length) : name;
+  const preserveExtension = extension && Buffer.byteLength(extension) <= MAX_INBOUND_FILE_NAME_BYTES - 5;
+  const suffix = preserveExtension ? extension : defaultExtension;
+  const stem = preserveExtension ? name.slice(0, -extension.length) : name;
   let safeStem = "";
   let remaining = MAX_INBOUND_FILE_NAME_BYTES - Buffer.byteLength(suffix) - 1;
   for (const character of stem) {
@@ -375,8 +404,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
           console.warn(`[FeishuGatewayAdapter:${this.accountId}] Failed to handle inbound message:`, safe.message);
         });
         // Acknowledge attachment events before waiting on network and disk I/O.
-        const type = data.message?.message_type;
-        if (type !== "image" && type !== "file") await handling;
+        if (!isInboundAttachmentType(data.message?.message_type)) await handling;
       },
       "card.action.trigger": async (data: FeishuCardActionEvent) => {
         return await this.processCardActionEvent(data);
@@ -551,7 +579,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     addBounded(this.seenMessageIds, messageId, MAX_SEEN_MESSAGES);
 
     const type = message.message_type;
-    if (type !== "text" && type !== "image" && type !== "file") return false;
+    if (type !== "text" && !isInboundAttachmentType(type)) return false;
     if (typeof message.content !== "string") return false;
 
     let content: { text?: unknown; image_key?: unknown; file_key?: unknown; file_name?: unknown; file_size?: unknown } | null;
@@ -572,7 +600,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       const key = typeof resourceKey === "string" ? resourceKey.trim() : "";
       if (!key || !this.options.onInboundMessage) return false;
       const acceptsAttachment = this.options.acceptsInboundAttachment?.(chatId);
-      if (acceptsAttachment === false || (type === "file" && acceptsAttachment !== true)) return false;
+      if (acceptsAttachment === false || (type !== "image" && acceptsAttachment !== true)) return false;
 
       let attachment: ImInboundAttachment;
       try {
@@ -584,13 +612,22 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
           const image = identifyImage(bytes);
           if (!image) throw new Error("无法识别飞书图片格式 / Unsupported Feishu image format");
           attachment = { name: `${stem}.${image.extension}`, mimeType: image.mimeType, bytes };
+        } else if (type === "media") {
+          const videoMime = mimeType.startsWith("video/") ? mimeType : "video/mp4";
+          const name = sanitizeInboundFileName(content?.file_name, stem, videoExtensions.get(videoMime) ?? ".mp4");
+          attachment = { name, mimeType: videoMime, bytes };
+        } else if (type === "audio") {
+          // Feishu voice messages use Opus, even if the download has a generic Content-Type.
+          const audioMime = mimeType === "application/ogg" ? "audio/ogg" : mimeType;
+          const extension = audioExtensions.get(audioMime);
+          attachment = { name: `${stem}${extension ?? ".opus"}`, mimeType: extension ? audioMime : "audio/ogg", bytes };
         } else {
           attachment = { name: sanitizeInboundFileName(content?.file_name, stem), mimeType, bytes };
         }
       } catch (err) {
         const safe = this.redactError(err);
         this.lastError = safe.message;
-        if (type === "file" && !(err instanceof CodedError)) {
+        if (type !== "image" && !(err instanceof CodedError)) {
           const locale = this.options.getLocale?.();
           const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
           this.lastError = timedOut ? formatMessage("feishu.fileDownloadTimeout", locale)
@@ -624,17 +661,18 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
   }
 
   private async downloadMessageResource(
-    messageId: string, key: string, type: InboundResourceType, declaredBytes?: number
+    messageId: string, key: string, type: InboundAttachmentType, declaredBytes?: number
   ): Promise<{ bytes: Buffer; mimeType: string }> {
     const locale = this.options.getLocale?.();
     const tooLarge = () => type === "image"
       ? new Error("飞书图片超过 25 MB / Feishu image exceeds 25 MB")
       : new CodedError("feishu.fileTooLarge", { limit: MAX_INBOUND_RESOURCE_MIB }, 413, locale);
-    if (type === "file" && declaredBytes !== undefined && declaredBytes > MAX_INBOUND_RESOURCE_BYTES) throw tooLarge();
+    if (type !== "image" && declaredBytes !== undefined && declaredBytes > MAX_INBOUND_RESOURCE_BYTES) throw tooLarge();
 
     const token = await this.getTenantAccessToken({ updateLastError: false });
     const resource = `${encodeURIComponent(messageId)}/resources/${encodeURIComponent(key)}`;
-    const res = await this.fetchImpl(`${this.apiBaseUrl}/open-apis/im/v1/messages/${resource}?type=${type}`, {
+    const resourceType = type === "image" ? "image" : "file";
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/open-apis/im/v1/messages/${resource}?type=${resourceType}`, {
       method: "GET",
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(15_000),
@@ -645,6 +683,11 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       const reason = `HTTP ${res.status}`;
       if (type === "image") throw new Error(`飞书图片下载失败 / Feishu image download failed (${reason})`);
       throw new CodedError("feishu.fileDownloadFailed", { reason }, 502, locale);
+    }
+    const mimeType = res.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() || "application/octet-stream";
+    if ((type === "media" || type === "audio") && (mimeType === "application/json" || mimeType === "text/html")) {
+      await res.body?.cancel().catch(() => {});
+      throw new CodedError("feishu.invalidMediaResponse", undefined, 502, locale);
     }
     const reader = res.body?.getReader();
     const chunks: Uint8Array[] = [];
@@ -665,8 +708,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
         reader.releaseLock();
       }
     }
-    if (type === "file" && size === 0) throw new CodedError("feishu.fileDownloadEmpty", undefined, 502, locale);
-    const mimeType = res.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() || "application/octet-stream";
+    if (type !== "image" && size === 0) throw new CodedError("feishu.fileDownloadEmpty", undefined, 502, locale);
     return { bytes: Buffer.concat(chunks, size), mimeType };
   }
 

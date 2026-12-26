@@ -77,6 +77,7 @@ import {
 import {
   buildPastedImageName,
   copyRichMessageToClipboard,
+  downloadAttachment,
   extractClipboardFiles,
   formatAttachmentTypeLabel,
   formatFileSize,
@@ -7295,6 +7296,26 @@ export function App() {
                                   {m.attachments.map((att, idx) => {
                                     const imgAtt = isImageAttachment(att);
                                     const sizeText = formatFileSize(att.size);
+                                    if (m.sourceGateway === "feishu" && /^(audio|video)\//i.test(att.mimeType ?? "")) {
+                                      const name = att.name || att.path;
+                                      return (
+                                        <button
+                                          key={`${att.path}-${idx}`}
+                                          type="button"
+                                          className="msg-att-chip"
+                                          title={tc("message.downloadAttachmentTitle", { name })}
+                                          onClick={() => {
+                                            const url = getChannelFileRawUrl(activeChannel.id, att.path, att.scope);
+                                            void downloadAttachment(`${url}&download=1`, name)
+                                              .catch(() => showToastMsg(tc("message.attachmentDownloadFailed")));
+                                          }}
+                                        >
+                                          <IconArrowDown size={11} />
+                                          <span>{name}</span>
+                                          {sizeText && <em className="msg-att-chip-size">{sizeText}</em>}
+                                        </button>
+                                      );
+                                    }
                                     if (imgAtt) {
                                       const rawUrl = getChannelFileRawUrl(activeChannel.id, att.path, att.scope);
                                       return (

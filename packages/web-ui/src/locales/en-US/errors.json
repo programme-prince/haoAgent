@@ -116,7 +116,8 @@
     "fileTooLarge": "Feishu file exceeds {{limit}} MiB",
     "fileDownloadFailed": "Feishu file download failed ({{reason}})",
     "fileDownloadEmpty": "Feishu returned an empty file",
-    "fileDownloadTimeout": "Feishu file download timed out"
+    "fileDownloadTimeout": "Feishu file download timed out",
+    "invalidMediaResponse": "Feishu returned an invalid video or audio resource response"
   },
   "server": {
     "documentTooLarge": "Document exceeds 50 MB. Open it in the desktop app.",

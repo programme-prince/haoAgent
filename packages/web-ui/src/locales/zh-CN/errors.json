@@ -116,7 +116,8 @@
     "fileTooLarge": "飞书文件超过 {{limit}} MiB",
     "fileDownloadFailed": "飞书文件下载失败（{{reason}}）",
     "fileDownloadEmpty": "飞书返回的文件内容为空",
-    "fileDownloadTimeout": "飞书文件下载超时"
+    "fileDownloadTimeout": "飞书文件下载超时",
+    "invalidMediaResponse": "飞书返回了无效的视频或语音资源响应"
   },
   "server": {
     "documentTooLarge": "文档超过 50 MB，请在桌面端定位查看",
