@@ -673,6 +673,7 @@ export function WorkspaceDialog(props: {
   const [initialization, setInitialization] = useState("");
   const [branch, setBranch] = useState("");
   const [gitUserName, setGitUserName] = useState("");
+  const [mode, setMode] = useState<string>(target.kind === "bot" || (target.kind === "channel" && !target.current) ? "new" : defaults?.directory ?? "current");
   useEffect(() => {
     if (mode !== "new" || props.gitPreferences?.branchPrefixMode !== "git-user") return;
     let live = true;
@@ -682,7 +683,6 @@ export function WorkspaceDialog(props: {
   const normalizedBranch = props.gitPreferences
     ? (formatBranchSuggestion(branch, props.gitPreferences, gitUserName) || branch.trim())
     : branch.trim();
-  const [mode, setMode] = useState<string>(target.kind === "bot" || (target.kind === "channel" && !target.current) ? "new" : defaults?.directory ?? "current");
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
   const busy = props.busy || adding;

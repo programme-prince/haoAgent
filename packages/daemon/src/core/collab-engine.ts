@@ -5541,24 +5541,27 @@ export class CollabEngine implements HubBackendBridge {
     const rawBranch = params.branch.trim();
     if (!rawBranch) throw new CodedError("collab.branchRequired", undefined, 400);
     const { baseDirectory, projectDirectory, projectId } = this.resolveWorktreeBase(ctx, params.baseDirectory);
-    const gitPrefs = this.settingsStore.getSettings().git;
-    const hasExplicitSlash = rawBranch.includes("/");
-    const shouldApplyPrefix =
-      gitPrefs.branchPrefixMode === "custom" || !hasExplicitSlash;
-    const gitUserName =
-      shouldApplyPrefix && gitPrefs.branchPrefixMode === "git-user"
-        ? (await getGitUserIdentity(baseDirectory).catch(() => ({ name: "", email: "" }))).name
-        : "";
-    const effectivePrefs = shouldApplyPrefix
-      ? gitPrefs
-      : { ...gitPrefs, branchPrefixMode: "none" as const };
-    const branch = formatBranchSuggestion(rawBranch, effectivePrefs, gitUserName) || rawBranch;
+    const gitPrefs = this.settingsStore?.getSettings().git;
+    let branch = rawBranch;
+    if (gitPrefs) {
+      const hasExplicitSlash = rawBranch.includes("/");
+      const shouldApplyPrefix =
+        gitPrefs.branchPrefixMode === "custom" || !hasExplicitSlash;
+      const gitUserName =
+        shouldApplyPrefix && gitPrefs.branchPrefixMode === "git-user"
+          ? (await getGitUserIdentity(baseDirectory).catch(() => ({ name: "", email: "" }))).name
+          : "";
+      const effectivePrefs = shouldApplyPrefix
+        ? gitPrefs
+        : { ...gitPrefs, branchPrefixMode: "none" as const };
+      branch = formatBranchSuggestion(rawBranch, effectivePrefs, gitUserName) || rawBranch;
+    }
     const tree = await resolveWorktree(
       baseDirectory,
       { branch },
       this.dataDir || os.tmpdir(),
       projectDirectory,
-      { updateLocalBaseBranch: gitPrefs.updateLocalBaseBranch }
+      { updateLocalBaseBranch: gitPrefs?.updateLocalBaseBranch }
     );
     if (tree.created && this.almaExtensions.userHooksRunner) {
       void this.almaExtensions.userHooksRunner
