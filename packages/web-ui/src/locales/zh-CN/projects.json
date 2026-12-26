@@ -108,6 +108,7 @@
     "existingWorktreeAria": "已有 Worktree",
     "selectExistingWorktree": "选择已有 Worktree",
     "newBranchLabel": "新分支 · 基于 {{branch}}",
+    "branchNormalizedPreview": "实际创建分支：{{branch}}",
     "initBeforeStartLabel": "启动 Bot 前初始化",
     "selectInitScript": "选择初始化脚本",
     "noInitScript": "不运行初始化",

@@ -108,6 +108,7 @@
     "existingWorktreeAria": "Existing Worktree",
     "selectExistingWorktree": "Select existing Worktree",
     "newBranchLabel": "New branch · from {{branch}}",
+    "branchNormalizedPreview": "Actual branch: {{branch}}",
     "initBeforeStartLabel": "Initialize before starting Bot",
     "selectInitScript": "Select initialization script",
     "noInitScript": "Do not run initialization",

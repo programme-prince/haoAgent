@@ -24,7 +24,7 @@ import { taskProject } from "./project-root.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { containsDirectory, listRegisteredWorktrees, removeWorktree, resolveWorktree } from "./git-workspace.js";
+import { containsDirectory, getGitUserIdentity, listRegisteredWorktrees, removeWorktree, resolveWorktree } from "./git-workspace.js";
 import type { HistoryRestoreBinding } from "../agent-history/service.js";
 import { canonicalDirectory } from "../agent-history/paths.js";
 import { resolveHistoryHome } from "../agent-history/sources.js";
@@ -48,6 +48,7 @@ import {
   CreateChannelInputSchema,
   CODEX_THREAD_BUSY_ERROR_CODE,
   DEFAULT_MAX_BOT_TURNS,
+  formatBranchSuggestion,
   EMPTY_REPLY_ERROR_CODE,
   NO_REPLY_TOKEN,
   formatMessage,
@@ -5537,14 +5538,27 @@ export class CollabEngine implements HubBackendBridge {
     ctx: HubCallerContext,
     params: { branch: string; baseDirectory?: string }
   ): Promise<Record<string, unknown>> {
-    const branch = params.branch.trim();
-    if (!branch) throw new CodedError("collab.branchRequired", undefined, 400);
+    const rawBranch = params.branch.trim();
+    if (!rawBranch) throw new CodedError("collab.branchRequired", undefined, 400);
     const { baseDirectory, projectDirectory, projectId } = this.resolveWorktreeBase(ctx, params.baseDirectory);
+    const gitPrefs = this.settingsStore.getSettings().git;
+    const hasExplicitSlash = rawBranch.includes("/");
+    const shouldApplyPrefix =
+      gitPrefs.branchPrefixMode === "custom" || !hasExplicitSlash;
+    const gitUserName =
+      shouldApplyPrefix && gitPrefs.branchPrefixMode === "git-user"
+        ? (await getGitUserIdentity(baseDirectory).catch(() => ({ name: "", email: "" }))).name
+        : "";
+    const effectivePrefs = shouldApplyPrefix
+      ? gitPrefs
+      : { ...gitPrefs, branchPrefixMode: "none" as const };
+    const branch = formatBranchSuggestion(rawBranch, effectivePrefs, gitUserName) || rawBranch;
     const tree = await resolveWorktree(
       baseDirectory,
       { branch },
       this.dataDir || os.tmpdir(),
-      projectDirectory
+      projectDirectory,
+      { updateLocalBaseBranch: gitPrefs.updateLocalBaseBranch }
     );
     if (tree.created && this.almaExtensions.userHooksRunner) {
       void this.almaExtensions.userHooksRunner

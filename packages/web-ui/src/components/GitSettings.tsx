@@ -211,22 +211,6 @@ export function GitSettings(props: {
 
           <div className="settings-kv-row">
             <div className="settings-kv-info">
-              <div className="settings-kv-label">{t("git.autoRenameWorktree.label")}</div>
-              <div className="settings-kv-desc">{t("git.autoRenameWorktree.desc")}</div>
-            </div>
-            <label className="settings-switch">
-              <input
-                type="checkbox"
-                checked={prefs.autoRenameWorktree}
-                disabled={saving}
-                onChange={(e) => void save({ autoRenameWorktree: e.target.checked })}
-              />
-              <span className="settings-switch-slider" />
-            </label>
-          </div>
-
-          <div className="settings-kv-row">
-            <div className="settings-kv-info">
               <div className="settings-kv-label">{t("git.autoFixCi.label")}</div>
               <div className="settings-kv-desc">{t("git.autoFixCi.desc")}</div>
             </div>

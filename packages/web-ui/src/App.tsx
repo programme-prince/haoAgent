@@ -8621,6 +8621,7 @@ export function App() {
                   onAnnotate={targetChannel ? anchor => annotate(targetChannel, anchor) : undefined}
                   sharedGit={tab.channelId === activeChannelId ? git : undefined}
                   hidden={isHidden}
+                  reviewDefaults={systemInfo?.settings.git?.reviewDefaults}
                   onOpenFile={(relPath) => {
                     if (targetChannel) openChannelFileInCenter(targetChannel, relPath, true, "workspace");
                   }}
@@ -8971,6 +8972,7 @@ export function App() {
         onSave={saveProject} onRemove={() => void removeProject(projectSettings)} onClose={() => setProjectSettings(null)} />}
       {workspaceTarget && <WorkspaceDialog key={workspaceTarget.kind === "project" ? workspaceTarget.project.id : workspaceTarget.kind === "add" ? `add:${workspaceTarget.source ?? "local"}:${workspaceTarget.hostId ?? ""}` : workspaceTarget.kind}
         target={workspaceTarget} bots={enabledBots} projects={projects} remoteHosts={remote.hosts}
+        gitPreferences={systemInfo?.settings.git}
         onConnectRemoteHost={connectRemoteHostById}
         onProject={project => setWorkspaceTarget({ kind: "project", project })}
         onOpenRemoteTerminal={openProjectRemoteTerminal}
@@ -9243,6 +9245,7 @@ function GitChangesTabHost(props: {
   tab: OpenFileTab;
   channel?: ChannelRecord;
   sharedGit?: ReturnType<typeof useGitWorkspace>;
+  reviewDefaults?: import("@haoagent/shared").GitPreferences["reviewDefaults"];
   onAnnotate?: Annotate;
   hidden: boolean;
   onOpenFile: (relPath: string) => void;
@@ -9263,6 +9266,7 @@ function GitChangesTabHost(props: {
       focusPath={props.tab.gitChanges?.focusPath}
       focusNonce={props.tab.gitChanges?.focusNonce}
       hidden={props.hidden}
+      reviewDefaults={props.reviewDefaults}
       onOpenFile={props.onOpenFile}
       onAnnotate={props.onAnnotate}
       onToast={props.onToast}
