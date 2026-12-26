@@ -6,8 +6,30 @@ export const DEFAULT_DAEMON_PORT = 18790;
 export const DEFAULT_MAX_HOPS = 4;
 export const DEFAULT_MAX_BOT_TURNS = 20;
 export const NO_REPLY_TOKEN = "NO_REPLY";
+export const EMPTY_REPLY_ERROR_CODE = "EMPTY_REPLY" as const;
+export const CODEX_THREAD_BUSY_ERROR_CODE = "CODEX_THREAD_BUSY" as const;
+/** @deprecated Legacy Chinese text retained solely for backward-compatible matching of historical persisted messages. Prefer `EMPTY_REPLY_ERROR_CODE` (`message.error?.code`). */
 export const EMPTY_REPLY_NOTICE = "引擎未返回有效回复";
+/** @deprecated Legacy Chinese text retained solely for backward-compatible matching of historical persisted messages. Prefer `CODEX_THREAD_BUSY_ERROR_CODE` (`message.error?.code`). */
 export const CODEX_THREAD_BUSY_NOTICE = "会话正被另一个 Codex 客户端占用";
+
+/** Match structured `EMPTY_REPLY` code first, falling back to legacy persisted Chinese notice text. */
+export function isEmptyReplyMessage(message: {
+  error?: { code?: string | null } | null;
+  content?: string | null;
+}): boolean {
+  if (message.error?.code === EMPTY_REPLY_ERROR_CODE) return true;
+  return Boolean(message.content && message.content.includes(EMPTY_REPLY_NOTICE));
+}
+
+/** Match structured `CODEX_THREAD_BUSY` code first, falling back to legacy persisted Chinese notice text. */
+export function isCodexThreadBusyMessage(message: {
+  error?: { code?: string | null } | null;
+  content?: string | null;
+}): boolean {
+  if (message.error?.code === CODEX_THREAD_BUSY_ERROR_CODE) return true;
+  return Boolean(message.content && message.content.includes(CODEX_THREAD_BUSY_NOTICE));
+}
 
 export function getDataDir(): string {
   return process.env.HAOAGENT_DATA_DIR || path.join(os.homedir(), ".haoagent");
@@ -96,6 +118,14 @@ const EN_REPLY_LANGUAGE_DIRECTIVE =
 /**
  * 按当前界面语言返回共享系统指令基座：规则说明保持中文，仅切换回复语言指令，
  * 让界面切到英文后 Bot 默认也用英文回复。
+ *
+ * TODO(T4.3 / P2-3): Product decision pending on L4 model-facing prompts
+ * (`SHARED_SYSTEM_PROMPT_BASE`, `hub-mcp` tool descriptions, and `memory` injection templates).
+ * Options to decide before translating L4:
+ *   (A) Add `AppSettings.agentLanguage: "auto" | "zh-CN" | "en-US"` and maintain full English
+ *       system prompts / tool descriptions / memory templates; OR
+ *   (B) Keep L4 prompts untranslated and show an explicit note in Language Settings explaining
+ *       that UI language does not change Bot system prompts or tool descriptions.
  */
 export function buildSharedSystemPrompt(locale: "zh-CN" | "en-US" = "zh-CN"): string {
   if (locale === "en-US") {

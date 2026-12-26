@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS bots (
     extra_mcp_json      TEXT NOT NULL DEFAULT '[]',
     enabled             INTEGER NOT NULL DEFAULT 1,
     sort_order          INTEGER NOT NULL DEFAULT 0,
+    builtin_key         TEXT DEFAULT NULL,
+    builtin_hash        TEXT DEFAULT NULL,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
 );
@@ -139,6 +141,8 @@ CREATE TABLE IF NOT EXISTS channels (
     archived            INTEGER NOT NULL DEFAULT 0,
     archived_at         TEXT,
     pinned_at           TEXT,
+    builtin_key         TEXT DEFAULT NULL,
+    builtin_hash        TEXT DEFAULT NULL,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
 );
@@ -921,6 +925,20 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   const mcpCols = db.prepare("PRAGMA table_info(global_mcp_servers)").all() as Array<{ name: string }>;
   if (!mcpCols.some((c) => c.name === "oauth_json")) {
     db.exec("ALTER TABLE global_mcp_servers ADD COLUMN oauth_json TEXT NOT NULL DEFAULT ''");
+  }
+  const botBuiltinCols = db.prepare("PRAGMA table_info(bots)").all() as Array<{ name: string }>;
+  if (!botBuiltinCols.some((c) => c.name === "builtin_key")) {
+    db.exec("ALTER TABLE bots ADD COLUMN builtin_key TEXT DEFAULT NULL");
+  }
+  if (!botBuiltinCols.some((c) => c.name === "builtin_hash")) {
+    db.exec("ALTER TABLE bots ADD COLUMN builtin_hash TEXT DEFAULT NULL");
+  }
+  const channelBuiltinCols = db.prepare("PRAGMA table_info(channels)").all() as Array<{ name: string }>;
+  if (!channelBuiltinCols.some((c) => c.name === "builtin_key")) {
+    db.exec("ALTER TABLE channels ADD COLUMN builtin_key TEXT DEFAULT NULL");
+  }
+  if (!channelBuiltinCols.some((c) => c.name === "builtin_hash")) {
+    db.exec("ALTER TABLE channels ADD COLUMN builtin_hash TEXT DEFAULT NULL");
   }
   return db;
 }

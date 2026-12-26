@@ -1405,6 +1405,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   if (options.seedDefaults === true) {
     const initialLocale = resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
     botRegistry.seedDefaultsIfEmpty(initialLocale);
+    botRegistry.syncBuiltinSeedsForLocale(initialLocale);
   }
   // 一次性幂等迁移旧版各 Bot 的 MEMORY.md 到 SQLite（SQLite 为唯一真相源）
   memoryStore.migrateAllLegacyMarkdown(botRegistry.listBots().map((b) => b.id));
@@ -1991,6 +1992,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         const patch = UpdateAppSettingsInputSchema.parse(rawPatch);
         const settings = settingsStore.updateSettings(patch);
+        if (patch.uiLocale !== undefined) {
+          const nextLocale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+          botRegistry.syncBuiltinSeedsForLocale(nextLocale);
+        }
         if (patch.imGateways) {
           void reconfigureImGateways().catch(() => {});
         }

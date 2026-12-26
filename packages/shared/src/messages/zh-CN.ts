@@ -22,8 +22,14 @@ export const ZH_CN_MESSAGES = {
   // System notices
   "notice.emptyReply": "引擎未返回有效回复",
   "notice.emptyReplyRuntime": "引擎未返回有效回复（{{runtimeType}}）。{{detail}}",
+  "notice.emptyReplyUnsafe": "检测到执行活动，未自动重试，请先核对执行结果。",
+  "notice.emptyReplyAfterRetry": "自动重试一次后仍为空。",
+  "notice.emptyReplyNoContent": "本轮未生成正文。",
   "notice.emptyReplyWakeRetained": "分会话回报已保留。",
   "notice.codexThreadBusy": "会话正被另一个 Codex 客户端占用",
+  "notice.codexThreadBusyWithThread": "会话正被另一个 Codex 客户端占用（thread {{threadId}}）",
+  "notice.codexRequestFailed": "Codex 请求失败",
+  "notice.openCodeQuota": "当前模型额度已用尽，请在主会话切换可用模型后重试。",
   "notice.mainSessionEmptyRetry": "主会话返回空结果，正在重试…",
 
   // Default team seed templates (used ONLY on fresh install / empty DB)

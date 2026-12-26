@@ -9,10 +9,10 @@ import { localizeNotification } from "./i18n/localize-notification.js";
 import {
   cloneDefaultNotificationPreferences,
   cloneDefaultKeyboardShortcuts,
-  CODEX_THREAD_BUSY_NOTICE,
   DEFAULT_COMPOSER_ASSIST_PREFERENCES,
-  EMPTY_REPLY_NOTICE,
   getTokenMilestoneIndex,
+  isCodexThreadBusyMessage,
+  isEmptyReplyMessage,
   normalizeMcpServerPayload,
   piSessionId,
   RUNTIME_SHORT_LABELS,
@@ -4194,7 +4194,7 @@ export function App() {
     return message.status;
   };
   const retryEmptyReply = (message: MessageRecord) => {
-    const isEmptyReply = message.error?.code === "EMPTY_REPLY" || message.content.includes(EMPTY_REPLY_NOTICE);
+    const isEmptyReply = isEmptyReplyMessage(message);
     if (!activeChannel || activeChannel.type !== "dm" || isStreaming || lastReply?.id !== message.id ||
         message.status !== "error" || !isEmptyReply || message.toolCalls.length) return;
     const wake = message.traceId.startsWith("wake_task_");
@@ -4208,9 +4208,7 @@ export function App() {
     };
   };
   const retryBusyThread = (message: MessageRecord) => {
-    const isBusyThread =
-      message.error?.code === "CODEX_THREAD_BUSY" ||
-      message.content.includes(CODEX_THREAD_BUSY_NOTICE);
+    const isBusyThread = isCodexThreadBusyMessage(message);
     if (!activeChannel || activeChannel.type !== "dm" || isStreaming || lastReply?.id !== message.id ||
         message.status !== "error" || !isBusyThread ||
         message.toolCalls.length || message.traceId.startsWith("wake_task_")) return;

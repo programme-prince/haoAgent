@@ -36,8 +36,69 @@ interface BotRow {
   extra_mcp_json: string;
   enabled: number;
   sort_order?: number;
+  builtin_key?: string | null;
+  builtin_hash?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+type BuiltinBotKey = "master" | "frontend" | "backend";
+type BuiltinChannelKey = "default_group" | "home_dm:master" | "home_dm:frontend" | "home_dm:backend";
+
+const SUPPORTED_SEED_LOCALES: readonly ResolvedUiLocale[] = ["zh-CN", "en-US"];
+
+const BUILTIN_BOT_ID_TO_KEY: Record<string, BuiltinBotKey> = {
+  bot_master: "master",
+  bot_frontend: "frontend",
+  bot_backend: "backend",
+};
+
+const BUILTIN_CHANNEL_ID_TO_KEY: Record<string, BuiltinChannelKey> = {
+  ch_grp_default: "default_group",
+  ch_dm_bot_master: "home_dm:master",
+  ch_dm_bot_frontend: "home_dm:frontend",
+  ch_dm_bot_backend: "home_dm:backend",
+};
+
+export function computeBuiltinBotHash(name: string, role: string, persona: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify([name.trim(), role.trim(), persona.trim()]))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+export function computeBuiltinChannelHash(name: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify([name.trim()]))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+function getBuiltinBotTemplate(key: BuiltinBotKey, locale: ResolvedUiLocale) {
+  return getDefaultTeamTemplates(locale)[key];
+}
+
+function getBuiltinChannelTemplateName(key: BuiltinChannelKey, locale: ResolvedUiLocale): string {
+  const templates = getDefaultTeamTemplates(locale);
+  if (key === "default_group") return templates.defaultGroup.name;
+  const botKey = key.slice("home_dm:".length) as BuiltinBotKey;
+  return templates[botKey].name;
+}
+
+function isKnownBuiltinBotHash(key: BuiltinBotKey, hash: string): boolean {
+  return SUPPORTED_SEED_LOCALES.some((loc) => {
+    const tpl = getBuiltinBotTemplate(key, loc);
+    return computeBuiltinBotHash(tpl.name, tpl.role, tpl.persona) === hash;
+  });
+}
+
+function isKnownBuiltinChannelHash(key: BuiltinChannelKey, hash: string): boolean {
+  return SUPPORTED_SEED_LOCALES.some((loc) => {
+    const name = getBuiltinChannelTemplateName(key, loc);
+    return computeBuiltinChannelHash(name) === hash;
+  });
 }
 
 const MIGRATION_SKIP_DIRS = new Set([
@@ -482,10 +543,23 @@ export class BotRegistry {
         botId
       );
 
-    // 同步单聊频道名称
+    // 同步单聊频道名称；若用户修改了默认种子名称/角色/人设，则清除 builtin 标记避免后续语言切换覆盖
+    const seedContentEdited =
+      (patch.name !== undefined && patch.name !== existing.name) ||
+      (patch.role !== undefined && patch.role !== existing.role) ||
+      (patch.persona !== undefined && patch.persona.trim() !== existing.persona.trim());
+    if (seedContentEdited) {
+      this.db
+        .prepare("UPDATE bots SET builtin_key = NULL, builtin_hash = NULL WHERE id = ?")
+        .run(botId);
+    }
     if (patch.name) {
       this.db
-        .prepare("UPDATE channels SET name = ?, updated_at = ? WHERE id = ?")
+        .prepare(
+          seedContentEdited
+            ? "UPDATE channels SET name = ?, builtin_key = NULL, builtin_hash = NULL, updated_at = ? WHERE id = ?"
+            : "UPDATE channels SET name = ?, updated_at = ? WHERE id = ?"
+        )
         .run(patch.name, now, `ch_dm_${botId}`);
     }
 
@@ -509,7 +583,8 @@ export class BotRegistry {
     const countRow = this.db.prepare("SELECT COUNT(*) as cnt FROM bots").get() as { cnt: number };
     if (countRow.cnt > 0) return;
 
-    const templates = getDefaultTeamTemplates(locale ?? "zh-CN");
+    const resolvedLocale: ResolvedUiLocale = locale ?? "zh-CN";
+    const templates = getDefaultTeamTemplates(resolvedLocale);
 
     const master = this.createBot({
       id: templates.master.id,
@@ -553,20 +628,165 @@ export class BotRegistry {
       extraMcpServers: [],
     });
 
+    const tagBotSeed = this.db.prepare(
+      "UPDATE bots SET builtin_key = ?, builtin_hash = ? WHERE id = ?"
+    );
+    const tagChannelSeed = this.db.prepare(
+      "UPDATE channels SET builtin_key = ?, builtin_hash = ? WHERE id = ?"
+    );
+    for (const [key, tpl] of [
+      ["master", templates.master],
+      ["frontend", templates.frontend],
+      ["backend", templates.backend],
+    ] as const) {
+      tagBotSeed.run(key, computeBuiltinBotHash(tpl.name, tpl.role, tpl.persona), tpl.id);
+      tagChannelSeed.run(`home_dm:${key}`, computeBuiltinChannelHash(tpl.name), `ch_dm_${tpl.id}`);
+    }
+
     const now = new Date().toISOString();
     const groupId = templates.defaultGroup.id;
+    const groupHash = computeBuiltinChannelHash(templates.defaultGroup.name);
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO channels (id, type, name, master_bot_id, workspace_root, max_hops, archived, created_at, updated_at)
-         VALUES (?, 'group', ?, ?, '', 4, 0, ?, ?)`
+        `INSERT OR IGNORE INTO channels (id, type, name, master_bot_id, workspace_root, max_hops, archived, builtin_key, builtin_hash, created_at, updated_at)
+         VALUES (?, 'group', ?, ?, '', 4, 0, ?, ?, ?, ?)`
       )
-      .run(groupId, templates.defaultGroup.name, master.id, now, now);
+      .run(groupId, templates.defaultGroup.name, master.id, "default_group", groupHash, now, now);
 
     for (const bot of [master, fe, be]) {
       this.db
         .prepare("INSERT OR IGNORE INTO channel_members (channel_id, bot_id, joined_at) VALUES (?, ?, ?)")
         .run(groupId, bot.id, now);
     }
+  }
+
+  /**
+   * 仅对「仍等于默认种子、用户未修改」的默认 Bot 与默认群按当前 UI 语言迁移；
+   * 老库升级时先按已知种子哈希回填 builtin_key / builtin_hash，任何已被用户修改的记录绝不覆盖。
+   */
+  syncBuiltinSeedsForLocale(locale: ResolvedUiLocale): {
+    updatedBots: string[];
+    updatedChannels: string[];
+  } {
+    const updatedBots: string[] = [];
+    const updatedChannels: string[] = [];
+    const now = new Date().toISOString();
+
+    // 1. Backfill legacy DB rows whose content still matches a known default template hash.
+    const untaggedBots = this.db
+      .prepare(
+        "SELECT id, name, role, persona_path FROM bots WHERE builtin_key IS NULL AND id IN ('bot_master', 'bot_frontend', 'bot_backend')"
+      )
+      .all() as Array<{ id: string; name: string; role: string; persona_path: string }>;
+    for (const row of untaggedBots) {
+      const key = BUILTIN_BOT_ID_TO_KEY[row.id];
+      if (!key) continue;
+      const persona = fs.existsSync(row.persona_path)
+        ? fs.readFileSync(row.persona_path, "utf-8").trim()
+        : "";
+      const hash = computeBuiltinBotHash(row.name, row.role, persona);
+      if (isKnownBuiltinBotHash(key, hash)) {
+        this.db
+          .prepare("UPDATE bots SET builtin_key = ?, builtin_hash = ? WHERE id = ?")
+          .run(key, hash, row.id);
+      }
+    }
+
+    const untaggedChannels = this.db
+      .prepare(
+        "SELECT id, name FROM channels WHERE builtin_key IS NULL AND id IN ('ch_grp_default', 'ch_dm_bot_master', 'ch_dm_bot_frontend', 'ch_dm_bot_backend')"
+      )
+      .all() as Array<{ id: string; name: string }>;
+    for (const row of untaggedChannels) {
+      const key = BUILTIN_CHANNEL_ID_TO_KEY[row.id];
+      if (!key) continue;
+      const hash = computeBuiltinChannelHash(row.name);
+      if (isKnownBuiltinChannelHash(key, hash)) {
+        this.db
+          .prepare("UPDATE channels SET builtin_key = ?, builtin_hash = ? WHERE id = ?")
+          .run(key, hash, row.id);
+      }
+    }
+
+    // 2. Migrate untouched tagged bots to the requested locale.
+    const taggedBots = this.db
+      .prepare(
+        "SELECT id, name, role, persona_path, builtin_key, builtin_hash FROM bots WHERE builtin_key IS NOT NULL"
+      )
+      .all() as Array<{
+        id: string;
+        name: string;
+        role: string;
+        persona_path: string;
+        builtin_key: string;
+        builtin_hash: string | null;
+      }>;
+    for (const row of taggedBots) {
+      if (row.builtin_key !== "master" && row.builtin_key !== "frontend" && row.builtin_key !== "backend") {
+        continue;
+      }
+      const key: BuiltinBotKey = row.builtin_key;
+      const persona = fs.existsSync(row.persona_path)
+        ? fs.readFileSync(row.persona_path, "utf-8").trim()
+        : "";
+      const currentHash = computeBuiltinBotHash(row.name, row.role, persona);
+      if (!row.builtin_hash || currentHash !== row.builtin_hash || !isKnownBuiltinBotHash(key, currentHash)) {
+        this.db
+          .prepare("UPDATE bots SET builtin_key = NULL, builtin_hash = NULL WHERE id = ?")
+          .run(row.id);
+        continue;
+      }
+      const target = getBuiltinBotTemplate(key, locale);
+      const targetHash = computeBuiltinBotHash(target.name, target.role, target.persona);
+      if (targetHash === currentHash) continue;
+
+      fs.mkdirSync(path.dirname(row.persona_path), { recursive: true });
+      fs.writeFileSync(row.persona_path, target.persona.trim() + "\n", "utf-8");
+      this.db
+        .prepare("UPDATE bots SET name = ?, role = ?, builtin_hash = ?, updated_at = ? WHERE id = ?")
+        .run(target.name, target.role, targetHash, now, row.id);
+      const updated = this.getBot(row.id);
+      if (updated) this.writeBotJson(updated);
+      updatedBots.push(row.id);
+    }
+
+    // 3. Migrate untouched tagged channels (default group & default bot home DMs) to the requested locale.
+    const taggedChannels = this.db
+      .prepare("SELECT id, name, builtin_key, builtin_hash FROM channels WHERE builtin_key IS NOT NULL")
+      .all() as Array<{
+        id: string;
+        name: string;
+        builtin_key: string;
+        builtin_hash: string | null;
+      }>;
+    for (const row of taggedChannels) {
+      if (
+        row.builtin_key !== "default_group" &&
+        row.builtin_key !== "home_dm:master" &&
+        row.builtin_key !== "home_dm:frontend" &&
+        row.builtin_key !== "home_dm:backend"
+      ) {
+        continue;
+      }
+      const key: BuiltinChannelKey = row.builtin_key;
+      const currentHash = computeBuiltinChannelHash(row.name);
+      if (!row.builtin_hash || currentHash !== row.builtin_hash || !isKnownBuiltinChannelHash(key, currentHash)) {
+        this.db
+          .prepare("UPDATE channels SET builtin_key = NULL, builtin_hash = NULL WHERE id = ?")
+          .run(row.id);
+        continue;
+      }
+      const targetName = getBuiltinChannelTemplateName(key, locale);
+      const targetHash = computeBuiltinChannelHash(targetName);
+      if (targetHash === currentHash) continue;
+
+      this.db
+        .prepare("UPDATE channels SET name = ?, builtin_hash = ?, updated_at = ? WHERE id = ?")
+        .run(targetName, targetHash, now, row.id);
+      updatedChannels.push(row.id);
+    }
+
+    return { updatedBots, updatedChannels };
   }
 
   private rowToBot(row: BotRow): BotConfig {
