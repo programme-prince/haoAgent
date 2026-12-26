@@ -15,6 +15,7 @@ import {
   type FeishuQuestionAction,
   type FeishuQuestionDraft,
 } from "./feishu-question-card.js";
+import { parseDesktopControlCommand } from "./desktop-control-command.js";
 import type {
   ImApprovalCardPayload,
   ImApprovalDecisionEvent,
@@ -51,6 +52,14 @@ export interface FeishuAdapterOptions {
     onReconnected: () => void;
   }) => FeishuWsClientLike;
   onInboundMessage?: (event: ImInboundMessageEvent) => Promise<void> | void;
+  onDesktopControlCommand?: (event: {
+    platform: "feishu";
+    accountId?: string;
+    externalId: string;
+    externalMessageId: string;
+    action: "reload-ui" | "restart";
+    force: boolean;
+  }) => Promise<{ handled: boolean; message?: string }>;
   acceptsInboundAttachment?: (chatId: string) => boolean;
   getLocale?: () => ResolvedUiLocale;
   onApprovalDecision?: (event: ImApprovalDecisionEvent) => Promise<{ ok: boolean; message?: string }>;
@@ -712,6 +721,31 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     }
     text = text.replace(/@_user_\d+/g, "").trim();
     if (!text) return false;
+
+    const controlCommand = parseDesktopControlCommand(text);
+    if (controlCommand && this.options.onDesktopControlCommand) {
+      const outcome = await this.options.onDesktopControlCommand({
+        platform: "feishu",
+        accountId: this.accountId,
+        externalId: chatId,
+        externalMessageId: messageId,
+        action: controlCommand.action,
+        force: controlCommand.force,
+      });
+      if (outcome.handled) {
+        if (outcome.message) {
+          try {
+            await this.sendMessage(chatId, outcome.message, {
+              idempotencyKey: `desktop-control:${messageId}`.slice(0, 50),
+            });
+          } catch (err) {
+            this.lastError = this.redactError(err).message;
+          }
+        }
+        return true;
+      }
+      return false;
+    }
 
     await this.options.onInboundMessage?.({
       ...context,

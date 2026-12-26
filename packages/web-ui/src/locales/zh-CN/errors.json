@@ -571,5 +571,29 @@
       "terminalLaunchFailed": "启动登录终端失败：{{detail}}。你也可以复制下方命令到任意终端手动执行。",
       "startFailed": "启动登录失败：{{detail}}"
     }
+  },
+  "desktopControl": {
+    "notManaged": "当前 daemon 不是由桌面端托管运行，无法执行远程刷新或重启。",
+    "windowUnavailable": "桌面主窗口当前不可用，无法刷新界面。",
+    "timeout": "等待桌面端响应超时。",
+    "ipcFailed": "与桌面端控制通道通信失败。",
+    "failed": "桌面端控制操作失败。",
+    "invalidRequest": "无效的桌面端控制请求。",
+    "reloadScheduled": "已触发桌面端界面刷新（不影响后台任务与终端）。",
+    "restartScheduled": "已安排在 {{seconds}} 秒后重启桌面端。",
+    "restartAlreadyScheduled": "桌面端重启已在队列中，预计 {{seconds}} 秒后执行。",
+    "busy": "当前桌面端忙碌，已拒绝重启：{{reason}}",
+    "busyActiveWork": "仍有任务正在运行或排队",
+    "busyUnknownWork": "暂时无法确认后台任务状态",
+    "busyTerminals_one": "仍有 {{count}} 个终端正在运行",
+    "busyTerminals_other": "仍有 {{count}} 个终端正在运行",
+    "busyTerminalsRemote_one": "其中 {{count}} 个为 SSH 远程终端",
+    "busyTerminalsRemote_other": "其中 {{count}} 个为 SSH 远程终端",
+    "busySeparator": "；",
+    "statusManaged": "桌面端控制通道已连接。",
+    "statusUnmanaged": "当前 daemon 未由桌面端托管（可能为外部独立进程），无法远程刷新或重启。",
+    "statusPendingRestart": "桌面端控制通道已连接，已安排约 {{seconds}} 秒后重启。",
+    "unavailable": "当前环境未启用桌面端控制服务。",
+    "feishuBusyHint": "如需强制重启，请发送 {{cmd}}。"
   }
 }

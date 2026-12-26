@@ -266,6 +266,10 @@ export interface HubBackendBridge {
     ctx: HubCallerContext,
     params: { path?: string; filename?: string; content?: string; caption?: string }
   ): Promise<Record<string, unknown>>;
+  controlDesktop?(
+    ctx: HubCallerContext,
+    params: { action: "reload_ui" | "restart_app" | "status"; delayMs?: number; force?: boolean }
+  ): Promise<Record<string, unknown>>;
   listItems(
     ctx: HubCallerContext,
     params: { channelOnly: boolean; status?: WorkItemStatus; includeClosed: boolean; limit: number }
@@ -1191,6 +1195,30 @@ export const HUB_MCP_TOOLS = [
         filename: { type: "string", description: "配合 content 使用：保存到工作区 artifacts/ 下的文件名（如 report.html）" },
         content: { type: "string", description: "配合 filename 使用：要写入的文件内容" },
         caption: { type: "string", description: "附带在消息中的简短说明" },
+      },
+    },
+  },
+  {
+    name: "control_desktop",
+    description:
+      "远程控制宿主 haoAgent 桌面端：status 查看控制通道是否已连接及是否有待执行重启；reload_ui 仅无缓存刷新界面（不中断进行中的任务或终端）；restart_app 延迟重启整个桌面应用与 daemon（注意：会中断进行中的回合及未保留终端，默认在有活跃任务或终端时拒绝重启，仅在明确需要强制重启时传 force=true）。",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: {
+          type: "string",
+          enum: ["reload_ui", "restart_app", "status"],
+          description: "操作类型：reload_ui（仅刷新界面）、restart_app（重启桌面端）、status（查看状态）",
+        },
+        delay_ms: {
+          type: "integer",
+          description: "可选（仅 restart_app）：重启前延迟毫秒数，范围 0-30000，默认 5000，以便先返回回复",
+        },
+        force: {
+          type: "boolean",
+          description: "可选（仅 restart_app）：是否在有活跃任务或运行中终端时强制重启，默认 false",
+        },
       },
     },
   },
@@ -2528,6 +2556,33 @@ export class HubMcpHandler {
           filename: typeof args.filename === "string" ? args.filename.trim() : undefined,
           content: typeof args.content === "string" ? args.content : undefined,
           caption: typeof args.caption === "string" ? args.caption : undefined,
+        });
+      }
+      case "control_desktop": {
+        const action = typeof args.action === "string" ? args.action.trim() : "";
+        if (action !== "reload_ui" && action !== "restart_app" && action !== "status") {
+          throw new Error(
+            t(
+              "action 必须是 reload_ui、restart_app 或 status",
+              "action must be one of reload_ui, restart_app, or status"
+            )
+          );
+        }
+        if (args.delay_ms !== undefined && (typeof args.delay_ms !== "number" || !Number.isFinite(args.delay_ms))) {
+          throw new Error(t("delay_ms 必须是有限数字", "delay_ms must be a finite number"));
+        }
+        if (args.force !== undefined && typeof args.force !== "boolean") {
+          throw new Error(t("force 必须是布尔值", "force must be a boolean"));
+        }
+        if (!this.bridge.controlDesktop) {
+          throw new Error(
+            t("当前环境未启用桌面端控制工具。", "Desktop control tool is unavailable in this environment.")
+          );
+        }
+        return this.bridge.controlDesktop(ctx, {
+          action,
+          delayMs: typeof args.delay_ms === "number" ? args.delay_ms : undefined,
+          force: args.force === true,
         });
       }
       case "list_items": {

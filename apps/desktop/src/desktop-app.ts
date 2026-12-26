@@ -6,8 +6,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, shell } from "electron";
-import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, formatMessage, getDataDir, type SshDesktopAccess } from "@haoagent/shared";
+import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, formatMessage, getDataDir, isDesktopControlRequest, type SshDesktopAccess } from "@haoagent/shared";
 import { configureAboutPanel, getDesktopLocale, getEditContextMenuLabels, registerApplicationMenu } from "./application-menu.js";
+import { createDesktopControlHandler } from "./desktop-control.js";
 import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerWorkspaceFileIpc } from "./workspace-ipc.js";
@@ -33,7 +34,54 @@ let terminals: ReturnType<typeof registerTerminalBridge> | undefined;
 let sessionWindows: ReturnType<typeof registerSessionWindows> | undefined;
 let checkingClose = false;
 let closeApproved = false;
+let remoteRestartInProgress = false;
 let daemonShutdownPromise: Promise<void> | null = null;
+
+async function fetchDaemonHealth(timeoutMs = 1500): Promise<{ activeWork?: boolean } | null> {
+  try {
+    const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { activeWork?: unknown };
+    return typeof body?.activeWork === "boolean" ? { activeWork: body.activeWork } : {};
+  } catch {
+    return null;
+  }
+}
+
+async function performRemoteRestart(): Promise<void> {
+  if (remoteRestartInProgress) return;
+  remoteRestartInProgress = true;
+  closeApproved = true;
+  try {
+    await terminals?.shutdown();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.hide();
+    }
+    await shutdownDaemonGracefully();
+    app.relaunch();
+    app.quit();
+  } catch (err) {
+    remoteRestartInProgress = false;
+    closeApproved = false;
+    throw err;
+  }
+}
+
+const desktopControl = createDesktopControlHandler({
+  hasMainWindow: () => Boolean(mainWindow && !mainWindow.isDestroyed()),
+  reloadMainWindow: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.reloadIgnoringCache();
+    }
+  },
+  checkHealth: () => fetchDaemonHealth(1500),
+  getTerminalCounts: () => ({
+    count: terminals?.count ?? 0,
+    remoteCount: terminals?.remoteCount ?? 0,
+  }),
+  performRestart: () => performRemoteRestart(),
+  getLocale: () => getDesktopLocale(),
+});
 
 function forceKillDaemon(proc: ChildProcess): void {
   if (proc.exitCode !== null || proc.signalCode !== null) return;
@@ -164,6 +212,7 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
     closeApproved = true;
     const willQuitApp = action !== "close" || process.platform !== "darwin";
     if (willQuitApp) {
+      desktopControl.cancelPendingRestart();
       if (!win.isDestroyed()) win.hide();
       await shutdownDaemonGracefully();
     }
@@ -257,6 +306,19 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
     stdio: ["inherit", "inherit", "inherit", "ipc"],
   });
   daemonProc = proc;
+  const onControlMessage = (msg: unknown) => {
+    if (!isDesktopControlRequest(msg)) return;
+    void desktopControl.handleRequest(msg).then((response) => {
+      if (proc.connected && typeof proc.send === "function") {
+        try {
+          proc.send(response);
+        } catch {
+          // ignore if IPC channel already closed
+        }
+      }
+    });
+  };
+  proc.on("message", onControlMessage);
   if (desktopKey && proc.connected) {
     try {
       proc.send({
@@ -269,6 +331,7 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
     }
   }
   proc.once("exit", () => {
+    proc.off("message", onControlMessage);
     if (daemonProc === proc) daemonProc = null;
   });
 
@@ -539,6 +602,9 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", event => {
+  if (!remoteRestartInProgress) {
+    desktopControl.cancelPendingRestart();
+  }
   if (mainWindow && !mainWindow.isDestroyed() && !closeApproved) {
     event.preventDefault();
     void requestClose(mainWindow, "quit");

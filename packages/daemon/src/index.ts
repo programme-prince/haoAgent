@@ -70,12 +70,17 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
 
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
-  process.on("disconnect", () => activeDaemon?.windowOccupancy.lost());
+  process.on("disconnect", () => {
+    activeDaemon?.windowOccupancy.lost();
+    activeDaemon?.desktopControl.lost();
+  });
   process.on("message", (msg: unknown) => {
     if (!msg || typeof msg !== "object") return;
     const payload = msg as { type?: string; keyBase64?: unknown; mode?: unknown };
     if (payload.type === "desktop_windows") {
       activeDaemon?.windowOccupancy.receive(msg as import("@haoagent/shared").WindowInventory);
+    } else if (payload.type === "desktop_control_response") {
+      activeDaemon?.desktopControl.receiveResponse(msg);
     } else if (payload.type === "shutdown") {
       void shutdown();
     } else if (payload.type === "privacy_vault_key") {

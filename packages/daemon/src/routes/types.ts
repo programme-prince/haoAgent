@@ -7,6 +7,7 @@ import type { BoardEngine } from "../core/board-engine.js";
 import type { BotRegistry } from "../core/bot-registry.js";
 import type { ChromeRelayHub } from "../core/chrome-relay.js";
 import type { CollabEngine } from "../core/collab-engine.js";
+import type { DesktopControlService } from "../core/desktop-control.js";
 import type { DaemonEventBus } from "../core/event-bus.js";
 import type { McpOAuthManager } from "../core/mcp-oauth-manager.js";
 import type { RearviewLedger } from "../core/rearview-ledger.js";
@@ -29,6 +30,7 @@ export interface AlmaRouteContext {
   mcpOAuthManager: McpOAuthManager;
   imGatewayManager: ImGatewayManager;
   chromeRelayHub: ChromeRelayHub;
+  desktopControl: DesktopControlService;
   rearviewLedger: RearviewLedger;
   listProjects: () => ProjectRecord[];
   getDaemonBaseUrl: () => string;

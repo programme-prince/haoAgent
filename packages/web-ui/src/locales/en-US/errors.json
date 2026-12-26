@@ -571,5 +571,29 @@
       "terminalLaunchFailed": "Failed to launch sign-in terminal: {{detail}}. You can also copy the command below and run it manually.",
       "startFailed": "Failed to start sign-in: {{detail}}"
     }
+  },
+  "desktopControl": {
+    "notManaged": "Daemon is not managed by the desktop app and cannot perform remote reload or restart.",
+    "windowUnavailable": "Desktop main window is currently unavailable and cannot be reloaded.",
+    "timeout": "Timed out waiting for a response from the desktop app.",
+    "ipcFailed": "Failed to communicate with the desktop control channel.",
+    "failed": "Desktop control action failed.",
+    "invalidRequest": "Invalid desktop control request.",
+    "reloadScheduled": "Desktop UI reload triggered (background tasks and terminals are unaffected).",
+    "restartScheduled": "Desktop restart scheduled in {{seconds}} second(s).",
+    "restartAlreadyScheduled": "A desktop restart is already scheduled in {{seconds}} second(s).",
+    "busy": "Desktop app is busy and restart was refused: {{reason}}",
+    "busyActiveWork": "tasks are still running or queued",
+    "busyUnknownWork": "unable to verify background task status",
+    "busyTerminals_one": "{{count}} terminal still running",
+    "busyTerminals_other": "{{count}} terminals still running",
+    "busyTerminalsRemote_one": "{{count}} SSH remote terminal",
+    "busyTerminalsRemote_other": "{{count}} SSH remote terminals",
+    "busySeparator": "; ",
+    "statusManaged": "Desktop control channel is connected.",
+    "statusUnmanaged": "Daemon is not managed by the desktop app (may be running standalone); remote reload and restart are unavailable.",
+    "statusPendingRestart": "Desktop control channel is connected; restart scheduled in about {{seconds}} second(s).",
+    "unavailable": "Desktop control service is unavailable in this environment.",
+    "feishuBusyHint": "Send {{cmd}} to force restart."
   }
 }

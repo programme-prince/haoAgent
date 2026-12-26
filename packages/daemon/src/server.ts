@@ -180,6 +180,10 @@ import { BoardEngine } from "./core/board-engine.js";
 import { ReferenceService } from "./core/reference-service.js";
 import { createDaemonReferenceResolver } from "./core/reference-resolver.js";
 import { ChromeRelayHub } from "./core/chrome-relay.js";
+import {
+  DesktopControlService,
+  formatDesktopControlResult,
+} from "./core/desktop-control.js";
 import { RearviewLedger } from "./core/rearview-ledger.js";
 import { OutboundSecretGuard } from "./core/outbound-secret-guard.js";
 import { McpOAuthManager } from "./core/mcp-oauth-manager.js";
@@ -198,6 +202,7 @@ import { handlePlanWeaveRoute } from "./routes/plan-weave.js";
 import { handleMcpOAuthRoute } from "./routes/mcp-oauth.js";
 import { handleImGatewaysRoute } from "./routes/im-gateways.js";
 import { handleChromeRelayRoute } from "./routes/chrome-relay.js";
+import { handleDesktopControlRoute } from "./routes/desktop-control.js";
 import { handleReferencesRoute } from "./routes/references.js";
 import { handleRearviewRoute } from "./routes/rearview.js";
 import { computeTodaySpendUsd, handleSwarmRoute } from "./routes/swarm.js";
@@ -318,6 +323,7 @@ export interface DaemonServerOptions {
   /** Allows isolated integration fixtures to supply their own read-only .ssh directory. */
   sshHome?: string;
   windowOccupancy?: WindowProbeProvider;
+  desktopControl?: DesktopControlService;
   conversationEmbedder?: TurnEmbedder;
   antigravityBridge?: AntigravityCredentialBackend;
   /** Override the home directory / env used by AI account discovery (test isolation). */
@@ -337,6 +343,7 @@ export interface DaemonServerOptions {
 export interface DaemonInstance {
   readonly sshDesktop: import("@haoagent/shared").SshDesktopAccess;
   readonly windowOccupancy: WindowOccupancy;
+  readonly desktopControl: DesktopControlService;
   readonly port: number;
   readonly host: string;
   readonly baseUrl: string;
@@ -1383,6 +1390,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               sourceGateway: "feishu",
             });
           },
+          onDesktopControlCommand: async (ev) => {
+            if (gen !== imConfigGeneration) return { handled: false };
+            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
+            if (!mapping) return { handled: false };
+            const locale = resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
+            const result = await desktopControl.request(ev.action, { force: ev.force });
+            return {
+              handled: true,
+              message: formatDesktopControlResult(result, locale, { includeFeishuForceHint: true }),
+            };
+          },
           onApprovalDecision: async (ev) => {
             const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
             if (!mapping) return { ok: false, message: "Unmapped chat" };
@@ -1498,6 +1516,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
   const { projectRuns, checkpoints } = collabEngine;
   const windowOccupancy = new WindowOccupancy();
+  const desktopControl = options.desktopControl ?? new DesktopControlService();
+  collabEngine.setDesktopControl(desktopControl);
   const recovery = new CheckpointRecovery(db, collabEngine,
     options.windowOccupancy ?? (async target => {
       const reasons = await windowOccupancy.verify(target);
@@ -5328,6 +5348,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         mcpOAuthManager,
         imGatewayManager,
         chromeRelayHub,
+        desktopControl,
         rearviewLedger,
         listProjects,
         getDaemonBaseUrl: () => `http://${formattedHost}:${actualPort}`,
@@ -5356,6 +5377,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         handleMcpOAuthRoute,
         handleImGatewaysRoute,
         handleChromeRelayRoute,
+        handleDesktopControlRoute,
         handleRearviewRoute,
         handleSwarmRoute,
       ]) {
@@ -5694,6 +5716,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     memoryStore,
     collabEngine,
     windowOccupancy,
+    desktopControl,
     approvalHub,
     needsYouHub,
     prCiWatcher,
@@ -5732,6 +5755,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       prCiWatcher.close();
       boardEngine.close();
       chromeRelayHub.detach();
+      desktopControl.dispose();
       for (const socket of chromeRelaySockets.clients) socket.terminate();
       await new Promise<void>(resolve => chromeRelaySockets.close(() => resolve()));
       await imGatewayManager.stopAll().catch(() => {});

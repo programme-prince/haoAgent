@@ -437,6 +437,15 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
       caption: "Short caption accompanying the message",
     },
   },
+  control_desktop: {
+    description:
+      "Remotely control the host haoAgent desktop app: status checks whether the IPC control channel is connected and whether a restart is pending; reload_ui reloads the renderer without cache (does not interrupt active turns or terminals); restart_app schedules a delayed restart of the desktop app and daemon (warning: interrupts in-flight turns and non-preserved terminals; refuses busy state by default unless force=true).",
+    properties: {
+      action: "Action to perform: reload_ui (refresh UI only), restart_app (restart desktop app), or status (inspect connectivity)",
+      delay_ms: "Optional (restart_app only): delay in milliseconds before restarting (0-30000, default 5000) so the reply can be delivered first",
+      force: "Optional (restart_app only): force restart even when tasks are active or terminals are open (default false)",
+    },
+  },
   list_items: {
     description: "List work items (Items) to track current commitments and progress; returns open items only by default.",
   },
