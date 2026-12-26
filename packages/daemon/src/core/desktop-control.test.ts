@@ -8,6 +8,8 @@ import {
 } from "@haoagent/shared";
 import {
   DesktopControlService,
+  formatDaemonStatusMessage,
+  formatDaemonUptime,
   formatDesktopControlResult,
   formatDesktopControlStatus,
 } from "./desktop-control.js";
@@ -454,5 +456,68 @@ describe("DesktopControlService", () => {
     expect(service.getStatus().pendingRestart).toBeNull();
     await vi.advanceTimersByTimeAsync(200);
     expect(sent).toHaveLength(0);
+  });
+
+  it("formats daemon uptime and localized /status messages", () => {
+    expect(formatDaemonUptime(42_000, "zh-CN")).toContain("42");
+    expect(formatDaemonUptime(42_000, "en-US")).toBe("42s");
+    expect(formatDaemonUptime(5 * 60_000, "en-US")).toBe("5m");
+    expect(formatDaemonUptime(5 * 60_000 + 12_000, "en-US")).toBe("5m 12s");
+    expect(formatDaemonUptime(2 * 3600_000, "en-US")).toBe("2h");
+    expect(formatDaemonUptime(2 * 3600_000 + 15 * 60_000, "en-US")).toBe("2h 15m");
+    expect(formatDaemonUptime(26 * 3600_000 + 3 * 60_000, "en-US")).toBe("1d 2h 3m");
+
+    const nowMs = 100_000;
+    const onlineZh = formatDaemonStatusMessage(
+      { status: { managed: true, ipcConnected: true, pendingRestart: null }, uptimeMs: 125_000, nowMs },
+      "zh-CN"
+    );
+    expect(onlineZh).toContain("\u5728\u7ebf");
+    expect(onlineZh).toContain("2 \u5206 5 \u79d2");
+    expect(onlineZh).toContain("\u5df2\u8fde\u63a5");
+    expect(onlineZh).toContain("\u65e0");
+
+    const pendingEn = formatDaemonStatusMessage(
+      {
+        status: {
+          managed: true,
+          ipcConnected: true,
+          pendingRestart: { scheduledAt: nowMs - 1000, delayMs: 5000, force: false },
+        },
+        uptimeMs: 65_000,
+        nowMs,
+      },
+      "en-US"
+    );
+    expect(pendingEn).toContain("online");
+    expect(pendingEn).toContain("1m 5s");
+    expect(pendingEn).toContain("4s");
+
+    const waitingEn = formatDaemonStatusMessage(
+      {
+        status: {
+          managed: true,
+          ipcConnected: true,
+          pendingRestart: {
+            scheduledAt: nowMs - 1000,
+            delayMs: 5000,
+            force: false,
+            waitingForIdle: true,
+            waitingInfo: { activeWork: true },
+          },
+        },
+        uptimeMs: 10_000,
+        nowMs,
+      },
+      "en-US"
+    );
+    expect(waitingEn).toContain("waiting for idle");
+    expect(waitingEn).toContain("tasks are still running");
+
+    const unmanagedEn = formatDaemonStatusMessage(
+      { status: { managed: false, ipcConnected: false, pendingRestart: null }, uptimeMs: 5_000, nowMs },
+      "en-US"
+    );
+    expect(unmanagedEn).toContain("not managed");
   });
 });

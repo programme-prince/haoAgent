@@ -43,6 +43,14 @@ describe("parseDesktopControlCommand", () => {
     expect(parseDesktopControlCommand("/restart \u5f3a\u5236")).toEqual({ action: "restart", force: true });
   });
 
+  it("parses status aliases and rejects unexpected arguments", () => {
+    expect(parseDesktopControlCommand("/\u72b6\u6001")).toEqual({ action: "status", force: false });
+    expect(parseDesktopControlCommand("  /status  ")).toEqual({ action: "status", force: false });
+    expect(parseDesktopControlCommand("/STATUS")).toEqual({ action: "status", force: false });
+    expect(parseDesktopControlCommand("/status now")).toBeNull();
+    expect(parseDesktopControlCommand("check /status")).toBeNull();
+  });
+
   it("rejects ordinary messages and commands with extra unexpected args", () => {
     expect(parseDesktopControlCommand("hello /reload")).toBeNull();
     expect(parseDesktopControlCommand("/reload now")).toBeNull();
@@ -177,5 +185,64 @@ describe("FeishuGatewayAdapter desktop control command interception", () => {
     expect(onDesktopControlCommand).not.toHaveBeenCalled();
     expect(inbound).toHaveLength(1);
     expect(inbound[0]?.text).toBe("please help /reload later");
+  });
+
+  it("intercepts /status in mapped chats and ignores unmapped chats", async () => {
+    const fetchCalls: Array<{ url: string; body?: unknown }> = [];
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      const urlStr = String(url);
+      fetchCalls.push({ url: urlStr, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (urlStr.includes("tenant_access_token")) {
+        return jsonResponse({ code: 0, tenant_access_token: "tok_1", expire: 7200 });
+      }
+      return jsonResponse({ code: 0, data: { message_id: "om_status_reply" } });
+    });
+    const inbound: ImInboundMessageEvent[] = [];
+    const onDesktopControlCommand = vi.fn().mockImplementation(async (ev: { externalId: string }) => {
+      if (ev.externalId === "oc_mapped") {
+        return { handled: true, message: "haoAgent is online" };
+      }
+      return { handled: false };
+    });
+
+    const adapter = new FeishuGatewayAdapter({
+      accountId: "acc_status",
+      appId: "cli_1",
+      appSecret: "sec_1",
+      enableWs: false,
+      fetchImpl,
+      onInboundMessage: (ev) => {
+        inbound.push(ev);
+      },
+      onDesktopControlCommand,
+    });
+
+    const handled = await adapter.processMessageEvent(
+      textEvent("/\u72b6\u6001", { chat_id: "oc_mapped", message_id: "om_status_1" })
+    );
+    expect(handled).toBe(true);
+    expect(inbound).toHaveLength(0);
+    expect(onDesktopControlCommand).toHaveBeenCalledWith({
+      platform: "feishu",
+      accountId: "acc_status",
+      externalId: "oc_mapped",
+      externalMessageId: "om_status_1",
+      action: "status",
+      force: false,
+    });
+    const sendCall = fetchCalls.find((c) => c.url.includes("/im/v1/messages"));
+    expect(sendCall?.body).toMatchObject({
+      receive_id: "oc_mapped",
+      msg_type: "text",
+      content: JSON.stringify({ text: "haoAgent is online" }),
+    });
+
+    fetchCalls.length = 0;
+    const unmappedHandled = await adapter.processMessageEvent(
+      textEvent("/status", { chat_id: "oc_unmapped", message_id: "om_status_2" })
+    );
+    expect(unmappedHandled).toBe(false);
+    expect(inbound).toHaveLength(0);
+    expect(fetchCalls.some((c) => c.url.includes("/im/v1/messages"))).toBe(false);
   });
 });

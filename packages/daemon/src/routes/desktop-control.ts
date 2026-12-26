@@ -74,12 +74,32 @@ export const handleDesktopControlRoute: AlmaRouteHandler = async (ctx, req, res,
       return true;
     }
     const rawDefer = rawBody.deferUntilIdle !== undefined ? rawBody.deferUntilIdle : rawBody.defer_until_idle;
+    if (rawBody.channelId !== undefined && typeof rawBody.channelId !== "string") {
+      ctx.sendJson(res, 400, { error: formatMessage("desktopControl.invalidRequest", locale) });
+      return true;
+    }
+    if (rawBody.channel_id !== undefined && typeof rawBody.channel_id !== "string") {
+      ctx.sendJson(res, 400, { error: formatMessage("desktopControl.invalidRequest", locale) });
+      return true;
+    }
+    const rawChannelId =
+      typeof rawBody.channelId === "string"
+        ? rawBody.channelId.trim()
+        : typeof rawBody.channel_id === "string"
+          ? rawBody.channel_id.trim()
+          : "";
 
     const result = await ctx.desktopControl.request(action, {
       delayMs: rawDelay as number | undefined,
       force: rawBody.force === true,
       source: "api",
       deferUntilIdle: rawDefer === true,
+      origin: {
+        source: "api",
+        ...(rawChannelId ? { channelId: rawChannelId } : {}),
+        command: `api:${action}`,
+        locale,
+      },
     });
     const message = formatDesktopControlResult(result, locale);
     const statusCode = result.ok

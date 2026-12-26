@@ -1,4 +1,7 @@
+import crypto from "node:crypto";
 import {
+  DESKTOP_RESTART_EXECUTING_ACK_TIMEOUT_MS,
+  isDesktopRestartExecutingAck,
   normalizeDesktopRestartDelayMs,
   type DesktopControlPendingRestart,
   type DesktopControlRequest,
@@ -6,6 +9,83 @@ import {
   type ResolvedUiLocale,
 } from "@haoagent/shared";
 import { dt, getActiveDesktopLocale } from "./desktop-locale.js";
+
+export interface DaemonIpcChildLike {
+  connected: boolean;
+  send(message: unknown): unknown;
+  on(event: "message", listener: (msg: unknown) => void): unknown;
+  off(event: "message", listener: (msg: unknown) => void): unknown;
+  once(event: "exit" | "disconnect", listener: () => void): unknown;
+  off(event: "exit" | "disconnect", listener: () => void): unknown;
+}
+
+/**
+ * Notify daemon right before relaunch so it persists the restart completion marker to SQLite.
+ * Always resolves (never rejects) so a slow or exited daemon cannot block a requested restart.
+ */
+export function notifyDaemonRestartExecuting(
+  proc: DaemonIpcChildLike | null | undefined,
+  options?: { timeoutMs?: number; requestId?: string }
+): Promise<{ requestId: string; markerId?: string; acked: boolean } | null> {
+  if (!proc || !proc.connected || typeof proc.send !== "function") {
+    return Promise.resolve(null);
+  }
+  const requestId = options?.requestId?.trim() || crypto.randomUUID();
+  const timeoutMs =
+    typeof options?.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? Math.round(options.timeoutMs)
+      : DESKTOP_RESTART_EXECUTING_ACK_TIMEOUT_MS;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: { requestId: string; markerId?: string; acked: boolean }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      proc.off("message", onMessage);
+      proc.off("exit", onGone);
+      proc.off("disconnect", onGone);
+      resolve(result);
+    };
+    const onMessage = (msg: unknown) => {
+      if (!isDesktopRestartExecutingAck(msg) || msg.requestId !== requestId) return;
+      finish({
+        requestId,
+        acked: msg.ok,
+        ...(typeof msg.markerId === "string" ? { markerId: msg.markerId } : {}),
+      });
+    };
+    const onGone = () => finish({ requestId, acked: false });
+    const timer = setTimeout(() => finish({ requestId, acked: false }), timeoutMs);
+    timer.unref?.();
+
+    proc.on("message", onMessage);
+    proc.once("exit", onGone);
+    proc.once("disconnect", onGone);
+    try {
+      proc.send({ type: "desktop_restart_executing", requestId });
+    } catch {
+      finish({ requestId, acked: false });
+    }
+  });
+}
+
+/** Best-effort cancel message so daemon deletes an executing marker if relaunch aborts. */
+export function sendDaemonRestartCancelled(
+  proc: DaemonIpcChildLike | null | undefined,
+  params?: { requestId?: string; markerId?: string }
+): void {
+  if (!proc || !proc.connected || typeof proc.send !== "function") return;
+  try {
+    proc.send({
+      type: "desktop_restart_cancelled",
+      ...(params?.requestId ? { requestId: params.requestId } : {}),
+      ...(params?.markerId ? { markerId: params.markerId } : {}),
+    });
+  } catch {
+    // ignore if IPC channel already closed
+  }
+}
 
 export interface DesktopControlDeps {
   hasMainWindow(): boolean;

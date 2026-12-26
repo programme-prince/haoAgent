@@ -57,7 +57,7 @@ export interface FeishuAdapterOptions {
     accountId?: string;
     externalId: string;
     externalMessageId: string;
-    action: "reload-ui" | "restart";
+    action: "reload-ui" | "restart" | "status";
     force: boolean;
   }) => Promise<{ handled: boolean; message?: string }>;
   acceptsInboundAttachment?: (chatId: string) => boolean;

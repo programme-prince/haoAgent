@@ -181,5 +181,12 @@ describe("desktop control HTTP routes", () => {
     expect(deferredBody.waitingForIdle).toBe(true);
     // Should not send IPC until idle monitor ticks
     expect(sentActions).toHaveLength(2);
+
+    const badChannel = await fetch(`${daemon.baseUrl}/api/v1/desktop/control`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ action: "restart_app", channelId: 123 }),
+    });
+    expect(badChannel.status).toBe(400);
   });
 });

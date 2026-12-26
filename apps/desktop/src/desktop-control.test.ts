@@ -1,6 +1,11 @@
+import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isDesktopControlRequest } from "@haoagent/shared";
-import { createDesktopControlHandler } from "./desktop-control.js";
+import {
+  createDesktopControlHandler,
+  notifyDaemonRestartExecuting,
+  sendDaemonRestartCancelled,
+} from "./desktop-control.js";
 
 describe("createDesktopControlHandler", () => {
   afterEach(() => {
@@ -351,5 +356,75 @@ describe("createDesktopControlHandler", () => {
 
     await vi.advanceTimersByTimeAsync(2000);
     expect(performRestart).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("restart executing IPC handshake helpers", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function createFakeChild(sendImpl?: (msg: unknown) => void) {
+    const emitter = new EventEmitter();
+    return Object.assign(emitter, {
+      connected: true,
+      send: vi.fn((msg: unknown) => {
+        sendImpl?.(msg);
+      }),
+    });
+  }
+
+  it("resolves with markerId on matching desktop_restart_executing_ack", async () => {
+    const sent: unknown[] = [];
+    const child = createFakeChild((msg) => {
+      sent.push(msg);
+      const req = msg as { requestId: string };
+      queueMicrotask(() => {
+        // Ignore mismatched ack first
+        child.emit("message", {
+          type: "desktop_restart_executing_ack",
+          requestId: "other",
+          ok: true,
+          markerId: "wrong",
+        });
+        child.emit("message", {
+          type: "desktop_restart_executing_ack",
+          requestId: req.requestId,
+          ok: true,
+          markerId: "rst_abc",
+        });
+      });
+    });
+
+    const result = await notifyDaemonRestartExecuting(child, { requestId: "exec_1", timeoutMs: 500 });
+    expect(sent).toEqual([{ type: "desktop_restart_executing", requestId: "exec_1" }]);
+    expect(result).toEqual({ requestId: "exec_1", acked: true, markerId: "rst_abc" });
+  });
+
+  it("does not hang or throw on timeout, disconnect, or send failure", async () => {
+    vi.useFakeTimers();
+    const hanging = createFakeChild();
+    const pTimeout = notifyDaemonRestartExecuting(hanging, { requestId: "exec_to", timeoutMs: 100 });
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(pTimeout).resolves.toEqual({ requestId: "exec_to", acked: false });
+
+    const disconnected = createFakeChild();
+    disconnected.connected = false;
+    await expect(notifyDaemonRestartExecuting(disconnected)).resolves.toBeNull();
+
+    const failing = createFakeChild(() => {
+      throw new Error("pipe closed");
+    });
+    await expect(notifyDaemonRestartExecuting(failing, { requestId: "exec_err" })).resolves.toEqual({
+      requestId: "exec_err",
+      acked: false,
+    });
+
+    const cancelled: unknown[] = [];
+    const child = createFakeChild((msg) => cancelled.push(msg));
+    sendDaemonRestartCancelled(child, { requestId: "exec_1", markerId: "rst_abc" });
+    expect(cancelled).toEqual([
+      { type: "desktop_restart_cancelled", requestId: "exec_1", markerId: "rst_abc" },
+    ]);
   });
 });

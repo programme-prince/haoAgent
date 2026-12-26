@@ -1,4 +1,9 @@
-import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
+import {
+  DEFAULT_DAEMON_HOST,
+  DEFAULT_DAEMON_PORT,
+  isDesktopRestartCancelledMessage,
+  isDesktopRestartExecutingMessage,
+} from "@haoagent/shared";
 import { loadLoginShellPath, mergePathLists } from "@haoagent/shared/local-executable";
 import { parsePrivacyKeyString } from "@haoagent/memory";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
@@ -81,6 +86,25 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
       activeDaemon?.windowOccupancy.receive(msg as import("@haoagent/shared").WindowInventory);
     } else if (payload.type === "desktop_control_response") {
       activeDaemon?.desktopControl.receiveResponse(msg);
+    } else if (isDesktopRestartExecutingMessage(msg)) {
+      const outcome = activeDaemon?.desktopControl.markRestartExecuting(msg.requestId) ?? { ok: false };
+      if (process.connected && typeof process.send === "function") {
+        try {
+          process.send({
+            type: "desktop_restart_executing_ack",
+            requestId: msg.requestId,
+            ok: outcome.ok,
+            ...(outcome.markerId ? { markerId: outcome.markerId } : {}),
+          });
+        } catch {
+          // ignore if parent IPC channel already closed
+        }
+      }
+    } else if (isDesktopRestartCancelledMessage(msg)) {
+      activeDaemon?.desktopControl.cancelRestartExecuting({
+        requestId: msg.requestId,
+        markerId: msg.markerId,
+      });
     } else if (payload.type === "shutdown") {
       void shutdown();
     } else if (payload.type === "privacy_vault_key") {

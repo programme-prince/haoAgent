@@ -8,7 +8,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, shell } from "electron";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, formatMessage, getDataDir, isDesktopControlRequest, type SshDesktopAccess } from "@haoagent/shared";
 import { configureAboutPanel, getDesktopLocale, getEditContextMenuLabels, registerApplicationMenu } from "./application-menu.js";
-import { createDesktopControlHandler } from "./desktop-control.js";
+import {
+  createDesktopControlHandler,
+  notifyDaemonRestartExecuting,
+  sendDaemonRestartCancelled,
+} from "./desktop-control.js";
 import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerWorkspaceFileIpc } from "./workspace-ipc.js";
@@ -53,16 +57,28 @@ async function performRemoteRestart(): Promise<void> {
   remoteRestartInProgress = true;
   closeApproved = true;
   let hidMainWindow = false;
+  let executingProc: ChildProcess | null = null;
+  let executingAck: { requestId: string; markerId?: string; acked: boolean } | null = null;
   try {
     await terminals?.shutdown();
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.hide();
       hidMainWindow = true;
     }
+    executingProc = daemonProc;
+    if (executingProc) {
+      executingAck = await notifyDaemonRestartExecuting(executingProc);
+    }
     await shutdownDaemonGracefully();
     app.relaunch();
     app.quit();
   } catch (err) {
+    if (executingProc && executingAck) {
+      sendDaemonRestartCancelled(executingProc, {
+        requestId: executingAck.requestId,
+        markerId: executingAck.markerId,
+      });
+    }
     remoteRestartInProgress = false;
     closeApproved = false;
     if (hidMainWindow && mainWindow && !mainWindow.isDestroyed()) {

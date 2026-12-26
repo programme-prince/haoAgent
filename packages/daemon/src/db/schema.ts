@@ -989,6 +989,21 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
     CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_due ON im_dispatch_outbox(next_attempt_at_ms);
     CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_mapping ON im_dispatch_outbox(mapping_id);
     CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_channel ON im_dispatch_outbox(channel_id);
+    CREATE TABLE IF NOT EXISTS desktop_restart_markers (
+      id             TEXT PRIMARY KEY,
+      ipc_request_id TEXT UNIQUE,
+      requested_at   TEXT NOT NULL,
+      executing_at   TEXT NOT NULL,
+      source         TEXT NOT NULL,
+      platform       TEXT NOT NULL DEFAULT '',
+      account_id     TEXT NOT NULL DEFAULT '',
+      external_id    TEXT NOT NULL DEFAULT '',
+      channel_id     TEXT NOT NULL DEFAULT '',
+      requested_by   TEXT NOT NULL DEFAULT '',
+      command        TEXT NOT NULL DEFAULT '',
+      force          INTEGER NOT NULL DEFAULT 0,
+      locale         TEXT NOT NULL DEFAULT ''
+    );
   `);
   const mcpCols = db.prepare("PRAGMA table_info(global_mcp_servers)").all() as Array<{ name: string }>;
   if (!mcpCols.some((c) => c.name === "oauth_json")) {
