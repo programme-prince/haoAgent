@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_FEISHU_ACCOUNT_ID,
+  NO_REPLY_TOKEN,
   formatMessage,
   type ImGatewayAccountStatus,
   type ImGatewayPlatformStatus,
@@ -423,9 +424,11 @@ export class ImGatewayManager {
     const status = started ? "" : formatMessage(`imDispatch.${event.status}`, locale);
     const heading = formatMessage(started ? "imDispatch.started" : "imDispatch.result", locale, { title, bot, status });
     const safeDetail = this.sanitize(event.detail ?? "").trim();
+    // A silent worker (NO_REPLY) has no user-facing result; never forward the internal sentinel.
+    const summary = extractMarkedGroupResultSummary(safeDetail) || safeDetail;
     const detail = event.interrupted
       ? formatMessage("imDispatch.interrupted", locale)
-      : truncate(extractMarkedGroupResultSummary(safeDetail) || safeDetail, 1200);
+      : summary === NO_REPLY_TOKEN ? "" : truncate(summary, 1200);
     const text = detail ? `${heading}\n\n${detail}` : heading;
     const dedupeKey = `dispatch:${event.id}:${started ? "started" : "result"}`;
     // A fast task can finish while its assignment is still being sent.

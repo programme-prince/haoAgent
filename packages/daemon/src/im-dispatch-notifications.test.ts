@@ -156,6 +156,22 @@ describe("IM dispatch notifications", () => {
     expect(send.mock.calls[2][1]).toBe("Ordinary reply");
   });
 
+  it("never forwards the internal NO_REPLY sentinel and stays independent from notifyOnBotReply", async () => {
+    daemon.settingsStore.updateSettings({ imGateways: { notifyOnBotReply: false } });
+    const { master, group, ctx, task } = seedGroup();
+    const send = bind("feishu", master.id, group.id);
+    mockRuntime(async function* () {
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "NO_REPLY" };
+    });
+    const result = await daemon.collabEngine.sendToBot(ctx, { ...task, waitReply: true });
+    expect(result.status).toBe("completed");
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.calls.map(([, text]) => text)).toEqual([
+      "已派发给 Reviewer · Review changes",
+      "任务完成 · Reviewer · Review changes",
+    ]);
+  });
+
   it("skips an unbound origin even if another channel is bound", async () => {
     const { worker, ctx, task } = seedGroup();
     const other = daemon.collabEngine.createBotSession(worker.id, { runtimeType: "codex-app" });
