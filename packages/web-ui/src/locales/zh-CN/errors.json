@@ -448,6 +448,7 @@
     "syncFromPrimaryOnly": "只能从项目主会话同步结果回群聊",
     "notDispatchedFromGroup": "当前会话不是由群聊派发创建的",
     "sourceGroupMissingOrArchived": "来源群聊不存在或已归档",
+    "sessionBusyCannotSync": "当前会话任务进行中，完成后可同步结果回群聊",
     "noCompletedReplyToSync": "当前会话中暂无可同步的 Bot 完成回复",
     "blockerReasonRequired": "需要在派发任务的执行轮次中提供阻断原因",
     "sshProbeNotReady": "SSH 远程网关未就绪，无法探测远端引擎",

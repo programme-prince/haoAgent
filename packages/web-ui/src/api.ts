@@ -1171,7 +1171,14 @@ export const api = {
       { method: "POST" }
     ),
   syncSessionToGroup: (sessionId: string, options?: { wakeMaster?: boolean; messageId?: string }) =>
-    request<{ groupId: string; receiptMessageId: string; summary: string; wokeMaster: boolean }>(
+    request<{
+      groupId: string;
+      receiptMessageId: string;
+      summary: string;
+      wokeMaster: boolean;
+      alreadySynced?: boolean;
+      masterBusy?: boolean;
+    }>(
       `/api/v1/channels/${encodeURIComponent(sessionId)}/sync-to-group`,
       { method: "POST", body: JSON.stringify(options ?? {}) }
     ),

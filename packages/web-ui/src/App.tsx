@@ -87,6 +87,7 @@ import {
   readFileAsDataUrl,
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
+import { resolveSyncToGroupToast, SyncToGroupButton } from "./components/SyncToGroupButton.js";
 import type { ToolImageRoots, ToolImageTarget } from "./tool-image.js";
 import { shellNames, useTerminalPreferences } from "./terminal-preferences.js";
 import { chatAppearanceStyle, useChatAppearance } from "./chat-appearance.js";
@@ -7104,6 +7105,10 @@ export function App() {
                   const sourceGroup = channelMap.get(activeChannel.sourceGroupId);
                   const groupLabel =
                     sourceGroup?.name || activeChannel.sourceGroupName || activeChannel.sourceGroupId;
+                  const sessionBusyForSync =
+                    Boolean(activeChannel.session?.busy) ||
+                    (loadedChannelId === activeChannel.id &&
+                      messages.some((m) => effectiveMessageStatus(m) === "streaming"));
                   return (
                     <div className="subsession-context-bar">
                       <nav className="subsession-nav" aria-label={tc("subsession.sourceGroupNavAria")}>
@@ -7121,24 +7126,22 @@ export function App() {
                         <span className="subsession-crumb-current">
                           {activeChannel.worktreeBranch ? tc("subsession.dispatchedByMasterBranch", { branch: activeChannel.worktreeBranch }) : tc("subsession.dispatchedByMaster")}
                         </span>
-                        <button
-                          type="button"
-                          className="btn xs"
-                          disabled={syncingToGroup}
-                          onClick={async () => {
+                        <SyncToGroupButton
+                          sessionBusy={sessionBusyForSync}
+                          syncing={syncingToGroup}
+                          onSync={async () => {
+                            if (syncingToGroup || sessionBusyForSync) return;
                             setSyncingToGroup(true);
                             try {
-                              await api.syncSessionToGroup(activeChannel.id, { wakeMaster: true });
-                              showToastMsg(tc("subsession.syncedToGroup", { name: groupLabel }));
+                              const result = await api.syncSessionToGroup(activeChannel.id, { wakeMaster: true });
+                              showToastMsg(resolveSyncToGroupToast(result, groupLabel, tc));
                             } catch (err) {
                               showToastMsg(err instanceof Error ? err.message : tc("subsession.syncFailed"));
                             } finally {
                               setSyncingToGroup(false);
                             }
                           }}
-                        >
-                          {syncingToGroup ? tc("subsession.syncing") : tc("subsession.syncToGroup")}
-                        </button>
+                        />
                       </div>
                     </div>
                   );
