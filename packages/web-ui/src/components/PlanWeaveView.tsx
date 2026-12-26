@@ -161,22 +161,26 @@ export function PlanWeaveView(props: {
 
   return (
     <div className={props.embedded ? "plan-weave-embedded" : "hub-view"} style={props.embedded ? undefined : { padding: 20, overflowY: "auto" }}>
-      <div
-        className={props.embedded ? "plan-weave-embedded-bar" : "hub-view-head"}
-        style={props.embedded ? undefined : { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}
-      >
-        <div>
+      <div className={props.embedded ? "plan-weave-embedded-bar" : "hub-view-head plan-weave-head"}>
+        <div className="plan-weave-head-info">
           {!props.embedded && <h2>{t("planWeave.title")}</h2>}
           <p className={props.embedded ? "plan-weave-embedded-desc" : undefined}>{t("planWeave.description")}</p>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <div className="plan-weave-actions">
           <InspectorCompactSelect
             ariaLabel={t("planWeave.title")}
             value={selectedWs}
             options={workspaces.map((ws) => ({ value: ws, label: ws }))}
             onChange={(val) => setSelectedWs(val)}
           />
-          <button type="button" className="btn sm" onClick={() => void loadPlan(selectedWs)} disabled={loading}>
+          <button
+            type="button"
+            className="btn sm plan-weave-refresh-btn"
+            aria-label={t("actions.refresh")}
+            title={t("actions.refresh")}
+            onClick={() => void loadPlan(selectedWs)}
+            disabled={loading}
+          >
             <IconRefresh size={14} />
           </button>
           <button type="button" className="btn sm primary" onClick={() => setShowCreate((v) => !v)}>

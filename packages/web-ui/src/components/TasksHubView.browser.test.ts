@@ -68,6 +68,7 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
             import "./src/test-setup.ts";
             import { i18n } from "./src/i18n/index.ts";
             import { TasksHubView } from "./src/components/TasksHubView.tsx";
+            import { PlanWeaveView } from "./src/components/PlanWeaveView.tsx";
 
             const h = React.createElement;
             const host = document.querySelector("#app");
@@ -91,6 +92,8 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
               closeReason: "Completed",
             };
 
+            const longWorkspaceRoot = "D:\\\\Desktop\\\\Agent\\\\haoAgent\\\\.haoagent\\\\worktrees\\\\haohao-plan-weave-toolbar-extra-long";
+            let mockPlanResponse = null;
             const listRequests = [];
             window.fetch = async (input) => {
               const url = String(input);
@@ -117,16 +120,16 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
               }
               if (url.includes("/projects")) {
                 return new Response(JSON.stringify({
-                  projects: [{ id: "p1", name: "Demo", root: "/repo/demo" }],
+                  projects: [{ id: "p1", name: "Demo", root: longWorkspaceRoot }],
                 }), { headers: { "content-type": "application/json" } });
               }
               if (url.includes("/channels")) {
                 return new Response(JSON.stringify({
-                  channels: [{ id: "ch_demo", name: "Demo", type: "dm", memberBotIds: ["bot_1"], workspaceRoot: "/repo/demo" }],
+                  channels: [{ id: "ch_demo", name: "Demo", type: "dm", memberBotIds: ["bot_1"], workspaceRoot: longWorkspaceRoot }],
                 }), { headers: { "content-type": "application/json" } });
               }
               if (url.includes("/plan-weave")) {
-                return new Response(JSON.stringify({ plan: null }), { headers: { "content-type": "application/json" } });
+                return new Response(JSON.stringify({ plan: mockPlanResponse }), { headers: { "content-type": "application/json" } });
               }
               return new Response(JSON.stringify({}), { headers: { "content-type": "application/json" } });
             };
@@ -162,11 +165,41 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
                     setLocatedCount((c) => c + 1);
                     setTarget(undefined);
                   },
-                  workspaceRoot: "/repo/demo",
+                  workspaceRoot: longWorkspaceRoot,
                   onOpenSession: () => {},
                   onToast: () => {},
                 })
               );
+            }
+
+            function measurePlanToolbar(barSelector) {
+              const bar = host.querySelector(barSelector);
+              const actions = bar?.querySelector(".plan-weave-actions");
+              const select = actions?.querySelector(".ins-compact-select");
+              const selectText = select?.querySelector(".ins-compact-select-text");
+              const refreshBtn = actions?.querySelector(".plan-weave-refresh-btn");
+              const primaryBtn = actions?.querySelector(".btn.primary");
+              if (!bar || !actions || !select || !refreshBtn || !primaryBtn) return null;
+              const barRect = bar.getBoundingClientRect();
+              const barStyle = getComputedStyle(bar);
+              const barContentRight = barRect.right - parseFloat(barStyle.paddingRight || "0");
+              const sRect = select.getBoundingClientRect();
+              const rRect = refreshBtn.getBoundingClientRect();
+              const pRect = primaryBtn.getBoundingClientRect();
+              return {
+                sameRow: Math.abs(sRect.top - rRect.top) <= 1 && Math.abs(rRect.top - pRect.top) <= 1,
+                heights: [Math.round(sRect.height * 10) / 10, Math.round(rRect.height * 10) / 10, Math.round(pRect.height * 10) / 10],
+                selectWidth: Math.round(sRect.width * 10) / 10,
+                selectTruncated: selectText ? selectText.scrollWidth > selectText.clientWidth : false,
+                gap1: Math.round((rRect.left - sRect.right) * 10) / 10,
+                gap2: Math.round((pRect.left - rRect.right) * 10) / 10,
+                rightOffset: Math.round((barContentRight - pRect.right) * 10) / 10,
+                barOverflowX: Math.ceil(bar.scrollWidth - bar.clientWidth),
+                actionsOverflowX: Math.ceil(actions.scrollWidth - actions.clientWidth),
+                refreshAria: refreshBtn.getAttribute("aria-label") || "",
+                refreshTitle: refreshBtn.getAttribute("title") || "",
+                primaryText: (primaryBtn.textContent || "").trim(),
+              };
             }
 
             async function run() {
@@ -236,14 +269,16 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
 
               // 3. Layout & bilingual checks at 800px and 1280px across all 3 tabs
               report.layout = {};
+              report.planToolbar = {};
               const hanRe = /[\\u4e00-\\u9fff]/;
               for (const locale of ["zh-CN", "en-US"]) {
                 await i18n.changeLanguage(locale);
                 report.layout[locale] = {};
+                report.planToolbar[locale] = {};
                 for (const width of [800, 1280]) {
                   host.style.width = width + "px";
                   for (const tab of ["items", "boards", "plan"]) {
-                    flushSync(() => reactRoot.render(h(Harness, { initialTab: tab })));
+                    flushSync(() => reactRoot.render(h(Harness, { key: tab, initialTab: tab })));
                     await waitMs(60);
                     await flushFrames();
                     const hub = host.querySelector(".tasks-hub");
@@ -258,8 +293,57 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
                       hasPanel: Boolean(panel),
                       headerHanLeak: locale === "en-US" && hanRe.test(headerText),
                     };
+                    if (tab === "plan") {
+                      report.planToolbar[locale]["embedded_" + width] = measurePlanToolbar(".plan-weave-embedded-bar");
+                    }
                   }
                 }
+                // Narrow embedded check (480px)
+                host.style.width = "480px";
+                flushSync(() => reactRoot.render(h(Harness, { key: "plan-narrow", initialTab: "plan" })));
+                await waitMs(60);
+                await flushFrames();
+                report.planToolbar[locale].embedded_480 = measurePlanToolbar(".plan-weave-embedded-bar");
+
+                // Short workspace path check (1280px) — guards against flex-basis wrapping when text < 240px
+                host.style.width = "1280px";
+                flushSync(() => reactRoot.render(h(PlanWeaveView, {
+                  key: "short-ws-" + locale,
+                  embedded: true,
+                  initialWorkspaceRoot: "D:\\\\Desktop\\\\Agent\\\\haoAgent",
+                  onToast: () => {},
+                })));
+                await waitMs(80);
+                await flushFrames();
+                report.planToolbar[locale].embedded_short_1280 = measurePlanToolbar(".plan-weave-embedded-bar");
+
+                // Standalone (non-embedded) checks with existing plan (Replace plan button)
+                mockPlanResponse = {
+                  plan: { title: "Demo Plan", maxReviewCycles: 2, blocks: [] },
+                  state: { blocks: {} },
+                  activeBlockId: null,
+                };
+                host.style.width = "1024px";
+                flushSync(() => reactRoot.render(h(PlanWeaveView, {
+                  key: "standalone-1024-" + locale,
+                  initialWorkspaceRoot: longWorkspaceRoot,
+                  onToast: () => {},
+                })));
+                await waitMs(80);
+                await flushFrames();
+                report.planToolbar[locale].standalone_1024 = measurePlanToolbar(".plan-weave-head");
+
+                // Narrow standalone (480px) with Replace plan — verifies select shrinks before wrapping
+                host.style.width = "480px";
+                flushSync(() => reactRoot.render(h(PlanWeaveView, {
+                  key: "standalone-480-" + locale,
+                  initialWorkspaceRoot: longWorkspaceRoot,
+                  onToast: () => {},
+                })));
+                await waitMs(80);
+                await flushFrames();
+                report.planToolbar[locale].standalone_replace_480 = measurePlanToolbar(".plan-weave-head");
+                mockPlanResponse = null;
               }
 
               document.querySelector("body > pre").textContent = JSON.stringify(report);
@@ -373,6 +457,7 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
     expect(result.itemTargetLocatedCount).toBeGreaterThanOrEqual(1);
 
     for (const locale of ["zh-CN", "en-US"] as const) {
+      const expectedRefresh = locale === "zh-CN" ? "刷新" : "Refresh";
       for (const width of [800, 1280]) {
         for (const tab of ["items", "boards", "plan"]) {
           const entryReport = result.layout[locale][`${tab}_${width}`];
@@ -382,6 +467,24 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
           expect(entryReport.tablistOverflowX, `${locale} ${tab}@${width} tablist overflow`).toBeLessThanOrEqual(2);
           expect(entryReport.headerHanLeak, `${locale} ${tab}@${width} header Han leak`).toBe(false);
         }
+      }
+      for (const key of ["embedded_800", "embedded_1280", "embedded_480", "embedded_short_1280", "standalone_1024", "standalone_replace_480"] as const) {
+        const tb = result.planToolbar[locale][key];
+        expect(tb, `${locale} ${key} toolbar`).toBeTruthy();
+        expect(tb.sameRow, `${locale} ${key} same row`).toBe(true);
+        expect(tb.heights, `${locale} ${key} equal heights`).toEqual([32, 32, 32]);
+        expect(tb.selectWidth, `${locale} ${key} select min width`).toBeGreaterThanOrEqual(160);
+        expect(tb.selectWidth, `${locale} ${key} select max width`).toBeLessThanOrEqual(241);
+        if (key !== "embedded_short_1280") {
+          expect(tb.selectTruncated, `${locale} ${key} long path truncated`).toBe(true);
+        }
+        expect(Math.abs(tb.gap1 - 8), `${locale} ${key} gap1`).toBeLessThanOrEqual(1);
+        expect(Math.abs(tb.gap2 - 8), `${locale} ${key} gap2`).toBeLessThanOrEqual(1);
+        expect(Math.abs(tb.rightOffset), `${locale} ${key} right-aligned`).toBeLessThanOrEqual(2);
+        expect(tb.barOverflowX, `${locale} ${key} bar overflow`).toBeLessThanOrEqual(2);
+        expect(tb.actionsOverflowX, `${locale} ${key} actions overflow`).toBeLessThanOrEqual(2);
+        expect(tb.refreshAria, `${locale} ${key} refresh aria-label`).toBe(expectedRefresh);
+        expect(tb.refreshTitle, `${locale} ${key} refresh title`).toBe(expectedRefresh);
       }
     }
   } finally {

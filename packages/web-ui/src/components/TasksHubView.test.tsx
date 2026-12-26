@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import "../test-setup.js";
 import { i18n } from "../i18n/index.js";
+import { PlanWeaveView } from "./PlanWeaveView.js";
 import { TASKS_TABS, TasksHubView, type TasksTab } from "./TasksHubView.js";
 
 const HAN_RE = /[\u4e00-\u9fff]/;
@@ -63,10 +64,38 @@ describe("TasksHubView", () => {
     }
   });
 
-  it("uses a single embedded PlanWeaveView container without nested hub-view", () => {
-    const html = renderTasksHub("plan");
-    expect(html).toContain("plan-weave-embedded");
-    expect(html).not.toContain('class="hub-view"');
+  it("uses a single embedded PlanWeaveView container without nested hub-view and exposes accessible toolbar", async () => {
+    const prevLang = i18n.language;
+    try {
+      for (const locale of ["zh-CN", "en-US"] as const) {
+        await i18n.changeLanguage(locale);
+        const expectedRefresh = locale === "zh-CN" ? "刷新" : "Refresh";
+        const embeddedHtml = renderTasksHub("plan");
+        expect(embeddedHtml).toContain("plan-weave-embedded");
+        expect(embeddedHtml).toContain("plan-weave-embedded-bar");
+        expect(embeddedHtml).toContain("plan-weave-head-info");
+        expect(embeddedHtml).toContain("plan-weave-actions");
+        expect(embeddedHtml).toContain("plan-weave-refresh-btn");
+        expect(embeddedHtml).toContain(`aria-label="${expectedRefresh}"`);
+        expect(embeddedHtml).toContain(`title="${expectedRefresh}"`);
+        expect(embeddedHtml).not.toContain('class="hub-view"');
+
+        const standaloneHtml = renderToStaticMarkup(
+          React.createElement(PlanWeaveView, {
+            initialWorkspaceRoot: "/repo/demo",
+            onToast: () => {},
+          })
+        );
+        expect(standaloneHtml).toContain("hub-view-head plan-weave-head");
+        expect(standaloneHtml).toContain("plan-weave-head-info");
+        expect(standaloneHtml).toContain("plan-weave-actions");
+        expect(standaloneHtml).toContain("plan-weave-refresh-btn");
+        expect(standaloneHtml).toContain(`aria-label="${expectedRefresh}"`);
+        expect(standaloneHtml).toContain(`title="${expectedRefresh}"`);
+      }
+    } finally {
+      await i18n.changeLanguage(prevLang || "zh-CN");
+    }
   });
 
   it("consolidates App.tsx left rail into a single tasks entry", () => {
