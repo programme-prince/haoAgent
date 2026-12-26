@@ -181,7 +181,7 @@
     "detecting": "Detecting local browsers…",
     "noProfiles": "No local Chrome / Edge / Brave / Firefox profiles detected. You can still import via \"Cookie file…\" below.",
     "completedToast": "Browser data import completed",
-    "v20Hint": "Tip: New cookies written by Chrome 127+ / Edge use App-Bound Encryption (v20). Export JSON with Cookie-Editor and import it via \"Cookie file…\" at bottom left.",
+    "v20Hint": "Protected credentials (v20 App-Bound Encryption) cannot be migrated. Keep your sign-in in the original browser; do not disable browser protections or export plaintext cookies with extensions.",
     "errors": {
       "detectFailed": "Failed to detect local browsers",
       "scanSitesFailed": "Failed to scan cookie sites",
@@ -193,12 +193,44 @@
       "importFailed": "Import failed",
       "incomplete": "Import did not complete"
     },
+    "result": {
+      "statusSuccess": "Import succeeded",
+      "statusPartial": "Partially imported",
+      "statusNone": "Nothing written (skipped or filtered)",
+      "statusFailed": "Import failed",
+      "toastPartial": "Some items were imported. Check skipped or failed counts.",
+      "toastNone": "No data was written (items were skipped or filtered).",
+      "created": "Created",
+      "updated": "Existing / updated",
+      "skipped": "Skipped",
+      "failed": "Failed",
+      "loginNotVerified": "Website sign-in not verified"
+    },
+    "summary": {
+      "title": "Review before import",
+      "source": "Source",
+      "target": "Target profile",
+      "willImport": "Will import",
+      "willSkip": "Will skip",
+      "selectedSites": "Selected sites",
+      "sitesMore": "+{{count}} more",
+      "none": "None",
+      "cookiesWithCount": "Cookies ({{count}} sites)",
+      "sitesMore_one": "+{{count}} more",
+      "sitesMore_other": "+{{count}} more",
+      "cookiesWithCount_one": "Cookies ({{count}} site)",
+      "cookiesWithCount_other": "Cookies ({{count}} sites)"
+    },
     "cookieFile": {
       "toastSuccess": "Imported {{imported}} cookies from {{format}} file",
+      "toastPartial": "Partially imported {{imported}} cookies from {{format}} file ({{skipped}} skipped, {{failed}} failed)",
+      "toastNone": "No cookies were written ({{skipped}} skipped or filtered)",
       "sourceLabel": "Cookie file ({{format}})",
       "browserName": "Cookie file",
       "reportSuccess": "Successfully imported {{imported}} cookies from {{format}} file",
-      "reportSuccessWithSkipped": "Successfully imported {{imported}} cookies from {{format}} file ({{skipped}} skipped)"
+      "reportSuccessWithSkipped": "Successfully imported {{imported}} cookies from {{format}} file ({{skipped}} skipped)",
+      "reportPartial": "Wrote {{imported}} cookies from {{format}} file ({{skipped}} skipped, {{failed}} failed)",
+      "reportNone": "No cookies were written from {{format}} file ({{skipped}} skipped or filtered, {{failed}} failed)"
     },
     "passwordCsv": {
       "toastSuccess": "Securely imported {{count}} passwords from CSV",
@@ -212,6 +244,7 @@
     },
     "scope": {
       "none": "No sites selected",
+      "selectRequired": "Select at least one cookie site first",
       "selected": "{{count}} sites selected",
       "all": "All sites",
       "selected_one": "{{count}} site selected",
@@ -220,7 +253,9 @@
     "sites": {
       "filterPlaceholder": "Filter domains (e.g. github.com)…",
       "selectAll": "Select all",
+      "selectFiltered": "Select filtered",
       "clear": "Clear",
+      "clearFiltered": "Clear filtered",
       "scanning": "Scanning cookie sites…",
       "empty": "No matching cookie sites found",
       "done": "Done"
@@ -247,7 +282,7 @@
       "cookies": {
         "title": "Cookies",
         "sub": "Keep websites signed in",
-        "platformUnsupported": "Direct Chromium cookie decryption is unavailable on this OS. Use \"Cookie file…\" at bottom left instead."
+        "platformUnsupported": "Direct reading of protected Chromium cookies is unavailable on this OS. Keep your sign-in in the original browser and do not disable browser protections."
       },
       "history": {
         "title": "Browsing history",

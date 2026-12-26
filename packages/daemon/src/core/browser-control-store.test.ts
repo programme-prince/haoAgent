@@ -71,7 +71,16 @@ describe("BrowserControlStore", () => {
     expect(blocked.ok).toBe(false);
     expect(blocked.code).toBe("human_takeover");
 
-    // Also blocks mutations when tabId is omitted and defaults to the channel's taken-over tab
+    const blockedSnap = await store.dispatchOperation({
+      channelId: "ch1",
+      botId: "b1",
+      tabId: "t1",
+      payload: { action: "snapshot" },
+    });
+    expect(blockedSnap.ok).toBe(false);
+    expect(blockedSnap.code).toBe("human_takeover");
+
+    // Also blocks mutations and snapshots when tabId is omitted and defaults to the channel's taken-over tab
     const blockedImplicit = await store.dispatchOperation({
       channelId: "ch1",
       botId: "b1",
@@ -79,6 +88,81 @@ describe("BrowserControlStore", () => {
     });
     expect(blockedImplicit.ok).toBe(false);
     expect(blockedImplicit.code).toBe("human_takeover");
+
+    const blockedImplicitSnap = await store.dispatchOperation({
+      channelId: "ch1",
+      botId: "b1",
+      payload: { action: "snapshot" },
+    });
+    expect(blockedImplicitSnap.ok).toBe(false);
+    expect(blockedImplicitSnap.code).toBe("human_takeover");
+  });
+
+  it("aborts queued operations on takeover without replaying them after release, then allows fresh ops", async () => {
+    const bus = new DaemonEventBus();
+    const store = new BrowserControlStore(bus);
+    const dispatched: Array<{ opId: string; action: string }> = [];
+    bus.subscribe((env) => {
+      if (env.event.type === "browser.op_requested") {
+        dispatched.push({ opId: env.event.op.opId, action: env.event.op.payload.action });
+      }
+    });
+
+    store.syncTabs("ch1", [
+      {
+        tabId: "t1",
+        channelId: "ch1",
+        url: "https://example.com",
+        title: "Example",
+        profileId: "default",
+        profilePartition: "persist:haoagent-browser-default",
+      },
+    ]);
+
+    const queuedExplicit = store.dispatchOperation(
+      { channelId: "ch1", botId: "b1", tabId: "t1", payload: { action: "click", target: "@e1" } },
+      5000
+    );
+    const queuedImplicit = store.dispatchOperation(
+      { channelId: "ch1", botId: "b1", payload: { action: "snapshot" } },
+      5000
+    );
+    expect(dispatched).toHaveLength(2);
+    const oldIds = dispatched.map((d) => d.opId);
+
+    store.setControlOwner("t1", "human_takeover", "user");
+    const [resExplicit, resImplicit] = await Promise.all([queuedExplicit, queuedImplicit]);
+    expect(resExplicit.ok).toBe(false);
+    expect(resExplicit.code).toBe("human_takeover");
+    expect(resImplicit.ok).toBe(false);
+    expect(resImplicit.code).toBe("human_takeover");
+
+    // Release takeover: old ops must not replay or be accepted
+    store.setControlOwner("t1", "agent", "user");
+    expect(dispatched).toHaveLength(2);
+    for (const oldId of oldIds) {
+      expect(store.completeOperation(oldId, { ok: true })).toBe(false);
+    }
+
+    // Fresh snapshot and click work normally after release
+    const snapPromise = store.dispatchOperation(
+      { channelId: "ch1", botId: "b1", tabId: "t1", payload: { action: "snapshot" } },
+      5000
+    );
+    expect(dispatched).toHaveLength(3);
+    expect(store.completeOperation(dispatched[2].opId, { ok: true, data: { snapshot: "ok" } })).toBe(true);
+    const snapRes = await snapPromise;
+    expect(snapRes.ok).toBe(true);
+    expect(snapRes.data).toEqual({ snapshot: "ok" });
+
+    const clickPromise = store.dispatchOperation(
+      { channelId: "ch1", botId: "b1", tabId: "t1", payload: { action: "click", target: "@e1" } },
+      5000
+    );
+    expect(dispatched).toHaveLength(4);
+    expect(store.completeOperation(dispatched[3].opId, { ok: true, data: { clicked: "@e1" } })).toBe(true);
+    const clickRes = await clickPromise;
+    expect(clickRes.ok).toBe(true);
   });
 
   it("aborts pending operations immediately when a tab is closed", async () => {

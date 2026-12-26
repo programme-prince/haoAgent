@@ -2162,7 +2162,7 @@ export function App() {
       }
 
       const targetTab = openBrowserTabsRef.current.find((t) => t.tabId === targetTabId);
-      if (targetTab?.controlOwner === "human_takeover" && action !== "snapshot") {
+      if (targetTab?.controlOwner === "human_takeover") {
         await api.submitBrowserOpResult(op.opId, {
           ok: false,
           code: "human_takeover",
@@ -2200,6 +2200,15 @@ export function App() {
           }
         }
         const guestId = await browserHostRef.current?.waitForGuestReady(targetTabId, 12_000);
+        // Re-check takeover after waiting for guest readiness so queued ops never execute after takeover begins.
+        if (openBrowserTabsRef.current.find((t) => t.tabId === targetTabId)?.controlOwner === "human_takeover") {
+          await api.submitBrowserOpResult(op.opId, {
+            ok: false,
+            code: "human_takeover",
+            error: i18n.t("browser:agentErrors.humanTakeover"),
+          });
+          return;
+        }
         if (!guestId || !bridge?.execAgentOp) {
           await api.submitBrowserOpResult(op.opId, {
             ok: false,
