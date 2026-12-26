@@ -38,10 +38,13 @@ describe("workspace IPC handlers", () => {
     expect(isValidAbsoluteLocalPath("C:\\repo\\project", "win32")).toBe(true);
     expect(isValidAbsoluteLocalPath("C:relative", "win32")).toBe(false);
     expect(isValidAbsoluteLocalPath("C:\\bad:stream", "win32")).toBe(false);
+    expect(isValidAbsoluteLocalPath("/srv/project", "win32")).toBe(false);
+    expect(isValidAbsoluteLocalPath("C:\\repo\\project", "linux")).toBe(false);
     expect(isValidAbsoluteLocalPath("/srv/project", "linux")).toBe(true);
     expect(isValidAbsoluteLocalPath("relative/path", "linux")).toBe(false);
     expect(isValidAbsoluteLocalPath("/bad\0path", "linux")).toBe(false);
     expect(isValidAbsoluteLocalPath(123, "linux")).toBe(false);
+    expect(isValidAbsoluteLocalPath("/srv/project", "darwin")).toBe(true);
   });
 
   it("rejects cross-frame calls for both reveal-file and open-workspace", async () => {

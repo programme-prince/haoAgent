@@ -26,7 +26,8 @@ export interface WorkspaceIpcDeps {
 
 export function isValidAbsoluteLocalPath(file: unknown, platform: NodeJS.Platform = process.platform): file is string {
   if (typeof file !== "string" || !file.trim() || file.includes("\0")) return false;
-  if (!path.isAbsolute(file)) return false;
+  const platformPath = platform === "win32" ? path.win32 : path.posix;
+  if (!platformPath.isAbsolute(file)) return false;
   if (platform === "win32" && !/^[a-z]:[\\/][^:]*$/i.test(file)) return false;
   return true;
 }
