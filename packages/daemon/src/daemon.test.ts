@@ -388,15 +388,19 @@ describe("haoAgent Daemon end-to-end", () => {
     } finally { await daemon.approvalHub.decide("ask", "deny"); await turn; }
   });
 
-  it("publishes Feishu images and files as readable channel attachments and sends question answers to the approval hub", async () => {
+  it("publishes Feishu image, file, video, and audio attachments and sends question answers to the approval hub", async () => {
     const bot = daemon.botRegistry.createBot({ id: "feishu-bot", name: "Feishu", role: "", persona: "", avatar: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
     const channelId = `ch_dm_${bot.id}`;
     const accountId = "fapp_test";
     daemon.imGatewayManager.bindChannel("feishu", "oc_test", bot.id, channelId, accountId);
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3xkAAAAASUVORK5CYII=", "base64");
-    const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
-    const zip = Buffer.from("504b0506000000000000000000000000000000000000", "hex");
+    const files = [
+      { id: "pdf", type: "file", name: "飞书报告.pdf", mimeType: "application/pdf", bytes: Buffer.from("%PDF-1.4\n%%EOF\n") },
+      { id: "zip", type: "file", name: "archive.zip", mimeType: "application/octet-stream", bytes: Buffer.from("504b0506000000000000000000000000000000000000", "hex") },
+      { id: "video", type: "media", name: "飞书视频.mp4", mimeType: "video/mp4", bytes: Buffer.from("00000018667479706d703432", "hex") },
+      { id: "voice", type: "audio", name: "feishu-om_voice.opus", mimeType: "audio/ogg", bytes: Buffer.from("OggS\0OpusHead") },
+    ] as const;
     const sendCard = vi.fn();
     const nativeFetch = globalThis.fetch;
     const start = vi.spyOn(FeishuGatewayAdapter.prototype, "start").mockResolvedValue();
@@ -405,10 +409,10 @@ describe("haoAgent Daemon end-to-end", () => {
       if (!address.startsWith("https://open.feishu.cn/")) return nativeFetch(url, init);
       if (address.includes("/tenant_access_token/")) return Response.json({ code: 0, tenant_access_token: "test-token" });
       if (address.endsWith("/om_photo/resources/img_photo?type=image")) return new Response(new Uint8Array(png));
-      if (address.endsWith("/om_pdf/resources/file_pdf?type=file")) {
-        return new Response(new Uint8Array(pdf), { headers: { "content-type": "application/pdf" } });
-      }
-      if (address.endsWith("/om_zip/resources/file_zip?type=file")) return new Response(new Uint8Array(zip));
+      const file = files.find(({ id }) => address.endsWith(`/om_${id}/resources/file_${id}?type=file`));
+      if (file) return new Response(new Uint8Array(file.bytes), {
+        headers: { "content-type": file.type === "audio" ? "application/octet-stream" : file.mimeType },
+      });
       if (init?.method === "POST") {
         sendCard(JSON.parse(JSON.parse(String(init.body)).content));
         return Response.json({ code: 0, data: { message_id: "om_question" } });
@@ -445,13 +449,10 @@ describe("haoAgent Daemon end-to-end", () => {
       expect(Buffer.from(await raw.arrayBuffer())).toEqual(png);
       await runBotTurn.mock.results[0].value;
 
-      for (const { id, name, mimeType, bytes } of [
-        { id: "pdf", name: "飞书报告.pdf", mimeType: "application/pdf", bytes: pdf },
-        { id: "zip", name: "archive.zip", mimeType: "application/octet-stream", bytes: zip },
-      ]) {
+      for (const { id, type, name, mimeType, bytes } of files) {
         expect(await adapter.processMessageEvent({ message: {
-          chat_type: "p2p", chat_id: "oc_test", message_id: `om_${id}`, message_type: "file",
-          content: JSON.stringify({ file_key: `file_${id}`, file_name: `..\\..\\${name}` }),
+          chat_type: "p2p", chat_id: "oc_test", message_id: `om_${id}`, message_type: type,
+          content: JSON.stringify({ file_key: `file_${id}`, file_name: type === "audio" ? undefined : `..\\..\\${name}` }),
         } })).toBe(true);
         const fileAttachment = { type: "file", path: `workspace/uploads/${name}`, name, mimeType, size: bytes.length };
         expect(daemon.collabEngine.listMessages(channelId)).toContainEqual(expect.objectContaining({
@@ -464,16 +465,25 @@ describe("haoAgent Daemon end-to-end", () => {
           expect(preview.status).toBe(200);
           expect(await preview.json()).toMatchObject({ documentFormat: "pdf", readonly: true });
         }
-        const downloaded = await fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?${query}`);
+        const isMedia = type !== "file";
+        const downloadQuery = isMedia ? `${query}&download=1` : query;
+        const downloaded = await fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?${downloadQuery}`, {
+          headers: { origin: "null" },
+        });
         expect(downloaded.status).toBe(200);
-        expect(downloaded.headers.get("content-type")).toBe(mimeType);
+        expect(downloaded.headers.get("content-type")).toBe(isMedia ? "application/octet-stream" : mimeType);
+        if (isMedia) expect(downloaded.headers.get("access-control-allow-origin")).toBe("null");
         expect(Buffer.from(await downloaded.arrayBuffer())).toEqual(bytes);
         await runBotTurn.mock.results.at(-1)?.value;
       }
+      const unavailable = await fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?path=SOUL.md&download=1`, {
+        headers: { origin: "null" },
+      });
+      expect(unavailable.status).toBe(403);
       const db = openDaemonDatabase(path.join(tmpDir, "haoagent.db"));
       try {
         expect(pruneOrphanUploads(db, tmpDir, { now: Date.now() + UPLOAD_ORPHAN_TTL_MS + 1000 })).toMatchObject({
-          scannedFiles: 3, removed: [],
+          scannedFiles: files.length + 1, removed: [],
         });
       } finally {
         db.close();

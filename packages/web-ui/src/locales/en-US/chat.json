@@ -399,6 +399,8 @@
     "viewLargeImageTitle": "Click to view full image: {{name}}{{size}}",
     "imageAttachmentAlt": "Image attachment",
     "previewFileTitle": "Click to preview {{path}}",
+    "downloadAttachmentTitle": "Download {{name}}",
+    "attachmentDownloadFailed": "Could not download the attachment",
     "viewGroupOriginal": "View original group message",
     "viewGroupOriginalArrow": "View original group message ↗",
     "copied": "Copied",

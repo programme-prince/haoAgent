@@ -698,13 +698,17 @@ function documentFormat(filePath: string): string | undefined {
   return documentMimes.has(ext) ? ext : undefined;
 }
 
-function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, fullPath: string, stat: fs.Stats, format: string) {
-  if (!isWithinRealDir(root, fullPath, stat)) return sendError(res, req, 403, "workspace.outsideRoot");
-  if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendError(res, req, 413, "server.documentTooLarge");
+function setLocalFileCors(req: IncomingMessage, res: ServerResponse): void {
   const origin = req.headers.origin;
   if (origin === "null" || (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
     res.setHeader("Access-Control-Allow-Origin", origin);
   }
+}
+
+function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, fullPath: string, stat: fs.Stats, format: string) {
+  if (!isWithinRealDir(root, fullPath, stat)) return sendError(res, req, 403, "workspace.outsideRoot");
+  if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendError(res, req, 413, "server.documentTooLarge");
+  setLocalFileCors(req, res);
   res.setHeader("Content-Type", documentMimes.get(format)!);
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "no-store");
@@ -3992,11 +3996,32 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channelId = decodeURIComponent(chFileRawMatch[1]);
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        const relPath = url.searchParams.get("path") || "";
+        if (url.searchParams.get("download") === "1") {
+          const location = getChannelUploadLocation(channel);
+          const name = path.posix.basename(relPath);
+          if (!location || name.includes("\\") || relPath !== `${location.relPrefix}/${name}`) {
+            return sendError(res, req, 403, "workspace.outsideRoot");
+          }
+          const fullPath = resolveSafeBotPath(location.targetDir, name);
+          if (!fullPath) return sendError(res, req, 403, "workspace.outsideRoot");
+          const stat = fs.statSync(fullPath, { throwIfNoEntry: false });
+          if (!stat?.isFile()) return sendError(res, req, 404, "file.notFound");
+          if (!isWithinRealDir(location.targetDir, fullPath, stat) || !isWithinRealDir(path.dirname(location.targetDir), fullPath, stat)) {
+            return sendError(res, req, 403, "workspace.outsideRoot");
+          }
+          if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendError(res, req, 413, "server.fileTooLargePreview");
+          setLocalFileCors(req, res);
+          res.setHeader("Content-Type", "application/octet-stream");
+          res.setHeader("X-Content-Type-Options", "nosniff");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(await fs.promises.readFile(fullPath));
+          return;
+        }
         if (channel.hostId) {
           if (!ssh.authorized(req)) {
             return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
           }
-          const relPath = url.searchParams.get("path") || "";
           const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
           if (!remotePath) return sendJson(res, 400, { error: "Invalid file path" });
           try {
@@ -4022,7 +4047,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法读取远程文件" });
           }
         }
-        const relPath = url.searchParams.get("path") || "";
         const workspaceFile = url.searchParams.get("scope") === "workspace";
         let fullPath: string | null = null;
         let containmentDir: string | null = null;
