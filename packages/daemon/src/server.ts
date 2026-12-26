@@ -1395,7 +1395,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
             if (!mapping) return { handled: false };
             const locale = resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
-            const result = await desktopControl.request(ev.action, { force: ev.force });
+            const result = await desktopControl.request(ev.action, {
+              force: ev.force,
+              source: "gateway",
+              deferUntilIdle: false,
+            });
             return {
               handled: true,
               message: formatDesktopControlResult(result, locale, { includeFeishuForceHint: true }),
@@ -1516,7 +1520,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
   const { projectRuns, checkpoints } = collabEngine;
   const windowOccupancy = new WindowOccupancy();
-  const desktopControl = options.desktopControl ?? new DesktopControlService();
+  const desktopControl = options.desktopControl ?? new DesktopControlService({
+    hasActiveWork: () => collabEngine.hasActiveWork(),
+  });
+  desktopControl.setHasActiveWork(() => collabEngine.hasActiveWork(), { onlyIfUnset: true });
   collabEngine.setDesktopControl(desktopControl);
   const recovery = new CheckpointRecovery(db, collabEngine,
     options.windowOccupancy ?? (async target => {

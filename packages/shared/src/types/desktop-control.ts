@@ -5,6 +5,8 @@ export const DESKTOP_CONTROL_DEFAULT_TIMEOUT_MS = 3000;
 
 export type DesktopControlAction = "reload-ui" | "restart";
 
+export type DesktopControlSource = "tool" | "gateway" | "api";
+
 export type DesktopControlToolAction = "reload_ui" | "restart_app" | "status";
 
 export type DesktopControlErrorCode =
@@ -35,6 +37,7 @@ export interface DesktopControlResponse {
   action?: DesktopControlAction;
   alreadyScheduled?: boolean;
   scheduledDelayMs?: number;
+  forced?: boolean;
   busy?: boolean;
   reason?: string;
   errorCode?: DesktopControlErrorCode;
@@ -49,6 +52,8 @@ export interface DesktopControlResult {
   action: DesktopControlAction;
   alreadyScheduled?: boolean;
   scheduledDelayMs?: number;
+  forced?: boolean;
+  waitingForIdle?: boolean;
   busy?: boolean;
   reason?: string;
   errorCode?: DesktopControlErrorCode;
@@ -62,6 +67,14 @@ export interface DesktopControlPendingRestart {
   scheduledAt: number;
   delayMs: number;
   force: boolean;
+  waitingForIdle?: boolean;
+  source?: DesktopControlSource;
+  waitingInfo?: {
+    activeWork?: boolean;
+    terminalCount?: number;
+    remoteTerminalCount?: number;
+    reason?: string;
+  };
 }
 
 export interface DesktopControlStatus {

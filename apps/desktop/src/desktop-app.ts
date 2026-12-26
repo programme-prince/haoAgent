@@ -52,10 +52,12 @@ async function performRemoteRestart(): Promise<void> {
   if (remoteRestartInProgress) return;
   remoteRestartInProgress = true;
   closeApproved = true;
+  let hidMainWindow = false;
   try {
     await terminals?.shutdown();
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.hide();
+      hidMainWindow = true;
     }
     await shutdownDaemonGracefully();
     app.relaunch();
@@ -63,6 +65,9 @@ async function performRemoteRestart(): Promise<void> {
   } catch (err) {
     remoteRestartInProgress = false;
     closeApproved = false;
+    if (hidMainWindow && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+    }
     throw err;
   }
 }
@@ -156,7 +161,7 @@ function shutdownDaemonGracefully(timeoutMs = 6000): Promise<void> {
 }
 
 async function requestClose(win: BrowserWindow, action: "close" | "quit" | "relaunch"): Promise<void> {
-  if (checkingClose || win.isDestroyed()) return;
+  if (remoteRestartInProgress || checkingClose || win.isDestroyed()) return;
   checkingClose = true;
   try {
     if (sessionWindows?.hasChildren()) {
@@ -224,7 +229,9 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
     }
   } finally {
     checkingClose = false;
-    closeApproved = false;
+    if (!remoteRestartInProgress) {
+      closeApproved = false;
+    }
   }
 }
 

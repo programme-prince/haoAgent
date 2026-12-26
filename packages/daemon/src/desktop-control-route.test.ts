@@ -147,5 +147,39 @@ describe("desktop control HTTP routes", () => {
     expect(unmanagedRes.status).toBe(409);
     const unmanagedBody = (await unmanagedRes.json()) as { errorCode: string };
     expect(unmanagedBody.errorCode).toBe("desktop_not_managed");
+
+    connected = true;
+    const badDefer = await fetch(`${daemon.baseUrl}/api/v1/desktop/control`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ action: "restart_app", defer_until_idle: "yes" }),
+    });
+    expect(badDefer.status).toBe(400);
+
+    const mixedBadDelay = await fetch(`${daemon.baseUrl}/api/v1/desktop/control`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ action: "restart_app", delayMs: 2000, delay_ms: "bad" }),
+    });
+    expect(mixedBadDelay.status).toBe(400);
+
+    const mixedBadDefer = await fetch(`${daemon.baseUrl}/api/v1/desktop/control`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ action: "restart_app", deferUntilIdle: true, defer_until_idle: "bad" }),
+    });
+    expect(mixedBadDefer.status).toBe(400);
+
+    const deferredRes = await fetch(`${daemon.baseUrl}/api/v1/desktop/control`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ action: "restart_app", defer_until_idle: true, delay_ms: 3000 }),
+    });
+    expect(deferredRes.status).toBe(200);
+    const deferredBody = (await deferredRes.json()) as { ok: boolean; waitingForIdle: boolean };
+    expect(deferredBody.ok).toBe(true);
+    expect(deferredBody.waitingForIdle).toBe(true);
+    // Should not send IPC until idle monitor ticks
+    expect(sentActions).toHaveLength(2);
   });
 });

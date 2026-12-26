@@ -157,6 +157,10 @@ export const ZH_CN_SERVER_ERRORS = {
   "desktopControl.reloadScheduled": "已触发桌面端界面刷新（不影响后台任务与终端）。",
   "desktopControl.restartScheduled": "已安排在 {{seconds}} 秒后重启桌面端。",
   "desktopControl.restartAlreadyScheduled": "桌面端重启已在队列中，预计 {{seconds}} 秒后执行。",
+  "desktopControl.restartForcedScheduled": "已强制安排在 {{seconds}} 秒后重启桌面端（注意：正在运行的任务将被中断，未保留的本地/远程终端可能被关闭）。",
+  "desktopControl.restartForcedAlreadyScheduled": "强制重启已在队列中，预计 {{seconds}} 秒后执行（正在运行的任务将被中断，未保留的本地/远程终端可能被关闭）。",
+  "desktopControl.restartWaitingForIdle": "已安排重启桌面端：将在当前任务结束后自动重启（若仍有其他任务、排队或终端运行，将继续等待空闲）。",
+  "desktopControl.restartWaitingForIdleAlready": "桌面端重启已在等待队列中，将在当前任务与终端全部空闲后自动重启。",
   "desktopControl.busy": "当前桌面端忙碌，已拒绝重启：{{reason}}",
   "desktopControl.busyActiveWork": "仍有任务正在运行或排队",
   "desktopControl.busyUnknownWork": "暂时无法确认后台任务状态",
@@ -168,8 +172,10 @@ export const ZH_CN_SERVER_ERRORS = {
   "desktopControl.statusManaged": "桌面端控制通道已连接。",
   "desktopControl.statusUnmanaged": "当前 daemon 未由桌面端托管（可能为外部独立进程），无法远程刷新或重启。",
   "desktopControl.statusPendingRestart": "桌面端控制通道已连接，已安排约 {{seconds}} 秒后重启。",
+  "desktopControl.statusWaitingForIdle": "桌面端控制通道已连接，已安排在当前任务与终端全部空闲后自动重启。",
+  "desktopControl.statusWaitingForIdleWithReason": "桌面端控制通道已连接，正在等待空闲后自动重启（当前：{{reason}}）。",
   "desktopControl.unavailable": "当前环境未启用桌面端控制服务。",
-  "desktopControl.feishuBusyHint": "如需强制重启，请发送 {{cmd}}。",
+  "desktopControl.feishuBusyHint": "如需强制重启，请发送 {{cmd}}（注意：强制重启会中断正在运行的任务并可能关闭未保留的终端）。",
 } as const;
 
 export const EN_US_SERVER_ERRORS: Record<keyof typeof ZH_CN_SERVER_ERRORS, string> = {
@@ -276,6 +282,10 @@ export const EN_US_SERVER_ERRORS: Record<keyof typeof ZH_CN_SERVER_ERRORS, strin
   "desktopControl.reloadScheduled": "Desktop UI reload triggered (background tasks and terminals are unaffected).",
   "desktopControl.restartScheduled": "Desktop restart scheduled in {{seconds}} second(s).",
   "desktopControl.restartAlreadyScheduled": "A desktop restart is already scheduled in {{seconds}} second(s).",
+  "desktopControl.restartForcedScheduled": "Forced desktop restart scheduled in {{seconds}} second(s) (warning: running tasks will be interrupted and non-preserved local/remote terminals may be killed).",
+  "desktopControl.restartForcedAlreadyScheduled": "A forced desktop restart is already scheduled in {{seconds}} second(s) (running tasks will be interrupted and non-preserved local/remote terminals may be killed).",
+  "desktopControl.restartWaitingForIdle": "Desktop restart scheduled: it will automatically restart once the current task finishes (and will keep waiting while other tasks, queued turns, or terminals remain active).",
+  "desktopControl.restartWaitingForIdleAlready": "A desktop restart is already waiting for active tasks and terminals to become idle.",
   "desktopControl.busy": "Desktop app is busy and restart was refused: {{reason}}",
   "desktopControl.busyActiveWork": "tasks are still running or queued",
   "desktopControl.busyUnknownWork": "unable to verify background task status",
@@ -287,6 +297,8 @@ export const EN_US_SERVER_ERRORS: Record<keyof typeof ZH_CN_SERVER_ERRORS, strin
   "desktopControl.statusManaged": "Desktop control channel is connected.",
   "desktopControl.statusUnmanaged": "Daemon is not managed by the desktop app (may be running standalone); remote reload and restart are unavailable.",
   "desktopControl.statusPendingRestart": "Desktop control channel is connected; restart scheduled in about {{seconds}} second(s).",
+  "desktopControl.statusWaitingForIdle": "Desktop control channel is connected; restart is waiting for active tasks and terminals to become idle.",
+  "desktopControl.statusWaitingForIdleWithReason": "Desktop control channel is connected; waiting to restart when idle (current: {{reason}}).",
   "desktopControl.unavailable": "Desktop control service is unavailable in this environment.",
-  "desktopControl.feishuBusyHint": "Send {{cmd}} to force restart.",
+  "desktopControl.feishuBusyHint": "Send {{cmd}} to force restart (warning: this interrupts running tasks and may kill non-preserved terminals).",
 };

@@ -9,6 +9,7 @@ import {
   type DesktopControlPendingRestart,
   type DesktopControlRequest,
   type DesktopControlResult,
+  type DesktopControlSource,
   type DesktopControlStatus,
   type ResolvedUiLocale,
 } from "@haoagent/shared";
@@ -19,14 +20,34 @@ interface PendingRequestEntry {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface DeferredRestartState {
+  scheduledAt: number;
+  delayMs: number;
+  source: DesktopControlSource;
+  timer: ReturnType<typeof setTimeout> | null;
+  dispatchInFlight: boolean;
+  waitingInfo?: DesktopControlPendingRestart["waitingInfo"];
+}
+
+export interface DesktopControlRequestOptions {
+  delayMs?: number;
+  force?: boolean;
+  timeoutMs?: number;
+  source?: DesktopControlSource;
+  deferUntilIdle?: boolean;
+}
+
 export interface DesktopControlServiceOptions {
   isConnected?: () => boolean;
   send?: (msg: DesktopControlRequest) => void;
+  hasActiveWork?: () => boolean;
+  idlePollMs?: number;
   timeoutMs?: number;
   now?: () => number;
 }
 
 const PENDING_RESTART_GRACE_MS = 5000;
+const DEFAULT_IDLE_POLL_MS = 1000;
 
 function formatDelaySeconds(delayMs: number): string {
   const safeMs = Math.max(0, delayMs);
@@ -78,6 +99,24 @@ export function formatDesktopControlStatus(
     return formatMessage("desktopControl.statusUnmanaged", locale);
   }
   if (status.pendingRestart) {
+    if (status.pendingRestart.waitingForIdle) {
+      if (status.pendingRestart.waitingInfo) {
+        const info = status.pendingRestart.waitingInfo;
+        const reason = buildBusyReason(
+          {
+            ok: false,
+            action: "restart",
+            activeWork: info.activeWork,
+            terminalCount: info.terminalCount,
+            remoteTerminalCount: info.remoteTerminalCount,
+            reason: info.reason,
+          },
+          locale
+        );
+        return formatMessage("desktopControl.statusWaitingForIdleWithReason", locale, { reason });
+      }
+      return formatMessage("desktopControl.statusWaitingForIdle", locale);
+    }
     const remaining = Math.max(0, status.pendingRestart.scheduledAt + status.pendingRestart.delayMs - nowMs);
     return formatMessage("desktopControl.statusPendingRestart", locale, {
       seconds: formatDelaySeconds(remaining),
@@ -95,7 +134,24 @@ export function formatDesktopControlResult(
     if (result.action === "reload-ui") {
       return formatMessage("desktopControl.reloadScheduled", locale);
     }
+    if (result.waitingForIdle) {
+      return formatMessage(
+        result.alreadyScheduled
+          ? "desktopControl.restartWaitingForIdleAlready"
+          : "desktopControl.restartWaitingForIdle",
+        locale
+      );
+    }
     const seconds = formatDelaySeconds(result.scheduledDelayMs ?? 0);
+    if (result.forced) {
+      return formatMessage(
+        result.alreadyScheduled
+          ? "desktopControl.restartForcedAlreadyScheduled"
+          : "desktopControl.restartForcedScheduled",
+        locale,
+        { seconds }
+      );
+    }
     if (result.alreadyScheduled) {
       return formatMessage("desktopControl.restartAlreadyScheduled", locale, { seconds });
     }
@@ -133,11 +189,14 @@ export function formatDesktopControlResult(
 export class DesktopControlService {
   private readonly isConnectedFn: () => boolean;
   private readonly sendFn: (msg: DesktopControlRequest) => void;
+  private hasActiveWorkFn?: () => boolean;
+  private readonly idlePollMs: number;
   private readonly defaultTimeoutMs: number;
   private readonly now: () => number;
   private readonly pending = new Map<string, PendingRequestEntry>();
   private readonly inFlight = new Map<string, Promise<DesktopControlResult>>();
   private pendingRestart: DesktopControlPendingRestart | null = null;
+  private deferredRestart: DeferredRestartState | null = null;
 
   constructor(options?: DesktopControlServiceOptions) {
     this.isConnectedFn =
@@ -150,8 +209,18 @@ export class DesktopControlService {
         }
         process.send(msg);
       });
+    this.hasActiveWorkFn = options?.hasActiveWork;
+    this.idlePollMs =
+      typeof options?.idlePollMs === "number" && Number.isFinite(options.idlePollMs) && options.idlePollMs > 0
+        ? Math.max(10, Math.round(options.idlePollMs))
+        : DEFAULT_IDLE_POLL_MS;
     this.defaultTimeoutMs = options?.timeoutMs ?? DESKTOP_CONTROL_DEFAULT_TIMEOUT_MS;
     this.now = options?.now ?? (() => Date.now());
+  }
+
+  setHasActiveWork(fn: () => boolean, options?: { onlyIfUnset?: boolean }): void {
+    if (options?.onlyIfUnset && this.hasActiveWorkFn) return;
+    this.hasActiveWorkFn = fn;
   }
 
   isManaged(): boolean {
@@ -162,7 +231,96 @@ export class DesktopControlService {
     }
   }
 
+  private clearDeferredRestart(): void {
+    if (!this.deferredRestart) return;
+    if (this.deferredRestart.timer) {
+      clearTimeout(this.deferredRestart.timer);
+    }
+    this.deferredRestart = null;
+  }
+
+  private scheduleDeferredPoll(entry: DeferredRestartState): void {
+    if (this.deferredRestart !== entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      void this.tickDeferredRestart(entry);
+    }, this.idlePollMs);
+    entry.timer.unref?.();
+  }
+
+  private async tickDeferredRestart(entry: DeferredRestartState): Promise<void> {
+    if (this.deferredRestart !== entry) return;
+    if (!this.isManaged()) {
+      this.clearDeferredRestart();
+      this.pendingRestart = null;
+      return;
+    }
+    if (entry.dispatchInFlight) return;
+
+    let active = true;
+    try {
+      active = this.hasActiveWorkFn ? this.hasActiveWorkFn() : true;
+    } catch {
+      active = true;
+    }
+    if (active) {
+      entry.waitingInfo = { activeWork: true };
+      this.scheduleDeferredPoll(entry);
+      return;
+    }
+
+    entry.dispatchInFlight = true;
+    try {
+      const result = await this.sendIpcRequest("restart", {
+        delayMs: entry.delayMs,
+        force: false,
+      });
+      if (this.deferredRestart !== entry) return;
+      if (result.ok) {
+        const resolvedDelay = result.scheduledDelayMs ?? entry.delayMs;
+        this.clearDeferredRestart();
+        this.pendingRestart = {
+          scheduledAt: this.now(),
+          delayMs: resolvedDelay,
+          force: false,
+          waitingForIdle: false,
+          source: entry.source,
+        };
+        return;
+      }
+      if (result.busy || result.errorCode === "desktop_busy") {
+        entry.waitingInfo = {
+          ...(result.activeWork !== undefined ? { activeWork: result.activeWork } : {}),
+          ...(result.terminalCount !== undefined ? { terminalCount: result.terminalCount } : {}),
+          ...(result.remoteTerminalCount !== undefined ? { remoteTerminalCount: result.remoteTerminalCount } : {}),
+          ...(result.reason ? { reason: result.reason } : {}),
+        };
+        this.scheduleDeferredPoll(entry);
+        return;
+      }
+      if (result.errorCode === "desktop_timeout") {
+        this.scheduleDeferredPoll(entry);
+        return;
+      }
+      // Fatal error (unmanaged, ipc failed, invalid request): stop retrying.
+      this.clearDeferredRestart();
+    } finally {
+      entry.dispatchInFlight = false;
+    }
+  }
+
   private getActivePendingRestart(allowGrace = false): DesktopControlPendingRestart | null {
+    if (this.deferredRestart) {
+      return {
+        scheduledAt: this.deferredRestart.scheduledAt,
+        delayMs: this.deferredRestart.delayMs,
+        force: false,
+        waitingForIdle: true,
+        source: this.deferredRestart.source,
+        ...(this.deferredRestart.waitingInfo ? { waitingInfo: { ...this.deferredRestart.waitingInfo } } : {}),
+      };
+    }
     if (!this.pendingRestart) return null;
     const expiry =
       this.pendingRestart.scheduledAt +
@@ -180,6 +338,7 @@ export class DesktopControlService {
   getStatus(): DesktopControlStatus {
     const connected = this.isManaged();
     if (!connected) {
+      this.clearDeferredRestart();
       this.pendingRestart = null;
     }
     return {
@@ -204,6 +363,7 @@ export class DesktopControlService {
       action: msg.action ?? entry.action,
       ...(msg.alreadyScheduled !== undefined ? { alreadyScheduled: msg.alreadyScheduled } : {}),
       ...(msg.scheduledDelayMs !== undefined ? { scheduledDelayMs: msg.scheduledDelayMs } : {}),
+      ...(msg.forced !== undefined ? { forced: msg.forced } : {}),
       ...(msg.busy !== undefined ? { busy: msg.busy } : {}),
       ...(typeof msg.reason === "string" ? { reason: msg.reason } : {}),
       ...(errorCode ? { errorCode } : {}),
@@ -217,6 +377,7 @@ export class DesktopControlService {
   }
 
   lost(): void {
+    this.clearDeferredRestart();
     this.pendingRestart = null;
     for (const [id, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
@@ -231,6 +392,7 @@ export class DesktopControlService {
   }
 
   dispose(): void {
+    this.clearDeferredRestart();
     this.pendingRestart = null;
     for (const [id, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
@@ -248,40 +410,16 @@ export class DesktopControlService {
     return this.request("reload-ui", { timeoutMs });
   }
 
-  restart(options?: { delayMs?: number; force?: boolean; timeoutMs?: number }): Promise<DesktopControlResult> {
+  restart(options?: DesktopControlRequestOptions): Promise<DesktopControlResult> {
     return this.request("restart", options);
   }
 
-  async request(
+  private sendIpcRequest(
     action: DesktopControlAction,
-    options?: { delayMs?: number; force?: boolean; timeoutMs?: number }
+    options?: { delayMs?: number; force?: boolean; timeoutMs?: number; source?: DesktopControlSource }
   ): Promise<DesktopControlResult> {
-    if (!this.isManaged()) {
-      this.pendingRestart = null;
-      return {
-        ok: false,
-        action,
-        errorCode: "desktop_not_managed",
-        error: "Daemon is not managed by the desktop app",
-      };
-    }
-
-    const force = Boolean(options?.force);
+    const force = options?.force === true;
     const delayMs = action === "restart" ? normalizeDesktopRestartDelayMs(options?.delayMs) : undefined;
-
-    if (action === "restart") {
-      const existing = this.getActivePendingRestart(false);
-      if (existing) {
-        const remaining = Math.max(0, existing.scheduledAt + existing.delayMs - this.now());
-        return {
-          ok: true,
-          action: "restart",
-          alreadyScheduled: true,
-          scheduledDelayMs: remaining,
-        };
-      }
-    }
-
     const flightKey = action === "restart" ? `restart:${force ? "1" : "0"}` : action;
     const existingFlight = this.inFlight.get(flightKey);
     if (existingFlight) {
@@ -331,17 +469,35 @@ export class DesktopControlService {
         }
       }
     }).then((result) => {
-      if (action === "restart" && result.ok) {
-        const resolvedDelay = result.scheduledDelayMs ?? delayMs ?? 0;
-        if (!result.alreadyScheduled || !this.getActivePendingRestart(true)) {
+      const normalizedResult: DesktopControlResult =
+        action === "restart" && result.ok && (force || result.forced)
+          ? { ...result, forced: true }
+          : result;
+      if (action === "restart" && normalizedResult.ok) {
+        const resolvedDelay = normalizedResult.scheduledDelayMs ?? delayMs ?? 0;
+        const resultForced = Boolean(force || normalizedResult.forced);
+        const alreadyForced = Boolean(this.pendingRestart?.force && !this.pendingRestart.waitingForIdle);
+        if (this.deferredRestart && (resultForced || !alreadyForced)) {
+          this.clearDeferredRestart();
+        }
+        if (alreadyForced && !resultForced) {
+          return {
+            ...normalizedResult,
+            alreadyScheduled: true,
+            forced: true,
+          };
+        }
+        if (!normalizedResult.alreadyScheduled || !this.pendingRestart || (resultForced && !this.pendingRestart.force)) {
           this.pendingRestart = {
             scheduledAt: this.now(),
             delayMs: resolvedDelay,
-            force,
+            force: resultForced,
+            waitingForIdle: false,
+            ...(options?.source ? { source: options.source } : {}),
           };
         }
       }
-      return result;
+      return normalizedResult;
     }).finally(() => {
       if (this.inFlight.get(flightKey) === promise) {
         this.inFlight.delete(flightKey);
@@ -350,5 +506,101 @@ export class DesktopControlService {
 
     this.inFlight.set(flightKey, promise);
     return promise;
+  }
+
+  async request(
+    action: DesktopControlAction,
+    options?: DesktopControlRequestOptions
+  ): Promise<DesktopControlResult> {
+    if (!this.isManaged()) {
+      this.clearDeferredRestart();
+      this.pendingRestart = null;
+      return {
+        ok: false,
+        action,
+        errorCode: "desktop_not_managed",
+        error: "Daemon is not managed by the desktop app",
+      };
+    }
+
+    const force = options?.force === true;
+    const source: DesktopControlSource = options?.source ?? "api";
+    const deferUntilIdle =
+      action === "restart" &&
+      !force &&
+      (options?.deferUntilIdle !== undefined ? options.deferUntilIdle : source === "tool");
+    const delayMs = action === "restart" ? normalizeDesktopRestartDelayMs(options?.delayMs) : undefined;
+
+    if (action === "restart") {
+      // Explicit force cancels any waiting deferred restart and proceeds straight to desktop IPC.
+      if (force && this.deferredRestart) {
+        this.clearDeferredRestart();
+      }
+
+      if (this.deferredRestart && !force) {
+        if (deferUntilIdle) {
+          return {
+            ok: true,
+            action: "restart",
+            waitingForIdle: true,
+            alreadyScheduled: true,
+            scheduledDelayMs: this.deferredRestart.delayMs,
+          };
+        }
+        // Gateway/API non-force request while a tool restart is waiting: ask desktop directly
+        // so the user gets an immediate accurate busy response (with force hint) rather than false countdown.
+        return this.sendIpcRequest("restart", {
+          delayMs,
+          force: false,
+          timeoutMs: options?.timeoutMs,
+          source,
+        });
+      }
+
+      const existing = this.getActivePendingRestart(false);
+      if (existing && !existing.waitingForIdle && (!force || existing.force)) {
+        const remaining = Math.max(0, existing.scheduledAt + existing.delayMs - this.now());
+        return {
+          ok: true,
+          action: "restart",
+          alreadyScheduled: true,
+          scheduledDelayMs: remaining,
+          ...(existing.force ? { forced: true } : {}),
+        };
+      }
+
+      if (deferUntilIdle && this.hasActiveWorkFn) {
+        let active = true;
+        try {
+          active = this.hasActiveWorkFn();
+        } catch {
+          active = true;
+        }
+        const entry: DeferredRestartState = {
+          scheduledAt: this.now(),
+          delayMs: delayMs ?? normalizeDesktopRestartDelayMs(undefined),
+          source,
+          timer: null,
+          dispatchInFlight: false,
+          ...(active ? { waitingInfo: { activeWork: true } } : {}),
+        };
+        this.deferredRestart = entry;
+        this.scheduleDeferredPoll(entry);
+        return {
+          ok: true,
+          action: "restart",
+          waitingForIdle: true,
+          alreadyScheduled: false,
+          scheduledDelayMs: entry.delayMs,
+        };
+      }
+    }
+
+    return this.sendIpcRequest(action, {
+      delayMs,
+      force,
+      timeoutMs: options?.timeoutMs,
+      source,
+    });
   }
 }

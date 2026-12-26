@@ -582,6 +582,10 @@
     "reloadScheduled": "已触发桌面端界面刷新（不影响后台任务与终端）。",
     "restartScheduled": "已安排在 {{seconds}} 秒后重启桌面端。",
     "restartAlreadyScheduled": "桌面端重启已在队列中，预计 {{seconds}} 秒后执行。",
+    "restartForcedScheduled": "已强制安排在 {{seconds}} 秒后重启桌面端（注意：正在运行的任务将被中断，未保留的本地/远程终端可能被关闭）。",
+    "restartForcedAlreadyScheduled": "强制重启已在队列中，预计 {{seconds}} 秒后执行（正在运行的任务将被中断，未保留的本地/远程终端可能被关闭）。",
+    "restartWaitingForIdle": "已安排重启桌面端：将在当前任务结束后自动重启（若仍有其他任务、排队或终端运行，将继续等待空闲）。",
+    "restartWaitingForIdleAlready": "桌面端重启已在等待队列中，将在当前任务与终端全部空闲后自动重启。",
     "busy": "当前桌面端忙碌，已拒绝重启：{{reason}}",
     "busyActiveWork": "仍有任务正在运行或排队",
     "busyUnknownWork": "暂时无法确认后台任务状态",
@@ -593,7 +597,9 @@
     "statusManaged": "桌面端控制通道已连接。",
     "statusUnmanaged": "当前 daemon 未由桌面端托管（可能为外部独立进程），无法远程刷新或重启。",
     "statusPendingRestart": "桌面端控制通道已连接，已安排约 {{seconds}} 秒后重启。",
+    "statusWaitingForIdle": "桌面端控制通道已连接，已安排在当前任务与终端全部空闲后自动重启。",
+    "statusWaitingForIdleWithReason": "桌面端控制通道已连接，正在等待空闲后自动重启（当前：{{reason}}）。",
     "unavailable": "当前环境未启用桌面端控制服务。",
-    "feishuBusyHint": "如需强制重启，请发送 {{cmd}}。"
+    "feishuBusyHint": "如需强制重启，请发送 {{cmd}}（注意：强制重启会中断正在运行的任务并可能关闭未保留的终端）。"
   }
 }

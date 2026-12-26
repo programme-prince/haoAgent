@@ -109,10 +109,23 @@ export function createDesktopControlHandler(deps: DesktopControlDeps): DesktopCo
     }
 
     if (action === "restart") {
-      if (restarting || pendingRestart) {
-        const remainingMs = pendingRestart
-          ? Math.max(0, pendingRestart.scheduledAt + pendingRestart.delayMs - now())
-          : 0;
+      const delayMs = normalizeDesktopRestartDelayMs(options?.delayMs);
+      const force = options?.force === true;
+
+      if (restarting) {
+        return {
+          type: "desktop_control_response",
+          requestId,
+          ok: true,
+          action,
+          alreadyScheduled: true,
+          scheduledDelayMs: 0,
+          ...(force ? { forced: true } : {}),
+        };
+      }
+
+      if (pendingRestart && (!force || pendingRestart.force)) {
+        const remainingMs = Math.max(0, pendingRestart.scheduledAt + pendingRestart.delayMs - now());
         return {
           type: "desktop_control_response",
           requestId,
@@ -120,13 +133,11 @@ export function createDesktopControlHandler(deps: DesktopControlDeps): DesktopCo
           action,
           alreadyScheduled: true,
           scheduledDelayMs: remainingMs,
+          ...(pendingRestart.force ? { forced: true } : {}),
         };
       }
 
-      const delayMs = normalizeDesktopRestartDelayMs(options?.delayMs);
-      const force = options?.force === true;
-
-      if (!force) {
+      const inspectBusy = async () => {
         let health: { activeWork?: boolean } | null = null;
         try {
           health = await deps.checkHealth();
@@ -135,7 +146,12 @@ export function createDesktopControlHandler(deps: DesktopControlDeps): DesktopCo
         }
         const { count: terminalCount, remoteCount } = deps.getTerminalCounts();
         const activeWork = health?.activeWork;
-        if (activeWork !== false || terminalCount > 0) {
+        return { activeWork, terminalCount, remoteCount, isBusy: activeWork !== false || terminalCount > 0 };
+      };
+
+      if (!force) {
+        const { activeWork, terminalCount, remoteCount, isBusy } = await inspectBusy();
+        if (isBusy) {
           const reason = buildBusyReason(locale, activeWork, terminalCount, remoteCount);
           return {
             type: "desktop_control_response",
@@ -153,18 +169,59 @@ export function createDesktopControlHandler(deps: DesktopControlDeps): DesktopCo
         }
       }
 
+      // If a non-force restart was pending and an explicit force request arrives, replace it.
+      if (restarting) {
+        return {
+          type: "desktop_control_response",
+          requestId,
+          ok: true,
+          action,
+          alreadyScheduled: true,
+          scheduledDelayMs: 0,
+          ...(force ? { forced: true } : {}),
+        };
+      }
+      if (pendingRestart && (!force || pendingRestart.force)) {
+        const remainingMs = Math.max(0, pendingRestart.scheduledAt + pendingRestart.delayMs - now());
+        return {
+          type: "desktop_control_response",
+          requestId,
+          ok: true,
+          action,
+          alreadyScheduled: true,
+          scheduledDelayMs: remainingMs,
+          ...(pendingRestart.force ? { forced: true } : {}),
+        };
+      }
+      if (pendingRestart && force && !pendingRestart.force) {
+        cancelPendingRestart();
+      }
+
       // Schedule after returning ok so the IPC response flushes before daemon shutdown.
       const scheduledAt = now();
       const timer = setTimer(() => {
-        pendingRestart = null;
-        if (restarting) return;
-        restarting = true;
-        void Promise.resolve()
-          .then(() => deps.performRestart())
-          .catch((err) => {
+        void (async () => {
+          if (restarting || pendingRestart?.timer !== timer) return;
+          if (!force) {
+            const { activeWork, terminalCount, remoteCount, isBusy } = await inspectBusy();
+            if (restarting || pendingRestart?.timer !== timer) return;
+            if (isBusy) {
+              const reason = buildBusyReason(locale, activeWork, terminalCount, remoteCount);
+              pendingRestart = null;
+              log(`[haoAgent Desktop] Non-force restart aborted because system became busy: ${reason}`);
+              return;
+            }
+          }
+          if (restarting || pendingRestart?.timer !== timer) return;
+          pendingRestart = null;
+          restarting = true;
+          try {
+            await deps.performRestart();
+          } catch (err) {
             restarting = false;
             log(`[haoAgent Desktop] Remote restart failed: ${err instanceof Error ? err.message : String(err)}`);
-          });
+          }
+        })();
       }, delayMs);
 
       pendingRestart = { scheduledAt, delayMs, force, timer };
@@ -176,6 +233,7 @@ export function createDesktopControlHandler(deps: DesktopControlDeps): DesktopCo
         action,
         alreadyScheduled: false,
         scheduledDelayMs: delayMs,
+        ...(force ? { forced: true } : {}),
       };
     }
 

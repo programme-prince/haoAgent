@@ -201,12 +201,17 @@ describe("Hub MCP bilingual tool definitions and outputs", () => {
   });
 
   it("validates control_desktop arguments and delegates to bridge", async () => {
-    const calls: Array<{ action: string; delayMs?: number; force?: boolean }> = [];
+    const calls: Array<{ action: string; delayMs?: number; force?: boolean; deferUntilIdle?: boolean }> = [];
     const bridge = {
       ...makeBridge(() => "en-US"),
       controlDesktop: async (
         _ctx: HubCallerContext,
-        params: { action: "reload_ui" | "restart_app" | "status"; delayMs?: number; force?: boolean }
+        params: {
+          action: "reload_ui" | "restart_app" | "status";
+          delayMs?: number;
+          force?: boolean;
+          deferUntilIdle?: boolean;
+        }
       ) => {
         calls.push(params);
         return { ok: true, action: params.action, message: "ok" };
@@ -235,17 +240,27 @@ describe("Hub MCP bilingual tool definitions and outputs", () => {
     })) as { result: { isError?: boolean } };
     expect(invalidForce.result.isError).toBe(true);
 
-    const valid = (await handler.handleJsonRpc(callerCtx, {
+    const invalidDefer = (await handler.handleJsonRpc(callerCtx, {
       id: 4,
       method: "tools/call",
-      params: { name: "control_desktop", arguments: { action: "restart_app", delay_ms: 1500, force: true } },
+      params: { name: "control_desktop", arguments: { action: "restart_app", defer_until_idle: "later" } },
+    })) as { result: { isError?: boolean } };
+    expect(invalidDefer.result.isError).toBe(true);
+
+    const valid = (await handler.handleJsonRpc(callerCtx, {
+      id: 5,
+      method: "tools/call",
+      params: {
+        name: "control_desktop",
+        arguments: { action: "restart_app", delay_ms: 1500, force: true, defer_until_idle: false },
+      },
     })) as { result: { isError?: boolean } };
     expect(valid.result.isError).toBeFalsy();
-    expect(calls).toEqual([{ action: "restart_app", delayMs: 1500, force: true }]);
+    expect(calls).toEqual([{ action: "restart_app", delayMs: 1500, force: true, deferUntilIdle: false }]);
 
     const unavailableHandler = new HubMcpHandler(makeBridge(() => "en-US"));
     const unavailable = (await unavailableHandler.handleJsonRpc(callerCtx, {
-      id: 5,
+      id: 6,
       method: "tools/call",
       params: { name: "control_desktop", arguments: { action: "status" } },
     })) as { result: { isError?: boolean; content: Array<{ text: string }> } };

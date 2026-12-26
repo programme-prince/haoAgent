@@ -52,19 +52,34 @@ export const handleDesktopControlRoute: AlmaRouteHandler = async (ctx, req, res,
       return true;
     }
 
-    const rawDelay = rawBody.delayMs !== undefined ? rawBody.delayMs : rawBody.delay_ms;
-    if (rawDelay !== undefined && (typeof rawDelay !== "number" || !Number.isFinite(rawDelay))) {
+    if (rawBody.delayMs !== undefined && (typeof rawBody.delayMs !== "number" || !Number.isFinite(rawBody.delayMs))) {
       ctx.sendJson(res, 400, { error: formatMessage("desktopControl.invalidRequest", locale) });
       return true;
     }
+    if (rawBody.delay_ms !== undefined && (typeof rawBody.delay_ms !== "number" || !Number.isFinite(rawBody.delay_ms))) {
+      ctx.sendJson(res, 400, { error: formatMessage("desktopControl.invalidRequest", locale) });
+      return true;
+    }
+    const rawDelay = rawBody.delayMs !== undefined ? rawBody.delayMs : rawBody.delay_ms;
     if (rawBody.force !== undefined && typeof rawBody.force !== "boolean") {
       ctx.sendJson(res, 400, { error: formatMessage("desktopControl.invalidRequest", locale) });
       return true;
     }
+    if (rawBody.deferUntilIdle !== undefined && typeof rawBody.deferUntilIdle !== "boolean") {
+      ctx.sendJson(res, 400, { error: formatMessage("desktopControl.invalidRequest", locale) });
+      return true;
+    }
+    if (rawBody.defer_until_idle !== undefined && typeof rawBody.defer_until_idle !== "boolean") {
+      ctx.sendJson(res, 400, { error: formatMessage("desktopControl.invalidRequest", locale) });
+      return true;
+    }
+    const rawDefer = rawBody.deferUntilIdle !== undefined ? rawBody.deferUntilIdle : rawBody.defer_until_idle;
 
     const result = await ctx.desktopControl.request(action, {
       delayMs: rawDelay as number | undefined,
       force: rawBody.force === true,
+      source: "api",
+      deferUntilIdle: rawDefer === true,
     });
     const message = formatDesktopControlResult(result, locale);
     const statusCode = result.ok

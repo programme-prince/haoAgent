@@ -228,4 +228,231 @@ describe("DesktopControlService", () => {
     });
     expect(service.getStatus().pendingRestart).toBeNull();
   });
+
+  it("defers tool-triggered restart until idle, waits on active work and open terminals, then sends non-force IPC", async () => {
+    vi.useFakeTimers();
+    let activeWork = true;
+    let desktopBusy = true;
+    const sent: DesktopControlRequest[] = [];
+    const service = new DesktopControlService({
+      isConnected: () => true,
+      hasActiveWork: () => activeWork,
+      idlePollMs: 100,
+      send: (msg) => {
+        sent.push(msg);
+        queueMicrotask(() => {
+          if (desktopBusy) {
+            service.receiveResponse({
+              type: "desktop_control_response",
+              requestId: msg.requestId,
+              ok: false,
+              action: "restart",
+              busy: true,
+              errorCode: "desktop_busy",
+              activeWork: false,
+              terminalCount: 1,
+              remoteTerminalCount: 1,
+            });
+          } else {
+            service.receiveResponse({
+              type: "desktop_control_response",
+              requestId: msg.requestId,
+              ok: true,
+              action: "restart",
+              alreadyScheduled: false,
+              scheduledDelayMs: msg.options?.delayMs ?? 5000,
+            });
+          }
+        });
+      },
+    });
+
+    // Tool restart must not self-lock when activeWork is true
+    const first = await service.request("restart", { source: "tool", delayMs: 2500 });
+    expect(first).toEqual({
+      ok: true,
+      action: "restart",
+      waitingForIdle: true,
+      alreadyScheduled: false,
+      scheduledDelayMs: 2500,
+    });
+    expect(sent).toHaveLength(0);
+    expect(formatDesktopControlResult(first, "zh-CN")).toContain("自动重启");
+    expect(formatDesktopControlResult(first, "en-US")).toContain("automatically restart");
+
+    // Repeated tool call deduplicates while waiting
+    const second = await service.request("restart", { source: "tool" });
+    expect(second).toMatchObject({
+      ok: true,
+      waitingForIdle: true,
+      alreadyScheduled: true,
+      scheduledDelayMs: 2500,
+    });
+    expect(sent).toHaveLength(0);
+
+    // Still busy with other bot turn: never sends restart IPC
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sent).toHaveLength(0);
+    expect(service.getStatus().pendingRestart?.waitingForIdle).toBe(true);
+    expect(formatDesktopControlStatus(service.getStatus(), "zh-CN")).toContain("等待空闲");
+    expect(formatDesktopControlStatus(service.getStatus(), "en-US")).toContain("waiting to restart when idle");
+
+    // Bot turns finish, but SSH terminal is still open: desktop returns busy, daemon keeps waiting
+    activeWork = false;
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.resolve();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.options).toEqual({ delayMs: 2500, force: false });
+    expect(service.getStatus().pendingRestart?.waitingForIdle).toBe(true);
+    expect(formatDesktopControlStatus(service.getStatus(), "en-US")).toContain("1 SSH remote terminal");
+
+    // Terminal closes: next poll succeeds and transitions to scheduled countdown
+    desktopBusy = false;
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.resolve();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.options).toEqual({ delayMs: 2500, force: false });
+    expect(service.getStatus().pendingRestart?.waitingForIdle).toBe(false);
+    expect(service.getStatus().pendingRestart?.delayMs).toBe(2500);
+  });
+
+  it("keeps gateway restart busy-refused while tool restart waits, and lets explicit force preempt with risk receipt", async () => {
+    vi.useFakeTimers();
+    const sent: DesktopControlRequest[] = [];
+    const service = new DesktopControlService({
+      isConnected: () => true,
+      hasActiveWork: () => true,
+      idlePollMs: 100,
+      send: (msg) => {
+        sent.push(msg);
+        queueMicrotask(() => {
+          if (msg.options?.force) {
+            service.receiveResponse({
+              type: "desktop_control_response",
+              requestId: msg.requestId,
+              ok: true,
+              action: "restart",
+              alreadyScheduled: false,
+              scheduledDelayMs: msg.options.delayMs ?? 5000,
+              forced: true,
+            });
+          } else {
+            service.receiveResponse({
+              type: "desktop_control_response",
+              requestId: msg.requestId,
+              ok: false,
+              action: "restart",
+              busy: true,
+              errorCode: "desktop_busy",
+              activeWork: true,
+            });
+          }
+        });
+      },
+    });
+
+    const deferred = await service.request("restart", { source: "tool" });
+    expect(deferred).toMatchObject({ ok: true, waitingForIdle: true });
+    expect(sent).toHaveLength(0);
+
+    // Gateway /restart without force must still check desktop and return busy immediately
+    const gwBusy = await service.request("restart", { source: "gateway", force: false });
+    expect(gwBusy.ok).toBe(false);
+    expect(gwBusy.busy).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.options?.force).toBe(false);
+    const zhBusy = formatDesktopControlResult(gwBusy, "zh-CN", { includeFeishuForceHint: true });
+    expect(zhBusy).toContain("/重启 force");
+    expect(zhBusy).toContain("中断");
+
+    // Explicit force preempts the deferred wait immediately and warns about interrupted/killed risk
+    const forced = await service.request("restart", { source: "gateway", force: true, delayMs: 1500 });
+    expect(forced).toMatchObject({
+      ok: true,
+      action: "restart",
+      forced: true,
+      scheduledDelayMs: 1500,
+    });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.options).toEqual({ delayMs: 1500, force: true });
+    expect(formatDesktopControlResult(forced, "zh-CN")).toContain("中断");
+    expect(formatDesktopControlResult(forced, "zh-CN")).toContain("终端");
+    expect(formatDesktopControlResult(forced, "en-US")).toContain("interrupted");
+    expect(formatDesktopControlResult(forced, "en-US")).toContain("killed");
+
+    // Deferred timer must have been cancelled
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("does not let a late non-force IPC response downgrade a forced pending restart", async () => {
+    vi.useFakeTimers();
+    const sent: DesktopControlRequest[] = [];
+    const service = new DesktopControlService({
+      isConnected: () => true,
+      hasActiveWork: () => false,
+      idlePollMs: 100,
+      send: (msg) => sent.push(msg),
+    });
+
+    // Start deferred restart and let poll dispatch non-force IPC (stays in flight)
+    await service.request("restart", { source: "tool", delayMs: 5000 });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sent).toHaveLength(1);
+    const nonForceReqId = sent[0]!.requestId;
+
+    // Force preempts while non-force IPC is still in flight
+    const forcePromise = service.request("restart", { source: "gateway", force: true, delayMs: 1000 });
+    expect(sent).toHaveLength(2);
+    const forceReqId = sent[1]!.requestId;
+
+    // Force resolves first
+    service.receiveResponse({
+      type: "desktop_control_response",
+      requestId: forceReqId,
+      ok: true,
+      action: "restart",
+      alreadyScheduled: false,
+      scheduledDelayMs: 1000,
+      forced: true,
+    });
+    await expect(forcePromise).resolves.toMatchObject({ ok: true, forced: true, scheduledDelayMs: 1000 });
+    expect(service.getStatus().pendingRestart?.force).toBe(true);
+
+    // Late non-force response arrives with ok=true
+    service.receiveResponse({
+      type: "desktop_control_response",
+      requestId: nonForceReqId,
+      ok: true,
+      action: "restart",
+      alreadyScheduled: false,
+      scheduledDelayMs: 5000,
+    });
+    await Promise.resolve();
+    expect(service.getStatus().pendingRestart?.force).toBe(true);
+    expect(service.getStatus().pendingRestart?.delayMs).toBe(1000);
+  });
+
+  it("fails closed when hasActiveWork throws and stops deferred polling on lost()", async () => {
+    vi.useFakeTimers();
+    const sent: DesktopControlRequest[] = [];
+    const service = new DesktopControlService({
+      isConnected: () => true,
+      hasActiveWork: () => {
+        throw new Error("boom");
+      },
+      idlePollMs: 50,
+      send: (msg) => sent.push(msg),
+    });
+
+    const deferred = await service.request("restart", { source: "tool" });
+    expect(deferred).toMatchObject({ ok: true, waitingForIdle: true });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sent).toHaveLength(0);
+
+    service.lost();
+    expect(service.getStatus().pendingRestart).toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(sent).toHaveLength(0);
+  });
 });

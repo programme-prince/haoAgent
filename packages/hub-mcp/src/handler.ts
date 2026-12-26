@@ -268,7 +268,12 @@ export interface HubBackendBridge {
   ): Promise<Record<string, unknown>>;
   controlDesktop?(
     ctx: HubCallerContext,
-    params: { action: "reload_ui" | "restart_app" | "status"; delayMs?: number; force?: boolean }
+    params: {
+      action: "reload_ui" | "restart_app" | "status";
+      delayMs?: number;
+      force?: boolean;
+      deferUntilIdle?: boolean;
+    }
   ): Promise<Record<string, unknown>>;
   listItems(
     ctx: HubCallerContext,
@@ -1201,7 +1206,7 @@ export const HUB_MCP_TOOLS = [
   {
     name: "control_desktop",
     description:
-      "远程控制宿主 haoAgent 桌面端：status 查看控制通道是否已连接及是否有待执行重启；reload_ui 仅无缓存刷新界面（不中断进行中的任务或终端）；restart_app 延迟重启整个桌面应用与 daemon（注意：会中断进行中的回合及未保留终端，默认在有活跃任务或终端时拒绝重启，仅在明确需要强制重启时传 force=true）。",
+      "远程控制宿主 haoAgent 桌面端：status 查看控制通道是否已连接及是否有待执行/等待空闲的重启；reload_ui 仅无缓存刷新界面（不中断进行中的任务或终端）；restart_app 重启整个桌面应用与 daemon（默认 force=false 且 defer_until_idle=true：会等待当前回合、其他进行中/排队任务及终端全部空闲后再延迟重启，避免被自身回合卡住；若明确传 defer_until_idle=false 则在忙碌时直接拒绝；仅在用户明确要求立即强制中断时才传 force=true）。",
     inputSchema: {
       type: "object",
       required: ["action"],
@@ -1213,11 +1218,15 @@ export const HUB_MCP_TOOLS = [
         },
         delay_ms: {
           type: "integer",
-          description: "可选（仅 restart_app）：重启前延迟毫秒数，范围 0-30000，默认 5000，以便先返回回复",
+          description: "可选（仅 restart_app）：确认空闲后（或 force 时立即开始）重启前延迟毫秒数，范围 0-30000，默认 5000，以便先发出最终回复",
         },
         force: {
           type: "boolean",
-          description: "可选（仅 restart_app）：是否在有活跃任务或运行中终端时强制重启，默认 false",
+          description: "可选（仅 restart_app）：是否在有活跃任务或运行中终端时强制重启，默认 false（会中断运行中任务并可能关闭未保留终端）",
+        },
+        defer_until_idle: {
+          type: "boolean",
+          description: "可选（仅 restart_app 且 force=false）：是否等待所有活跃/排队任务及终端空闲后再重启，默认 true（避免 Bot 回合内自锁）",
         },
       },
     },
@@ -2574,6 +2583,9 @@ export class HubMcpHandler {
         if (args.force !== undefined && typeof args.force !== "boolean") {
           throw new Error(t("force 必须是布尔值", "force must be a boolean"));
         }
+        if (args.defer_until_idle !== undefined && typeof args.defer_until_idle !== "boolean") {
+          throw new Error(t("defer_until_idle 必须是布尔值", "defer_until_idle must be a boolean"));
+        }
         if (!this.bridge.controlDesktop) {
           throw new Error(
             t("当前环境未启用桌面端控制工具。", "Desktop control tool is unavailable in this environment.")
@@ -2583,6 +2595,7 @@ export class HubMcpHandler {
           action,
           delayMs: typeof args.delay_ms === "number" ? args.delay_ms : undefined,
           force: args.force === true,
+          deferUntilIdle: args.defer_until_idle !== undefined ? args.defer_until_idle : undefined,
         });
       }
       case "list_items": {

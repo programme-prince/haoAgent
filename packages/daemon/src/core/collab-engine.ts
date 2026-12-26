@@ -9264,7 +9264,12 @@ export class CollabEngine implements HubBackendBridge {
 
   async controlDesktop(
     _ctx: HubCallerContext,
-    params: { action: "reload_ui" | "restart_app" | "status"; delayMs?: number; force?: boolean }
+    params: {
+      action: "reload_ui" | "restart_app" | "status";
+      delayMs?: number;
+      force?: boolean;
+      deferUntilIdle?: boolean;
+    }
   ): Promise<Record<string, unknown>> {
     const locale = this.currentAgentLanguage();
     if (!this.desktopControl) {
@@ -9285,14 +9290,19 @@ export class CollabEngine implements HubBackendBridge {
       };
     }
     const ipcAction = params.action === "reload_ui" ? "reload-ui" : "restart";
+    const force = params.force === true;
     const result = await this.desktopControl.request(ipcAction, {
       delayMs: params.delayMs,
-      force: params.force,
+      force,
+      source: "tool",
+      deferUntilIdle: ipcAction === "restart" ? !force && params.deferUntilIdle !== false : false,
     });
+    const message = formatDesktopControlResult(result, locale);
     return {
       ...result,
       action: params.action,
-      message: formatDesktopControlResult(result, locale),
+      message,
+      ...(result.ok ? {} : { error: message }),
     };
   }
 
