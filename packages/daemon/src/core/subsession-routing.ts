@@ -673,20 +673,24 @@ function providerLabelOf(m: RuntimeModelOption): string {
   return (m.providerLabel || m.providerId || "").trim();
 }
 
-function formatCompactModelLine(item: EnrichedRuntimeModel): string {
+function formatCompactModelLine(
+  item: EnrichedRuntimeModel,
+  locale: "zh-CN" | "en-US" = "zh-CN"
+): string {
+  const isEn = locale === "en-US";
   const m = item.model;
   const tags: string[] = [];
   const provider = providerLabelOf(m);
   if (provider) tags.push(provider);
-  if (item.recommended) tags.push("推荐");
-  if (m.isDefault) tags.push("默认");
-  if (item.isPrimary) tags.push("当前主会话");
-  if (item.hidden) tags.push("已隐藏");
-  if (item.freshness === "latest") tags.push("同系最新");
+  if (item.recommended) tags.push(isEn ? "recommended" : "推荐");
+  if (m.isDefault) tags.push(isEn ? "default" : "默认");
+  if (item.isPrimary) tags.push(isEn ? "primary" : "当前主会话");
+  if (item.hidden) tags.push(isEn ? "hidden" : "已隐藏");
+  if (item.freshness === "latest") tags.push(isEn ? "latest" : "同系最新");
   else if (item.freshness === "superseded" && item.supersededBy) {
-    tags.push(`已有更新:${item.supersededBy}`);
+    tags.push(isEn ? `superseded by:${item.supersededBy}` : `已有更新:${item.supersededBy}`);
   }
-  if (m.isFree) tags.push("免费");
+  if (m.isFree) tags.push(isEn ? "free" : "免费");
   else if (m.costLabel) tags.push(m.costLabel);
   const ctx = formatContextWindow(m.contextWindow);
   if (ctx) tags.push(ctx);
@@ -701,7 +705,9 @@ function formatCompactModelLine(item: EnrichedRuntimeModel): string {
       ? ""
       : m.reasoningEfforts.length > 0
         ? ` efforts:${m.reasoningEfforts.join("/")}`
-        : " efforts:不支持调节";
+        : isEn
+          ? " efforts:fixed"
+          : " efforts:不支持调节";
   const rawNote = item.note || (m.description && m.description !== m.id && m.description !== m.label ? m.description : "");
   const cleanNote = rawNote.replace(/\s+/g, " ").trim();
   const notePart = cleanNote
@@ -718,6 +724,7 @@ function formatCompactModelLine(item: EnrichedRuntimeModel): string {
  */
 export function formatAvailableModelsToolOutput(params: {
   remote?: boolean;
+  locale?: "zh-CN" | "en-US";
   cachedRuntimes: RuntimeHealthInfo[];
   routing: SubsessionRoutingPreferences;
   primary?: { runtimeType: InteractiveRuntimeType; model?: string; reasoningEffort?: ReasoningEffort };
@@ -725,8 +732,15 @@ export function formatAvailableModelsToolOutput(params: {
   query: ListAvailableModelsParams;
 }): string {
   const { cachedRuntimes, routing, primary, unavailableRuntimes, query } = params;
+  const locale = params.locale ?? "zh-CN";
+  const isEn = locale === "en-US";
 
   if (cachedRuntimes.length === 0) {
+    if (isEn) {
+      return params.remote
+        ? "No available interactive agent runtimes were detected on the remote host."
+        : "No available interactive agent runtimes were detected locally.";
+    }
     return params.remote ? "当前远端未探测到可用的交互式智能体引擎。" : "当前本机未探测到可用的交互式智能体引擎。";
   }
 
@@ -735,19 +749,35 @@ export function formatAvailableModelsToolOutput(params: {
     const lines: string[] = [];
     if (primary) {
       lines.push(
-        `当前主会话：\`${primary.runtimeType}\` / \`${primary.model || "默认模型"}\` / \`${primary.reasoningEffort || "默认强度"}\``
+        isEn
+          ? `Current primary session: \`${primary.runtimeType}\` / \`${primary.model || "default model"}\` / \`${primary.reasoningEffort || "default effort"}\``
+          : `当前主会话：\`${primary.runtimeType}\` / \`${primary.model || "默认模型"}\` / \`${primary.reasoningEffort || "默认强度"}\``
       );
     }
     if (routing.routingGuidance) {
-      lines.push(`用户选型偏好：${routing.routingGuidance}`);
+      lines.push(isEn ? `User routing preference: ${routing.routingGuidance}` : `用户选型偏好：${routing.routingGuidance}`);
     }
     const guardrails: string[] = [];
-    if (routing.maxReasoningEffort) guardrails.push(`思考强度上限=${routing.maxReasoningEffort}`);
-    if (routing.restrictToAllowedModels) guardrails.push("已开启推荐/主会话模型白名单");
-    if (guardrails.length > 0) lines.push(`护栏：${guardrails.join("，")}`);
+    if (routing.maxReasoningEffort) {
+      guardrails.push(
+        isEn ? `max reasoning effort=${routing.maxReasoningEffort}` : `思考强度上限=${routing.maxReasoningEffort}`
+      );
+    }
+    if (routing.restrictToAllowedModels) {
+      guardrails.push(isEn ? "allowlist enabled (recommended/primary only)" : "已开启推荐/主会话模型白名单");
+    }
+    if (guardrails.length > 0) {
+      lines.push(isEn ? `Guardrails: ${guardrails.join(", ")}` : `护栏：${guardrails.join("，")}`);
+    }
 
     lines.push("");
-    lines.push(params.remote ? "## 远端可用 Agent 与上游模型池总览" : "## 本机可用 Agent 与上游模型池总览");
+    lines.push(
+      isEn
+        ? params.remote
+          ? "## Remote Available Agents & Model Pool Overview"
+          : "## Local Available Agents & Model Pool Overview"
+        : params.remote ? "## 远端可用 Agent 与上游模型池总览" : "## 本机可用 Agent 与上游模型池总览"
+    );
 
     for (const r of cachedRuntimes) {
       const rt = r.type as InteractiveRuntimeType;
@@ -761,7 +791,7 @@ export function formatAvailableModelsToolOutput(params: {
       const providerCounts = new Map<string, number>();
       let freeCount = 0;
       for (const item of visible) {
-        const prov = providerLabelOf(item.model) || "默认";
+        const prov = providerLabelOf(item.model) || (isEn ? "default" : "默认");
         providerCounts.set(prov, (providerCounts.get(prov) ?? 0) + 1);
         if (item.model.isFree) freeCount++;
       }
@@ -771,30 +801,47 @@ export function formatAvailableModelsToolOutput(params: {
         .map(([p, c]) => `${p}(${c})`)
         .join(", ");
       const provOverflow =
-        sortedProviders.length > 12 ? ` 等共 ${sortedProviders.length} 个分组` : "";
+        sortedProviders.length > 12
+          ? isEn
+            ? ` (${sortedProviders.length} groups total)`
+            : ` 等共 ${sortedProviders.length} 个分组`
+          : "";
 
       const defaultItem = visible.find((v) => v.model.isDefault);
       const recommendedItems = visible.filter((v) => v.recommended);
 
       const unavail = unavailableRuntimes?.[rt];
       lines.push(
-        `### \`${rt}\` (${RUNTIME_DISPLAY_NAMES[rt] ?? rt})${unavail ? " [暂不可用/冷却中]" : ""} — 可用 ${visible.length} 个模型${hiddenCount > 0 ? `（已隐藏 ${hiddenCount} 个旧模型）` : ""}${freeCount > 0 ? `，含 ${freeCount} 个免费模型` : ""}`
+        isEn
+          ? `### \`${rt}\` (${RUNTIME_DISPLAY_NAMES[rt] ?? rt})${unavail ? " [unavailable/cooling down]" : ""} — ${visible.length} models${hiddenCount > 0 ? ` (${hiddenCount} hidden)` : ""}${freeCount > 0 ? `, ${freeCount} free` : ""}`
+          : `### \`${rt}\` (${RUNTIME_DISPLAY_NAMES[rt] ?? rt})${unavail ? " [暂不可用/冷却中]" : ""} — 可用 ${visible.length} 个模型${hiddenCount > 0 ? `（已隐藏 ${hiddenCount} 个旧模型）` : ""}${freeCount > 0 ? `，含 ${freeCount} 个免费模型` : ""}`
       );
       if (unavail) {
-        lines.push(`- ⚠️ 暂不可用：${unavail.reason}（冷却中，派发时会自动改派给其他可用引擎，请勿反复重试）`);
+        lines.push(
+          isEn
+            ? `- ⚠️ Unavailable: ${unavail.reason} (cooling down; dispatches auto-reroute to another engine—do not retry repeatedly)`
+            : `- ⚠️ 暂不可用：${unavail.reason}（冷却中，派发时会自动改派给其他可用引擎，请勿反复重试）`
+        );
       }
       if (defaultItem) {
-        lines.push(`- 默认模型：\`${defaultItem.model.id}\``);
+        lines.push(isEn ? `- Default model: \`${defaultItem.model.id}\`` : `- 默认模型：\`${defaultItem.model.id}\``);
       }
       if (provSummary) {
-        lines.push(`- 上游供应商/分组：${provSummary}${provOverflow}`);
+        lines.push(
+          isEn ? `- Upstream providers/groups: ${provSummary}${provOverflow}` : `- 上游供应商/分组：${provSummary}${provOverflow}`
+        );
       }
       if (recommendedItems.length > 0) {
         lines.push(
-          `- 用户推荐：${recommendedItems
-            .slice(0, 6)
-            .map((i) => `\`${i.model.id}\`${i.note ? `(${i.note})` : ""}`)
-            .join(", ")}`
+          isEn
+            ? `- User recommended: ${recommendedItems
+                .slice(0, 6)
+                .map((i) => `\`${i.model.id}\`${i.note ? `(${i.note})` : ""}`)
+                .join(", ")}`
+            : `- 用户推荐：${recommendedItems
+                .slice(0, 6)
+                .map((i) => `\`${i.model.id}\`${i.note ? `(${i.note})` : ""}`)
+                .join(", ")}`
         );
       }
       if (visible.length > 0) {
@@ -803,15 +850,23 @@ export function formatAvailableModelsToolOutput(params: {
           .slice(0, 5)
           .map((v) => `\`${v.model.id}\``)
           .join(", ");
-        if (topPreview) lines.push(`- 活跃代表型号：${topPreview}`);
+        if (topPreview) {
+          lines.push(isEn ? `- Active representative models: ${topPreview}` : `- 活跃代表型号：${topPreview}`);
+        }
       } else {
-        lines.push(`- 模型清单：使用该 CLI 默认模型（未返回列表）`);
+        lines.push(
+          isEn
+            ? `- Model catalog: uses CLI default model (no list returned)`
+            : `- 模型清单：使用该 CLI 默认模型（未返回列表）`
+        );
       }
     }
 
     lines.push("");
     lines.push(
-      `下一步：先根据任务选择合适的 Agent，再调用 \`list_available_models(runtime_type="<引擎>")\` 查看该 Agent 下的完整模型清单（支持 \`provider\` / \`query\` / \`latest_only\` / \`page\` 筛选，绝不静默截断）。`
+      isEn
+        ? `Next step: pick the best Agent for the task, then call \`list_available_models(runtime_type="<engine>")\` for its full paginated catalog (supports \`provider\` / \`query\` / \`latest_only\` / \`page\`; never silently truncated).`
+        : `下一步：先根据任务选择合适的 Agent，再调用 \`list_available_models(runtime_type="<引擎>")\` 查看该 Agent 下的完整模型清单（支持 \`provider\` / \`query\` / \`latest_only\` / \`page\` 筛选，绝不静默截断）。`
     );
     return lines.join("\n");
   }
@@ -820,7 +875,9 @@ export function formatAvailableModelsToolOutput(params: {
   const targetRuntime = cachedRuntimes.find((r) => r.type === query.runtimeType);
   if (!targetRuntime) {
     const avail = cachedRuntimes.map((r) => `\`${r.type}\``).join(", ");
-    return `引擎 \`${query.runtimeType}\` 当前不可用。${params.remote ? "远端" : "本机"}可用引擎：${avail}。`;
+    return isEn
+      ? `Runtime \`${query.runtimeType}\` is currently unavailable. Available ${params.remote ? "remote" : "local"} runtimes: ${avail}.`
+      : `引擎 \`${query.runtimeType}\` 当前不可用。${params.remote ? "远端" : "本机"}可用引擎：${avail}。`;
   }
 
   const allEnriched = enrichAndRankModelsForRuntime(targetRuntime, routing, primary, {
@@ -873,49 +930,71 @@ export function formatAvailableModelsToolOutput(params: {
   const filterTags: string[] = [];
   if (query.provider?.trim()) filterTags.push(`provider=${query.provider.trim()}`);
   if (query.query?.trim()) filterTags.push(`query=${query.query.trim()}`);
-  if (query.latestOnly) filterTags.push(`latest_only=true(已折叠 ${foldedOlderCount} 个同系旧版)`);
+  if (query.latestOnly) {
+    filterTags.push(
+      isEn
+        ? `latest_only=true (${foldedOlderCount} older folded)`
+        : `latest_only=true(已折叠 ${foldedOlderCount} 个同系旧版)`
+    );
+  }
 
   lines.push(
-    `## \`${rt}\` (${RUNTIME_DISPLAY_NAMES[rt] ?? rt}) 可用模型（第 ${page}/${totalPages} 页，展示 ${total === 0 ? 0 : startIdx + 1}-${startIdx + pageItems.length} / 共 ${total} 个；无静默截断）`
+    isEn
+      ? `## \`${rt}\` (${RUNTIME_DISPLAY_NAMES[rt] ?? rt}) Available Models (page ${page}/${totalPages}, showing ${total === 0 ? 0 : startIdx + 1}-${startIdx + pageItems.length} / ${total}; no silent truncation)`
+      : `## \`${rt}\` (${RUNTIME_DISPLAY_NAMES[rt] ?? rt}) 可用模型（第 ${page}/${totalPages} 页，展示 ${total === 0 ? 0 : startIdx + 1}-${startIdx + pageItems.length} / 共 ${total} 个；无静默截断）`
   );
   const detailUnavail = unavailableRuntimes?.[rt];
   if (detailUnavail) {
-    lines.push(`> ⚠️ 暂不可用/冷却中：${detailUnavail.reason}（派发给 \`${rt}\` 时会自动改派给其他可用引擎，请勿反复重试）`);
+    lines.push(
+      isEn
+        ? `> ⚠️ Unavailable/cooling down: ${detailUnavail.reason} (dispatches to \`${rt}\` auto-reroute to another available engine; do not retry repeatedly)`
+        : `> ⚠️ 暂不可用/冷却中：${detailUnavail.reason}（派发给 \`${rt}\` 时会自动改派给其他可用引擎，请勿反复重试）`
+    );
   }
   if (filterTags.length > 0) {
-    lines.push(`当前筛选：${filterTags.join("，")}`);
+    lines.push(isEn ? `Active filters: ${filterTags.join(", ")}` : `当前筛选：${filterTags.join("，")}`);
   }
   if (providerCounts.size > 1) {
     const provList = [...providerCounts.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([p, c]) => `${p}(${c})`)
       .join(", ");
-    lines.push(`该引擎包含的供应商分组：${provList}`);
+    lines.push(isEn ? `Provider groups in this runtime: ${provList}` : `该引擎包含的供应商分组：${provList}`);
   }
   if (routing.maxReasoningEffort) {
-    lines.push(`思考强度上限：\`${routing.maxReasoningEffort}\``);
+    lines.push(
+      isEn
+        ? `Max reasoning effort: \`${routing.maxReasoningEffort}\``
+        : `思考强度上限：\`${routing.maxReasoningEffort}\``
+    );
   }
   if (routing.routingGuidance) {
-    lines.push(`用户选型偏好：${routing.routingGuidance}`);
+    lines.push(isEn ? `User routing preference: ${routing.routingGuidance}` : `用户选型偏好：${routing.routingGuidance}`);
   }
   lines.push("");
 
   if (pageItems.length === 0) {
     lines.push(
       allEnriched.length === 0
-        ? "该引擎未返回具体模型清单，派发时省略 model 将使用其 CLI 默认模型。"
-        : "当前筛选条件下无匹配模型，请放宽 provider / query 条件重试。"
+        ? isEn
+          ? "This runtime did not return a model list; omitting model will use its CLI default."
+          : "该引擎未返回具体模型清单，派发时省略 model 将使用其 CLI 默认模型。"
+        : isEn
+          ? "No models matched the current filters. Relax provider / query and try again."
+          : "当前筛选条件下无匹配模型，请放宽 provider / query 条件重试。"
     );
   } else {
     for (const item of pageItems) {
-      lines.push(formatCompactModelLine(item));
+      lines.push(formatCompactModelLine(item, locale));
     }
   }
 
   if (page < totalPages) {
     lines.push("");
     lines.push(
-      `还有 ${total - (startIdx + pageItems.length)} 个模型未展示：请调用 \`list_available_models(runtime_type="${rt}", page=${page + 1})\` 翻页，或传 \`provider\` / \`query\` / \`latest_only=true\` 精准筛选。`
+      isEn
+        ? `${total - (startIdx + pageItems.length)} more models not shown: call \`list_available_models(runtime_type="${rt}", page=${page + 1})\` or filter with \`provider\` / \`query\` / \`latest_only=true\`.`
+        : `还有 ${total - (startIdx + pageItems.length)} 个模型未展示：请调用 \`list_available_models(runtime_type="${rt}", page=${page + 1})\` 翻页，或传 \`provider\` / \`query\` / \`latest_only=true\` 精准筛选。`
     );
   }
 
@@ -928,45 +1007,63 @@ export function formatAvailableModelsToolOutput(params: {
  */
 export function buildLeanSubsessionPromptContext(params: {
   remote?: boolean;
+  locale?: "zh-CN" | "en-US";
   cachedRuntimes: RuntimeHealthInfo[];
   routing: SubsessionRoutingPreferences;
   primary: { runtimeType: InteractiveRuntimeType; model?: string; reasoningEffort?: ReasoningEffort };
 }): string {
   const { cachedRuntimes, routing, primary } = params;
+  const isEn = params.locale === "en-US";
   const lines: string[] = [];
 
-  const primaryModelLabel = primary.model || "引擎默认模型";
-  const primaryEffortLabel = primary.reasoningEffort || "引擎默认强度";
+  const primaryModelLabel = primary.model || (isEn ? "runtime default" : "引擎默认模型");
+  const primaryEffortLabel = primary.reasoningEffort || (isEn ? "runtime default" : "引擎默认强度");
   lines.push(
-    `当前主会话：引擎 \`${primary.runtimeType}\`，模型 \`${primaryModelLabel}\`，思考强度 \`${primaryEffortLabel}\`。`
+    isEn
+      ? `Current primary session: runtime \`${primary.runtimeType}\`, model \`${primaryModelLabel}\`, reasoning effort \`${primaryEffortLabel}\`.`
+      : `当前主会话：引擎 \`${primary.runtimeType}\`，模型 \`${primaryModelLabel}\`，思考强度 \`${primaryEffortLabel}\`。`
   );
 
   if (cachedRuntimes.length > 0) {
     const agentSummary = cachedRuntimes
       .map((r) => {
         const visibleCount = enrichAndRankModelsForRuntime(r, routing, primary).length;
-        return `\`${r.type}\`(${visibleCount > 0 ? `${visibleCount} 模型` : "CLI 默认"})`;
+        return isEn
+          ? `\`${r.type}\`(${visibleCount > 0 ? `${visibleCount} models` : "CLI default"})`
+          : `\`${r.type}\`(${visibleCount > 0 ? `${visibleCount} 模型` : "CLI 默认"})`;
       })
-      .join("、");
-    lines.push(`${params.remote ? "远端" : "本机"}在线引擎：${agentSummary}（模型池不常驻提示词，派发前请按需用 \`list_available_models\` 查询）。`);
+      .join(isEn ? ", " : "、");
+    lines.push(
+      isEn
+        ? `${params.remote ? "Remote" : "Local"} online runtimes: ${agentSummary} (model catalogs are not preloaded; call \`list_available_models\` before dispatching).`
+        : `${params.remote ? "远端" : "本机"}在线引擎：${agentSummary}（模型池不常驻提示词，派发前请按需用 \`list_available_models\` 查询）。`
+    );
   }
 
   if (routing.routingGuidance) {
-    lines.push(`用户分会话选型偏好：\n${routing.routingGuidance}`);
+    lines.push(
+      isEn
+        ? `User subsession routing preference:\n${routing.routingGuidance}`
+        : `用户分会话选型偏好：\n${routing.routingGuidance}`
+    );
   }
 
   const policyNotes: string[] = [];
   if (routing.maxReasoningEffort) {
-    policyNotes.push(`思考强度上限 \`${routing.maxReasoningEffort}\``);
+    policyNotes.push(
+      isEn ? `max reasoning effort \`${routing.maxReasoningEffort}\`` : `思考强度上限 \`${routing.maxReasoningEffort}\``
+    );
   }
   if (routing.restrictToAllowedModels) {
-    policyNotes.push("仅允许推荐/主会话模型");
+    policyNotes.push(isEn ? "allowlist only (recommended/primary)" : "仅允许推荐/主会话模型");
   }
   if (routing.inheritPrimaryModel) {
-    policyNotes.push("未指定 model 时同引擎沿用主会话模型");
+    policyNotes.push(isEn ? "inherit primary model when omitted" : "未指定 model 时同引擎沿用主会话模型");
   }
   if (policyNotes.length > 0) {
-    lines.push(`生效护栏：${policyNotes.join("；")}。`);
+    lines.push(
+      isEn ? `Active guardrails: ${policyNotes.join("; ")}.` : `生效护栏：${policyNotes.join("；")}。`
+    );
   }
 
   return `\n${lines.join("\n")}\n`;
@@ -975,8 +1072,10 @@ export function buildLeanSubsessionPromptContext(params: {
 export function buildAvailableRuntimesSummaryForListSubsessions(params: {
   cachedRuntimes: RuntimeHealthInfo[];
   routing: SubsessionRoutingPreferences;
+  locale?: "zh-CN" | "en-US";
   unavailableRuntimes?: Partial<Record<InteractiveRuntimeType, RuntimeUnavailableInfo>>;
 }) {
+  const isEn = params.locale === "en-US";
   return params.cachedRuntimes.map((r) => {
     const visible = enrichAndRankModelsForRuntime(r, params.routing);
     const defaultItem = visible.find((v) => v.model.isDefault);
@@ -987,8 +1086,12 @@ export function buildAvailableRuntimesSummaryForListSubsessions(params: {
       default_model: defaultItem?.model.id ?? null,
       ...(unavail ? { unavailable: true, unavailable_reason: unavail.reason } : {}),
       hint: unavail
-        ? `暂不可用/冷却中（${unavail.reason}），派发时会自动改派给其他可用引擎，请勿反复重试`
-        : "调用 list_available_models 查看完整分页模型列表",
+        ? isEn
+          ? `Unavailable/cooling down (${unavail.reason}); dispatches auto-reroute—do not retry repeatedly`
+          : `暂不可用/冷却中（${unavail.reason}），派发时会自动改派给其他可用引擎，请勿反复重试`
+        : isEn
+          ? "Call list_available_models to inspect the full paginated model list"
+          : "调用 list_available_models 查看完整分页模型列表",
     };
   });
 }

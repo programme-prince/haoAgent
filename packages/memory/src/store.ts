@@ -1916,6 +1916,7 @@ export class BotMemoryStore {
   async buildInjectionContext(params: {
     botId: string;
     query: string;
+    locale?: "zh-CN" | "en-US";
     nowMs?: number;
   }): Promise<BuiltMemoryInjection> {
     const nowMs = params.nowMs ?? Date.now();
@@ -2001,6 +2002,7 @@ export class BotMemoryStore {
       allExperiences,
       searchHits,
       lockedPrivateLabels,
+      locale: params.locale,
       nowMs,
     });
   }

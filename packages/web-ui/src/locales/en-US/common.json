@@ -174,7 +174,7 @@
       "language": {
         "sectionTitle": "Language",
         "label": "Display language",
-        "description": "Switch the interface language (synced to native menus, error messages, and new-install defaults; does not alter existing Bot/group names or Bot reply language).",
+        "description": "Switch the interface language (synced to native menus, error messages, and new-install defaults; does not alter existing Bot/group names).",
         "ariaLabel": "Interface display language",
         "popoverTitle": "Select language",
         "options": {
@@ -184,7 +184,18 @@
         },
         "currentBadge": "Active: {{locale}}",
         "migrationNote": "Switched to English (some deeper sub-panels are still being migrated in stages).",
-        "agentReplyNote": "Switching UI language only affects interface copy and does not change Bot system instructions or default reply language."
+        "agentReplyNote": "Display language only controls UI copy. Bot system prompts, tool descriptions, and memory injection templates are controlled separately by Agent language below.",
+        "agentLabel": "Agent language (system prompts & tool descriptions)",
+        "agentDescription": "Independent of UI language. Controls model-facing system instructions, MCP tool descriptions, and memory injection templates. Follow interface language tracks the resolved display language automatically.",
+        "agentAriaLabel": "Agent instruction language",
+        "agentPopoverTitle": "Select Agent language",
+        "agentCurrentBadge": "Effective: {{locale}}",
+        "agentSaveFailed": "Failed to save Agent language setting",
+        "agentOptions": {
+          "auto": "Follow interface language",
+          "zh-CN": "简体中文",
+          "en-US": "English"
+        }
       },
       "chat": {
         "sectionTitle": "Chat appearance",

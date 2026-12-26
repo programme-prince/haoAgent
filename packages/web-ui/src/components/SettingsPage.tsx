@@ -348,6 +348,19 @@ export function SettingsPage(props: {
     String(notifPrefs.completionMinDurationSec)
   );
   const [savingNotif, setSavingNotif] = useState(false);
+  const [savingAgentLang, setSavingAgentLang] = useState(false);
+  const agentLanguage = props.systemInfo?.settings.agentLanguage ?? "auto";
+  const updateAgentLanguage = async (next: import("@haoagent/shared").AgentLanguagePref) => {
+    setSavingAgentLang(true);
+    try {
+      await api.updateSettings({ agentLanguage: next });
+      await props.onRefresh();
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : t("settings.appearance.language.agentSaveFailed"));
+    } finally {
+      setSavingAgentLang(false);
+    }
+  };
   const composerAssistPrefs = useMemo(
     () => props.systemInfo?.settings.composerAssist ?? cloneDefaultComposerAssist(),
     [props.systemInfo?.settings.composerAssist]
@@ -3556,7 +3569,11 @@ export function SettingsPage(props: {
 
               <ThemeAccentSettings />
 
-              <LanguageSettings />
+              <LanguageSettings
+                agentLanguage={agentLanguage}
+                savingAgentLanguage={savingAgentLang}
+                onChangeAgentLanguage={updateAgentLanguage}
+              />
 
               <div className="cli-group-header" style={{ marginTop: 24 }}>
                 <div className="cli-group-title-wrap">

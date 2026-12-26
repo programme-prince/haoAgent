@@ -13,7 +13,12 @@ import {
   isCodexThreadBusyMessage,
   isEmptyReplyMessage,
 } from "../constants.js";
-import { normalizeUiLocalePref, resolveUiLocale } from "../types/settings.js";
+import {
+  normalizeAgentLanguagePref,
+  normalizeUiLocalePref,
+  resolveAgentLanguage,
+  resolveUiLocale,
+} from "../types/settings.js";
 
 describe("shared messages and locale helpers", () => {
   it("normalizes and resolves uiLocale preferences", () => {
@@ -27,6 +32,28 @@ describe("shared messages and locale helpers", () => {
     expect(resolveUiLocale("system", "zh-TW")).toBe("zh-CN");
     expect(resolveUiLocale("system", "en-GB")).toBe("en-US");
     expect(resolveUiLocale("system", "")).toBe("zh-CN");
+  });
+
+  it("normalizes and resolves agentLanguage independently from uiLocale", () => {
+    expect(normalizeAgentLanguagePref("auto")).toBe("auto");
+    expect(normalizeAgentLanguagePref("zh-CN")).toBe("zh-CN");
+    expect(normalizeAgentLanguagePref("en-US")).toBe("en-US");
+    expect(normalizeAgentLanguagePref("system")).toBe("auto");
+    expect(normalizeAgentLanguagePref("fr-FR")).toBe("auto");
+    expect(normalizeAgentLanguagePref(undefined)).toBe("auto");
+
+    // auto tracks UI locale resolution (including system fallback).
+    expect(resolveAgentLanguage("auto", "zh-CN", "en-US")).toBe("zh-CN");
+    expect(resolveAgentLanguage("auto", "en-US", "zh-CN")).toBe("en-US");
+    expect(resolveAgentLanguage("auto", "system", "en-GB")).toBe("en-US");
+    expect(resolveAgentLanguage("auto", "system", "zh-TW")).toBe("zh-CN");
+    expect(resolveAgentLanguage(undefined, "en-US", "zh-CN")).toBe("en-US");
+
+    // Explicit overrides decouple Agent language from UI language.
+    expect(resolveAgentLanguage("zh-CN", "en-US", "en-US")).toBe("zh-CN");
+    expect(resolveAgentLanguage("en-US", "zh-CN", "zh-CN")).toBe("en-US");
+    expect(resolveAgentLanguage("zh-CN", "system", "en-GB")).toBe("zh-CN");
+    expect(resolveAgentLanguage("en-US", "system", "zh-CN")).toBe("en-US");
   });
 
   it("keeps zh-CN and en-US message dictionaries in exact key parity", () => {

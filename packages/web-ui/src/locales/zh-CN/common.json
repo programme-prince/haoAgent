@@ -174,7 +174,7 @@
       "language": {
         "sectionTitle": "界面语言",
         "label": "显示语言",
-        "description": "切换界面文案语言（同步至原生菜单、错误提示与新安装默认模板，不影响已有 Bot/群名或 Bot 回复语言）。",
+        "description": "切换界面文案语言（同步至原生菜单、错误提示与新安装默认模板，不影响已有 Bot/群名）。",
         "ariaLabel": "界面显示语言",
         "popoverTitle": "选择界面语言",
         "options": {
@@ -184,7 +184,18 @@
         },
         "currentBadge": "当前：{{locale}}",
         "migrationNote": "已切换为英文（部分深层子面板仍在分批迁移中）。",
-        "agentReplyNote": "切换界面语言仅影响界面文案，不会改变 Bot 的系统指令或默认回复语言。"
+        "agentReplyNote": "界面语言仅控制 UI 文案；Bot 的系统提示词、工具描述与记忆注入语言由下方「Agent 语言」单独控制。",
+        "agentLabel": "Agent 语言（系统提示词与工具描述）",
+        "agentDescription": "独立于界面语言，控制发给模型的系统指令、MCP 工具描述与记忆注入模板。选择「跟随界面语言」时会随当前界面语言自动切换。",
+        "agentAriaLabel": "Agent 指令语言",
+        "agentPopoverTitle": "选择 Agent 语言",
+        "agentCurrentBadge": "当前生效：{{locale}}",
+        "agentSaveFailed": "保存 Agent 语言设置失败",
+        "agentOptions": {
+          "auto": "跟随界面语言",
+          "zh-CN": "简体中文",
+          "en-US": "English"
+        }
       },
       "chat": {
         "sectionTitle": "聊天外观",
