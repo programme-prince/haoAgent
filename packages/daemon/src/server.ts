@@ -182,8 +182,13 @@ import { createDaemonReferenceResolver } from "./core/reference-resolver.js";
 import { ChromeRelayHub } from "./core/chrome-relay.js";
 import {
   DesktopControlService,
+  formatDaemonStatusMessage,
   formatDesktopControlResult,
 } from "./core/desktop-control.js";
+import {
+  DesktopRestartMarkerStore,
+  deliverPendingRestartNotifications,
+} from "./core/desktop-restart-notify.js";
 import { RearviewLedger } from "./core/rearview-ledger.js";
 import { OutboundSecretGuard } from "./core/outbound-secret-guard.js";
 import { McpOAuthManager } from "./core/mcp-oauth-manager.js";
@@ -344,6 +349,7 @@ export interface DaemonInstance {
   readonly sshDesktop: import("@haoagent/shared").SshDesktopAccess;
   readonly windowOccupancy: WindowOccupancy;
   readonly desktopControl: DesktopControlService;
+  readonly restartMarkerStore: DesktopRestartMarkerStore;
   readonly port: number;
   readonly host: string;
   readonly baseUrl: string;
@@ -1395,10 +1401,31 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
             if (!mapping) return { handled: false };
             const locale = resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
+            if (ev.action === "status") {
+              return {
+                handled: true,
+                message: formatDaemonStatusMessage(
+                  {
+                    status: desktopControl.getStatus(),
+                    uptimeMs: desktopControl.getUptimeMs(),
+                  },
+                  locale
+                ),
+              };
+            }
             const result = await desktopControl.request(ev.action, {
               force: ev.force,
               source: "gateway",
               deferUntilIdle: false,
+              origin: {
+                source: "gateway",
+                platform: "feishu",
+                accountId: app.id,
+                externalId: ev.externalId,
+                channelId: mapping.channelId,
+                command: ev.action === "restart" ? (ev.force ? "/restart force" : "/restart") : "/reload",
+                locale,
+              },
             });
             return {
               handled: true,
@@ -1520,10 +1547,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
   const { projectRuns, checkpoints } = collabEngine;
   const windowOccupancy = new WindowOccupancy();
+  const restartMarkerStore = new DesktopRestartMarkerStore(db);
   const desktopControl = options.desktopControl ?? new DesktopControlService({
     hasActiveWork: () => collabEngine.hasActiveWork(),
+    markerStore: restartMarkerStore,
   });
   desktopControl.setHasActiveWork(() => collabEngine.hasActiveWork(), { onlyIfUnset: true });
+  desktopControl.setMarkerStore(restartMarkerStore, { onlyIfUnset: true });
   collabEngine.setDesktopControl(desktopControl);
   const recovery = new CheckpointRecovery(db, collabEngine,
     options.windowOccupancy ?? (async target => {
@@ -5679,10 +5709,36 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     });
   });
 
+  const triggerPendingRestartNotifications = async (): Promise<void> => {
+    if (imGatewaysClosing) return;
+    try {
+      await deliverPendingRestartNotifications({
+        markerStore: restartMarkerStore,
+        getDefaultLocale: () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint()),
+        imGatewayManager,
+        hasChannel: (channelId) => Boolean(collabEngine.getChannel(channelId)),
+        postChannelNotice: (channelId, traceId, content) => {
+          collabEngine.postSystemNotice(channelId, traceId, content);
+        },
+        isClosing: () => imGatewaysClosing,
+        sanitize: (text) => outboundSecretGuard.redact(text),
+      });
+    } catch (err) {
+      console.warn(
+        "[DesktopRestartNotify] Unexpected error delivering restart notifications:",
+        outboundSecretGuard.redact(err instanceof Error ? err.message : String(err))
+      );
+    }
+  };
   if (dbPath !== ":memory:") {
-    initialImGatewaySetup = reconfigureImGateways().catch(() => {});
+    initialImGatewaySetup = reconfigureImGateways()
+      .catch(() => {})
+      .finally(() => {
+        void triggerPendingRestartNotifications();
+      });
   } else {
     imGatewayManager.resumeDispatchResults();
+    void triggerPendingRestartNotifications();
   }
   collabEngine.recoverCollaboration();
   collabEngine.startDispatchWatchdog();
@@ -5724,6 +5780,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     collabEngine,
     windowOccupancy,
     desktopControl,
+    restartMarkerStore,
     approvalHub,
     needsYouHub,
     prCiWatcher,

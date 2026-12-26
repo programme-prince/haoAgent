@@ -2,6 +2,8 @@ export const DESKTOP_CONTROL_DEFAULT_RESTART_DELAY_MS = 5000;
 export const DESKTOP_CONTROL_MIN_RESTART_DELAY_MS = 0;
 export const DESKTOP_CONTROL_MAX_RESTART_DELAY_MS = 30_000;
 export const DESKTOP_CONTROL_DEFAULT_TIMEOUT_MS = 3000;
+export const DESKTOP_RESTART_EXECUTING_ACK_TIMEOUT_MS = 2000;
+export const DESKTOP_RESTART_MARKER_MAX_AGE_MS = 10 * 60 * 1000;
 
 export type DesktopControlAction = "reload-ui" | "restart";
 
@@ -110,6 +112,24 @@ export function isDesktopControlRequest(msg: unknown): msg is DesktopControlRequ
   return true;
 }
 
+export interface DesktopRestartExecutingMessage {
+  type: "desktop_restart_executing";
+  requestId: string;
+}
+
+export interface DesktopRestartExecutingAck {
+  type: "desktop_restart_executing_ack";
+  requestId: string;
+  ok: boolean;
+  markerId?: string;
+}
+
+export interface DesktopRestartCancelledMessage {
+  type: "desktop_restart_cancelled";
+  requestId?: string;
+  markerId?: string;
+}
+
 export function isDesktopControlResponse(msg: unknown): msg is DesktopControlResponse {
   if (!msg || typeof msg !== "object") return false;
   const candidate = msg as Record<string, unknown>;
@@ -117,4 +137,27 @@ export function isDesktopControlResponse(msg: unknown): msg is DesktopControlRes
   if (typeof candidate.requestId !== "string" || !candidate.requestId.trim()) return false;
   if (typeof candidate.ok !== "boolean") return false;
   return true;
+}
+
+export function isDesktopRestartExecutingMessage(msg: unknown): msg is DesktopRestartExecutingMessage {
+  if (!msg || typeof msg !== "object") return false;
+  const candidate = msg as Record<string, unknown>;
+  return candidate.type === "desktop_restart_executing" && typeof candidate.requestId === "string" && candidate.requestId.trim().length > 0;
+}
+
+export function isDesktopRestartExecutingAck(msg: unknown): msg is DesktopRestartExecutingAck {
+  if (!msg || typeof msg !== "object") return false;
+  const candidate = msg as Record<string, unknown>;
+  return (
+    candidate.type === "desktop_restart_executing_ack" &&
+    typeof candidate.requestId === "string" &&
+    candidate.requestId.trim().length > 0 &&
+    typeof candidate.ok === "boolean"
+  );
+}
+
+export function isDesktopRestartCancelledMessage(msg: unknown): msg is DesktopRestartCancelledMessage {
+  if (!msg || typeof msg !== "object") return false;
+  const candidate = msg as Record<string, unknown>;
+  return candidate.type === "desktop_restart_cancelled";
 }

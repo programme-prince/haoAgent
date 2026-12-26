@@ -1,7 +1,7 @@
 import type { DesktopControlAction } from "@haoagent/shared";
 
 export interface ParsedDesktopControlCommand {
-  action: DesktopControlAction;
+  action: DesktopControlAction | "status";
   force: boolean;
 }
 
@@ -17,6 +17,11 @@ const RESTART_COMMANDS = new Set([
   "/\u91cd\u542f", // /restart (zh)
   "/restart",
   "/restart-app",
+]);
+
+const STATUS_COMMANDS = new Set([
+  "/\u72b6\u6001", // /status (zh)
+  "/status",
 ]);
 
 const FORCE_FLAGS = new Set([
@@ -50,6 +55,11 @@ export function parseDesktopControlCommand(rawText: string): ParsedDesktopContro
     if (arg === undefined) return { action: "restart", force: false };
     if (FORCE_FLAGS.has(arg)) return { action: "restart", force: true };
     return null;
+  }
+
+  if (STATUS_COMMANDS.has(cmd)) {
+    if (arg !== undefined) return null;
+    return { action: "status", force: false };
   }
 
   return null;

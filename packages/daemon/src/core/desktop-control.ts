@@ -13,6 +13,7 @@ import {
   type DesktopControlStatus,
   type ResolvedUiLocale,
 } from "@haoagent/shared";
+import type { DesktopRestartMarkerStore, DesktopRestartOrigin } from "./desktop-restart-notify.js";
 
 interface PendingRequestEntry {
   action: DesktopControlAction;
@@ -24,6 +25,7 @@ interface DeferredRestartState {
   scheduledAt: number;
   delayMs: number;
   source: DesktopControlSource;
+  origin: DesktopRestartOrigin;
   timer: ReturnType<typeof setTimeout> | null;
   dispatchInFlight: boolean;
   waitingInfo?: DesktopControlPendingRestart["waitingInfo"];
@@ -35,15 +37,18 @@ export interface DesktopControlRequestOptions {
   timeoutMs?: number;
   source?: DesktopControlSource;
   deferUntilIdle?: boolean;
+  origin?: Omit<DesktopRestartOrigin, "requestedAt"> & { requestedAt?: string };
 }
 
 export interface DesktopControlServiceOptions {
   isConnected?: () => boolean;
   send?: (msg: DesktopControlRequest) => void;
   hasActiveWork?: () => boolean;
+  markerStore?: DesktopRestartMarkerStore;
   idlePollMs?: number;
   timeoutMs?: number;
   now?: () => number;
+  startedAtMs?: number;
 }
 
 const PENDING_RESTART_GRACE_MS = 5000;
@@ -53,6 +58,76 @@ function formatDelaySeconds(delayMs: number): string {
   const safeMs = Math.max(0, delayMs);
   const seconds = safeMs / 1000;
   return Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(1).replace(/\.0$/, "");
+}
+
+export function formatDaemonUptime(uptimeMs: number, locale: ResolvedUiLocale = "zh-CN"): string {
+  const totalSeconds = Math.max(0, Math.floor(uptimeMs / 1000));
+  if (totalSeconds < 60) {
+    return formatMessage("desktopControl.uptimeSeconds", locale, { seconds: totalSeconds });
+  }
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (totalMinutes < 60) {
+    return seconds === 0
+      ? formatMessage("desktopControl.uptimeMinutes", locale, { minutes: totalMinutes })
+      : formatMessage("desktopControl.uptimeMinutesSeconds", locale, { minutes: totalMinutes, seconds });
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (totalHours < 24) {
+    return minutes === 0
+      ? formatMessage("desktopControl.uptimeHours", locale, { hours: totalHours })
+      : formatMessage("desktopControl.uptimeHoursMinutes", locale, { hours: totalHours, minutes });
+  }
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  return formatMessage("desktopControl.uptimeDaysHoursMinutes", locale, { days, hours, minutes });
+}
+
+export function formatDaemonStatusMessage(
+  params: { status: DesktopControlStatus; uptimeMs: number; nowMs?: number },
+  locale: ResolvedUiLocale = "zh-CN"
+): string {
+  const nowMs = params.nowMs ?? Date.now();
+  const control =
+    params.status.managed && params.status.ipcConnected
+      ? formatMessage("desktopControl.daemonStatusControlConnected", locale)
+      : formatMessage("desktopControl.daemonStatusControlUnmanaged", locale);
+  let pending = formatMessage("desktopControl.daemonStatusNoPending", locale);
+  if (params.status.pendingRestart) {
+    if (params.status.pendingRestart.waitingForIdle) {
+      if (params.status.pendingRestart.waitingInfo) {
+        const info = params.status.pendingRestart.waitingInfo;
+        const reason = buildBusyReason(
+          {
+            ok: false,
+            action: "restart",
+            activeWork: info.activeWork,
+            terminalCount: info.terminalCount,
+            remoteTerminalCount: info.remoteTerminalCount,
+            reason: info.reason,
+          },
+          locale
+        );
+        pending = formatMessage("desktopControl.daemonStatusPendingWaitingWithReason", locale, { reason });
+      } else {
+        pending = formatMessage("desktopControl.daemonStatusPendingWaiting", locale);
+      }
+    } else {
+      const remaining = Math.max(
+        0,
+        params.status.pendingRestart.scheduledAt + params.status.pendingRestart.delayMs - nowMs
+      );
+      pending = formatMessage("desktopControl.daemonStatusPendingScheduled", locale, {
+        seconds: formatDelaySeconds(remaining),
+      });
+    }
+  }
+  return formatMessage("desktopControl.daemonStatus", locale, {
+    uptime: formatDaemonUptime(params.uptimeMs, locale),
+    control,
+    pending,
+  });
 }
 
 function buildBusyReason(result: DesktopControlResult, locale: ResolvedUiLocale): string {
@@ -190,13 +265,18 @@ export class DesktopControlService {
   private readonly isConnectedFn: () => boolean;
   private readonly sendFn: (msg: DesktopControlRequest) => void;
   private hasActiveWorkFn?: () => boolean;
+  private markerStore?: DesktopRestartMarkerStore;
   private readonly idlePollMs: number;
   private readonly defaultTimeoutMs: number;
   private readonly now: () => number;
+  private readonly startedAtMs: number;
   private readonly pending = new Map<string, PendingRequestEntry>();
   private readonly inFlight = new Map<string, Promise<DesktopControlResult>>();
   private pendingRestart: DesktopControlPendingRestart | null = null;
   private deferredRestart: DeferredRestartState | null = null;
+  private restartOrigin: DesktopRestartOrigin | null = null;
+  private lastExecRequestId: string | null = null;
+  private lastMarkerId: string | null = null;
 
   constructor(options?: DesktopControlServiceOptions) {
     this.isConnectedFn =
@@ -210,17 +290,74 @@ export class DesktopControlService {
         process.send(msg);
       });
     this.hasActiveWorkFn = options?.hasActiveWork;
+    this.markerStore = options?.markerStore;
     this.idlePollMs =
       typeof options?.idlePollMs === "number" && Number.isFinite(options.idlePollMs) && options.idlePollMs > 0
         ? Math.max(10, Math.round(options.idlePollMs))
         : DEFAULT_IDLE_POLL_MS;
     this.defaultTimeoutMs = options?.timeoutMs ?? DESKTOP_CONTROL_DEFAULT_TIMEOUT_MS;
     this.now = options?.now ?? (() => Date.now());
+    this.startedAtMs = options?.startedAtMs ?? this.now();
   }
 
   setHasActiveWork(fn: () => boolean, options?: { onlyIfUnset?: boolean }): void {
     if (options?.onlyIfUnset && this.hasActiveWorkFn) return;
     this.hasActiveWorkFn = fn;
+  }
+
+  setMarkerStore(store: DesktopRestartMarkerStore, options?: { onlyIfUnset?: boolean }): void {
+    if (options?.onlyIfUnset && this.markerStore) return;
+    this.markerStore = store;
+  }
+
+  getUptimeMs(nowMs = this.now()): number {
+    return Math.max(0, nowMs - this.startedAtMs);
+  }
+
+  /**
+   * Persist the pending restart completion marker when desktop confirms it is about to relaunch.
+   * Idempotent per ipcRequestId so duplicate IPC notifications never create duplicate markers.
+   */
+  markRestartExecuting(ipcRequestId: string): { ok: boolean; markerId?: string } {
+    const reqId = ipcRequestId.trim();
+    if (!reqId) return { ok: false };
+    if (this.lastExecRequestId === reqId && this.lastMarkerId) {
+      return { ok: true, markerId: this.lastMarkerId };
+    }
+    if (!this.markerStore || !this.restartOrigin) {
+      return { ok: false };
+    }
+    const record = this.markerStore.recordExecuting(this.restartOrigin, { ipcRequestId: reqId });
+    this.restartOrigin = null;
+    this.lastExecRequestId = reqId;
+    this.lastMarkerId = record.id;
+    return { ok: true, markerId: record.id };
+  }
+
+  /** Clear a persisted executing marker if desktop reports restart was cancelled or failed. */
+  cancelRestartExecuting(params?: { requestId?: string; markerId?: string }): boolean {
+    const markerId = params?.markerId?.trim() || undefined;
+    const requestId = params?.requestId?.trim() || undefined;
+    let cleared = false;
+    if (this.markerStore && (markerId || requestId)) {
+      cleared = this.markerStore.clearMarker({ id: markerId, ipcRequestId: requestId });
+    } else if (this.markerStore && (this.lastMarkerId || this.lastExecRequestId)) {
+      cleared = this.markerStore.clearMarker({
+        id: this.lastMarkerId ?? undefined,
+        ipcRequestId: this.lastExecRequestId ?? undefined,
+      });
+    }
+    if (
+      (markerId && markerId === this.lastMarkerId) ||
+      (requestId && requestId === this.lastExecRequestId) ||
+      (!markerId && !requestId)
+    ) {
+      this.lastMarkerId = null;
+      this.lastExecRequestId = null;
+    }
+    this.pendingRestart = null;
+    this.restartOrigin = null;
+    return cleared;
   }
 
   isManaged(): boolean {
@@ -275,6 +412,8 @@ export class DesktopControlService {
       const result = await this.sendIpcRequest("restart", {
         delayMs: entry.delayMs,
         force: false,
+        source: entry.source,
+        origin: entry.origin,
       });
       if (this.deferredRestart !== entry) return;
       if (result.ok) {
@@ -287,6 +426,9 @@ export class DesktopControlService {
           waitingForIdle: false,
           source: entry.source,
         };
+        if (!result.alreadyScheduled || !this.restartOrigin) {
+          this.restartOrigin = entry.origin;
+        }
         return;
       }
       if (result.busy || result.errorCode === "desktop_busy") {
@@ -379,6 +521,7 @@ export class DesktopControlService {
   lost(): void {
     this.clearDeferredRestart();
     this.pendingRestart = null;
+    this.restartOrigin = null;
     for (const [id, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
       this.pending.delete(id);
@@ -394,6 +537,7 @@ export class DesktopControlService {
   dispose(): void {
     this.clearDeferredRestart();
     this.pendingRestart = null;
+    this.restartOrigin = null;
     for (const [id, entry] of this.pending.entries()) {
       clearTimeout(entry.timer);
       this.pending.delete(id);
@@ -416,7 +560,13 @@ export class DesktopControlService {
 
   private sendIpcRequest(
     action: DesktopControlAction,
-    options?: { delayMs?: number; force?: boolean; timeoutMs?: number; source?: DesktopControlSource }
+    options?: {
+      delayMs?: number;
+      force?: boolean;
+      timeoutMs?: number;
+      source?: DesktopControlSource;
+      origin?: DesktopRestartOrigin;
+    }
   ): Promise<DesktopControlResult> {
     const force = options?.force === true;
     const delayMs = action === "restart" ? normalizeDesktopRestartDelayMs(options?.delayMs) : undefined;
@@ -495,6 +645,19 @@ export class DesktopControlService {
             waitingForIdle: false,
             ...(options?.source ? { source: options.source } : {}),
           };
+          if (options?.origin) {
+            this.restartOrigin = { ...options.origin, force: resultForced };
+          } else {
+            this.restartOrigin = {
+              source: options?.source ?? "api",
+              force: resultForced,
+              requestedAt: new Date(this.now()).toISOString(),
+            };
+          }
+          this.lastExecRequestId = null;
+          this.lastMarkerId = null;
+        } else if (!this.restartOrigin && options?.origin) {
+          this.restartOrigin = { ...options.origin, force: resultForced };
         }
       }
       return normalizedResult;
@@ -525,6 +688,12 @@ export class DesktopControlService {
 
     const force = options?.force === true;
     const source: DesktopControlSource = options?.source ?? "api";
+    const origin: DesktopRestartOrigin = {
+      source,
+      ...(options?.origin ?? {}),
+      force,
+      requestedAt: options?.origin?.requestedAt ?? new Date(this.now()).toISOString(),
+    };
     const deferUntilIdle =
       action === "restart" &&
       !force &&
@@ -554,6 +723,7 @@ export class DesktopControlService {
           force: false,
           timeoutMs: options?.timeoutMs,
           source,
+          origin,
         });
       }
 
@@ -580,6 +750,7 @@ export class DesktopControlService {
           scheduledAt: this.now(),
           delayMs: delayMs ?? normalizeDesktopRestartDelayMs(undefined),
           source,
+          origin,
           timer: null,
           dispatchInFlight: false,
           ...(active ? { waitingInfo: { activeWork: true } } : {}),
@@ -601,6 +772,7 @@ export class DesktopControlService {
       force,
       timeoutMs: options?.timeoutMs,
       source,
+      origin,
     });
   }
 }

@@ -7818,6 +7818,10 @@ export class CollabEngine implements HubBackendBridge {
     if (consumed) this.publishTaskChannels(task.parent_id);
   }
 
+  postSystemNotice(channelId: string, traceId: string, content: string): MessageRecord | undefined {
+    return this.postTaskNotice(channelId, traceId, content);
+  }
+
   private postTaskNotice(
     channelId: string,
     traceId: string,
@@ -9263,7 +9267,7 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   async controlDesktop(
-    _ctx: HubCallerContext,
+    ctx: HubCallerContext,
     params: {
       action: "reload_ui" | "restart_app" | "status";
       delayMs?: number;
@@ -9296,6 +9300,13 @@ export class CollabEngine implements HubBackendBridge {
       force,
       source: "tool",
       deferUntilIdle: ipcAction === "restart" ? !force && params.deferUntilIdle !== false : false,
+      origin: {
+        source: "tool",
+        channelId: ctx.channelId,
+        requestedBy: ctx.botId,
+        command: `control_desktop:${params.action}`,
+        locale,
+      },
     });
     const message = formatDesktopControlResult(result, locale);
     return {
