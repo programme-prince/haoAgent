@@ -112,6 +112,12 @@
     "unsupportedWindowsCliWrapper": "Cannot launch this Windows CLI wrapper directly: {{path}}. Configure the underlying executable or reinstall the CLI.",
     "noLinuxTerminalEmulator": "No supported Linux terminal emulator found (tried xdg-terminal-exec, gnome-terminal, konsole, xfce4-terminal, kitty, alacritty, wezterm, x-terminal-emulator). Copy the command below and run it in a terminal manually."
   },
+  "feishu": {
+    "fileTooLarge": "Feishu file exceeds {{limit}} MiB",
+    "fileDownloadFailed": "Feishu file download failed ({{reason}})",
+    "fileDownloadEmpty": "Feishu returned an empty file",
+    "fileDownloadTimeout": "Feishu file download timed out"
+  },
   "server": {
     "documentTooLarge": "Document exceeds 50 MB. Open it in the desktop app.",
     "documentReadFailed": "Failed to read document. Please reload.",

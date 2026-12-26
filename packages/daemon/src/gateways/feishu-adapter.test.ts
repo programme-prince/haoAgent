@@ -26,6 +26,19 @@ function imageEvent(messageId = "om_image", imageKey = "img_/1"): FeishuMessageE
   };
 }
 
+function fileEvent(content: Record<string, unknown>, messageId = "om_file/1"): FeishuMessageEvent {
+  return {
+    sender: { sender_type: "user" },
+    message: {
+      message_id: messageId,
+      chat_id: "oc_file",
+      chat_type: "p2p",
+      message_type: "file",
+      content: JSON.stringify(content),
+    },
+  };
+}
+
 const questionCard: ImApprovalCardPayload = {
   approvalId: "apr_questions",
   summary: "Please choose",
@@ -210,6 +223,148 @@ describe("FeishuGatewayAdapter", () => {
       expect(inbound).not.toHaveBeenCalled();
     }
     expect(cancel).toHaveBeenCalledOnce();
+    expect(await adapter.processMessageEvent(event)).toBe(true);
+    expect(inbound).toHaveBeenCalledOnce();
+    expect(adapter.getLastError()).toBeUndefined();
+  });
+
+  it("downloads a bound file with the tenant token and delivers its original bytes and name once", async () => {
+    const bytes = Uint8Array.of(0, 1, 128, 255);
+    const inbound = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: 0, tenant_access_token: "tt_file" }))
+      .mockResolvedValueOnce(new Response(bytes, { headers: { "content-type": "Application/PDF" } }));
+    const adapter = new FeishuGatewayAdapter({
+      accountId: "fapp_file", appId: "cli_test", appSecret: "secret", fetchImpl,
+      onInboundMessage: inbound, acceptsInboundAttachment: () => true,
+    });
+    const event = fileEvent({ file_key: "file_/1", file_name: "报告.PDF", file_size: bytes.length });
+    expect(await Promise.all([adapter.processMessageEvent(event), adapter.processMessageEvent(event)])).toEqual([true, false]);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenLastCalledWith(
+      "https://open.feishu.cn/open-apis/im/v1/messages/om_file%2F1/resources/file_%2F1?type=file",
+      expect.objectContaining({ method: "GET", headers: { Authorization: "Bearer tt_file" }, signal: expect.any(AbortSignal) })
+    );
+    expect(inbound).toHaveBeenCalledExactlyOnceWith({
+      platform: "feishu", accountId: "fapp_file", externalId: "oc_file", externalMessageId: "om_file/1", text: "",
+      attachments: [{ name: "报告.PDF", mimeType: "application/pdf", bytes: Buffer.from(bytes) }],
+    });
+  });
+
+  it("acknowledges the WebSocket file event before the download completes", async () => {
+    const resource = Promise.withResolvers<Response>();
+    const delivered = Promise.withResolvers<ImInboundMessageEvent>();
+    const start = vi.fn<FeishuWsClientLike["start"]>().mockResolvedValue();
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "secret", acceptsInboundAttachment: () => true,
+      onInboundMessage: delivered.resolve,
+      createWsClient: () => ({ start, close: () => {} }),
+      fetchImpl: async (url) => String(url).includes("tenant_access_token")
+        ? jsonResponse({ code: 0, tenant_access_token: "tt_file" }) : resource.promise,
+    });
+    await adapter.start();
+    try {
+      const { eventDispatcher } = start.mock.calls[0][0];
+      const result = await eventDispatcher.invoke({
+        schema: "2.0", header: { event_type: "im.message.receive_v1" },
+        event: fileEvent({ file_key: "file_1", file_name: "test.txt" }),
+      }, { needCheck: false });
+      expect(result).toBeUndefined();
+      resource.resolve(new Response("ok"));
+      expect(await delivered.promise).toMatchObject({ attachments: [{ name: "test.txt" }] });
+    } finally {
+      resource.resolve(new Response("ok"));
+      await adapter.stop();
+    }
+  });
+
+  it.each([
+    ["/../../folder\\..\\bad<>:\"|?*\x00\n.txt. ", "bad_________.txt"],
+    ["C:\\Temp\\NUL.pdf", "_NUL.pdf"],
+    [`CON${" ".repeat(140)}X`, "_CON"],
+    ["../../..", "feishu-om_file_1"],
+    [" ", "feishu-om_file_1"],
+    [undefined, "feishu-om_file_1"],
+    [`${"📄".repeat(100)}.xlsx`, `${"📄".repeat(28)}.xlsx`],
+  ])("sanitizes file name %j for portable upload storage", async (fileName, safeName) => {
+    const inbound = vi.fn();
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "secret", acceptsInboundAttachment: () => true, onInboundMessage: inbound,
+      fetchImpl: async (url) => String(url).includes("tenant_access_token")
+        ? jsonResponse({ code: 0, tenant_access_token: "tt_file" }) : new Response(Uint8Array.of(42)),
+    });
+    expect(await adapter.processMessageEvent(fileEvent({ file_key: "file_1", file_name: fileName }))).toBe(true);
+    expect(inbound).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      attachments: [{ name: safeName, mimeType: "application/octet-stream", bytes: Buffer.from([42]) }],
+    }));
+  });
+
+  it("skips file downloads without a resource key or an accepting binding", async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const inbound = vi.fn();
+    const acceptsInboundAttachment = vi.fn(() => false);
+    const options = { appId: "cli_test", appSecret: "secret", fetchImpl, onInboundMessage: inbound };
+    const adapter = new FeishuGatewayAdapter({ ...options, acceptsInboundAttachment });
+    expect(await adapter.processMessageEvent(fileEvent({ file_name: "report.pdf" }, "om_no_key"))).toBe(false);
+    expect(await adapter.processMessageEvent(fileEvent({ file_key: "  " }, "om_blank_key"))).toBe(false);
+    expect(acceptsInboundAttachment).not.toHaveBeenCalled();
+    const event = fileEvent({ file_key: "file_1" });
+    expect(await adapter.processMessageEvent(event)).toBe(false);
+    expect(acceptsInboundAttachment).toHaveBeenCalledExactlyOnceWith("oc_file");
+    expect(await new FeishuGatewayAdapter(options).processMessageEvent(event)).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(inbound).not.toHaveBeenCalled();
+  });
+
+  it("enforces the file limit on event metadata, the HTTP header, and the streamed bytes", async () => {
+    const inbound = vi.fn();
+    const cancel = vi.fn();
+    const limit = 25 * 1024 * 1024;
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: 0, tenant_access_token: "tt_file" }))
+      .mockResolvedValueOnce(new Response("too big", { headers: { "content-length": String(limit + 1) } }))
+      .mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          const chunk = new Uint8Array(1024 * 1024);
+          for (let index = 0; index < 26; index++) controller.enqueue(chunk);
+        },
+        cancel,
+      }), { headers: { "content-length": "1" } }));
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "secret", fetchImpl, acceptsInboundAttachment: () => true,
+      onInboundMessage: inbound, getLocale: () => "en-US",
+    });
+    expect(await adapter.processMessageEvent(fileEvent({ file_key: "file_1", file_size: String(limit + 1) }))).toBe(false);
+    expect(adapter.getLastError()).toBe("Feishu file exceeds 25 MiB");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const event = fileEvent({ file_key: "file_1", file_size: 1 });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await adapter.processMessageEvent(event)).toBe(false);
+      expect(adapter.getLastError()).toBe("Feishu file exceeds 25 MiB");
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(inbound).not.toHaveBeenCalled();
+  });
+
+  it("reports file HTTP, empty-body, network, and timeout failures and accepts redelivery", async () => {
+    const inbound = vi.fn();
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ code: 0, tenant_access_token: "tt_file" }))
+      .mockResolvedValueOnce(jsonResponse({ code: 1 }, 403))
+      .mockResolvedValueOnce(new Response(""))
+      .mockRejectedValueOnce(new Error("connection closed"))
+      .mockRejectedValueOnce(new DOMException("expired", "TimeoutError"))
+      .mockResolvedValueOnce(new Response("ok"));
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "secret", fetchImpl, acceptsInboundAttachment: () => true,
+      onInboundMessage: inbound, getLocale: () => "zh-CN",
+    });
+    const event = fileEvent({ file_key: "file_1", file_name: "notes.txt" });
+    for (const error of [/下载失败.*HTTP 403/, /内容为空/, /下载失败.*connection closed/, /下载超时/]) {
+      expect(await adapter.processMessageEvent(event)).toBe(false);
+      expect(adapter.getLastError()).toMatch(error);
+      expect(inbound).not.toHaveBeenCalled();
+    }
     expect(await adapter.processMessageEvent(event)).toBe(true);
     expect(inbound).toHaveBeenCalledOnce();
     expect(adapter.getLastError()).toBeUndefined();

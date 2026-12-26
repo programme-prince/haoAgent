@@ -13,6 +13,7 @@ import { backfillUsage } from "./core/usage-history.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 import { DAEMON_SCHEMA_SQL, openDaemonDatabase } from "./db/schema.js";
 import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
+import { pruneOrphanUploads, UPLOAD_ORPHAN_TTL_MS } from "./upload-gc.js";
 
 describe("haoAgent Daemon end-to-end", () => {
   let tmpDir: string;
@@ -387,13 +388,15 @@ describe("haoAgent Daemon end-to-end", () => {
     } finally { await daemon.approvalHub.decide("ask", "deny"); await turn; }
   });
 
-  it("publishes Feishu images as readable channel attachments and sends question answers to the approval hub", async () => {
+  it("publishes Feishu images and files as readable channel attachments and sends question answers to the approval hub", async () => {
     const bot = daemon.botRegistry.createBot({ id: "feishu-bot", name: "Feishu", role: "", persona: "", avatar: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
     const channelId = `ch_dm_${bot.id}`;
     const accountId = "fapp_test";
     daemon.imGatewayManager.bindChannel("feishu", "oc_test", bot.id, channelId, accountId);
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3xkAAAAASUVORK5CYII=", "base64");
+    const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
+    const zip = Buffer.from("504b0506000000000000000000000000000000000000", "hex");
     const sendCard = vi.fn();
     const nativeFetch = globalThis.fetch;
     const start = vi.spyOn(FeishuGatewayAdapter.prototype, "start").mockResolvedValue();
@@ -402,6 +405,10 @@ describe("haoAgent Daemon end-to-end", () => {
       if (!address.startsWith("https://open.feishu.cn/")) return nativeFetch(url, init);
       if (address.includes("/tenant_access_token/")) return Response.json({ code: 0, tenant_access_token: "test-token" });
       if (address.endsWith("/om_photo/resources/img_photo?type=image")) return new Response(new Uint8Array(png));
+      if (address.endsWith("/om_pdf/resources/file_pdf?type=file")) {
+        return new Response(new Uint8Array(pdf), { headers: { "content-type": "application/pdf" } });
+      }
+      if (address.endsWith("/om_zip/resources/file_zip?type=file")) return new Response(new Uint8Array(zip));
       if (init?.method === "POST") {
         sendCard(JSON.parse(JSON.parse(String(init.body)).content));
         return Response.json({ code: 0, data: { message_id: "om_question" } });
@@ -437,6 +444,40 @@ describe("haoAgent Daemon end-to-end", () => {
       expect(raw.headers.get("content-type")).toBe("image/png");
       expect(Buffer.from(await raw.arrayBuffer())).toEqual(png);
       await runBotTurn.mock.results[0].value;
+
+      for (const { id, name, mimeType, bytes } of [
+        { id: "pdf", name: "飞书报告.pdf", mimeType: "application/pdf", bytes: pdf },
+        { id: "zip", name: "archive.zip", mimeType: "application/octet-stream", bytes: zip },
+      ]) {
+        expect(await adapter.processMessageEvent({ message: {
+          chat_type: "p2p", chat_id: "oc_test", message_id: `om_${id}`, message_type: "file",
+          content: JSON.stringify({ file_key: `file_${id}`, file_name: `..\\..\\${name}` }),
+        } })).toBe(true);
+        const fileAttachment = { type: "file", path: `workspace/uploads/${name}`, name, mimeType, size: bytes.length };
+        expect(daemon.collabEngine.listMessages(channelId)).toContainEqual(expect.objectContaining({
+          senderType: "user", content: "", sourceGateway: "feishu", attachments: [fileAttachment],
+        }));
+        expect(runBotTurn).toHaveBeenLastCalledWith(expect.objectContaining({ attachments: [fileAttachment] }));
+        const query = `path=${encodeURIComponent(fileAttachment.path)}`;
+        if (id === "pdf") {
+          const preview = await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/file?${query}`);
+          expect(preview.status).toBe(200);
+          expect(await preview.json()).toMatchObject({ documentFormat: "pdf", readonly: true });
+        }
+        const downloaded = await fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?${query}`);
+        expect(downloaded.status).toBe(200);
+        expect(downloaded.headers.get("content-type")).toBe(mimeType);
+        expect(Buffer.from(await downloaded.arrayBuffer())).toEqual(bytes);
+        await runBotTurn.mock.results.at(-1)?.value;
+      }
+      const db = openDaemonDatabase(path.join(tmpDir, "haoagent.db"));
+      try {
+        expect(pruneOrphanUploads(db, tmpDir, { now: Date.now() + UPLOAD_ORPHAN_TTL_MS + 1000 })).toMatchObject({
+          scannedFiles: 3, removed: [],
+        });
+      } finally {
+        db.close();
+      }
 
       const applied = vi.fn(async () => {});
       const pending = daemon.approvalHub.requestApproval({

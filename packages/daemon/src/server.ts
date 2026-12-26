@@ -1341,6 +1341,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           appId: app.appId,
           appSecret: app.appSecret,
           acceptsInboundAttachment: (chatId) => gen === imConfigGeneration && Boolean(imGatewayManager.getMapping("feishu", chatId, app.id)),
+          getLocale: () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint()),
           redactQuestionText: (text) => outboundSecretGuard.redact(text),
           onInboundMessage: async (ev) => {
             if (gen !== imConfigGeneration) return;
