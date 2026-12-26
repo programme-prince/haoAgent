@@ -2136,11 +2136,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           } else {
             const rawDetails = (botFilter
-              ? db.prepare(`SELECT ${detailColumns}
+              ? db.prepare(`SELECT rowid AS rowId, ${detailColumns}
                   ${range} AND bot_id = ? ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, botFilter, page * 20)
-              : db.prepare(`SELECT ${detailColumns}
+              : db.prepare(`SELECT rowid AS rowId, ${detailColumns}
                   ${range} ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, page * 20)) as RawUsageRow[];
-            details = rawDetails.map((r) => formatDetailRow(r));
+            details = rawDetails.map((r) => {
+              const pre = typeof r.rowId === "number" && resolvedRouted.has(r.rowId)
+                ? resolvedRouted.get(r.rowId)
+                : undefined;
+              return formatDetailRow(r, pre);
+            });
           }
         }
         return sendJson(res, 200, { rows, details, total, facets, usdToCnyRate: pricingService.getUsdToCnyRate() });

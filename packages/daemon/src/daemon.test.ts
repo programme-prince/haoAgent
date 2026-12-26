@@ -262,12 +262,34 @@ describe("haoAgent Daemon end-to-end", () => {
 
     try {
       // Unfiltered query returns full stable facets and total (22 + 2 + 1 + 1 = 26)
+      resolveSpy.mockClear();
       const allRes = await (await fetch(`${daemon.baseUrl}/api/v1/usage?page=0&botId=&model=%20%20`)).json();
       expect(allRes.total).toBe(26);
       expect(allRes.details).toHaveLength(20);
       expect(allRes.facets.bots).toEqual(["alpha", "beta"]);
       expect(allRes.facets.models).toEqual(["claude-sonnet-4-5", "gpt-5", "gemini-2.5-pro", "group/remote"]);
       expect(allRes.rows.reduce((n: number, r: { records: number }) => n + r.records, 0)).toBe(26);
+      // Reuses resolvedRouted in detail formatting instead of resolving group/coding twice
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+
+      // Filter by botId only keeps total/rows/details aligned and preserves full facets
+      const betaOnly = await (await fetch(`${daemon.baseUrl}/api/v1/usage?botId=beta&page=0`)).json();
+      expect(betaOnly.total).toBe(3);
+      expect(betaOnly.details).toHaveLength(3);
+      expect(betaOnly.rows.reduce((n: number, r: { records: number }) => n + r.records, 0)).toBe(3);
+      expect(betaOnly.details.every((d: { botId: string }) => d.botId === "beta")).toBe(true);
+      expect(betaOnly.facets).toEqual(allRes.facets);
+
+      // Facets stay scoped to the requested time range
+      const scopedRange = await (
+        await fetch(`${daemon.baseUrl}/api/v1/usage?from=2026-06-01T11:00:00Z&to=2026-06-01T11:59:00Z&page=0`)
+      ).json();
+      expect(scopedRange.total).toBe(2);
+      expect(scopedRange.facets).toEqual({ bots: ["beta"], models: ["gpt-5"] });
+
+      // Invalid params return 400
+      expect((await fetch(`${daemon.baseUrl}/api/v1/usage?page=-1`)).status).toBe(400);
+      expect((await fetch(`${daemon.baseUrl}/api/v1/usage?from=not-a-date`)).status).toBe(400);
 
       // Filter by botId=alpha & model=claude-sonnet-4-5 -> 22 rows, paginated (20 on page 0, 2 on page 1)
       const page0 = await (await fetch(`${daemon.baseUrl}/api/v1/usage?botId=alpha&model=claude-sonnet-4-5&page=0`)).json();
