@@ -13769,6 +13769,8 @@ textarea.input {
 .plan-weave-head {
   flex-wrap: wrap;
   gap: var(--space-lg);
+  container-type: inline-size;
+  container-name: plan-weave-bar;
 }
 
 .plan-weave-embedded-bar {
@@ -13780,6 +13782,8 @@ textarea.input {
   padding-bottom: 14px;
   border-bottom: 1px solid var(--color-border);
   flex-shrink: 0;
+  container-type: inline-size;
+  container-name: plan-weave-bar;
 }
 
 .plan-weave-head-info {
@@ -13798,7 +13802,7 @@ textarea.input {
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-md);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
@@ -13823,9 +13827,26 @@ textarea.input {
   flex-shrink: 0;
 }
 
+.plan-weave-actions > .btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .plan-weave-actions > .plan-weave-refresh-btn {
   width: 32px;
   padding: 0;
+}
+
+@container plan-weave-bar (max-width: 326px) {
+  .plan-weave-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .plan-weave-actions .ins-compact-select {
+    flex: 1 1 100%;
+    width: 100%;
+  }
 }
 
 @media (max-width: 820px) {

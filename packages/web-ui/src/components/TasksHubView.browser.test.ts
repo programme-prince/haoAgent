@@ -317,7 +317,7 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
                 await flushFrames();
                 report.planToolbar[locale].embedded_short_1280 = measurePlanToolbar(".plan-weave-embedded-bar");
 
-                // Standalone (non-embedded) check with existing plan (Replace plan button)
+                // Standalone (non-embedded) checks with existing plan (Replace plan button)
                 mockPlanResponse = {
                   plan: { title: "Demo Plan", maxReviewCycles: 2, blocks: [] },
                   state: { blocks: {} },
@@ -325,12 +325,24 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
                 };
                 host.style.width = "1024px";
                 flushSync(() => reactRoot.render(h(PlanWeaveView, {
+                  key: "standalone-1024-" + locale,
                   initialWorkspaceRoot: longWorkspaceRoot,
                   onToast: () => {},
                 })));
                 await waitMs(80);
                 await flushFrames();
                 report.planToolbar[locale].standalone_1024 = measurePlanToolbar(".plan-weave-head");
+
+                // Narrow standalone (480px) with Replace plan — verifies select shrinks before wrapping
+                host.style.width = "480px";
+                flushSync(() => reactRoot.render(h(PlanWeaveView, {
+                  key: "standalone-480-" + locale,
+                  initialWorkspaceRoot: longWorkspaceRoot,
+                  onToast: () => {},
+                })));
+                await waitMs(80);
+                await flushFrames();
+                report.planToolbar[locale].standalone_replace_480 = measurePlanToolbar(".plan-weave-head");
                 mockPlanResponse = null;
               }
 
@@ -456,7 +468,7 @@ it("supports tab switching, keyboard navigation, itemTarget locating, and respon
           expect(entryReport.headerHanLeak, `${locale} ${tab}@${width} header Han leak`).toBe(false);
         }
       }
-      for (const key of ["embedded_800", "embedded_1280", "embedded_480", "embedded_short_1280", "standalone_1024"] as const) {
+      for (const key of ["embedded_800", "embedded_1280", "embedded_480", "embedded_short_1280", "standalone_1024", "standalone_replace_480"] as const) {
         const tb = result.planToolbar[locale][key];
         expect(tb, `${locale} ${key} toolbar`).toBeTruthy();
         expect(tb.sameRow, `${locale} ${key} same row`).toBe(true);
