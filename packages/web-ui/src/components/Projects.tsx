@@ -31,6 +31,7 @@ import {
   formatSubsessionToggleTitle,
   getProjectWorktreeGroupKey,
   isLinkedHistorySession,
+  normalizeStoredProjectWorktreeKey,
   resolveProjectSessionGrouping,
   resolveRootSubsessionState,
   sliceVisibleProjectSessions,
@@ -82,7 +83,11 @@ export function ProjectSidebar(props: {
       const raw = localStorage.getItem("haoagent:collapsedProjectWorktrees");
       const parsed = raw ? (JSON.parse(raw) as unknown) : null;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-      return Object.fromEntries(Object.entries(parsed).filter(([, collapsed]) => collapsed === true));
+      return Object.fromEntries(
+        Object.entries(parsed)
+          .filter(([, collapsed]) => collapsed === true)
+          .map(([key, collapsed]) => [normalizeStoredProjectWorktreeKey(key), collapsed])
+      );
     } catch {
       return {};
     }
