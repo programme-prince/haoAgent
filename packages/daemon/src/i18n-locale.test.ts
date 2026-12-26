@@ -118,6 +118,75 @@ describe("daemon i18n locale support", () => {
     expect(enModels).not.toMatch(/[\u4e00-\u9fff]/);
     const enQuotas = await daemon.collabEngine.listAgentQuotas(ctx, {});
     expect(enQuotas).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // Additional L4 daemon prompts & tool responses follow agentLanguage.
+    const reportEn = (
+      daemon.collabEngine as unknown as {
+        subsessionReportPrompt: (
+          task: { title: string; state: string; child_id: string; result: string },
+          result?: string,
+          locale?: "zh-CN" | "en-US"
+        ) => string;
+      }
+    ).subsessionReportPrompt(
+      { title: "Audit", state: "done", child_id: "ch_sub", result: "all green" },
+      undefined,
+      daemon.collabEngine.currentAgentLanguage()
+    );
+    expect(reportEn).toContain("[Subsession report]");
+    expect(reportEn).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const lockEn = (
+      daemon.collabEngine as unknown as {
+        acquireWorkspaceDispatch: (
+          workspaceRoot: string,
+          entry: { dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean },
+          locale?: "zh-CN" | "en-US"
+        ) => string | null;
+      }
+    ).acquireWorkspaceDispatch(
+      tmpDir,
+      { dispatchId: "dsp_1", botId: bot.id, targetChannelId: session.id, expectedWrite: true },
+      "en-US"
+    );
+    expect(lockEn).toBeNull();
+    const lockConflictEn = (
+      daemon.collabEngine as unknown as {
+        acquireWorkspaceDispatch: (
+          workspaceRoot: string,
+          entry: { dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean },
+          locale?: "zh-CN" | "en-US"
+        ) => string | null;
+      }
+    ).acquireWorkspaceDispatch(
+      tmpDir,
+      { dispatchId: "dsp_2", botId: bot.id, targetChannelId: session.id, expectedWrite: true },
+      "en-US"
+    );
+    expect(lockConflictEn).toContain("active write task");
+    expect(lockConflictEn).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const sensitiveEn = (
+      daemon.collabEngine as unknown as {
+        interceptSensitiveMemoryWrite: (
+          c: typeof ctx,
+          p: { text: string }
+        ) => { message: string } | null;
+      }
+    ).interceptSensitiveMemoryWrite(ctx, { text: "my phone number is 13800138000" });
+    expect(sensitiveEn?.message).toContain("Sensitive private info detected");
+    expect(sensitiveEn?.message).not.toMatch(/[\u4e00-\u9fff]/);
+
+    daemon.settingsStore.updateSettings({ agentLanguage: "zh-CN" });
+    const sensitiveZh = (
+      daemon.collabEngine as unknown as {
+        interceptSensitiveMemoryWrite: (
+          c: typeof ctx,
+          p: { text: string }
+        ) => { message: string } | null;
+      }
+    ).interceptSensitiveMemoryWrite(ctx, { text: "我的手机号是 13800138000" });
+    expect(sensitiveZh?.message).toContain("检测到敏感隐私信息");
   });
 
   it("returns coded API errors localized by X-HaoAgent-Locale header", async () => {
