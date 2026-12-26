@@ -13,6 +13,21 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
+it("passes the dispatch idempotency key in the Feishu message request", async () => {
+  const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url) => String(url).includes("tenant_access_token")
+    ? jsonResponse({ code: 0, tenant_access_token: "test-token", expire: 7200 })
+    : jsonResponse({ code: 0, data: { message_id: "om_1" } }));
+  const adapter = new FeishuGatewayAdapter({ appId: "cli_test", appSecret: "secret", fetchImpl });
+
+  await expect(adapter.sendMessage("oc_1", "Result", { idempotencyKey: "dispatch-key" })).resolves.toEqual({ messageId: "om_1" });
+  expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body))).toEqual({
+    receive_id: "oc_1",
+    msg_type: "text",
+    content: JSON.stringify({ text: "Result" }),
+    uuid: "dispatch-key",
+  });
+});
+
 function imageEvent(messageId = "om_image", imageKey = "img_/1"): FeishuMessageEvent {
   return {
     sender: { sender_type: "user" },

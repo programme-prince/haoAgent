@@ -47,6 +47,11 @@ export interface ImApprovalDecisionEvent {
   senderName?: string;
 }
 
+export interface ImSendMessageOptions {
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+}
+
 export interface ImGatewayAdapter {
   readonly platform: ImPlatform;
   readonly accountId?: string;
@@ -55,7 +60,7 @@ export interface ImGatewayAdapter {
   stop(): Promise<void>;
   isRunning(): boolean;
   getLastError(): string | undefined;
-  sendMessage(externalId: string, text: string): Promise<{ messageId: string }>;
+  sendMessage(externalId: string, text: string, options?: ImSendMessageOptions): Promise<{ messageId: string }>;
   editMessage(externalId: string, messageId: string, text: string): Promise<void>;
   sendApprovalCard(externalId: string, card: ImApprovalCardPayload): Promise<{ messageId?: string } | void>;
 }

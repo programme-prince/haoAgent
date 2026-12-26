@@ -1,6 +1,6 @@
 import { SideChats } from "./side-chat.js";
 import { deliverArtifactFile } from "./artifact-delivery.js";
-import type { DispatchNotification } from "./dispatch-notification.js";
+import type { DispatchStartedNotification, DispatchResultNotification } from "./dispatch-notification.js";
 import {
   buildProjectDispatchPrompt,
   extractGroupResultSummary,
@@ -816,7 +816,8 @@ export class CollabEngine implements HubBackendBridge {
         options?: { tokenEndpoint?: string; clientId?: string; clientSecret?: string }
       ) => Promise<string | null>;
     };
-    onDispatchNotification?: (event: DispatchNotification) => Promise<void>;
+    onDispatchStarted?: (event: DispatchStartedNotification) => Promise<void>;
+    enqueueDispatchResult?: (event: DispatchResultNotification) => void;
     listProjects?: () => Array<{ root?: string }>;
   } = {};
 
@@ -5784,8 +5785,8 @@ export class CollabEngine implements HubBackendBridge {
     this.dispatchSettlementClaims.delete(dispatchId);
   }
 
-  private notifyDispatch(event: DispatchNotification): void {
-    void this.almaExtensions.onDispatchNotification?.(event).catch(() => {});
+  private notifyDispatchStarted(event: DispatchStartedNotification): void {
+    void this.almaExtensions.onDispatchStarted?.(event).catch(() => {});
   }
 
   private settleBotDispatch(
@@ -5859,18 +5860,15 @@ export class CollabEngine implements HubBackendBridge {
           sent.dispatchId
         );
       if (typeof row?.origin_message_id === "string") this.appendStoredBlock(row.origin_message_id, terminal);
-      return row;
-    });
-    if (typeof settled?.origin_message_id === "string") this.publishStoredBlock(settled.origin_message_id, terminal);
-    if (settled) {
-      const originChannelId = typeof settled.channel_id === "string" ? settled.channel_id : channelIdHint;
+      if (!row) return undefined;
+      const originChannelId = typeof row.channel_id === "string" ? row.channel_id : channelIdHint;
       if (originChannelId) {
-        const prompt = String(settled.prompt_text ?? "");
-        const taskTitle = String(settled.task_title ?? "");
+        const prompt = String(row.prompt_text ?? "");
+        const taskTitle = String(row.task_title ?? "");
         // Older project dispatches stored a shortened prompt in task_title.
         const legacyPreview = taskTitle.endsWith("…") && taskTitle === deriveSessionTitleFromPrompt(prompt);
         const title = legacyPreview ? prompt : taskTitle || prompt;
-        this.notifyDispatch({
+        this.almaExtensions.enqueueDispatchResult?.({
           id: sent.dispatchId,
           channelId: originChannelId,
           botId: sent.targetBotId,
@@ -5880,6 +5878,11 @@ export class CollabEngine implements HubBackendBridge {
           interrupted: outcome.interrupted,
         });
       }
+      return row;
+    });
+    if (typeof settled?.origin_message_id === "string") this.publishStoredBlock(settled.origin_message_id, terminal);
+    if (settled) {
+      const originChannelId = typeof settled.channel_id === "string" ? settled.channel_id : channelIdHint;
       this.recordRearviewWaypoint(originChannelId, "subsession", status !== "completed");
       if (this.almaExtensions.userHooksRunner) {
         const wsRoot = originChannelId ? this.getChannel(originChannelId)?.workspaceRoot || undefined : undefined;
@@ -7034,7 +7037,7 @@ export class CollabEngine implements HubBackendBridge {
       });
       dispatchMsg = created.dispatchMsg;
       originMessageId = created.originMessageId;
-      this.notifyDispatch({
+      this.notifyDispatchStarted({
         id: dispatchId,
         channelId: channel.id,
         botId: target.id,
@@ -7367,22 +7370,27 @@ export class CollabEngine implements HubBackendBridge {
 
   private finishTask(id: string, state: string, result: string, interrupted = false): void {
     if (this.deliveryStopped) return;
-    const row = this.db.prepare(`UPDATE subsession_tasks SET state = ?, result = ?, updated_at = ?
-      WHERE id = ? AND state = 'running' RETURNING parent_id, child_id, title`).get(state, result, new Date().toISOString(), id);
+    const row = this.writeTimelineTransaction(() => {
+      const task = this.db.prepare(`UPDATE subsession_tasks SET state = ?, result = ?, updated_at = ?
+        WHERE id = ? AND state = 'running' RETURNING parent_id, child_id, title`).get(state, result, new Date().toISOString(), id);
+      if (!task) return undefined;
+      const parentId = String(task.parent_id);
+      const botId = this.getChannel(parentId)?.memberBotIds[0];
+      if (botId && (state === "done" || state === "error" || state === "cancelled")) {
+        this.almaExtensions.enqueueDispatchResult?.({
+          id,
+          channelId: parentId,
+          botId,
+          title: String(task.title),
+          status: state === "done" ? "completed" : state,
+          detail: interrupted ? "" : result,
+          interrupted,
+        });
+      }
+      return task;
+    });
     if (!row) return;
     const parentId = String(row.parent_id);
-    const botId = this.getChannel(parentId)?.memberBotIds[0];
-    if (botId && (state === "done" || state === "error" || state === "cancelled")) {
-      this.notifyDispatch({
-        id,
-        channelId: parentId,
-        botId,
-        title: String(row.title),
-        status: state === "done" ? "completed" : state,
-        detail: interrupted ? "" : result,
-        interrupted,
-      });
-    }
     this.publishTaskChannels(String(row.child_id), parentId);
     this.scheduleTaskDelivery(parentId);
   }
@@ -7834,7 +7842,7 @@ export class CollabEngine implements HubBackendBridge {
     this.db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(subTraceId, callerChannel.id, targetChannel.id, params.title,
         params.notifyOnComplete ? "pending" : "off", appender?.messageId() ?? ctx.traceId, taskCreatedAt, taskCreatedAt);
-    this.notifyDispatch({
+    this.notifyDispatchStarted({
       id: subTraceId,
       channelId: callerChannel.id,
       botId: bot.id,

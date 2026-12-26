@@ -57,6 +57,84 @@ function makeFakeAdapter(
 }
 
 describe("ImGatewayManager", () => {
+  it("retries a failed dispatch binding without resending confirmed deliveries and stops after five attempts", async () => {
+    const db = openDaemonDatabase(":memory:");
+    const manager = new ImGatewayManager(db);
+    const replay = new ImGatewayManager(db);
+    const telegram = makeFakeAdapter("telegram");
+    const sendFeishu = vi.fn().mockRejectedValue(new Error("unavailable"));
+    const feishu = makeFakeAdapter("feishu", DEFAULT_FEISHU_ACCOUNT_ID, { sendMessage: sendFeishu });
+    db.exec(`INSERT INTO channels (id, type, name, created_at, updated_at) VALUES ('ch_main', 'group', '', '', '')`);
+    manager.bindChannel("telegram", "tg-chat", "bot", "ch_main");
+    manager.bindChannel("feishu", "fs-chat", "bot", "ch_main", DEFAULT_FEISHU_ACCOUNT_ID);
+    const result = { id: "dsp_1", channelId: "ch_main", botId: "bot", title: "Task", status: "completed" } as const;
+    const exhausted = () => db.prepare("SELECT attempts, next_attempt_at_ms, body FROM im_dispatch_outbox").all();
+
+    vi.useFakeTimers();
+    try {
+      manager.registerAdapter(telegram);
+      manager.registerAdapter(feishu);
+      manager.resumeDispatchResults();
+      manager.enqueueDispatchResult(result, "Worker", "en-US");
+      manager.enqueueDispatchResult(result, "Worker", "en-US");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(telegram.sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendFeishu).toHaveBeenCalledTimes(1);
+      expect(exhausted()).toEqual([expect.objectContaining({ attempts: 1, next_attempt_at_ms: expect.any(Number) })]);
+      const { idempotencyKey } = sendFeishu.mock.calls[0][2];
+      expect(idempotencyKey).toEqual(expect.any(String));
+      await manager.stopAll();
+      await manager.closeDispatchResults();
+
+      replay.registerAdapter(telegram);
+      replay.registerAdapter(feishu);
+      replay.resumeDispatchResults();
+      await vi.advanceTimersByTimeAsync(156_000);
+      expect(telegram.sendMessage).toHaveBeenCalledTimes(1);
+      expect(sendFeishu).toHaveBeenCalledTimes(5);
+      expect(sendFeishu.mock.calls.map((call) => call[2].idempotencyKey)).toEqual(Array(5).fill(idempotencyKey));
+      expect(exhausted()).toEqual([{ attempts: 5, next_attempt_at_ms: null, body: "" }]);
+
+      await replay.stopAll();
+      replay.registerAdapter(feishu);
+      replay.resumeDispatchResults();
+      replay.enqueueDispatchResult(result, "Worker", "en-US");
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(sendFeishu).toHaveBeenCalledTimes(5);
+    } finally {
+      await manager.closeDispatchResults();
+      await replay.closeDispatchResults();
+      vi.useRealTimers();
+      db.close();
+    }
+  });
+
+  it("bounds shutdown while a send is outstanding and keeps its outbox row for restart", async () => {
+    const db = openDaemonDatabase(":memory:");
+    const manager = new ImGatewayManager(db);
+    let releaseSend!: (result: { messageId: string }) => void;
+    const send = vi.fn<ImGatewayAdapter["sendMessage"]>(
+      () => new Promise<{ messageId: string }>((resolve) => { releaseSend = resolve; })
+    );
+    try {
+      db.exec(`INSERT INTO channels (id, type, name, created_at, updated_at) VALUES ('ch_main', 'group', '', '', '')`);
+      manager.bindChannel("telegram", "tg-chat", "bot", "ch_main");
+      manager.registerAdapter(makeFakeAdapter("telegram", "", { sendMessage: send }));
+      manager.resumeDispatchResults();
+      manager.enqueueDispatchResult({ id: "dsp_1", channelId: "ch_main", botId: "bot", title: "Task", status: "completed" }, "Worker", "en-US");
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      await manager.closeDispatchResults();
+      expect(send.mock.calls[0][2]?.signal?.aborted).toBe(true);
+      expect(db.prepare("SELECT attempts FROM im_dispatch_outbox").get()?.attempts).toBe(0);
+      releaseSend({ messageId: "late-ack" });
+      await Promise.resolve();
+      expect(db.prepare("SELECT COUNT(*) AS count FROM im_sent_messages").get()?.count).toBe(0);
+    } finally {
+      await manager.closeDispatchResults();
+      db.close();
+    }
+  });
+
   it("persists channel mappings and redacts outbound secrets before sending", async () => {
     const db = createImDb();
     const sent: Array<{ id: string; text: string }> = [];

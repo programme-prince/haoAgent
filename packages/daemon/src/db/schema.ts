@@ -972,6 +972,19 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_im_channel_mappings_channel ON im_channel_mappings(channel_id);
     CREATE INDEX IF NOT EXISTS idx_im_channel_mappings_account ON im_channel_mappings(platform, account_id);
+    CREATE TABLE IF NOT EXISTS im_dispatch_outbox (
+      dedupe_key          TEXT NOT NULL,
+      mapping_id          TEXT NOT NULL REFERENCES im_channel_mappings(id) ON DELETE CASCADE,
+      channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      dispatch_id         TEXT NOT NULL,
+      body                TEXT NOT NULL,
+      attempts            INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at_ms  INTEGER,
+      PRIMARY KEY (dedupe_key, mapping_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_due ON im_dispatch_outbox(next_attempt_at_ms);
+    CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_mapping ON im_dispatch_outbox(mapping_id);
+    CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_channel ON im_dispatch_outbox(channel_id);
   `);
   const mcpCols = db.prepare("PRAGMA table_info(global_mcp_servers)").all() as Array<{ name: string }>;
   if (!mcpCols.some((c) => c.name === "oauth_json")) {
