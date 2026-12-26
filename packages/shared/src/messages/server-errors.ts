@@ -54,6 +54,10 @@ export const EN_US_AGENT_HISTORY_ERRORS: Record<keyof typeof ZH_CN_AGENT_HISTORY
 };
 
 export const ZH_CN_SERVER_ERRORS = {
+  "feishu.fileTooLarge": "飞书文件超过 {{limit}} MiB",
+  "feishu.fileDownloadFailed": "飞书文件下载失败（{{reason}}）",
+  "feishu.fileDownloadEmpty": "飞书返回的文件内容为空",
+  "feishu.fileDownloadTimeout": "飞书文件下载超时",
   "server.documentTooLarge": "文档超过 50 MB，请在桌面端定位查看",
   "server.documentReadFailed": "文档读取失败，请重新加载",
   "server.jsonContentRequired": "请提供 JSON 文件内容。",
@@ -142,6 +146,10 @@ export const ZH_CN_SERVER_ERRORS = {
 } as const;
 
 export const EN_US_SERVER_ERRORS: Record<keyof typeof ZH_CN_SERVER_ERRORS, string> = {
+  "feishu.fileTooLarge": "Feishu file exceeds {{limit}} MiB",
+  "feishu.fileDownloadFailed": "Feishu file download failed ({{reason}})",
+  "feishu.fileDownloadEmpty": "Feishu returned an empty file",
+  "feishu.fileDownloadTimeout": "Feishu file download timed out",
   "server.documentTooLarge": "Document exceeds 50 MB. Open it in the desktop app.",
   "server.documentReadFailed": "Failed to read document. Please reload.",
   "server.jsonContentRequired": "Please provide JSON file content.",
