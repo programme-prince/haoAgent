@@ -234,8 +234,7 @@ import { useComposerAssist } from "./use-composer-assist.js";
 import { ComposerSuggestions } from "./components/ComposerSuggestions.js";
 import { EnhancePreview } from "./components/EnhancePreview.js";
 import { NeedsYouStrip } from "./components/NeedsYouStrip.js";
-import { BoardView } from "./components/BoardView.js";
-import { PlanWeaveView } from "./components/PlanWeaveView.js";
+import { TasksHubView, type TasksTab } from "./components/TasksHubView.js";
 import { BrowserPip } from "./components/BrowserPip.js";
 import {
   archiveTimestamp,
@@ -254,7 +253,6 @@ import {
   sliceVisibleBotSessions,
 } from "./sidebar-sessions.js";
 import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
-import { WorkItemsPanel } from "./components/WorkItemsPanel.js";
 import { BrowserTabHost, type BrowserTabHostHandle } from "./components/BrowserTabHost.js";
 import { BrowserDataImportModal } from "./components/BrowserDataImportModal.js";
 import type { BrowserPaneMeta } from "./components/BrowserPreviewPane.js";
@@ -311,7 +309,7 @@ import {
   ShellBrandIcon,
 } from "./icons.js";
 
-type WorkspaceView = "chat" | "items" | "boards" | "plan" | "automations" | "skills";
+type WorkspaceView = "chat" | "tasks" | "automations" | "skills";
 
 export interface PendingAttachment extends AttachmentRecord {
   id: string;
@@ -600,6 +598,7 @@ export function App() {
 
   // 布局折叠与弹窗状态
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("chat");
+  const [tasksTab, setTasksTab] = useState<TasksTab>("items");
   const [focusedSkillName, setFocusedSkillName] = useState<string>("");
   const [showSidebar, setShowSidebar] = useState(!child);
   const [showInspector, setShowInspector] = useState(true);
@@ -5601,34 +5600,17 @@ export function App() {
               <IconBot size={17} />
             </button>
             <button
-              className={`rail-btn ${!showSettings && workspaceView === "items" ? "active" : ""}`}
-              title={tc("topbar.viewItems")}
+              type="button"
+              className={`rail-btn ${!showSettings && workspaceView === "tasks" ? "active" : ""}`}
+              title={tc("topbar.viewTasks")}
+              aria-label={tc("topbar.viewTasks")}
+              aria-current={!showSettings && workspaceView === "tasks" ? "page" : undefined}
               onClick={() => {
                 closeSettings();
-                setWorkspaceView((v) => (v === "items" ? "chat" : "items"));
+                setWorkspaceView((v) => (v === "tasks" ? "chat" : "tasks"));
               }}
             >
               <IconCheckSquare size={16} />
-            </button>
-            <button
-              className={`rail-btn ${!showSettings && workspaceView === "boards" ? "active" : ""}`}
-              title={tc("topbar.viewBoards")}
-              onClick={() => {
-                closeSettings();
-                setWorkspaceView((v) => (v === "boards" ? "chat" : "boards"));
-              }}
-            >
-              <IconGitFork size={16} />
-            </button>
-            <button
-              className={`rail-btn ${!showSettings && workspaceView === "plan" ? "active" : ""}`}
-              title={tc("topbar.viewPlan")}
-              onClick={() => {
-                closeSettings();
-                setWorkspaceView((v) => (v === "plan" ? "chat" : "plan"));
-              }}
-            >
-              <IconSubSession size={16} />
             </button>
             <button
               className={`rail-btn ${!showSettings && workspaceView === "automations" ? "active" : ""}`}
@@ -6654,17 +6636,22 @@ export function App() {
               onBotDeleted={cleanupDeletedBotTabs}
               onToast={showToastMsg}
             />
-          ) : workspaceView === "boards" ? (
-            <BoardView
+          ) : workspaceView === "tasks" ? (
+            <TasksHubView
+              activeTab={tasksTab}
+              onTabChange={setTasksTab}
+              activeChannelId={activeChannelId}
+              activeChannel={activeChannel}
+              bots={bots}
+              channels={channels}
+              onOpenChannel={jumpToSession}
+              itemsRefreshSignal={itemsRefreshSignal}
+              itemTarget={itemTarget}
+              onItemLocated={() => setItemTarget(undefined)}
               workspaceRoot={activeChannel?.workspaceRoot || undefined}
               onOpenSession={(targetId) => {
                 void openChannelEnsured(targetId);
               }}
-              onNotify={(msg) => showToastMsg(msg)}
-            />
-          ) : workspaceView === "plan" ? (
-            <PlanWeaveView
-              initialWorkspaceRoot={activeChannel?.workspaceRoot || undefined}
               onToast={showToastMsg}
             />
           ) : workspaceView === "skills" ? (
@@ -6674,33 +6661,6 @@ export function App() {
               onClose={() => setWorkspaceView("chat")}
               onToast={showToastMsg}
             />
-          ) : workspaceView === "items" ? (
-            <div className="hub-view">
-              <div className="hub-view-head">
-                <div className="hub-view-title-group">
-                  <div className="hub-view-icon">
-                    <IconCheckSquare size={18} />
-                  </div>
-                  <div>
-                    <h2>{tc("views.itemsTitle")}</h2>
-                    <p>{tc("views.itemsSub")}</p>
-                  </div>
-                </div>
-              </div>
-              <div className="hub-view-scroll">
-                <WorkItemsPanel
-                  key={activeChannelId}
-                  channels={channels}
-                  onOpenChannel={jumpToSession}
-                  target={itemTarget} onLocated={() => setItemTarget(undefined)}
-                  activeChannel={activeChannel}
-                  bots={bots}
-                  refreshSignal={itemsRefreshSignal}
-                  showAllByDefault
-                  onToast={showToastMsg}
-                />
-              </div>
-            </div>
           ) : workspaceView === "automations" ? (
             <div className="hub-view">
               <div className="hub-view-head">
@@ -8936,7 +8896,9 @@ export function App() {
         groups={sessionGroups.groups} onOpen={jumpToSession} toast={showToastMsg}
         onSettings={openSettings} onNew={project => setWorkspaceTarget({ kind: "project", project })}
         onItem={item => {
-          closeSettings(); setWorkspaceView("items");
+          closeSettings();
+          setTasksTab("items");
+          setWorkspaceView("tasks");
           setItemTarget({ id: item.id, closed: item.status === "done" || item.status === "cancelled" });
         }}
         onSearch={text => { setSearchText(text); setSearchScope(""); }} />}

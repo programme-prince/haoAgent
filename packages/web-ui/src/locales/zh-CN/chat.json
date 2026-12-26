@@ -219,9 +219,7 @@
     "sideChat": "旁聊",
     "toggleInspector": "切换右侧检查器",
     "viewChat": "对话工作台",
-    "viewItems": "工作事项看板",
-    "viewBoards": "项目任务看板（Board）",
-    "viewPlan": "计划编排（Plan-Weave）",
+    "viewTasks": "任务",
     "viewAutomations": "自动化与定时巡检",
     "viewSkills": "本机技能库（Skills）",
     "notifications": "通知 ({{count}})",
@@ -274,8 +272,14 @@
   },
   "views": {
     "standaloneSessionTitle": "独立会话",
-    "itemsTitle": "工作事项看板",
-    "itemsSub": "集中跟踪所有会话的任务进展、待拍板问题与验收闭环",
+    "tasksTitle": "任务",
+    "tasksSub": "统一管理跨会话工作事项、项目看板与计划编排",
+    "tasksTabsAria": "任务视图切换",
+    "tasksTabs": {
+      "items": "工作事项",
+      "boards": "项目看板",
+      "plan": "计划编排"
+    },
     "automationsTitle": "自动化与定时巡检",
     "automationsSub": "统一管理跨会话定时任务、间隔巡检与 Cron 触发器",
     "openedInChildTitle": "{{name}} 已在独立窗口打开",

@@ -219,9 +219,7 @@
     "sideChat": "Side chat",
     "toggleInspector": "Toggle right inspector",
     "viewChat": "Chat workbench",
-    "viewItems": "Work items board",
-    "viewBoards": "Project Kanban boards",
-    "viewPlan": "Plan-Weave Orchestration",
+    "viewTasks": "Tasks",
     "viewAutomations": "Automations & schedules",
     "viewSkills": "Local skills library (Skills)",
     "notifications": "Notifications ({{count}})",
@@ -274,8 +272,14 @@
   },
   "views": {
     "standaloneSessionTitle": "Standalone session",
-    "itemsTitle": "Work items board",
-    "itemsSub": "Track task progress, open decisions, and sign-off across all sessions",
+    "tasksTitle": "Tasks",
+    "tasksSub": "Manage cross-session work items, project boards, and plan orchestration in one place",
+    "tasksTabsAria": "Tasks view tabs",
+    "tasksTabs": {
+      "items": "Work Items",
+      "boards": "Project Boards",
+      "plan": "Plan-Weave"
+    },
     "automationsTitle": "Automations & schedules",
     "automationsSub": "Manage cross-session scheduled tasks, interval checks, and Cron triggers",
     "openedInChildTitle": "{{name}} is open in a separate window",

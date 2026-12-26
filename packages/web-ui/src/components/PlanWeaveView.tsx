@@ -30,6 +30,7 @@ const SAMPLE_PLAN_JSON = `{
 export function PlanWeaveView(props: {
   initialWorkspaceRoot?: string;
   onToast: (msg: string) => void;
+  embedded?: boolean;
 }) {
   const { t } = useTranslation("common");
   const [workspaces, setWorkspaces] = useState<string[]>([]);
@@ -159,11 +160,14 @@ export function PlanWeaveView(props: {
   };
 
   return (
-    <div className="hub-view" style={{ padding: 20, overflowY: "auto" }}>
-      <div className="hub-view-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+    <div className={props.embedded ? "plan-weave-embedded" : "hub-view"} style={props.embedded ? undefined : { padding: 20, overflowY: "auto" }}>
+      <div
+        className={props.embedded ? "plan-weave-embedded-bar" : "hub-view-head"}
+        style={props.embedded ? undefined : { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}
+      >
         <div>
-          <h2>{t("planWeave.title")}</h2>
-          <p>{t("planWeave.description")}</p>
+          {!props.embedded && <h2>{t("planWeave.title")}</h2>}
+          <p className={props.embedded ? "plan-weave-embedded-desc" : undefined}>{t("planWeave.description")}</p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <InspectorCompactSelect
