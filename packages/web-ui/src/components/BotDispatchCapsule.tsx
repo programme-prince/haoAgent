@@ -64,11 +64,7 @@ export interface BotDispatchCapsuleProps {
   defaultExpanded?: boolean;
   onJumpToSession?: (channelId: string, messageId?: string) => void;
   onCancelDispatch?: (dispatchId: string) => void | Promise<void>;
-  onDecideApproval?: (
-    approvalId: string,
-    decision: "allow" | "deny",
-    note?: string
-  ) => void | Promise<void>;
+  onOpenApproval?: (approvalId: string) => void;
   onRework?: (block: BotDispatchTimelineBlock) => void;
 }
 
@@ -200,23 +196,10 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
                 {effectivePending.map((apr) => (
                   <div key={apr.id} className="dispatch-approval-item">
                     <div className="dispatch-approval-summary">{apr.summary}</div>
-                    {props.onDecideApproval && (
-                      <div className="dispatch-approval-actions">
-                        <button
-                          type="button"
-                          className="btn xs primary"
-                          onClick={() => void props.onDecideApproval?.(apr.id, "allow")}
-                        >
-                          {t("dispatch.allow")}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn xs"
-                          onClick={() => void props.onDecideApproval?.(apr.id, "deny")}
-                        >
-                          {t("dispatch.deny")}
-                        </button>
-                      </div>
+                    {props.onOpenApproval && (
+                      <button type="button" className="btn xs" onClick={() => props.onOpenApproval?.(apr.id)}>
+                        {t("dispatch.openApproval")}
+                      </button>
                     )}
                   </div>
                 ))}

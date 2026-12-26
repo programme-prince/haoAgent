@@ -1,8 +1,7 @@
-import { ownsSession } from "../session-window.js";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { BotConfig, NotificationKind, NotificationRecord, OfferRecord } from "@haoagent/shared";
+import type { BotConfig, NotificationKind, NotificationRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import {
   IconAlertCircle,
@@ -62,25 +61,21 @@ export function NotificationCenter(props: {
   open: boolean;
   anchorRef: React.RefObject<HTMLButtonElement | null>;
   notifications: NotificationRecord[];
-  offers: OfferRecord[];
   bots: BotConfig[];
   mutedChannelIds: string[];
   onClose: () => void;
   onOpenNotification: (notification: NotificationRecord) => void;
   onOpenSettings: () => void;
-  onRefresh?: () => Promise<void>;
   showToast: (msg: string) => void;
 }) {
-  const { open, onClose, anchorRef, notifications, offers } = props;
+  const { open, onClose, anchorRef, notifications } = props;
   const { t } = useTranslation("projects");
   const panelRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 56, top: 80 });
   const [tab, setTab] = useState<"actionable" | "all">("all");
-  const [busyId, setBusyId] = useState<string>("");
 
   const actionableList = useMemo(() => pendingActionable(notifications), [notifications]);
   const mutedSet = useMemo(() => new Set(props.mutedChannelIds), [props.mutedChannelIds]);
-  const offerMap = useMemo(() => new Map(offers.map((o) => [o.id, o])), [offers]);
 
   useEffect(() => {
     if (open) {
@@ -126,41 +121,6 @@ export function NotificationCenter(props: {
   const visibleItems = tab === "actionable" ? actionableList : notifications;
   const hasUnread = notifications.some((n) => !n.readAt);
   const hasClearable = notifications.some((n) => Boolean(n.readAt) && !n.actionable);
-
-  const handleApprovalDecision = async (
-    n: NotificationRecord,
-    decision: "allow" | "deny"
-  ) => {
-    setBusyId(n.id);
-    try {
-      await api.decideApproval(n.refId, decision);
-      props.showToast(decision === "allow" ? t("notifications.allowedToast") : t("notifications.deniedToast"));
-    } catch (err) {
-      props.showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId("");
-    }
-  };
-
-  const handleOfferDecision = async (
-    n: NotificationRecord,
-    decision: "accept" | "reject"
-  ) => {
-    setBusyId(n.id);
-    try {
-      await api.decideOffer(n.refId, decision);
-      if (decision === "accept") {
-        await props.onRefresh?.();
-        props.showToast(t("notifications.acceptedOfferToast"));
-      } else {
-        props.showToast(t("notifications.rejectedOfferToast"));
-      }
-    } catch (err) {
-      props.showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId("");
-    }
-  };
 
   const openItem = (n: NotificationRecord) => {
     if (!n.readAt) {
@@ -262,17 +222,6 @@ export function NotificationCenter(props: {
           visibleItems.map((n) => {
             const { icon, toneClass } = renderKindIcon(n.kind);
             const isActionable = n.actionable && !n.resolvedAt;
-            const isBusy = busyId === n.id;
-            const matchedOffer = n.kind === "offer_requested" ? offerMap.get(n.refId) : undefined;
-            const offerNeedsOption =
-              n.kind === "offer_requested" &&
-              (matchedOffer
-                ? matchedOffer.kind === "draft_issue" ||
-                  (matchedOffer.kind === "human_decision" &&
-                    Array.isArray(matchedOffer.payload.options) &&
-                    matchedOffer.payload.options.length > 0)
-                : n.meta?.offerKind === "draft_issue" || n.meta?.offerKind === "human_decision");
-
             return (
               <div
                 key={n.id}
@@ -305,59 +254,11 @@ export function NotificationCenter(props: {
                     );
                   })()}
 
-                  {isActionable && n.kind === "approval_requested" && (!ownsSession(n.channelId) || n.meta.question === true || n.body === "AskUserQuestion" ? (
-                    <div className="notif-item-actions"><button type="button" className="btn xs" onClick={() => openItem(n)}>{t("notifications.goAnswer")}</button></div>
-                  ) : (
+                  {isActionable && (n.kind === "approval_requested" || n.kind === "offer_requested") && (
                     <div className="notif-item-actions">
-                      <button
-                        type="button"
-                        className="btn primary xs"
-                        disabled={isBusy}
-                        onClick={() => void handleApprovalDecision(n, "allow")}
-                      >
-                        {t("notifications.allow")}
+                      <button type="button" className="btn xs" onClick={() => openItem(n)}>
+                        {t(n.kind === "approval_requested" ? "notifications.goAnswer" : "notifications.view")}
                       </button>
-                      <button
-                        type="button"
-                        className="btn xs"
-                        disabled={isBusy}
-                        onClick={() => void handleApprovalDecision(n, "deny")}
-                      >
-                        {t("notifications.deny")}
-                      </button>
-                    </div>
-                  ))}
-
-                  {isActionable && n.kind === "offer_requested" && (
-                    <div className="notif-item-actions">
-                      {offerNeedsOption ? (
-                        <button
-                          type="button"
-                          className="btn xs"
-                          onClick={() => openItem(n)}
-                        >
-                          {t("notifications.view")}
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="btn primary xs"
-                            disabled={isBusy}
-                            onClick={() => void handleOfferDecision(n, "accept")}
-                          >
-                            {t("notifications.accept")}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn xs"
-                            disabled={isBusy}
-                            onClick={() => void handleOfferDecision(n, "reject")}
-                          >
-                            {t("notifications.reject")}
-                          </button>
-                        </>
-                      )}
                     </div>
                   )}
                 </div>

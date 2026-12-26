@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { readUserQuestions, type ApprovalRecord } from "@haoagent/shared";
 import { api, ApiError } from "../api.js";
 import { IconCheck, IconChevronRight } from "../icons.js";
+import { PromptCard, PromptOption } from "./PromptCard.js";
 
 interface DraftAnswer {
   selected: string[];
@@ -64,60 +65,52 @@ export function UserQuestionForm({ request, botName, onResolved }: {
     }
   }
 
-  return <form className="user-question-form" aria-label={t("userQuestion.formAria", { botName })}
-    onSubmit={event => { event.preventDefault(); void submit(); }}>
-    <div className="question-heading">
-      <strong>{t("userQuestion.heading", { botName })}</strong>
-      {questions.length > 1 && <span>{step + 1} / {questions.length}</span>}
-    </div>
-    {questions.length > 1 && <nav className="question-steps" aria-label={t("userQuestion.stepsAria")}>
+  return <PromptCard
+    label={t("userQuestion.formAria", { botName })}
+    heading={t("userQuestion.heading", { botName })}
+    headingAside={questions.length > 1 ? `${step + 1} / ${questions.length}` : undefined}
+    bodyRef={bodyRef}
+    onSubmit={event => { event.preventDefault(); void submit(); }}
+    steps={questions.length > 1 && <nav className="question-steps" aria-label={t("userQuestion.stepsAria")}>
       {questions.map((q, i) => <button key={q.question} type="button" disabled={busy}
         aria-current={i === step ? "step" : undefined} onClick={() => setStep(i)}>
         {ready[i] && <IconCheck size={12} />}{q.header || t("userQuestion.stepFallback", { index: i + 1 })}
       </button>)}
     </nav>}
-    <div ref={bodyRef} className="question-body">
+    error={error}
+    secondaryAction={<button type="button" className="btn ghost xs" disabled={busy} onClick={() => void submit(true)}>{t("userQuestion.skip")}</button>}
+    actions={<>
+      {step > 0 && <button type="button" className="btn xs" disabled={busy} onClick={() => setStep(step - 1)}>{t("userQuestion.prev")}</button>}
+      <button type="submit" className="btn primary xs" disabled={busy || !ready[step]}>
+        {busy ? t("userQuestion.submitting") : actionLabel}
+        {!busy && !complete && step < questions.length - 1 && <IconChevronRight size={12} />}
+      </button>
+    </>}
+  >
       {question && draft ? <fieldset key={question.question} disabled={busy} aria-labelledby={headingId}>
         <legend id={headingId}>{question.question}{question.multiSelect && <small>{t("userQuestion.multiSelect")}</small>}</legend>
         {question.options.map((option, index) => {
           const checked = draft.selected.includes(option.label);
-          return <label className="question-option" key={option.label}>
-            <input type={question.multiSelect ? "checkbox" : "radio"} name={headingId} checked={checked}
+          return <PromptOption key={option.label} name={headingId} index={index} checked={checked} multiple={question.multiSelect}
               onChange={() => {
                 if (!question.multiSelect) changeDraft({ ...draft, selected: [option.label], other: false });
                 else changeDraft({ ...draft, selected: checked ? draft.selected.filter(s => s !== option.label) : [...draft.selected, option.label] });
-              }} />
-            <span className="question-number" aria-hidden="true">{checked ? <IconCheck size={12} /> : index + 1}</span>
-            <span className="question-choice-text">{option.label}
-              {option.description && <small>{option.description}</small>}
-              {option.preview && checked && <pre>{option.preview}</pre>}
-            </span>
-          </label>;
+              }}>
+            {option.label}
+            {option.description && <small>{option.description}</small>}
+            {option.preview && checked && <pre>{option.preview}</pre>}
+          </PromptOption>;
         })}
-        {question.options.length > 0 && <label className="question-option">
-          <input type={question.multiSelect ? "checkbox" : "radio"} name={headingId} checked={draft.other}
+        {question.options.length > 0 && <PromptOption name={headingId} index={question.options.length} checked={draft.other} multiple={question.multiSelect}
             onChange={() => {
               changeDraft({ ...draft, selected: question.multiSelect ? draft.selected : [], other: !draft.other });
               if (!draft.other) requestAnimationFrame(() => textRef.current?.focus());
-            }} />
-          <span className="question-number" aria-hidden="true">{draft.other ? <IconCheck size={12} /> : question.options.length + 1}</span>
-          <span className="question-choice-text">{t("userQuestion.otherOption")}</span>
-        </label>}
+            }}>
+          {t("userQuestion.otherOption")}
+        </PromptOption>}
         {draft.other && <input type="text" ref={textRef} aria-label={t("userQuestion.customAria")} placeholder={t("userQuestion.customPlaceholder")} value={draft.text}
           onKeyDown={e => { if (e.key === "Enter" && e.nativeEvent.isComposing) e.preventDefault(); }}
           onChange={e => changeDraft({ ...draft, text: e.target.value })} />}
       </fieldset> : <p>{t("userQuestion.malformed")}</p>}
-    </div>
-    <div className="question-footer">
-      {error && <span role="alert">{error}</span>}
-      <button type="button" className="btn ghost xs" disabled={busy} onClick={() => void submit(true)}>{t("userQuestion.skip")}</button>
-      <div className="question-navigation">
-        {step > 0 && <button type="button" className="btn xs" disabled={busy} onClick={() => setStep(step - 1)}>{t("userQuestion.prev")}</button>}
-        <button type="submit" className="btn primary xs" disabled={busy || !ready[step]}>
-          {busy ? t("userQuestion.submitting") : actionLabel}
-          {!busy && !complete && step < questions.length - 1 && <IconChevronRight size={12} />}
-        </button>
-      </div>
-    </div>
-  </form>;
+  </PromptCard>;
 }

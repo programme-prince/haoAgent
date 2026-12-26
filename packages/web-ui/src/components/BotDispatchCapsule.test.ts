@@ -34,7 +34,7 @@ describe("BotDispatchCapsule", () => {
     expect(html).toContain("进入主会话 ↗");
   });
 
-  it("auto-expands and renders embedded approvals when pendingApprovals exist", () => {
+  it("opens pending requests in the unified prompt area", () => {
     const html = renderToStaticMarkup(
       React.createElement(BotDispatchCapsule, {
         block: {
@@ -68,12 +68,12 @@ describe("BotDispatchCapsule", () => {
             decidedAt: "",
           },
         ],
-        onDecideApproval: () => {},
+        onOpenApproval: () => {},
       })
     );
     expect(html).toContain("等待审批 (1)");
     expect(html).toContain("执行 pnpm test");
-    expect(html).toContain("允许");
-    expect(html).toContain("拒绝");
+    expect(html).toContain("查看待处理请求");
+    expect(html).not.toContain("dispatch-approval-actions");
   });
 });

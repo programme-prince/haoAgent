@@ -13,7 +13,6 @@ import {
   getTokenMilestoneIndex,
   isCodexThreadBusyMessage,
   isEmptyReplyMessage,
-  normalizeMcpServerPayload,
   piSessionId,
   RUNTIME_SHORT_LABELS,
   type ApprovalRecord,
@@ -21,7 +20,6 @@ import {
   type BotConfig,
   type ChannelRecord,
   type ChannelSessionStats,
-  type CreateGlobalMcpInput,
   type ProjectRecord,
   type GlobalMcpServerRecord,
   type GroupReplyInput,
@@ -53,6 +51,7 @@ import { MENTION_ALL_TOKENS, parseGroupMentions } from "@haoagent/shared/mention
 import { isHiddenNoReplyMessage, shouldKeepLocalOnlyMessage } from "./message-sync.js";
 import {
   api,
+  ApiError,
   connectDaemonWs,
   formatWsConnectionError,
   getApiBase,
@@ -130,9 +129,8 @@ import type { SessionFileChange } from "./session-changes.js";
 import { SideChatPanel, type SideSource } from "./components/SideChatPanel.js";
 import { SessionReview } from "./components/SessionChangesCard.js";
 import { FileTypeIcon, resolveFileIconKind } from "./components/FileTypeIcon.js";
-import { UserQuestionForm } from "./components/UserQuestionForm.js";
-import { PrivateMemoryApprovalCard } from "./components/PrivateMemoryApprovalCard.js";
-import { IssueDraftCard } from "./components/IssueDraftCard.js";
+import { ConversationPrompts } from "./components/ConversationPrompts.js";
+import { PromptCard } from "./components/PromptCard.js";
 import { useLiveList } from "./use-live-list.js";
 import { useIdleScrollbar } from "./use-idle-scrollbar.js";
 import {
@@ -239,7 +237,6 @@ import { collectComposerHistory } from "./composer-history.js";
 import { useComposerAssist } from "./use-composer-assist.js";
 import { ComposerSuggestions } from "./components/ComposerSuggestions.js";
 import { EnhancePreview } from "./components/EnhancePreview.js";
-import { NeedsYouStrip } from "./components/NeedsYouStrip.js";
 import { TasksHubView, type TasksTab } from "./components/TasksHubView.js";
 import { BrowserPip } from "./components/BrowserPip.js";
 import {
@@ -580,8 +577,8 @@ export function App() {
 
   const [creatingSession, setCreatingSession] = useState(false);
   const { list: approvals, update: setApprovals, refresh: refreshApprovals } = useLiveList<ApprovalRecord>();
-  const [selectedQuestionId, setSelectedQuestionId] = useState("");
-  const [offers, setOffers] = useState<OfferRecord[]>([]);
+  const [selectedPromptId, setSelectedPromptId] = useState("");
+  const { list: offers, update: setOffers, refresh: refreshOffers } = useLiveList<OfferRecord>();
   const { list: notifications, update: setNotifications, refresh: refreshNotifications } = useLiveList<NotificationRecord>();
   const [finishedChannels, setFinishedChannels] = useState<Set<string>>(() => new Set());
   const [showNotifications, setShowNotifications] = useState(false);
@@ -1479,7 +1476,7 @@ export function App() {
   openChannelTabRef.current = openChannelTab;
   // 后台创建的会话（如看板卡片自动起的会话）可能早于频道列表刷新到达，
   // 打开前若列表里还没有就拉一次最新频道列表兜底，避免点击后无会话可显示。
-  const openChannelEnsured = async (channelId: string, approvalId?: string) => {
+  const openChannelEnsured = async (channelId: string, promptId?: string) => {
     if (!channelId) return;
     if (!channelMap.has(channelId)) {
       try {
@@ -1500,7 +1497,7 @@ export function App() {
         return;
       }
     }
-    if (approvalId) setSelectedQuestionId(approvalId);
+    if (promptId) setSelectedPromptId(promptId);
     openChannelTabRef.current(channelId);
   };
   // 关闭会话视图：仅隐藏中间区的聊天界面并回到默认工作区首页，会话本身保留在侧边栏，
@@ -1526,8 +1523,24 @@ export function App() {
   const openNotificationChannelRef = useRef(openNotificationChannel);
   openNotificationChannelRef.current = openNotificationChannel;
   const openNotification = (notification: NotificationRecord) => {
-    const approvalId = notification.kind === "approval_requested" && !notification.resolvedAt ? notification.refId : undefined;
-    openNotificationChannel(notification.channelId, approvalId);
+    const pendingPrompt = !notification.resolvedAt && (
+      notification.kind === "approval_requested" || notification.kind === "offer_requested"
+    );
+    const offer = notification.kind === "offer_requested" && offers.find(offer => offer.id === notification.refId);
+    if (pendingPrompt && offer && offer.kind !== "draft_issue" && !away) {
+      setSelectedPromptId(offer.id);
+      if (activeChannelId) openChannelTab(activeChannelId);
+      else {
+        closeSettings();
+        setWorkspaceView("chat");
+        setActiveFileTabId("");
+        terminals.setExpanded("");
+        toolOutputs.setExpanded("");
+        if (browserLayoutModeRef.current === "full") setBrowserLayoutMode("pip");
+      }
+    } else {
+      openNotificationChannel(notification.channelId, pendingPrompt ? notification.refId : undefined);
+    }
     if (notification.kind === "github_pull") {
       setShowInspector(true);
       setInspectorTab("pr");
@@ -2389,13 +2402,13 @@ export function App() {
     // (bots, projects, channels). Only await it when the caller explicitly requested a forced probe.
     const runtimeRefreshPromise = refreshRuntimes(forceRuntimeRefresh);
     try {
-      const [bRes, cRes, aRes, sRes, mRes, oRes] = await Promise.all([
+      const [bRes, cRes, aRes, sRes, mRes] = await Promise.all([
         api.listBots(),
         api.listChannels(),
         api.listArchivedChannels(),
         api.getSystemInfo(),
         api.listMcpServers(),
-        api.listOffers({ status: "pending" }),
+        refreshOffers(async () => (await api.listOffers({ status: "pending", allPending: true })).offers),
         loadApprovals(),
         loadNotifications(),
       ]);
@@ -2415,7 +2428,6 @@ export function App() {
       setArchivedChannels(aRes.channels);
       setSystemInfo(sRes);
       setMcpServers(mRes.servers);
-      setOffers(oRes.offers);
       setDaemonError("");
 
       // 清理已不存在的会话与文件标签页，并在当前激活标签被删时平滑回退到剩余有效标签
@@ -2646,12 +2658,13 @@ export function App() {
         setNeedsYouRefreshSignal((n) => n + 1);
       } else if (ev.type === "approval.resolved") {
         setApprovals((prev) => prev.filter((a) => a.id !== ev.approvalId));
-        setSelectedQuestionId(current => current === ev.approvalId ? "" : current);
+        setSelectedPromptId(current => current === ev.approvalId ? "" : current);
         setNeedsYouRefreshSignal((n) => n + 1);
       } else if (ev.type === "offer.created") {
         setOffers((prev) => [ev.offer, ...prev.filter((o) => o.id !== ev.offer.id)]);
       } else if (ev.type === "offer.resolved") {
         setOffers((prev) => prev.filter((o) => o.id !== ev.offer.id));
+        setSelectedPromptId(current => current === ev.offer.id ? "" : current);
         if (ev.offer.status === "accepted") {
           void refreshCore();
           setAutomationsRefreshSignal((n) => n + 1);
@@ -4315,21 +4328,35 @@ export function App() {
       }
     };
   };
-  const activeApprovals = approvals.filter((approval) => approval.channelId === activeChannelId);
-  const privateMemoryRequests = activeApprovals
-    .filter((approval) => approval.actionType === "private_memory")
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const toolApprovals = activeApprovals.filter(
-    (approval) =>
-      approval.detail.toolName !== "AskUserQuestion" && approval.actionType !== "private_memory"
+  const resolveOfferPrompt = (id: string, notice?: string, refresh?: boolean) => {
+    setOffers(prev => prev.filter(offer => offer.id !== id));
+    setSelectedPromptId(current => current === id ? "" : current);
+    if (notice) showToastMsg(notice);
+    if (refresh) {
+      void refreshCore();
+      setAutomationsRefreshSignal(n => n + 1);
+    }
+  };
+  const conversationPrompts = (
+    <ConversationPrompts
+      channelId={activeChannel?.id ?? ""}
+      approvals={approvals}
+      offers={offers}
+      botMap={botMap}
+      mcpNames={new Set(mcpServers.map(server => server.name.trim().toLowerCase()))}
+      refreshSignal={needsYouRefreshSignal}
+      selectedId={selectedPromptId}
+      onSelect={setSelectedPromptId}
+      onApprovalResolved={(id, notice) => {
+        setApprovals(prev => prev.filter(approval => approval.id !== id));
+        setSelectedPromptId(current => current === id ? "" : current);
+        if (notice) showToastMsg(notice);
+      }}
+      onOfferResolved={resolveOfferPrompt}
+      onOpenFullEditor={setFeedback}
+      onOpenSession={openNotificationChannel}
+    />
   );
-  const questionRequests = activeApprovals.filter(approval => approval.detail.toolName === "AskUserQuestion")
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const visibleQuestionId = questionRequests.find(approval => approval.id === selectedQuestionId)?.id ?? questionRequests[0]?.id;
-  const activeIssueOffers = offers
-    .filter((offer) => offer.kind === "draft_issue" && offer.channelId === activeChannelId)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const topOffers = offers.filter((offer) => offer.kind !== "draft_issue");
   const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string,
     workspace?: SessionWorkspace) => {
     const parentSession = parentSessionId ? channelMap.get(parentSessionId) : undefined;
@@ -6792,142 +6819,13 @@ export function App() {
           ) : activeFileTab || isBrowserFull || expandedTerminal ? null : (
             <>
           {daemonError && (
-            <div className="approval-strip" style={{ background: "#fef2f2", borderColor: "#fecaca" }}>
-              <div className="approval-row">
-                <span style={{ color: "var(--red)" }}>{daemonError}</span>
+            <div className="daemon-error-banner" role="alert">
+              <div className="daemon-error-row">
+                <span>{daemonError}</span>
                 <button className="btn xs" onClick={() => void refreshCore()}>
                   {tc("views.retryConnect")}
                 </button>
               </div>
-            </div>
-          )}
-
-          {topOffers.length > 0 && (
-            <div className="approval-strip offer-strip">
-              {topOffers.map((ofr) => {
-                const b = botMap.get(ofr.botId);
-                const opts = Array.isArray(ofr.payload.options)
-                  ? (ofr.payload.options as string[])
-                  : [];
-                const offerKindLabel: Record<OfferRecord["kind"], string> = {
-                  create_bot: tc("offers.kind.create_bot"),
-                  create_group: tc("offers.kind.create_group"),
-                  add_mcp_server: tc("offers.kind.add_mcp_server"),
-                  create_automation: tc("offers.kind.create_automation"),
-                  human_decision: tc("offers.kind.human_decision"),
-                  draft_issue: tc("offers.kind.draft_issue"),
-                };
-                let mcpPreviewServers: CreateGlobalMcpInput[] = [];
-                if (ofr.kind === "add_mcp_server") {
-                  try {
-                    mcpPreviewServers = normalizeMcpServerPayload(ofr.payload);
-                  } catch {
-                    mcpPreviewServers = [];
-                  }
-                }
-                const existingMcpNameSet = new Set(mcpServers.map((s) => s.name.trim().toLowerCase()));
-                return (
-                  <div key={ofr.id} className="approval-row offer-row">
-                    <div className="offer-row-main">
-                      <div className="offer-row-title-line">
-                        <span className="pill-tag">{offerKindLabel[ofr.kind] || ofr.kind}</span>
-                        <span className="status-pill">
-                          {tc("offers.pendingPrefix", { state: ofr.kind === "add_mcp_server" ? tc("offers.notWritten") : tc("offers.notExecuted") })}
-                        </span>
-                        <strong>{b?.name || ofr.botId}</strong>
-                        <span>{tc("offers.proposed")}</span>
-                        <strong>{ofr.title}</strong>
-                      </div>
-                      {ofr.summary && (
-                        <div className="offer-row-summary">{ofr.summary}</div>
-                      )}
-                      {mcpPreviewServers.length > 0 && (
-                        <div className="offer-mcp-preview-list">
-                          {mcpPreviewServers.map((srv) => {
-                            const willUpdate = existingMcpNameSet.has(srv.name.trim().toLowerCase());
-                            const endpointText =
-                              srv.transport === "http"
-                                ? srv.url || ""
-                                : [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ");
-                            const envKeys = Object.keys(srv.env ?? {});
-                            const headerKeys = Object.keys(srv.headers ?? {});
-                            return (
-                              <div key={srv.name} className="offer-mcp-preview-item">
-                                <div className="offer-mcp-preview-head">
-                                  <strong className="mono">{srv.name}</strong>
-                                  <span className="pill-tag">{srv.transport}</span>
-                                  {willUpdate && <span className="status-pill">{tc("offers.willUpdateSameName")}</span>}
-                                </div>
-                                {endpointText && (
-                                  <div className="offer-mcp-preview-cmd mono" title={endpointText}>
-                                    {endpointText}
-                                  </div>
-                                )}
-                                {(envKeys.length > 0 || headerKeys.length > 0) && (
-                                  <div className="offer-mcp-preview-meta mono">
-                                    {envKeys.length > 0 && `ENV: ${envKeys.join(", ")}`}
-                                    {envKeys.length > 0 && headerKeys.length > 0 && " · "}
-                                    {headerKeys.length > 0 && `Headers: ${headerKeys.join(", ")}`}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                    <div className="offer-row-actions">
-                      {ofr.kind === "draft_issue" ? (
-                        <button className="btn primary xs" onClick={() => setFeedback({
-                          offerId: ofr.id, title: ofr.title, body: String(ofr.payload.body || ofr.summary),
-                        })}>{tc("offers.editFeedbackDraft")}</button>
-                      ) : ofr.kind === "human_decision" && opts.length > 0 ? (
-                        opts.map((opt) => (
-                          <button
-                            key={opt}
-                            className="btn primary xs"
-                            onClick={async () => {
-                              await api.decideOffer(ofr.id, "accept", { selectedOption: opt });
-                              showToastMsg(tc("offers.selectedToast", { option: opt }));
-                            }}
-                          >
-                            {opt}
-                          </button>
-                        ))
-                      ) : (
-                        <button
-                          className="btn primary xs"
-                          onClick={async () => {
-                            try {
-                              await api.decideOffer(ofr.id, "accept");
-                              await refreshCore();
-                              setAutomationsRefreshSignal((n) => n + 1);
-                              showToastMsg(
-                                ofr.kind === "add_mcp_server"
-                                  ? tc("offers.mcpConfiguredToast")
-                                  : tc("offers.executedToast", { title: ofr.title })
-                              );
-                            } catch (err) {
-                              showToastMsg(err instanceof Error ? err.message : String(err));
-                            }
-                          }}
-                        >
-                          {ofr.kind === "add_mcp_server" ? tc("offers.confirmConfigure") : tc("offers.confirmExecute")}
-                        </button>
-                      )}
-                      <button
-                        className="btn xs"
-                        onClick={async () => {
-                          await api.decideOffer(ofr.id, "reject");
-                          showToastMsg(tc("offers.rejectedToast"));
-                        }}
-                      >
-                        {tc("offers.reject")}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
             </div>
           )}
 
@@ -7005,6 +6903,9 @@ export function App() {
                 </div>
               </div>
               <div className="empty-workspace-spacer" />
+              {offers.some(offer => offer.kind !== "draft_issue") && (
+                <div className="composer-outer">{conversationPrompts}</div>
+              )}
               <div className="empty-workspace-footer">
                 <a
                   href={GITHUB_PROJECT_URL}
@@ -7649,9 +7550,7 @@ export function App() {
                                       }
                                     : undefined
                                 }
-                                onDecideApproval={async (approvalId, decision, note) => {
-                                  await api.decideApproval(approvalId, decision, note);
-                                }}
+                                onOpenApproval={setSelectedPromptId}
                                 onReworkDispatch={(block) => {
                                   const targetBot = botMap.get(block.targetBotId);
                                   const name = targetBot?.name || block.targetBotId;
@@ -7897,45 +7796,11 @@ export function App() {
 
               {/* Floating Composer */}
               <div className="composer-outer">
-                {questionRequests.map(request => (
-                  <div key={request.id} hidden={request.id !== visibleQuestionId}>
-                    <UserQuestionForm
-                      request={request}
-                      botName={botMap.get(request.botId)?.name || request.botId}
-                      onResolved={(id, notice) => {
-                        setApprovals(prev => prev.filter(approval => approval.id !== id));
-                        setSelectedQuestionId(current => current === id ? "" : current);
-                        if (notice) showToastMsg(notice);
-                      }}
-                    />
-                  </div>
-                ))}
-                {privateMemoryRequests.length > 0 && questionRequests.length === 0 && (
-                  <PrivateMemoryApprovalCard
-                    key={privateMemoryRequests[0].id}
-                    approval={privateMemoryRequests[0]}
-                    botName={botMap.get(privateMemoryRequests[0].botId)?.name || privateMemoryRequests[0].botId}
-                    onResolved={(id, notice) => {
-                      setApprovals(prev => prev.filter(approval => approval.id !== id));
-                      if (notice) showToastMsg(notice);
-                    }}
-                  />
-                )}
-                {activeIssueOffers.length > 0 && questionRequests.length === 0 && privateMemoryRequests.length === 0 && (
-                  <IssueDraftCard
-                    offers={activeIssueOffers}
-                    botMap={botMap}
-                    onResolved={(id, notice) => {
-                      setOffers(prev => prev.filter(offer => offer.id !== id));
-                      if (notice) showToastMsg(notice);
-                    }}
-                    onOpenFullEditor={(draft) => setFeedback(draft)}
-                  />
-                )}
+                {conversationPrompts}
                 {activeChannel?.hostId && activeChannelRemoteHost?.state !== "connected" && (
-                  <div className="composer-approval-stack" role="status" aria-live="polite">
+                  <div className="composer-remote-status" role="status" aria-live="polite">
                     <div className="composer-remote-offline-card">
-                      <div className="composer-approval-text">
+                      <div className="composer-remote-text">
                         <strong>
                           {activeChannelRemoteHost ? tc("remoteBanner.hostLabel", { label: activeChannelRemoteHost.label }) : tc("remoteBanner.linkedHost")}
                           {activeChannelRemoteHost?.state === "connecting" || activeChannelRemoteHost?.state === "reconnecting"
@@ -7948,7 +7813,7 @@ export function App() {
                             : tc("remoteBanner.offlineHint")}
                         </span>
                       </div>
-                      <div className="composer-approval-actions">
+                      <div className="composer-remote-actions">
                         {activeChannelRemoteHost ? (
                           <button
                             type="button"
@@ -7974,57 +7839,11 @@ export function App() {
                   </div>
                 )}
                 {remoteIssue && activePool.connected && (
-                  <div className="composer-approval-stack" role="status">
+                  <div className="composer-remote-status" role="status">
                     <div className="composer-remote-offline-card">
-                      <div className="composer-approval-text"><strong>{remoteIssue}</strong></div>
+                      <div className="composer-remote-text"><strong>{remoteIssue}</strong></div>
                       <button className="btn xs" type="button" onClick={() => void activePool.refresh()}>{tc("remoteBanner.refreshRemoteCli")}</button>
                     </div>
-                  </div>
-                )}
-                {toolApprovals.length > 0 && (
-                  <div className="composer-approval-stack" role="region" aria-label={tc("approvals.regionAria")}>
-                    {toolApprovals.map((apr) => {
-                      const b = botMap.get(apr.botId);
-                      const opts = Array.isArray(apr.detail.options) ? (apr.detail.options as string[]) : [];
-                      return (
-                        <div key={apr.id} className="composer-approval-card">
-                          <div className="composer-approval-text">
-                            <strong>{b?.name || apr.botId}</strong> {tc("approvals.requestConfirm", { summary: apr.summary })}
-                          </div>
-                          <div className="composer-approval-actions">
-                            {opts.length > 0 ? (
-                              opts.map((opt) => (
-                                <button
-                                  key={opt}
-                                  type="button"
-                                  className="btn primary xs"
-                                  onClick={() => void api.decideApproval(apr.id, "allow", opt)}
-                                >
-                                  {opt}
-                                </button>
-                              ))
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  className="btn primary xs"
-                                  onClick={() => void api.decideApproval(apr.id, "allow")}
-                                >
-                                  {tc("approvals.allow")}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn danger xs"
-                                  onClick={() => void api.decideApproval(apr.id, "deny")}
-                                >
-                                  {tc("approvals.deny")}
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
                   </div>
                 )}
                 {showScrollBottom && messages.length > 0 && (
@@ -8313,12 +8132,6 @@ export function App() {
                       onDiscard={composerAssist.discardEnhance}
                     />
                   )}
-                  <NeedsYouStrip
-                    channelId={activeChannel.id}
-                    refreshSignal={needsYouRefreshSignal}
-                    onJumpToSession={(targetId) => setActiveChannelId(targetId)}
-                    onNotify={(msg) => showToastMsg(msg)}
-                  />
                   <RichComposer
                     key={activeChannel.id}
                     ref={composerRef}
@@ -9140,13 +8953,11 @@ export function App() {
         open={showNotifications}
         anchorRef={bellBtnRef}
         notifications={notifications}
-        offers={offers}
         bots={bots}
         mutedChannelIds={notificationPrefs.mutedChannelIds}
         onClose={() => setShowNotifications(false)}
         onOpenNotification={openNotification}
         onOpenSettings={() => openSettings("notifications")}
-        onRefresh={async () => { await refreshCore(); }}
         showToast={showToastMsg}
       />
 
@@ -9212,41 +9023,34 @@ export function App() {
           className="modal-backdrop"
           onClick={() => !deleteBusy && setDeleteDialog(null)}
         >
-          <div className="modal compact-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>{deleteDialog.title}</h3>
-              <button
-                type="button"
-                className="icon-btn"
-                title={tc("deleteDialog.close")}
-                aria-label={tc("deleteDialog.close")}
-                disabled={deleteBusy}
-                onClick={() => setDeleteDialog(null)}
-              >
-                <IconClose size={14} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <p className="compact-modal-desc">{deleteDialog.description}</p>
-              <div className="modal-footer">
+          <div className="prompt-modal" role="dialog" aria-modal="true" aria-label={deleteDialog.title} onClick={(e) => e.stopPropagation()}>
+            <PromptCard
+              label={deleteDialog.title}
+              heading={deleteDialog.title}
+              secondaryAction={(
                 <button
                   type="button"
-                  className="btn"
+                  className="btn ghost xs"
+                  autoFocus
                   disabled={deleteBusy}
                   onClick={() => setDeleteDialog(null)}
                 >
                   {tc("deleteDialog.cancel")}
                 </button>
+              )}
+              actions={(
                 <button
                   type="button"
-                  className="btn danger"
+                  className="btn danger xs"
                   disabled={deleteBusy}
                   onClick={() => void handleConfirmDelete()}
                 >
                   {deleteBusy ? tc("deleteDialog.deleting") : tc("deleteDialog.confirm")}
                 </button>
-              </div>
-            </div>
+              )}
+            >
+              <p className="question-detail">{deleteDialog.description}</p>
+            </PromptCard>
           </div>
         </div>
       )}
@@ -9267,7 +9071,11 @@ export function App() {
         const id = feedback.offerId;
         setFeedback({ ...feedback, offerId: undefined });
         void api.decideOffer(id, "accept", { note: tc("composer.feedbackOpenedNote") })
-          .catch(err => showToastMsg(tc("toast.feedbackStatusUpdateFailed", { error: String(err) })));
+          .then(() => resolveOfferPrompt(id))
+          .catch(err => {
+            if (err instanceof ApiError && (err.status === 404 || err.code === "core.offerAlreadyHandled")) resolveOfferPrompt(id);
+            else showToastMsg(tc("toast.feedbackStatusUpdateFailed", { error: String(err) }));
+          });
       }} />}
       {activeBadgeId && tokenMilestones && (
         <TokenBadgeModal

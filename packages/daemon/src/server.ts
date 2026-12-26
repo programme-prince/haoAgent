@@ -5036,7 +5036,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/offers" && req.method === "GET") {
         const channelId = url.searchParams.get("channelId") || undefined;
         const status = (url.searchParams.get("status") || undefined) as OfferStatus | undefined;
-        return sendJson(res, 200, { offers: offerHub.listOffers({ channelId, status }) });
+        const allPending = url.searchParams.get("allPending") === "1";
+        return sendJson(res, 200, { offers: offerHub.listOffers({ channelId, status, allPending }) });
       }
       const offerDecideMatch = pathname.match(/^\/api\/v1\/offers\/([^/]+)\/decide$/);
       if (offerDecideMatch && req.method === "POST") {

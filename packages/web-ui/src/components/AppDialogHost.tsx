@@ -7,7 +7,7 @@ import {
   subscribeAppDialog,
   type AppDialogRequest,
 } from "../app-dialog.js";
-import { IconClose } from "../icons.js";
+import { PromptCard } from "./PromptCard.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 
 function ActiveAppDialog({ request }: { request: AppDialogRequest }) {
@@ -63,55 +63,35 @@ function ActiveAppDialog({ request }: { request: AppDialogRequest }) {
         tabIndex={-1}
         role={request.kind === "alert" ? "alertdialog" : "dialog"}
         aria-modal="true"
-        aria-labelledby={`app-dialog-title-${request.id}`}
-        className="modal compact-modal"
+        aria-label={request.title}
+        className="prompt-modal"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-header">
-          <h3 id={`app-dialog-title-${request.id}`}>{request.title}</h3>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={t("dialog.closeAria")}
-            onClick={cancel}
-          >
-            <IconClose size={14} />
-          </button>
-        </div>
-        <form
-          className="modal-body"
+        <PromptCard
+          label={request.title}
+          heading={request.title}
           onSubmit={(e) => {
             e.preventDefault();
             confirm();
           }}
-        >
-          <p className="compact-modal-desc app-dialog-desc">{request.message}</p>
-          {request.kind === "prompt" && (
-            <div className="field">
-              <input
-                ref={inputRef}
-                type="text"
-                value={draft}
-                placeholder={request.placeholder}
-                onChange={(e) => setDraft(e.target.value)}
-              />
-            </div>
-          )}
-          <div className="modal-footer">
-            {request.kind !== "alert" && (
-              <button type="button" className="btn" onClick={cancel}>
+          secondaryAction={request.kind !== "alert" && (
+              <button type="button" className="btn ghost xs" onClick={cancel}>
                 {request.cancelLabel}
               </button>
-            )}
-            <button
-              ref={confirmBtnRef}
-              type="submit"
-              className={`btn ${request.kind === "confirm" && request.danger ? "danger" : "primary"}`}
-            >
+          )}
+          actions={(
+            <button ref={confirmBtnRef} type="submit" aria-label={request.confirmLabel || t("dialog.closeAria")}
+              className={`btn xs ${request.kind === "confirm" && request.danger ? "danger" : "primary"}`}>
               {request.confirmLabel}
             </button>
-          </div>
-        </form>
+          )}
+        >
+          <p className="question-detail" id={`app-dialog-message-${request.id}`}>{request.message}</p>
+          {request.kind === "prompt" && (
+            <input ref={inputRef} type="text" aria-labelledby={`app-dialog-message-${request.id}`} value={draft}
+              placeholder={request.placeholder} onChange={(e) => setDraft(e.target.value)} />
+          )}
+        </PromptCard>
       </div>
     </div>,
     document.body,
