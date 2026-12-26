@@ -1,4 +1,15 @@
 {
+  "FEISHU_ACCOUNT_IN_USE": "该飞书应用仍被 {{count}} 条频道映射引用，请先删除对应映射后再删除应用。",
+  "imDispatch": {
+    "started": "已派发给 {{bot}} · {{title}}",
+    "result": "{{status}} · {{bot}} · {{title}}",
+    "completed": "任务完成",
+    "error": "任务失败",
+    "timeout": "任务超时",
+    "cancelled": "任务已取消",
+    "untitled": "未命名任务",
+    "interrupted": "服务重启时任务中断。"
+  },
   "agentHistory": {
     "desktopOnly": "请在本机桌面主窗口查看智能体会话历史。",
     "projectRemoved": "项目已移除，请刷新。",
@@ -100,6 +111,13 @@
     "runtimeError": "运行出错：{{code}}",
     "unsupportedWindowsCliWrapper": "无法直接启动此 Windows CLI 脚本：{{path}}。请配置实际的可执行文件路径，或重新安装 CLI。",
     "noLinuxTerminalEmulator": "未检测到可用的 Linux 终端模拟器（已尝试 xdg-terminal-exec / gnome-terminal / konsole / xfce4-terminal / kitty / alacritty / wezterm / x-terminal-emulator）。请复制下方命令在终端中手动执行。"
+  },
+  "feishu": {
+    "fileTooLarge": "飞书文件超过 {{limit}} MiB",
+    "fileDownloadFailed": "飞书文件下载失败（{{reason}}）",
+    "fileDownloadEmpty": "飞书返回的文件内容为空",
+    "fileDownloadTimeout": "飞书文件下载超时",
+    "invalidMediaResponse": "飞书返回了无效的视频或语音资源响应"
   },
   "server": {
     "documentTooLarge": "文档超过 50 MB，请在桌面端定位查看",

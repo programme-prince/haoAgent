@@ -5,6 +5,14 @@ import { EN_US_AGENT_HISTORY_ERRORS, EN_US_SERVER_ERRORS } from "./server-errors
 import type { SharedMessageKey } from "./zh-CN.js";
 
 export const EN_US_MESSAGES: Record<SharedMessageKey, string> = {
+  "imDispatch.started": "Assigned to {{bot}} · {{title}}",
+  "imDispatch.result": "{{status}} · {{bot}} · {{title}}",
+  "imDispatch.completed": "Task completed",
+  "imDispatch.error": "Task failed",
+  "imDispatch.timeout": "Task timed out",
+  "imDispatch.cancelled": "Task cancelled",
+  "imDispatch.untitled": "Untitled task",
+  "imDispatch.interrupted": "The task was interrupted when the service restarted.",
   // API errors (keep keys in sync with zh-CN.ts and web-ui locales/*/errors.json)
   "workspace.outsideRoot": "File is outside the current workspace",
   "method.notAllowed": "Method not allowed",

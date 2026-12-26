@@ -1,4 +1,15 @@
 {
+  "FEISHU_ACCOUNT_IN_USE": "This Feishu app is still referenced by {{count}} channel mapping(s). Remove those mappings first.",
+  "imDispatch": {
+    "started": "Assigned to {{bot}} · {{title}}",
+    "result": "{{status}} · {{bot}} · {{title}}",
+    "completed": "Task completed",
+    "error": "Task failed",
+    "timeout": "Task timed out",
+    "cancelled": "Task cancelled",
+    "untitled": "Untitled task",
+    "interrupted": "The task was interrupted when the service restarted."
+  },
   "agentHistory": {
     "desktopOnly": "Open the main desktop window to view agent session history.",
     "projectRemoved": "The project was removed. Refresh this view.",
@@ -100,6 +111,13 @@
     "runtimeError": "Runtime error: {{code}}",
     "unsupportedWindowsCliWrapper": "Cannot launch this Windows CLI wrapper directly: {{path}}. Configure the underlying executable or reinstall the CLI.",
     "noLinuxTerminalEmulator": "No supported Linux terminal emulator found (tried xdg-terminal-exec, gnome-terminal, konsole, xfce4-terminal, kitty, alacritty, wezterm, x-terminal-emulator). Copy the command below and run it in a terminal manually."
+  },
+  "feishu": {
+    "fileTooLarge": "Feishu file exceeds {{limit}} MiB",
+    "fileDownloadFailed": "Feishu file download failed ({{reason}})",
+    "fileDownloadEmpty": "Feishu returned an empty file",
+    "fileDownloadTimeout": "Feishu file download timed out",
+    "invalidMediaResponse": "Feishu returned an invalid video or audio resource response"
   },
   "server": {
     "documentTooLarge": "Document exceeds 50 MB. Open it in the desktop app.",

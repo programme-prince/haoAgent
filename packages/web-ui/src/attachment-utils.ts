@@ -427,12 +427,11 @@ export async function copyRichMessageToClipboard(params: {
   }
 }
 
-export async function downloadImage(src: string, displayName?: string): Promise<void> {
-  const blob = await fetchImageBlob(src);
+function downloadBlob(blob: Blob, name: string): void {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = objectUrl;
-  link.download = displayName?.split(/[/\\]/).pop()?.trim() || `${tr("editor:editorLib.imageDownloadName")}.${MIME_EXT_MAP[blob.type.toLowerCase()] ?? "png"}`;
+  link.download = name;
   document.body.appendChild(link);
   try {
     link.click();
@@ -441,4 +440,16 @@ export async function downloadImage(src: string, displayName?: string): Promise<
     // Give Chromium time to take ownership of the object URL for the download.
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   }
+}
+
+export async function downloadImage(src: string, displayName?: string): Promise<void> {
+  const blob = await fetchImageBlob(src);
+  const name = displayName?.split(/[/\\]/).pop()?.trim() || `${tr("editor:editorLib.imageDownloadName")}.${MIME_EXT_MAP[blob.type.toLowerCase()] ?? "png"}`;
+  downloadBlob(blob, name);
+}
+
+export async function downloadAttachment(src: string, name: string): Promise<void> {
+  const response = await fetch(src);
+  if (!response.ok) throw new Error(tr("chat:message.attachmentDownloadFailed"));
+  downloadBlob(await response.blob(), name.split(/[/\\]/).pop() || name);
 }

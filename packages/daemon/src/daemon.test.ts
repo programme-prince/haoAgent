@@ -12,6 +12,8 @@ import { ModelPricingService } from "./core/model-pricing.js";
 import { backfillUsage } from "./core/usage-history.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 import { DAEMON_SCHEMA_SQL, openDaemonDatabase } from "./db/schema.js";
+import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
+import { pruneOrphanUploads, UPLOAD_ORPHAN_TTL_MS } from "./upload-gc.js";
 
 describe("haoAgent Daemon end-to-end", () => {
   let tmpDir: string;
@@ -384,6 +386,147 @@ describe("haoAgent Daemon end-to-end", () => {
       expect((await post(answers)).status).toBe(404);
       expect(resolveApproval).toHaveBeenCalledTimes(1);
     } finally { await daemon.approvalHub.decide("ask", "deny"); await turn; }
+  });
+
+  it("publishes Feishu image, file, video, and audio attachments and sends question answers to the approval hub", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "feishu-bot", name: "Feishu", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const channelId = `ch_dm_${bot.id}`;
+    const accountId = "fapp_test";
+    daemon.imGatewayManager.bindChannel("feishu", "oc_test", bot.id, channelId, accountId);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3xkAAAAASUVORK5CYII=", "base64");
+    const files = [
+      { id: "pdf", type: "file", name: "飞书报告.pdf", mimeType: "application/pdf", bytes: Buffer.from("%PDF-1.4\n%%EOF\n") },
+      { id: "zip", type: "file", name: "archive.zip", mimeType: "application/octet-stream", bytes: Buffer.from("504b0506000000000000000000000000000000000000", "hex") },
+      { id: "video", type: "media", name: "飞书视频.mp4", mimeType: "video/mp4", bytes: Buffer.from("00000018667479706d703432", "hex") },
+      { id: "voice", type: "audio", name: "feishu-om_voice.opus", mimeType: "audio/ogg", bytes: Buffer.from("OggS\0OpusHead") },
+    ] as const;
+    const sendCard = vi.fn();
+    const nativeFetch = globalThis.fetch;
+    const start = vi.spyOn(FeishuGatewayAdapter.prototype, "start").mockResolvedValue();
+    const requests = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const address = String(url);
+      if (!address.startsWith("https://open.feishu.cn/")) return nativeFetch(url, init);
+      if (address.includes("/tenant_access_token/")) return Response.json({ code: 0, tenant_access_token: "test-token" });
+      if (address.endsWith("/om_photo/resources/img_photo?type=image")) return new Response(new Uint8Array(png));
+      const file = files.find(({ id }) => address.endsWith(`/om_${id}/resources/file_${id}?type=file`));
+      if (file) return new Response(new Uint8Array(file.bytes), {
+        headers: { "content-type": file.type === "audio" ? "application/octet-stream" : file.mimeType },
+      });
+      if (init?.method === "POST") {
+        sendCard(JSON.parse(JSON.parse(String(init.body)).content));
+        return Response.json({ code: 0, data: { message_id: "om_question" } });
+      }
+      return Response.json({ code: 0 });
+    });
+    const runBotTurn = vi.spyOn(daemon.collabEngine, "runBotTurn");
+    const createSession = vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "feishu-session",
+      async *sendTurn() { yield { type: "turn_complete", stopReason: "end_turn", finalText: "received" }; },
+      async resolveApproval() {}, async close() {}, async cancelTurn() {} });
+    const abort = new AbortController();
+    try {
+      const settings = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", authorization: `Bearer ${daemon.sshDesktop.control}` },
+        body: JSON.stringify({ imGateways: { notifyOnBotReply: false, feishuApps: { upsert: [{
+          id: accountId, enabled: true, appId: "cli_0123456789abcdef", appSecret: "test-secret",
+        }] } } }),
+      });
+      expect(settings.status).toBe(200);
+      await vi.waitFor(() => expect(start).toHaveBeenCalled());
+      const adapter = daemon.imGatewayManager.getAdapter("feishu", accountId) as FeishuGatewayAdapter;
+      expect(await adapter.processMessageEvent({ message: {
+        chat_type: "p2p", chat_id: "oc_test", message_id: "om_photo", message_type: "image",
+        content: JSON.stringify({ image_key: "img_photo" }),
+      } })).toBe(true);
+      const message = daemon.collabEngine.listMessages(channelId).find(({ senderType }) => senderType === "user");
+      const attachment = { type: "image", path: "workspace/uploads/feishu-om_photo.png", name: "feishu-om_photo.png", mimeType: "image/png", size: png.length };
+      expect(message).toMatchObject({ content: "", sourceGateway: "feishu", attachments: [attachment] });
+      expect(runBotTurn).toHaveBeenCalledWith(expect.objectContaining({ attachments: [attachment] }));
+      const raw = await fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?path=${encodeURIComponent(attachment.path)}`);
+      expect(raw.status).toBe(200);
+      expect(raw.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await raw.arrayBuffer())).toEqual(png);
+      await runBotTurn.mock.results[0].value;
+
+      for (const { id, type, name, mimeType, bytes } of files) {
+        expect(await adapter.processMessageEvent({ message: {
+          chat_type: "p2p", chat_id: "oc_test", message_id: `om_${id}`, message_type: type,
+          content: JSON.stringify({ file_key: `file_${id}`, file_name: type === "audio" ? undefined : `..\\..\\${name}` }),
+        } })).toBe(true);
+        const fileAttachment = { type: "file", path: `workspace/uploads/${name}`, name, mimeType, size: bytes.length };
+        expect(daemon.collabEngine.listMessages(channelId)).toContainEqual(expect.objectContaining({
+          senderType: "user", content: "", sourceGateway: "feishu", attachments: [fileAttachment],
+        }));
+        expect(runBotTurn).toHaveBeenLastCalledWith(expect.objectContaining({ attachments: [fileAttachment] }));
+        const query = `path=${encodeURIComponent(fileAttachment.path)}`;
+        if (id === "pdf") {
+          const preview = await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/file?${query}`);
+          expect(preview.status).toBe(200);
+          expect(await preview.json()).toMatchObject({ documentFormat: "pdf", readonly: true });
+        }
+        const isMedia = type !== "file";
+        const downloadQuery = isMedia ? `${query}&download=1` : query;
+        const downloaded = await fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?${downloadQuery}`, {
+          headers: { origin: "null" },
+        });
+        expect(downloaded.status).toBe(200);
+        expect(downloaded.headers.get("content-type")).toBe(isMedia ? "application/octet-stream" : mimeType);
+        if (isMedia) expect(downloaded.headers.get("access-control-allow-origin")).toBe("null");
+        expect(Buffer.from(await downloaded.arrayBuffer())).toEqual(bytes);
+        await runBotTurn.mock.results.at(-1)?.value;
+      }
+      for (const badPath of [
+        "SOUL.md",
+        "",
+        "workspace/uploads/../SOUL.md",
+        "workspace/uploads/nested/飞书视频.mp4",
+        "workspace/uploads\\..\\SOUL.md",
+        "uploads/飞书视频.mp4",
+      ]) {
+        const unavailable = await fetch(
+          `${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?path=${encodeURIComponent(badPath)}&download=1`,
+          { headers: { origin: "null" } },
+        );
+        expect(unavailable.status, badPath).toBe(403);
+      }
+      const missing = await fetch(
+        `${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?path=${encodeURIComponent("workspace/uploads/missing.mp4")}&download=1`,
+        { headers: { origin: "null" } },
+      );
+      expect(missing.status).toBe(404);
+      const db = openDaemonDatabase(path.join(tmpDir, "haoagent.db"));
+      try {
+        expect(pruneOrphanUploads(db, tmpDir, { now: Date.now() + UPLOAD_ORPHAN_TTL_MS + 1000 })).toMatchObject({
+          scannedFiles: files.length + 1, removed: [],
+        });
+      } finally {
+        db.close();
+      }
+
+      const applied = vi.fn(async () => {});
+      const pending = daemon.approvalHub.requestApproval({
+        traceId: "feishu-test", channelId, botId: bot.id, actionType: "human_input", summary: "Which?",
+        detail: { toolName: "AskUserQuestion", input: { questions: [{ question: "Which?", options: [{ label: "One" }] }] } },
+        applyDecision: applied, signal: abort.signal,
+      });
+      await vi.waitFor(() => expect(daemon.imGatewayManager.listSentMessagesForRef("approval", pending.record.id)).toHaveLength(1));
+      const sent = sendCard.mock.calls[0][0];
+      expect(sent.header.title.content).toContain("Question");
+      const select = sent.elements.find((element: { tag: string }) => element.tag === "action").actions[0].value;
+      const result = await adapter.processCardActionEvent({
+        context: { open_chat_id: "oc_test", open_message_id: "om_question" }, action: { value: select },
+      });
+      expect(result.toast?.type).toBe("success");
+      expect(await pending.promise).toMatchObject({ status: "allowed", decidedBy: "feishu", answers: { "Which?": "One" } });
+      expect(applied).toHaveBeenCalledTimes(1);
+    } finally {
+      abort.abort();
+      runBotTurn.mockRestore();
+      createSession.mockRestore();
+      requests.mockRestore();
+      start.mockRestore();
+    }
   });
 
   it.each(["runtime exit", "request closed"])("expires Claude questions on %s without accepting answers", async failure => {

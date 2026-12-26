@@ -1,4 +1,5 @@
 import { ImPlatformSchema } from "@haoagent/shared";
+import { FeishuGatewayAdapter } from "../gateways/feishu-adapter.js";
 import type { AlmaRouteHandler } from "./types.js";
 
 export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url, pathname) => {
@@ -16,12 +17,63 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
           enabled: Boolean(prefs?.telegram.enabled),
           configured: Boolean(prefs?.telegram.botToken),
         },
-        feishu: {
-          enabled: Boolean(prefs?.feishu.enabled),
-          configured: Boolean(prefs?.feishu.appId && prefs?.feishu.appSecret),
-        },
+        feishuApps: (prefs?.feishuApps ?? []).map((app) => ({
+          id: app.id,
+          ...(app.name ? { name: app.name } : {}),
+          ...(app.appId ? { appId: app.appId } : {}),
+          enabled: app.enabled,
+          configured: Boolean(app.appId && app.appSecret),
+        })),
       }),
     });
+    return true;
+  }
+
+  if (pathname === "/api/v1/im-gateways/feishu/chats" && req.method === "GET") {
+    if (!ctx.localRequest(req) || !ctx.isTrustedLocalOrigin(req)) {
+      ctx.sendJson(res, 403, { error: "Forbidden" });
+      return true;
+    }
+    const prefs = ctx.settingsStore.getSettings().imGateways;
+    const apps = prefs?.feishuApps ?? [];
+    const requestedAccountId = url.searchParams.get("accountId")?.trim() || undefined;
+    let resolvedAccountId = requestedAccountId;
+    if (!resolvedAccountId) {
+      if (apps.length === 1) {
+        resolvedAccountId = apps[0].id;
+      } else if (apps.length > 1) {
+        ctx.sendJson(res, 400, {
+          chats: [],
+          error: "accountId is required when multiple Feishu apps are configured",
+        });
+        return true;
+      }
+    } else if (!apps.some((a) => a.id === resolvedAccountId)) {
+      ctx.sendJson(res, 404, {
+        chats: [],
+        error: "Feishu account not found",
+      });
+      return true;
+    }
+    const adapter = resolvedAccountId
+      ? ctx.imGatewayManager.getAdapter("feishu", resolvedAccountId)
+      : ctx.imGatewayManager.getAdapter("feishu");
+    if (!adapter || !(adapter instanceof FeishuGatewayAdapter) || !adapter.isRunning()) {
+      ctx.sendJson(res, 200, {
+        chats: [],
+        error: adapter?.getLastError() || "Feishu adapter is not running",
+      });
+      return true;
+    }
+    try {
+      const chats = await adapter.listChats();
+      ctx.sendJson(res, 200, { chats });
+    } catch (err) {
+      ctx.sendJson(res, 200, {
+        chats: [],
+        error: err instanceof Error ? err.message : "Failed to load Feishu chats",
+      });
+    }
     return true;
   }
 
@@ -42,6 +94,7 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
     }
     const body = (await ctx.readJsonBody(req)) as {
       platform?: string;
+      accountId?: string;
       externalId?: string;
       botId?: string;
       channelId?: string;
@@ -66,7 +119,38 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
       ctx.sendJson(res, 404, { error: "Bot not found" });
       return true;
     }
-    const mapping = ctx.imGatewayManager.bindChannel(platformParsed.data, externalId, botId, channelId);
+    let accountId = "";
+    if (platformParsed.data === "feishu") {
+      const apps = ctx.settingsStore.getSettings().imGateways?.feishuApps ?? [];
+      const requestedAccountId = body?.accountId?.trim() || "";
+      if (requestedAccountId) {
+        accountId = requestedAccountId;
+      } else if (apps.length === 1) {
+        accountId = apps[0].id;
+      } else if (apps.length > 1) {
+        ctx.sendJson(res, 400, { error: "accountId is required for Feishu mappings" });
+        return true;
+      } else {
+        ctx.sendJson(res, 400, { error: "No Feishu app configured" });
+        return true;
+      }
+      const app = apps.find((a) => a.id === accountId);
+      if (!app) {
+        ctx.sendJson(res, 404, { error: "Feishu account not found" });
+        return true;
+      }
+      if (!app.enabled || !app.appId || !app.appSecret) {
+        ctx.sendJson(res, 400, { error: "Feishu account must be enabled and configured" });
+        return true;
+      }
+    }
+    const mapping = ctx.imGatewayManager.bindChannel(
+      platformParsed.data,
+      externalId,
+      botId,
+      channelId,
+      accountId
+    );
     ctx.sendJson(res, 201, { mapping });
     return true;
   }
@@ -87,14 +171,36 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
       ctx.sendJson(res, 403, { error: "Forbidden" });
       return true;
     }
-    const body = (await ctx.readJsonBody(req)) as { platform?: string; externalId?: string } | null;
+    const body = (await ctx.readJsonBody(req)) as {
+      platform?: string;
+      externalId?: string;
+      accountId?: string;
+    } | null;
     const platformParsed = ImPlatformSchema.safeParse(body?.platform);
     const externalId = body?.externalId?.trim() || "";
     if (!platformParsed.success || !externalId) {
       ctx.sendJson(res, 400, { error: "platform and externalId are required" });
       return true;
     }
-    const adapter = ctx.imGatewayManager.getAdapter(platformParsed.data);
+    let adapter;
+    if (platformParsed.data === "feishu") {
+      const apps = ctx.settingsStore.getSettings().imGateways?.feishuApps ?? [];
+      const requestedAccountId = body?.accountId?.trim() || undefined;
+      if (requestedAccountId) {
+        if (!apps.some((a) => a.id === requestedAccountId) && !ctx.imGatewayManager.getAdapter("feishu", requestedAccountId)) {
+          ctx.sendJson(res, 404, { error: "Feishu account not found" });
+          return true;
+        }
+        adapter = ctx.imGatewayManager.getAdapter("feishu", requestedAccountId);
+      } else if (apps.length > 1) {
+        ctx.sendJson(res, 400, { error: "accountId is required when multiple Feishu apps are configured" });
+        return true;
+      } else {
+        adapter = ctx.imGatewayManager.getAdapter("feishu");
+      }
+    } else {
+      adapter = ctx.imGatewayManager.getAdapter(platformParsed.data);
+    }
     if (!adapter || !adapter.isRunning()) {
       ctx.sendJson(res, 409, { error: `Adapter for ${platformParsed.data} is not running` });
       return true;

@@ -97,6 +97,7 @@ import {
   ReorderInputSchema,
   UpdateProjectSchema,
   ProjectRunRequestSchema,
+  readUserQuestions,
   SendMessageInputSchema,
   UpdateAppSettingsInputSchema,
   UpdateAutomationInputSchema,
@@ -106,6 +107,7 @@ import {
   UpdateWorkItemInputSchema,
   type AiAccountsSnapshot,
   type AiProviderAccountGroup,
+  type AttachmentRecord,
   type BotFileNode,
   type ChannelRecord,
   type OfferStatus,
@@ -614,6 +616,33 @@ function getImageMime(filePath: string): string | null {
   return null;
 }
 
+async function saveChannelUpload(
+  { targetDir, relPrefix }: { targetDir: string; relPrefix: string },
+  name: string,
+  bytes: Buffer,
+  mimeType?: string
+): Promise<AttachmentRecord> {
+  const safeName = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 120) || "upload";
+  await fs.promises.mkdir(targetDir, { recursive: true });
+  let finalName = safeName;
+  try {
+    await fs.promises.writeFile(path.join(targetDir, finalName), bytes, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const { name: stem, ext } = path.parse(safeName);
+    finalName = `${stem}-${randomUUID()}${ext}`;
+    await fs.promises.writeFile(path.join(targetDir, finalName), bytes, { flag: "wx" });
+  }
+  const imageMime = getImageMime(finalName);
+  return {
+    type: mimeType?.startsWith("image/") || imageMime ? "image" : "file",
+    path: `${relPrefix}/${finalName}`,
+    name,
+    mimeType: mimeType || imageMime || undefined,
+    size: bytes.length,
+  };
+}
+
 type Model3dFormat = "glb" | "gltf" | "stl" | "obj";
 
 const MAX_WORKSPACE_FILE_BYTES = 12 * 1024 * 1024;
@@ -669,13 +698,17 @@ function documentFormat(filePath: string): string | undefined {
   return documentMimes.has(ext) ? ext : undefined;
 }
 
-function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, fullPath: string, stat: fs.Stats, format: string) {
-  if (!isWithinRealDir(root, fullPath, stat)) return sendError(res, req, 403, "workspace.outsideRoot");
-  if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendError(res, req, 413, "server.documentTooLarge");
+function setLocalFileCors(req: IncomingMessage, res: ServerResponse): void {
   const origin = req.headers.origin;
   if (origin === "null" || (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
     res.setHeader("Access-Control-Allow-Origin", origin);
   }
+}
+
+function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, fullPath: string, stat: fs.Stats, format: string) {
+  if (!isWithinRealDir(root, fullPath, stat)) return sendError(res, req, 403, "workspace.outsideRoot");
+  if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendError(res, req, 413, "server.documentTooLarge");
+  setLocalFileCors(req, res);
   res.setHeader("Content-Type", documentMimes.get(format)!);
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "no-store");
@@ -1153,7 +1186,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore.setChromeRelayToken(persistedRelayToken);
   }
   const rearviewLedger = new RearviewLedger(path.join(dataDir, "rearview"));
-  const outboundSecretGuard = new OutboundSecretGuard();
+  const outboundSecretGuard = new OutboundSecretGuard({
+    getConfiguredSecrets: () => {
+      const prefs = settingsStore.getSettings().imGateways;
+      return prefs ? [prefs.telegram.botToken, ...prefs.feishuApps.map((app) => app.appSecret)].filter(
+        (secret): secret is string => Boolean(secret)
+      ) : [];
+    },
+  });
   const mcpOAuthManager = new McpOAuthManager(db);
   const runAfterTurnPrompt = async (
     channelId: string,
@@ -1231,6 +1271,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     },
   });
   const imGatewayManager = new ImGatewayManager(db, outboundSecretGuard);
+  const getChannelUploadLocation = (channel: ChannelRecord) => {
+    if (channel.type === "group") {
+      collabEngine.ensureGroupScaffold(channel.id);
+      const defaultWs = getGroupWorkspaceDir(channel.id, dataDir);
+      const custom = channel.workspaceRoot && path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+      return {
+        targetDir: path.join(custom ? channel.workspaceRoot : defaultWs, "uploads"),
+        relPrefix: custom ? "uploads" : "workspace/uploads",
+      };
+    }
+    const botId = channel.memberBotIds[0];
+    if (!botId) return undefined;
+    botRegistry.ensureBotScaffold(botId);
+    return {
+      targetDir: path.join(getBotWorkspaceDir(botId, dataDir), "uploads"),
+      relPrefix: "workspace/uploads",
+    };
+  };
   const swarmPrefsInit = initialSettings.swarm;
   const swarmStallSentinel = new SwarmStallSentinel({
     stallThresholdMs: (swarmPrefsInit?.stallThresholdMinutes ?? 3) * 60_000,
@@ -1247,13 +1305,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     };
   };
   let imConfigGeneration = 0;
+  let imGatewaysClosing = false;
+  let initialImGatewaySetup: Promise<void> | undefined;
   const reconfigureImGateways = async (): Promise<void> => {
+    if (imGatewaysClosing) return;
     const gen = ++imConfigGeneration;
     await imGatewayManager.stopAll().catch(() => {});
     if (gen !== imConfigGeneration) return;
     const prefs = settingsStore.getSettings().imGateways;
-    if (!prefs) return;
-    if (prefs.telegram.enabled && prefs.telegram.botToken) {
+    if (prefs?.telegram.enabled && prefs.telegram.botToken) {
       imGatewayManager.registerAdapter(
         new TelegramGatewayAdapter({
           botToken: prefs.telegram.botToken,
@@ -1283,16 +1343,59 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         })
       );
     }
-    if (prefs.feishu.enabled && prefs.feishu.appId && prefs.feishu.appSecret) {
+    for (const app of prefs?.feishuApps ?? []) {
+      if (!app.enabled || !app.appId || !app.appSecret) continue;
       imGatewayManager.registerAdapter(
         new FeishuGatewayAdapter({
-          appId: prefs.feishu.appId,
-          appSecret: prefs.feishu.appSecret,
+          accountId: app.id,
+          appId: app.appId,
+          appSecret: app.appSecret,
+          acceptsInboundAttachment: (chatId) => gen === imConfigGeneration && Boolean(imGatewayManager.getMapping("feishu", chatId, app.id)),
+          getLocale: () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint()),
+          redactQuestionText: (text) => outboundSecretGuard.redact(text),
+          onInboundMessage: async (ev) => {
+            if (gen !== imConfigGeneration) return;
+            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
+            if (!mapping) return;
+            const attachments: AttachmentRecord[] = [];
+            if (ev.attachments?.length) {
+              const channel = collabEngine.getChannel(mapping.channelId);
+              const location = channel && getChannelUploadLocation(channel);
+              if (!location) return;
+              for (const file of ev.attachments) {
+                attachments.push(await saveChannelUpload(location, file.name, file.bytes, file.mimeType));
+              }
+            }
+            await collabEngine.handleUserMessage(mapping.channelId, {
+              content: ev.text,
+              mode: "normal",
+              attachments,
+              sourceGateway: "feishu",
+            });
+          },
+          onApprovalDecision: async (ev) => {
+            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
+            if (!mapping) return { ok: false, message: "Unmapped chat" };
+            const pending = approvalHub.listPending().find((a) => a.id === ev.approvalId);
+            if (!pending || pending.channelId !== mapping.channelId) {
+              const row = db
+                .prepare("SELECT channel_id, status FROM approvals WHERE id = ?")
+                .get(ev.approvalId) as { channel_id: string; status: string } | undefined;
+              if (row && row.channel_id === mapping.channelId && row.status !== "pending") {
+                return { ok: false, message: row.status === "expired" ? "Expired" : "Already resolved" };
+              }
+              return { ok: false, message: "Not found in this channel" };
+            }
+            const decided = await approvalHub.decide(ev.approvalId, ev.decision, "feishu", "", ev.answers);
+            if (!decided) return { ok: false, message: "Already resolved" };
+            return { ok: true, message: ev.decision === "allow" ? "Approved" : "Denied" };
+          },
         })
       );
     }
     if (gen === imConfigGeneration) {
       await imGatewayManager.startAll().catch(() => {});
+      if (gen === imConfigGeneration && prefs?.notifyOnDispatch !== false) imGatewayManager.resumeDispatchResults();
     }
   };
   const stallInFlight = new Set<string>();
@@ -1345,6 +1448,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     rearviewLedger,
     userHooksRunner,
     mcpOAuthManager,
+    onDispatchStarted: async (event) => {
+      const settings = settingsStore.getSettings();
+      if (settings.imGateways?.notifyOnDispatch === false) return;
+      if (initialImGatewaySetup) await initialImGatewaySetup;
+      const botName = botRegistry.getBot(event.botId)?.name || event.botId;
+      const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+      await imGatewayManager.sendDispatchStarted(event, botName, locale);
+    },
+    enqueueDispatchResult: (event) => {
+      const settings = settingsStore.getSettings();
+      if (settings.imGateways?.notifyOnDispatch === false) return;
+      const botName = botRegistry.getBot(event.botId)?.name || event.botId;
+      const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+      imGatewayManager.enqueueDispatchResult(event, botName, locale);
+    },
     listProjects,
   });
   const prCiWatcher = new PrCiWatcher({
@@ -1991,6 +2109,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return;
         }
         const patch = UpdateAppSettingsInputSchema.parse(rawPatch);
+        const removeFeishuIds = patch.imGateways?.feishuApps?.remove ?? [];
+        for (const accountId of removeFeishuIds) {
+          const bound = imGatewayManager.listMappingsForAccount("feishu", accountId);
+          if (bound.length > 0) {
+            sendJson(res, 409, {
+              error: `Cannot delete Feishu app "${accountId}" while ${bound.length} channel mapping(s) still reference it. Remove those mappings first.`,
+              code: "FEISHU_ACCOUNT_IN_USE",
+              params: { accountId, count: bound.length },
+              accountId,
+              mappingCount: bound.length,
+            });
+            return;
+          }
+        }
         const settings = settingsStore.updateSettings(patch);
         if (patch.uiLocale !== undefined) {
           const nextLocale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
@@ -3875,11 +4007,32 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channelId = decodeURIComponent(chFileRawMatch[1]);
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        const relPath = url.searchParams.get("path") || "";
+        if (url.searchParams.get("download") === "1") {
+          const location = getChannelUploadLocation(channel);
+          const name = path.posix.basename(relPath);
+          if (!location || name.includes("\\") || relPath !== `${location.relPrefix}/${name}`) {
+            return sendError(res, req, 403, "workspace.outsideRoot");
+          }
+          const fullPath = resolveSafeBotPath(location.targetDir, name);
+          if (!fullPath) return sendError(res, req, 403, "workspace.outsideRoot");
+          const stat = fs.statSync(fullPath, { throwIfNoEntry: false });
+          if (!stat?.isFile()) return sendError(res, req, 404, "file.notFound");
+          if (!isWithinRealDir(location.targetDir, fullPath, stat) || !isWithinRealDir(path.dirname(location.targetDir), fullPath, stat)) {
+            return sendError(res, req, 403, "workspace.outsideRoot");
+          }
+          if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendError(res, req, 413, "server.fileTooLargePreview");
+          setLocalFileCors(req, res);
+          res.setHeader("Content-Type", "application/octet-stream");
+          res.setHeader("X-Content-Type-Options", "nosniff");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(await fs.promises.readFile(fullPath));
+          return;
+        }
         if (channel.hostId) {
           if (!ssh.authorized(req)) {
             return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
           }
-          const relPath = url.searchParams.get("path") || "";
           const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
           if (!remotePath) return sendJson(res, 400, { error: "Invalid file path" });
           try {
@@ -3905,7 +4058,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法读取远程文件" });
           }
         }
-        const relPath = url.searchParams.get("path") || "";
         const workspaceFile = url.searchParams.get("scope") === "workspace";
         let fullPath: string | null = null;
         let containmentDir: string | null = null;
@@ -4266,35 +4418,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const files = Array.isArray(body.files) ? body.files : [];
         if (files.length === 0) return sendJson(res, 400, { error: "No files provided" });
 
-        let targetDir: string;
-        let relPrefix: string;
-        if (channel.type === "group") {
-          collabEngine.ensureGroupScaffold(channelId);
-          const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
-          const useCustomDir =
-            Boolean(channel.workspaceRoot) &&
-            path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-          targetDir = path.join(useCustomDir ? channel.workspaceRoot : defaultWs, "uploads");
-          relPrefix = useCustomDir ? "uploads" : "workspace/uploads";
-        } else {
-          const botId = channel.memberBotIds[0];
-          if (!botId) return sendJson(res, 400, { error: "Direct channel has no bot" });
-          botRegistry.ensureBotScaffold(botId);
-          const botDir = getBotDir(botId, dataDir);
-          targetDir = path.join(botDir, "workspace", "uploads");
-          relPrefix = "workspace/uploads";
-        }
-        fs.mkdirSync(targetDir, { recursive: true });
-
-        const attachments: { type: "image" | "file"; path: string; name: string; mimeType?: string; size: number }[] = [];
-        const stamp = Date.now().toString(36);
+        const location = getChannelUploadLocation(channel);
+        if (!location) return sendJson(res, 400, { error: "Direct channel has no bot" });
+        const attachments: AttachmentRecord[] = [];
         for (let i = 0; i < files.length; i++) {
           const item = files[i];
           const rawName = path.basename(String(item.name || `upload-${i + 1}`));
-          const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 120) || `upload-${i + 1}`;
-          const finalName = fs.existsSync(path.join(targetDir, safeName))
-            ? `${path.parse(safeName).name}-${stamp}${path.parse(safeName).ext}`
-            : safeName;
           const b64 = String(item.dataBase64 || "")
             .replace(/^data:[^,]*;base64,/, "")
             .replace(/^data:,?$/, "");
@@ -4302,16 +4431,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (buf.length > 25 * 1024 * 1024) {
             return sendError(res, req, 413, "server.uploadFileTooLarge", { name: rawName }, resolveRequestLocale(req));
           }
-          fs.writeFileSync(path.join(targetDir, finalName), buf);
-          const mime = item.mimeType || getImageMime(finalName) || undefined;
-          const isImg = Boolean(mime?.startsWith("image/")) || Boolean(getImageMime(finalName));
-          attachments.push({
-            type: isImg ? "image" : "file",
-            path: `${relPrefix}/${finalName}`,
-            name: rawName,
-            mimeType: mime,
-            size: buf.length,
-          });
+          attachments.push(await saveChannelUpload(location, rawName, buf, item.mimeType));
         }
         return sendJson(res, 201, { attachments });
       }
@@ -5190,11 +5310,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         )
         .catch(() => {});
       if (settingsStore.getSettings().imGateways?.notifyOnApproval !== false) {
+        const questions = apr.detail?.toolName === "AskUserQuestion" ? readUserQuestions(apr.detail.input) : [];
         void imGatewayManager
           .broadcastApproval(envelope.channelId, {
             approvalId: apr.id,
             summary: apr.summary.slice(0, 240),
             danger: apr.actionType === "command",
+            ...(questions.length > 0 && { questions }),
           })
           .catch(() => {});
       }
@@ -5214,6 +5336,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     } else if (
       envelope.event.type === "message.done" &&
       envelope.event.status === "done" &&
+      !envelope.event.dispatchId &&
       envelope.event.finalContent?.trim() &&
       settingsStore.getSettings().imGateways?.notifyOnBotReply !== false
     ) {
@@ -5331,13 +5454,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     });
   });
 
+  if (dbPath !== ":memory:") {
+    initialImGatewaySetup = reconfigureImGateways().catch(() => {});
+  } else {
+    imGatewayManager.resumeDispatchResults();
+  }
   collabEngine.recoverCollaboration();
   automationEngine.recoverInterruptedRuns();
   pulls.start();
   prCiWatcher.start();
-  if (dbPath !== ":memory:") {
-    void reconfigureImGateways().catch(() => {});
-  }
   let warmupTimer: NodeJS.Timeout | undefined;
   if (options.warmupRuntimes === true) {
     const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
@@ -5397,6 +5522,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore,
     notificationService,
     async close() {
+      imGatewaysClosing = true;
+      imConfigGeneration++;
+      imGatewayManager.pauseDispatchResults();
       clearInterval(checkpointCleanup);
       clearInterval(swarmStallTimer);
       clearTimeout(autoArchiveInitialTimer);
@@ -5409,7 +5537,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       chromeRelayHub.detach();
       for (const socket of chromeRelaySockets.clients) socket.terminate();
       await new Promise<void>(resolve => chromeRelaySockets.close(() => resolve()));
-      imConfigGeneration++;
       await imGatewayManager.stopAll().catch(() => {});
       ssh.dispose();
       for (const socket of sshSockets.clients) socket.terminate();
@@ -5432,6 +5559,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         server.closeAllConnections?.();
       });
       await agentHistory.close();
+      await imGatewayManager.closeDispatchResults();
       if (dbPath !== ":memory:") {
         try {
           db.exec("PRAGMA wal_checkpoint(TRUNCATE)");

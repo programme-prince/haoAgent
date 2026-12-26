@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import { DEFAULT_FEISHU_ACCOUNT_ID } from "@haoagent/shared";
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as {
@@ -875,11 +876,12 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
     CREATE TABLE IF NOT EXISTS im_channel_mappings (
       id          TEXT PRIMARY KEY,
       platform    TEXT NOT NULL,
+      account_id  TEXT NOT NULL DEFAULT '',
       external_id TEXT NOT NULL,
       bot_id      TEXT NOT NULL,
       channel_id  TEXT NOT NULL,
       created_at  TEXT NOT NULL,
-      UNIQUE (platform, external_id)
+      UNIQUE (platform, account_id, external_id)
     );
     CREATE TABLE IF NOT EXISTS thread_briefs (
       channel_id TEXT PRIMARY KEY,
@@ -914,6 +916,7 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
     CREATE TABLE IF NOT EXISTS im_sent_messages (
       ref_key     TEXT PRIMARY KEY,
       platform    TEXT NOT NULL,
+      account_id  TEXT NOT NULL DEFAULT '',
       external_id TEXT NOT NULL,
       message_id  TEXT NOT NULL,
       kind        TEXT NOT NULL,
@@ -921,6 +924,71 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       created_at  TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_im_sent_messages_ref ON im_sent_messages(kind, ref_id);
+  `);
+  const imMappingCols = db.prepare("PRAGMA table_info(im_channel_mappings)").all() as Array<{ name: string }>;
+  if (!imMappingCols.some((c) => c.name === "account_id")) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(`
+        CREATE TABLE im_channel_mappings_new (
+          id          TEXT PRIMARY KEY,
+          platform    TEXT NOT NULL,
+          account_id  TEXT NOT NULL DEFAULT '',
+          external_id TEXT NOT NULL,
+          bot_id      TEXT NOT NULL,
+          channel_id  TEXT NOT NULL,
+          created_at  TEXT NOT NULL,
+          UNIQUE (platform, account_id, external_id)
+        );
+        INSERT INTO im_channel_mappings_new (id, platform, account_id, external_id, bot_id, channel_id, created_at)
+        SELECT
+          id,
+          platform,
+          CASE WHEN platform = 'feishu' THEN '${DEFAULT_FEISHU_ACCOUNT_ID}' ELSE '' END,
+          external_id,
+          bot_id,
+          channel_id,
+          created_at
+        FROM im_channel_mappings;
+        DROP TABLE im_channel_mappings;
+        ALTER TABLE im_channel_mappings_new RENAME TO im_channel_mappings;
+      `);
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+  const imSentCols = db.prepare("PRAGMA table_info(im_sent_messages)").all() as Array<{ name: string }>;
+  if (!imSentCols.some((c) => c.name === "account_id")) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec("ALTER TABLE im_sent_messages ADD COLUMN account_id TEXT NOT NULL DEFAULT ''");
+      db.exec(
+        `UPDATE im_sent_messages SET account_id = '${DEFAULT_FEISHU_ACCOUNT_ID}' WHERE platform = 'feishu' AND account_id = ''`
+      );
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_im_channel_mappings_channel ON im_channel_mappings(channel_id);
+    CREATE INDEX IF NOT EXISTS idx_im_channel_mappings_account ON im_channel_mappings(platform, account_id);
+    CREATE TABLE IF NOT EXISTS im_dispatch_outbox (
+      dedupe_key          TEXT NOT NULL,
+      mapping_id          TEXT NOT NULL REFERENCES im_channel_mappings(id) ON DELETE CASCADE,
+      channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      dispatch_id         TEXT NOT NULL,
+      body                TEXT NOT NULL,
+      attempts            INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at_ms  INTEGER,
+      PRIMARY KEY (dedupe_key, mapping_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_due ON im_dispatch_outbox(next_attempt_at_ms);
+    CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_mapping ON im_dispatch_outbox(mapping_id);
+    CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_channel ON im_dispatch_outbox(channel_id);
   `);
   const mcpCols = db.prepare("PRAGMA table_info(global_mcp_servers)").all() as Array<{ name: string }>;
   if (!mcpCols.some((c) => c.name === "oauth_json")) {

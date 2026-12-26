@@ -3,6 +3,7 @@ import type {
   ImApprovalDecisionEvent,
   ImGatewayAdapter,
   ImInboundMessageEvent,
+  ImSendMessageOptions,
 } from "./types.js";
 
 export interface TelegramAdapterOptions {
@@ -242,13 +243,14 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
     advanceOffset();
   }
 
-  private async postJson<T>(method: string, payload: Record<string, unknown>): Promise<T> {
+  private async postJson<T>(method: string, payload: Record<string, unknown>, abort?: AbortSignal): Promise<T> {
     let res: Response;
+    const timeout = AbortSignal.timeout(15_000);
     try {
       res = await this.fetchImpl(`${this.apiBase}/${method}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        signal: AbortSignal.timeout(15_000),
+        signal: abort ? AbortSignal.any([abort, timeout]) : timeout,
         body: JSON.stringify(payload),
       });
     } catch (err) {
@@ -270,13 +272,13 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
     return data;
   }
 
-  async sendMessage(externalId: string, text: string): Promise<{ messageId: string }> {
+  async sendMessage(externalId: string, text: string, options?: ImSendMessageOptions): Promise<{ messageId: string }> {
     const { chatId, threadId } = parseTargetChatId(externalId);
     const data = await this.postJson<{ result?: { message_id?: number } }>("sendMessage", {
       chat_id: chatId,
       ...(threadId ? { message_thread_id: threadId } : {}),
       text,
-    });
+    }, options?.signal);
     return { messageId: String(data.result?.message_id ?? "") };
   }
 

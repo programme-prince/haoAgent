@@ -399,6 +399,8 @@
     "viewLargeImageTitle": "点击查看大图：{{name}}{{size}}",
     "imageAttachmentAlt": "图片附件",
     "previewFileTitle": "点击预览 {{path}}",
+    "downloadAttachmentTitle": "下载 {{name}}",
+    "attachmentDownloadFailed": "附件下载失败",
     "viewGroupOriginal": "查看群聊原消息",
     "viewGroupOriginalArrow": "查看群聊原消息 ↗",
     "copied": "已复制",

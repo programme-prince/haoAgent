@@ -3,6 +3,7 @@ import {
   buildPastedImageName,
   buildRichMessageClipboardHtml,
   copyRichMessageToClipboard,
+  downloadAttachment,
   extractClipboardFiles,
   extractHtmlEmbeddedImages,
   isRichMessageClipboardHtml,
@@ -219,6 +220,47 @@ describe("rich message clipboard (#23)", () => {
       });
       expect(writeText).toHaveBeenCalledWith("文字");
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("downloadAttachment", () => {
+  it("downloads the fetched blob with the basename and revokes the object URL", async () => {
+    const click = vi.fn();
+    const remove = vi.fn();
+    const link = { href: "", download: "", click, remove };
+    const appendChild = vi.fn();
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:haoagent-download-test");
+    const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const fetchMock = vi.fn(async () => new Response(new Blob(["video-bytes"], { type: "video/mp4" })));
+    vi.stubGlobal("document", { createElement: vi.fn(() => link), body: { appendChild } });
+    vi.stubGlobal("window", { setTimeout: (callback: () => void) => callback() });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await downloadAttachment("http://127.0.0.1:18790/api/v1/channels/ch_1/file/raw?path=x&download=1", "C:\\Temp\\clip.mp4");
+      expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:18790/api/v1/channels/ch_1/file/raw?path=x&download=1");
+      expect(appendChild).toHaveBeenCalledWith(link);
+      expect(link.href).toBe("blob:haoagent-download-test");
+      expect(link.download).toBe("clip.mp4");
+      expect(click).toHaveBeenCalledOnce();
+      expect(remove).toHaveBeenCalledOnce();
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:haoagent-download-test");
+    } finally {
+      createObjectURL.mockRestore();
+      revokeObjectURL.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects without starting a download when the server returns an error", async () => {
+    const createObjectURL = vi.spyOn(URL, "createObjectURL");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("forbidden", { status: 403 })));
+    try {
+      await expect(downloadAttachment("http://127.0.0.1:18790/x", "clip.mp4")).rejects.toThrow();
+      expect(createObjectURL).not.toHaveBeenCalled();
+    } finally {
+      createObjectURL.mockRestore();
       vi.unstubAllGlobals();
     }
   });

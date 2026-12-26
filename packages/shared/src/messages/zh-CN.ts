@@ -4,6 +4,14 @@ import { ZH_CN_RUNTIME_MESSAGES } from "./runtime-messages.js";
 import { ZH_CN_AGENT_HISTORY_ERRORS, ZH_CN_SERVER_ERRORS } from "./server-errors.js";
 
 export const ZH_CN_MESSAGES = {
+  "imDispatch.started": "已派发给 {{bot}} · {{title}}",
+  "imDispatch.result": "{{status}} · {{bot}} · {{title}}",
+  "imDispatch.completed": "任务完成",
+  "imDispatch.error": "任务失败",
+  "imDispatch.timeout": "任务超时",
+  "imDispatch.cancelled": "任务已取消",
+  "imDispatch.untitled": "未命名任务",
+  "imDispatch.interrupted": "服务重启时任务中断。",
   // API errors (keep keys in sync with en-US.ts and web-ui locales/*/errors.json)
   "workspace.outsideRoot": "文件位于当前工作区外",
   "method.notAllowed": "不支持该操作",

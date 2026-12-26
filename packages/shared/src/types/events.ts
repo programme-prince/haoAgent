@@ -232,7 +232,7 @@ export type WsServerEvent =
       droppedChars: number;
     }
   | { type: "message.block"; messageId: string; botId: string; block: MessageTimelineBlock }
-  | { type: "message.done"; messageId: string; finishedAt?: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[]; error?: import("./channel.js").MessageErrorInfo; reason?: "completed" | "aborted" | "error" | "reset" }
+  | { type: "message.done"; messageId: string; finishedAt?: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[]; error?: import("./channel.js").MessageErrorInfo; reason?: "completed" | "aborted" | "error" | "reset"; dispatchId?: string }
   | { type: "message.suppressed"; messageId: string; botId: string; reason: string }
   | { type: "message.updated"; message: MessageRecord }
   | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }
