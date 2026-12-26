@@ -1,6 +1,7 @@
 .checkpoint-dialog .recovery-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-sm); }
-.checkpoint-dialog .recovery-confirm { flex: none; max-height: 48vh; overflow-y: auto; margin: var(--space-lg); overflow-wrap: anywhere; font-size: var(--font-body-sm-size); }
-.recovery-confirm ul { padding-left: var(--space-xl); }
+.checkpoint-dialog .recovery-confirm { flex: none; padding: var(--space-lg); }
+.recovery-confirm .user-question-form { margin-bottom: 0; max-height: 48dvh; }
+.recovery-confirm ul { padding-left: var(--space-xl); overflow-wrap: anywhere; font-size: var(--font-body-sm-size); }
 .modal.checkpoint-dialog { max-width: 720px; outline: none; }
 .checkpoint-dialog .modal-footer { border-top: 1px solid var(--border); padding: var(--space-lg) var(--space-2xl); }
 .checkpoint-dialog select {

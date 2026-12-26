@@ -2,7 +2,8 @@ import React, { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ApprovalRecord } from "@haoagent/shared";
 import { api, ApiError } from "../api.js";
-import { IconCheck, IconEye, IconEyeOff, IconLock } from "../icons.js";
+import { IconEye, IconEyeOff, IconLock } from "../icons.js";
+import { PromptCard, PromptOption } from "./PromptCard.js";
 
 interface PrivateCandidateItem {
   id: string;
@@ -136,25 +137,29 @@ export function PrivateMemoryApprovalCard(props: {
       : props.approval.summary;
 
   return (
-    <form
-      className="user-question-form"
-      aria-label={t("approvalCard.heading", { botName: props.botName })}
+    <PromptCard
+      label={t("approvalCard.heading", { botName: props.botName })}
+      heading={<span className="priv-q-heading"><IconLock size={13} />{t("approvalCard.heading", { botName: props.botName })}</span>}
+      headingAside={`${selectedIds.size} / ${candidates.length}`}
       onSubmit={(e) => {
         e.preventDefault();
         void submitAllow("once");
       }}
+      error={error}
+      secondaryAction={(
+        <button type="button" className="btn ghost xs" disabled={busy} onClick={() => void submitDeny()}>
+          {t("approvalCard.deny")}
+        </button>
+      )}
+      actions={<>
+        <button type="button" className="btn xs" disabled={busy || selectedIds.size === 0} onClick={() => void submitAllow("session")}>
+          {t("approvalCard.allowSession")}
+        </button>
+        <button type="submit" className="btn primary xs" disabled={busy || selectedIds.size === 0}>
+          {busy ? t("approvalCard.submitting") : t("approvalCard.allowOnce", { count: selectedIds.size })}
+        </button>
+      </>}
     >
-      <div className="question-heading">
-        <strong className="priv-q-heading">
-          <IconLock size={13} />
-          <span>{t("approvalCard.heading", { botName: props.botName })}</span>
-        </strong>
-        <span>
-          {selectedIds.size} / {candidates.length}
-        </span>
-      </div>
-
-      <div className="question-body">
         <fieldset disabled={busy} aria-labelledby={headingId}>
           <legend id={headingId}>
             {reason}
@@ -167,23 +172,12 @@ export function PrivateMemoryApprovalCard(props: {
               const shown = revealed[item.id];
               return (
                 <div className="priv-q-option-row" key={item.id}>
-                  <label className="question-option priv-q-option">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={busy}
-                      onChange={() => toggleSelect(item.id)}
-                    />
-                    <span className="question-number" aria-hidden="true">
-                      {checked ? <IconCheck size={12} /> : index + 1}
-                    </span>
-                    <span className="question-choice-text">
-                      {item.privateLabel}
-                      <small className={shown === undefined ? "priv-q-mask" : undefined}>
-                        {shown ?? "••••••••"}
-                      </small>
-                    </span>
-                  </label>
+                  <PromptOption name={headingId} index={index} checked={checked} multiple onChange={() => toggleSelect(item.id)}>
+                    {item.privateLabel}
+                    <small className={shown === undefined ? "priv-q-mask" : undefined}>
+                      {shown ?? "••••••••"}
+                    </small>
+                  </PromptOption>
                   <button
                     type="button"
                     className="mem-icon-btn priv-q-eye"
@@ -201,36 +195,6 @@ export function PrivateMemoryApprovalCard(props: {
             <p className="priv-q-empty">{t("approvalCard.empty")}</p>
           )}
         </fieldset>
-      </div>
-
-      <div className="question-footer">
-        {error && <span role="alert">{error}</span>}
-        <button
-          type="button"
-          className="btn ghost xs"
-          disabled={busy}
-          onClick={() => void submitDeny()}
-        >
-          {t("approvalCard.deny")}
-        </button>
-        <div className="question-navigation">
-          <button
-            type="button"
-            className="btn xs"
-            disabled={busy || selectedIds.size === 0}
-            onClick={() => void submitAllow("session")}
-          >
-            {t("approvalCard.allowSession")}
-          </button>
-          <button
-            type="submit"
-            className="btn primary xs"
-            disabled={busy || selectedIds.size === 0}
-          >
-            {busy ? t("approvalCard.submitting") : t("approvalCard.allowOnce", { count: selectedIds.size })}
-          </button>
-        </div>
-      </div>
-    </form>
+    </PromptCard>
   );
 }

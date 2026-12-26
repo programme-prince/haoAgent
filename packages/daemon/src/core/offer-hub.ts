@@ -72,7 +72,7 @@ export class OfferHub {
     return row ? this.rowToRecord(row) : null;
   }
 
-  listOffers(filters?: { channelId?: string; status?: OfferStatus; limit?: number }): OfferRecord[] {
+  listOffers(filters?: { channelId?: string; status?: OfferStatus; limit?: number; allPending?: boolean }): OfferRecord[] {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
@@ -86,11 +86,11 @@ export class OfferHub {
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const limit = Math.max(1, Math.min(200, filters?.limit ?? 50));
-    params.push(limit);
+    const allPending = filters?.status === "pending" && filters.allPending;
+    if (!allPending) params.push(Math.max(1, Math.min(200, filters?.limit ?? 50)));
 
     const rows = this.db
-      .prepare(`SELECT * FROM offers ${where} ORDER BY created_at DESC LIMIT ?`)
+      .prepare(`SELECT * FROM offers ${where} ORDER BY created_at DESC${allPending ? "" : " LIMIT ?"}`)
       .all(...params) as unknown as OfferRow[];
     return rows.map((r) => this.rowToRecord(r));
   }

@@ -16,6 +16,7 @@ import {
 import { api } from "../api.js";
 import { BotAvatar } from "./BotAvatar.js";
 import { FormSelect } from "./InspectorSelect.js";
+import { PromptCard } from "./PromptCard.js";
 import {
   IconArrowDown,
   IconCheckSquare,
@@ -1985,32 +1986,38 @@ export function MemoryPanel(props: {
           className="mem-dialog-overlay"
           role="dialog"
           aria-modal="true"
+          aria-label={modal.kind === "confirm" ? t("panel.dialogs.confirmTitle") : undefined}
           onClick={(e) => {
             if (e.target === e.currentTarget) setModal(null);
           }}
         >
-          <form className="mem-dialog-box" onSubmit={(e) => void handleModalSubmit(e)}>
+          <form className={modal.kind === "confirm" ? "prompt-modal" : "mem-dialog-box"} onSubmit={(e) => void handleModalSubmit(e)}>
             {modal.kind === "confirm" && (
-              <>
-                <h4 className="mem-dialog-title">{t("panel.dialogs.confirmTitle")}</h4>
-                <p className="mem-dialog-desc">{modal.title}</p>
-                <div className="mem-dialog-actions">
+              <PromptCard
+                label={t("panel.dialogs.confirmTitle")}
+                heading={t("panel.dialogs.confirmTitle")}
+                secondaryAction={(
                   <button
                     type="button"
-                    className="mem-pill-btn"
+                    className="btn ghost xs"
+                    autoFocus
                     onClick={() => setModal(null)}
                   >
                     {t("panel.dialogs.cancel")}
                   </button>
+                )}
+                actions={(
                   <button
                     type="submit"
-                    className={`mem-pill-btn ${modal.danger ? "danger" : "primary"}`}
+                    className={`btn xs ${modal.danger ? "danger" : "primary"}`}
                     disabled={busy}
                   >
                     {t("panel.dialogs.confirm")}
                   </button>
-                </div>
-              </>
+                )}
+              >
+                <p className="question-detail">{modal.title}</p>
+              </PromptCard>
             )}
 
             {modal.kind === "propose" && (

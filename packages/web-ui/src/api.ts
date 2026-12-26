@@ -1481,14 +1481,16 @@ export const api = {
     }),
 
   // ── Alma P5: IM Gateways ──
-  getImGatewaysStatus: () =>
-    request<{ platforms: ImGatewayPlatformStatus[] }>("/api/v1/im-gateways/status"),
-  listFeishuChats: (accountId?: string) =>
-    request<{ chats: FeishuChatSummary[]; error?: string }>(
-      accountId
-        ? `/api/v1/im-gateways/feishu/chats?accountId=${encodeURIComponent(accountId)}`
-        : "/api/v1/im-gateways/feishu/chats"
-    ),
+  getImGatewaysStatus: (signal?: AbortSignal) =>
+    request<{ platforms: ImGatewayPlatformStatus[] }>("/api/v1/im-gateways/status", { signal }),
+  listFeishuChats: (accountId?: string, options?: { signal?: AbortSignal; discoveredOnly?: boolean }) => {
+    const query = new URLSearchParams();
+    if (accountId) query.set("accountId", accountId);
+    if (options?.discoveredOnly) query.set("discoveredOnly", "1");
+    return request<{ chats: FeishuChatSummary[]; error?: string }>(
+      `/api/v1/im-gateways/feishu/chats${query.size ? `?${query}` : ""}`, { signal: options?.signal }
+    );
+  },
   listImMappings: (channelId?: string) =>
     request<{ mappings: ImChannelMappingRecord[] }>(
       channelId
@@ -1690,10 +1692,11 @@ export const api = {
       body: JSON.stringify({ status, reason }),
     }),
 
-  listOffers: (params?: { channelId?: string; status?: string }) => {
+  listOffers: (params?: { channelId?: string; status?: string; allPending?: boolean }) => {
     const qs = new URLSearchParams();
     if (params?.channelId) qs.set("channelId", params.channelId);
     if (params?.status) qs.set("status", params.status);
+    if (params?.allPending) qs.set("allPending", "1");
     const q = qs.toString();
     return request<{ offers: OfferRecord[] }>(`/api/v1/offers${q ? `?${q}` : ""}`);
   },

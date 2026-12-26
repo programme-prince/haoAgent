@@ -913,6 +913,18 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       value      TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS im_feishu_discovered_chats (
+      account_id   TEXT NOT NULL,
+      app_id       TEXT NOT NULL,
+      chat_id      TEXT NOT NULL,
+      kind         TEXT NOT NULL CHECK (kind IN ('group', 'p2p')),
+      name         TEXT,
+      description  TEXT,
+      last_seen_at TEXT NOT NULL,
+      PRIMARY KEY (account_id, app_id, chat_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_im_feishu_discovered_chats_recent
+      ON im_feishu_discovered_chats(account_id, app_id, last_seen_at DESC);
     CREATE TABLE IF NOT EXISTS im_sent_messages (
       ref_key     TEXT PRIMARY KEY,
       platform    TEXT NOT NULL,

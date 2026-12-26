@@ -1,9 +1,10 @@
-import React, { useEffect, useId, useMemo, useState } from "react";
+import React, { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { BotConfig, OfferRecord } from "@haoagent/shared";
+import type { OfferRecord } from "@haoagent/shared";
 import { api, ApiError } from "../api.js";
 import { IconCheck, IconCopy, IconExternalLink, IconGithub } from "../icons.js";
 import { PROJECT_URL, type FeedbackDraft } from "./FeedbackDialog.js";
+import { PromptCard } from "./PromptCard.js";
 
 interface IssueDraftValues {
   title: string;
@@ -20,48 +21,22 @@ function initialValuesForOffer(offer: OfferRecord): IssueDraftValues {
   };
 }
 
-export function IssueDraftCard(props: {
-  offers: OfferRecord[];
-  botMap: ReadonlyMap<string, BotConfig>;
+export function IssueDraftCard({ offer, botName, onResolved, onOpenFullEditor }: {
+  offer: OfferRecord;
+  botName: string;
   onResolved: (id: string, notice?: string) => void;
   onOpenFullEditor: (draft: FeedbackDraft) => void;
 }) {
   const { t } = useTranslation("projects");
-  const [selectedId, setSelectedId] = useState<string>(props.offers[0]?.id ?? "");
-  const [draftMap, setDraftMap] = useState<Record<string, IssueDraftValues>>({});
+  const [currentValues, setCurrentValues] = useState(() => initialValuesForOffer(offer));
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const titleId = useId();
   const bodyId = useId();
 
-  const activeOffer = useMemo(
-    () => props.offers.find((o) => o.id === selectedId) ?? props.offers[0],
-    [props.offers, selectedId]
-  );
-  const activeIndex = activeOffer ? props.offers.findIndex((o) => o.id === activeOffer.id) : 0;
-
-  useEffect(() => {
-    if (activeOffer && activeOffer.id !== selectedId) {
-      setSelectedId(activeOffer.id);
-    }
-  }, [activeOffer, selectedId]);
-
-  useEffect(() => {
-    setError("");
-    setCopied(false);
-  }, [activeOffer?.id]);
-
-  if (!activeOffer) return null;
-
-  const currentValues = draftMap[activeOffer.id] ?? initialValuesForOffer(activeOffer);
-  const botName = props.botMap.get(activeOffer.botId)?.name || activeOffer.botId;
-
   const updateCurrent = (patch: Partial<IssueDraftValues>) => {
-    setDraftMap((prev) => ({
-      ...prev,
-      [activeOffer.id]: { ...currentValues, ...patch },
-    }));
+    setCurrentValues((prev) => ({ ...prev, ...patch }));
     setError("");
   };
 
@@ -78,11 +53,11 @@ export function IssueDraftCard(props: {
     setBusy(true);
     setError("");
     try {
-      await api.decideOffer(activeOffer.id, "reject");
-      props.onResolved(activeOffer.id, t("issueDraft.rejectedToast"));
+      await api.decideOffer(offer.id, "reject");
+      onResolved(offer.id, t("issueDraft.rejectedToast"));
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        props.onResolved(activeOffer.id, t("issueDraft.alreadyHandledToast"));
+      if (err instanceof ApiError && (err.status === 404 || err.code === "core.offerAlreadyHandled")) {
+        onResolved(offer.id, t("issueDraft.alreadyHandledToast"));
         return;
       }
       setError(err instanceof Error ? err.message : t("issueDraft.actionFailed"));
@@ -101,13 +76,13 @@ export function IssueDraftCard(props: {
   };
 
   const handleOpenedGithub = () => {
-    const id = activeOffer.id;
+    const id = offer.id;
     void api
       .decideOffer(id, "accept", { note: t("issueDraft.openedNote") })
-      .then(() => props.onResolved(id, t("issueDraft.openedToast")))
+      .then(() => onResolved(id, t("issueDraft.openedToast")))
       .catch((err) => {
-        if (err instanceof ApiError && err.status === 404) {
-          props.onResolved(id);
+        if (err instanceof ApiError && (err.status === 404 || err.code === "core.offerAlreadyHandled")) {
+          onResolved(id);
           return;
         }
         setError(err instanceof Error ? err.message : t("issueDraft.statusUpdateFailed"));
@@ -117,71 +92,11 @@ export function IssueDraftCard(props: {
   const canOpenGithub = Boolean(currentValues.title.trim() && currentValues.body.trim());
 
   return (
-    <section className="user-question-form issue-draft-card" aria-label={t("issueDraft.cardAria", { botName })}>
-      <div className="question-heading">
-        <strong className="issue-draft-heading">
-          <IconGithub size={13} />
-          <span>{t("issueDraft.cardHeading", { botName })}</span>
-        </strong>
-        {props.offers.length > 1 && (
-          <span>
-            {activeIndex + 1} / {props.offers.length}
-          </span>
-        )}
-      </div>
-
-      {props.offers.length > 1 && (
-        <nav className="question-steps" aria-label={t("issueDraft.stepsAria")}>
-          {props.offers.map((offer, i) => (
-            <button
-              key={offer.id}
-              type="button"
-              disabled={busy}
-              aria-current={offer.id === activeOffer.id ? "step" : undefined}
-              onClick={() => setSelectedId(offer.id)}
-            >
-              {offer.title ? offer.title.slice(0, 18) : t("issueDraft.draftFallback", { index: i + 1 })}
-            </button>
-          ))}
-        </nav>
-      )}
-
-      <div className="question-body">
-        <div className="issue-draft-fields">
-          <label className="issue-draft-field" htmlFor={titleId}>
-            <span>{t("issueDraft.titleLabel")}</span>
-            <input
-              id={titleId}
-              type="text"
-              maxLength={160}
-              disabled={busy}
-              value={currentValues.title}
-              placeholder={t("issueDraft.titlePlaceholder")}
-              onChange={(e) => updateCurrent({ title: e.target.value })}
-            />
-          </label>
-          <label className="issue-draft-field" htmlFor={bodyId}>
-            <span>{t("issueDraft.bodyLabel")}</span>
-            <textarea
-              id={bodyId}
-              className="issue-draft-textarea"
-              rows={4}
-              disabled={busy}
-              value={currentValues.body}
-              placeholder={t("issueDraft.bodyPlaceholder")}
-              onChange={(e) => updateCurrent({ body: e.target.value })}
-            />
-          </label>
-          <p className="issue-draft-hint">
-            {tooLongForUrl
-              ? t("issueDraft.hintTooLong")
-              : t("issueDraft.hintDefault")}
-          </p>
-        </div>
-      </div>
-
-      <div className="question-footer">
-        {error && <span role="alert">{error}</span>}
+    <PromptCard
+      label={t("issueDraft.cardAria", { botName })}
+      heading={<span className="issue-draft-heading"><IconGithub size={13} />{t("issueDraft.cardHeading", { botName })}</span>}
+      error={error}
+      secondaryAction={(
         <button
           type="button"
           className="btn ghost xs"
@@ -190,7 +105,8 @@ export function IssueDraftCard(props: {
         >
           {t("issueDraft.ignore")}
         </button>
-        <div className="question-navigation">
+      )}
+      actions={<>
           <button
             type="button"
             className="btn xs"
@@ -205,8 +121,8 @@ export function IssueDraftCard(props: {
             className="btn xs"
             disabled={busy}
             onClick={() =>
-              props.onOpenFullEditor({
-                offerId: activeOffer.id,
+              onOpenFullEditor({
+                offerId: offer.id,
                 title: currentValues.title,
                 body: currentValues.body,
               })
@@ -231,8 +147,21 @@ export function IssueDraftCard(props: {
               <IconExternalLink size={12} />
             </button>
           )}
-        </div>
+      </>}
+    >
+      <div className="issue-draft-fields">
+        <label className="issue-draft-field" htmlFor={titleId}>
+          <span>{t("issueDraft.titleLabel")}</span>
+          <input id={titleId} type="text" maxLength={160} disabled={busy} value={currentValues.title}
+            placeholder={t("issueDraft.titlePlaceholder")} onChange={(e) => updateCurrent({ title: e.target.value })} />
+        </label>
+        <label className="issue-draft-field" htmlFor={bodyId}>
+          <span>{t("issueDraft.bodyLabel")}</span>
+          <textarea id={bodyId} className="issue-draft-textarea" rows={4} disabled={busy} value={currentValues.body}
+            placeholder={t("issueDraft.bodyPlaceholder")} onChange={(e) => updateCurrent({ body: e.target.value })} />
+        </label>
+        <p className="issue-draft-hint">{t(tooLongForUrl ? "issueDraft.hintTooLong" : "issueDraft.hintDefault")}</p>
       </div>
-    </section>
+    </PromptCard>
   );
 }

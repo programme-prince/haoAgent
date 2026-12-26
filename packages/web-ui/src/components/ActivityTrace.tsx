@@ -1263,7 +1263,7 @@ export function MessageTimeline(props: {
   >;
   pendingApprovals?: ApprovalRecord[];
   onCancelDispatch?: (dispatchId: string) => void | Promise<void>;
-  onDecideApproval?: (approvalId: string, decision: "allow" | "deny", note?: string) => void | Promise<void>;
+  onOpenApproval?: (approvalId: string) => void;
   onReworkDispatch?: (block: BotDispatchTimelineBlock) => void;
   onJumpToSession?: (sessionId: string, messageId?: string) => void;
   onJumpToMessage?: (channelId: string, messageId: string) => void;
@@ -2020,7 +2020,7 @@ export function MessageTimeline(props: {
                   mentionTokens={props.mentionTokens}
                   onJumpToSession={props.onJumpToSession}
                   onCancelDispatch={props.onCancelDispatch}
-                  onDecideApproval={props.onDecideApproval}
+                  onOpenApproval={props.onOpenApproval}
                   onRework={props.onReworkDispatch}
                 />
               </div>
@@ -2250,7 +2250,7 @@ export function MessageTimeline(props: {
                 mentionTokens={props.mentionTokens}
                 onJumpToSession={props.onJumpToSession}
                 onCancelDispatch={props.onCancelDispatch}
-                onDecideApproval={props.onDecideApproval}
+                onOpenApproval={props.onOpenApproval}
                 onRework={props.onReworkDispatch}
               />
             );
@@ -2310,7 +2310,7 @@ export function MessageTimeline(props: {
                     mentionTokens={props.mentionTokens}
                     onJumpToSession={props.onJumpToSession}
                     onCancelDispatch={props.onCancelDispatch}
-                    onDecideApproval={props.onDecideApproval}
+                    onOpenApproval={props.onOpenApproval}
                     onRework={props.onReworkDispatch}
                   />
                 </div>
