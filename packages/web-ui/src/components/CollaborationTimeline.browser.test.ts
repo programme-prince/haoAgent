@@ -35,7 +35,7 @@ const resultElement = /<pre>([^<]+)<\/pre>/;
 const startupCrash = /GPU process isn't usable|GPU process (?:exited unexpectedly|launch failed)|no usable sandbox|running as root without --no-sandbox|failed to (?:initialize|move to new) namespace|(?:FATAL|ERROR):[^\n]*sandbox[^\n]*(?:denied|failed)/i;
 
 // Vitest uses Node. Exercise the real layout engine when Chromium is installed.
-it("shrinks the measured rail and exposes the selected filter after filtering", async context => {
+it("measures the timeline rail, follows the latest rows and preserves history browsing", async context => {
   if (!chrome) {
     const reason = "Chromium not found; set CHROME_BIN to run the timeline layout test.";
     process.stderr.write(reason + "\n");
@@ -56,6 +56,7 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
           import { CollaborationTimeline } from "./src/components/CollaborationTimeline.tsx";
+          import { Inspector } from "./src/components/Inspector.tsx";
           import { SubsessionCard } from "./src/components/SubsessionCard.tsx";
           import { App } from "./src/App.tsx";
           import { api } from "./src/api.ts";
@@ -77,6 +78,90 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
           let historyReads = 0;
           Object.defineProperty(messages[0], "content", { get() { historyReads++; return "message"; } });
           const root = createRoot(document.querySelector("#app"));
+          async function checkTimelineScroll() {
+            const primary = { ...channel, name: "Primary" };
+            const secondary = { ...channel, id: "secondary", name: "Secondary" };
+            const channels = [primary, secondary];
+            const message = (group, i, status = "done") => ({
+              ...messages[1], id: group.id + "-" + i, channelId: group.id, content: group.name + " " + i,
+              status, createdAt: new Date(start + i * 1000).toISOString(),
+            });
+            let activeChannel = primary;
+            let activeTab = "overview";
+            let activeMessageId;
+            let rows = Array.from({ length: 106 }, (_, i) => message(primary, i, i % 3 === 0 ? "error" : "done"));
+            const render = () => root.render(React.createElement(Inspector, {
+              activeChannel, activeTab, activeMessageId, channels, messages: rows, bots: [],
+              git: {}, runtimes: [], mcpServers: [], systemInfo: null,
+              onTabChange: tab => { activeTab = tab; render(); },
+            }));
+            flushSync(render);
+            document.querySelector(".inspector").style.height = "200px";
+            const body = document.querySelector(".ins-scroll-body");
+            const move = top => {
+              body.scrollTop = top;
+              body.dispatchEvent(new Event("scroll"));
+              return body.scrollTop;
+            };
+            const gap = () => body.scrollHeight - body.clientHeight - body.scrollTop;
+            const snapshot = () => ({
+              top: body.scrollTop, gap: gap(), count: body.querySelectorAll(".tl-row").length,
+              latest: body.querySelector(".tl-row:last-child .tl-card-summary")?.textContent,
+            });
+            const tab = name => flushSync(() => document.querySelector('[role="tab"][title="' + name + '"]').click());
+            const filter = i => flushSync(() => body.querySelectorAll(".tl-filter-chip")[i].click());
+            const overviewBefore = move(35);
+            tab("时间线");
+            const opened = snapshot();
+            move(200);
+            filter(2);
+            const filtered = snapshot();
+            move(160);
+            filter(1);
+            const collab = snapshot();
+
+            const historyTop = move(180);
+            activeMessageId = rows[4].id;
+            rows = [...rows, message(primary, 106)];
+            flushSync(render);
+            const history = { ...snapshot(), highlighted: body.querySelector(".tl-row.is-active .tl-card-summary")?.textContent };
+
+            move(body.scrollHeight - body.clientHeight - 24);
+            const nearGap = gap();
+            rows = [...rows, message(primary, 107)];
+            flushSync(render);
+            const followed = snapshot();
+
+            move(180);
+            activeChannel = secondary;
+            rows = Array.from({ length: 18 }, (_, i) => message(secondary, i));
+            flushSync(render);
+            const switched = snapshot();
+            filter(2);
+            const empty = snapshot();
+            rows = [...rows, ...Array.from({ length: 8 }, (_, i) => message(secondary, i + 18, "error"))];
+            flushSync(render);
+            const loaded = snapshot();
+            filter(0);
+            const reset = snapshot();
+            tab("主页");
+            const overviewAfter = body.scrollTop;
+            tab("时间线");
+            const reopened = snapshot();
+            document.querySelector(".inspector").style.height = "120px";
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const resized = snapshot();
+            document.querySelector(".inspector").style.height = "200px";
+            tab("文件");
+            const filesAfterTimeline = body.scrollTop;
+            tab("时间线");
+            activeChannel = primary;
+            flushSync(render);
+            tab("主页");
+            const primaryOverviewRestored = body.scrollTop;
+            return { overviewBefore, overviewAfter, opened, filtered, collab, historyTop, history,
+              nearGap, followed, switched, empty, loaded, reset, reopened, resized, filesAfterTimeline, primaryOverviewRestored };
+          }
           async function checkQuestions() {
             let socket, desktopClick;
             window.WebSocket = class {
@@ -202,6 +287,8 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
                 const expand = document.querySelector(".subsession-expand-btn");
                 const keyboardDefault = expand.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
                 const result = { before, after, pressed, tick, issue, empty, findingTarget, reportTarget, revealed, legacyLive, keyboardDefault, sessionJumps };
+                try { result.scroll = await checkTimelineScroll(); }
+                catch (error) { result.scrollError = error.stack ?? String(error); }
                 try { result.questions = await checkQuestions(); }
                 catch (error) { result.questionError = String(error); }
                 document.querySelector("body > pre").textContent = JSON.stringify(result);
@@ -271,6 +358,29 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
     expect(result.pressed).toEqual(["false", "false", "true"]);
     expect(result.tick).toEqual({ firstDuration: "10 秒", nextDuration: "11 秒", reads: 0 });
     expect(result.empty).toBe("已加载的记录中没有异常");
+    expect(result.scrollError).toBeUndefined();
+    const scroll = result.scroll;
+    for (const view of [scroll.opened, scroll.filtered, scroll.collab, scroll.followed, scroll.switched, scroll.loaded, scroll.reset, scroll.reopened, scroll.resized]) {
+      expect(view.top).toBeGreaterThan(0);
+      expect(Math.abs(view.gap)).toBeLessThanOrEqual(1);
+    }
+    expect(scroll.opened).toMatchObject({ count: 106, latest: "Primary 105" });
+    expect(scroll.filtered).toMatchObject({ count: 36, latest: "Primary 105" });
+    expect(scroll.collab.count).toBe(106);
+    expect(scroll.history.top).toBe(scroll.historyTop);
+    expect(scroll.history).toMatchObject({ count: 107, latest: "Primary 106", highlighted: "Primary 4" });
+    expect(scroll.history.gap).toBeGreaterThan(72);
+    expect(scroll.nearGap).toBe(24);
+    expect(scroll.followed).toMatchObject({ count: 108, latest: "Primary 107" });
+    expect(scroll.switched).toMatchObject({ count: 18, latest: "Secondary 17" });
+    expect(scroll.empty).toMatchObject({ top: 0, count: 0 });
+    expect(scroll.loaded).toMatchObject({ count: 8, latest: "Secondary 25" });
+    expect(scroll.reset).toMatchObject({ count: 26, latest: "Secondary 25" });
+    expect(scroll.reopened).toEqual(scroll.reset);
+    expect(scroll.overviewBefore).toBeGreaterThan(0);
+    expect(scroll.overviewAfter).toBe(0);
+    expect(scroll.filesAfterTimeline).toBe(0);
+    expect(scroll.primaryOverviewRestored).toBe(scroll.overviewBefore);
   } finally {
     server.closeAllConnections();
     server.close();

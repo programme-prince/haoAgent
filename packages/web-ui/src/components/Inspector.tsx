@@ -481,8 +481,21 @@ export function Inspector(props: {
     homeRequested: Boolean(props.activeChannel) && homeRequestedChannelId === props.activeChannel?.id,
   });
   const { git } = props;
-  const scrollRef = useIdleScrollbar();
+  const isFilesTab = !subview && effectiveTab === "files";
+  const showingTimeline = !subview && effectiveTab === "timeline";
+  const scrollViewKey = showingTimeline || isFilesTab
+    ? null
+    : `${props.activeChannel?.id ?? ""}:${subview ?? effectiveTab}`;
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const viewScrollTops = useRef<Map<string, number>>(new Map());
+  const scrollRef = useIdleScrollbar(scrollBodyRef);
   const fileTreeScrollRef = useIdleScrollbar();
+
+  useLayoutEffect(() => {
+    const el = scrollBodyRef.current;
+    if (!el || showingTimeline) return;
+    el.scrollTop = scrollViewKey ? (viewScrollTops.current.get(scrollViewKey) ?? 0) : 0;
+  }, [showingTimeline, scrollViewKey]);
 
   // Data loaders
   const itemRequest = useRef(0);
@@ -1564,7 +1577,13 @@ export function Inspector(props: {
       )}
 
       {/* Body */}
-      <div className={`ins-scroll-body${!subview && effectiveTab === "files" ? " is-files-tab" : ""}`} ref={scrollRef}>
+      <div
+        className={`ins-scroll-body${isFilesTab ? " is-files-tab" : ""}`}
+        ref={scrollRef}
+        onScroll={scrollViewKey ? (event) => {
+          viewScrollTops.current.set(scrollViewKey, event.currentTarget.scrollTop);
+        } : undefined}
+      >
         {/* ── In-Panel Subviews ── */}
         {subview === "settings" && isGroup && props.activeChannel ? (
           <InspectorGroupSettingsSubview

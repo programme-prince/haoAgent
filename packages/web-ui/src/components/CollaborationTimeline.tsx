@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { useTranslation } from "react-i18next";
 import { i18n } from "../i18n/index.js";
 import type { BotConfig, ChannelRecord, MessageRecord, WorkItemRecord } from "@haoagent/shared";
+import { isNearBottom } from "../channel-scroll.js";
 import {
   buildCollaborationTimeline,
   formatTimelineDuration,
@@ -128,12 +129,14 @@ export function CollaborationTimeline(props: {
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [geom, setGeom] = useState<NodeGeometry>({ anchors: {}, bottoms: {}, height: 0 });
 
+  const panelRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  const programmaticScrollTop = useRef<number | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  // Reset filter when switching channels if current filter would be empty
-  useEffect(() => {
+  useLayoutEffect(() => {
     setFilter("all");
     setHoveredNodeId(null);
   }, [activeChannel?.id]);
@@ -150,6 +153,38 @@ export function CollaborationTimeline(props: {
       }),
     [activeChannel, messages, channels, bots, filter, props.items, props.attentionChannels]
   );
+  const hasNodes = data.nodes.length > 0;
+
+  useLayoutEffect(() => {
+    followLatest.current = true;
+    programmaticScrollTop.current = null;
+    const scrollBody = panelRef.current?.closest<HTMLElement>(".ins-scroll-body");
+    if (!scrollBody || !hasNodes) return;
+
+    const pinBottom = () => {
+      scrollBody.scrollTop = scrollBody.scrollHeight;
+      programmaticScrollTop.current = scrollBody.scrollTop;
+    };
+    const trackScroll = () => {
+      if (
+        programmaticScrollTop.current !== null &&
+        Math.abs(scrollBody.scrollTop - programmaticScrollTop.current) <= 1
+      ) {
+        return;
+      }
+      programmaticScrollTop.current = null;
+      followLatest.current = isNearBottom(scrollBody.scrollHeight, scrollBody.scrollTop, scrollBody.clientHeight);
+    };
+    const ro = new ResizeObserver(() => {
+      if (followLatest.current) pinBottom();
+    });
+    scrollBody.addEventListener("scroll", trackScroll, { passive: true });
+    ro.observe(scrollBody);
+    return () => {
+      scrollBody.removeEventListener("scroll", trackScroll);
+      ro.disconnect();
+    };
+  }, [activeChannel?.id, filter, hasNodes]);
 
   const railWidth =
     data.laneCount > 0
@@ -201,6 +236,20 @@ export function CollaborationTimeline(props: {
     }
     return () => ro.disconnect();
   }, [data.nodes, railWidth]);
+
+  // The measured rail and overlays can change the scroll height after the rows commit.
+  useLayoutEffect(() => {
+    const scrollBody = panelRef.current?.closest<HTMLElement>(".ins-scroll-body");
+    if (scrollBody && followLatest.current) {
+      if (hasNodes) {
+        scrollBody.scrollTop = scrollBody.scrollHeight;
+        programmaticScrollTop.current = scrollBody.scrollTop;
+      } else {
+        scrollBody.scrollTop = 0;
+        programmaticScrollTop.current = null;
+      }
+    }
+  }, [activeChannel?.id, filter, hasNodes, data.nodes, geom]);
 
   if (!activeChannel) {
     return <div className="ins-empty">{t("timeline.selectChannelEmpty")}</div>;
@@ -590,7 +639,7 @@ export function CollaborationTimeline(props: {
   };
 
   return (
-    <div className="tl-panel">
+    <div className="tl-panel" ref={panelRef}>
       {/* Filter bar */}
       <div className="tl-filter-bar" role="toolbar" aria-label={t("timeline.filterAria")}>
         <button
