@@ -1136,8 +1136,6 @@
     "feishuName": "飞书",
     "configure": "配置",
     "enable": "启用",
-    "enabledBadge": "已启用",
-    "disabledBadge": "未启用",
     "running": "运行中",
     "stopped": "未运行",
     "unsaved": "未保存",

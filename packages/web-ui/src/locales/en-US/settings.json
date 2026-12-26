@@ -1136,8 +1136,6 @@
     "feishuName": "Feishu",
     "configure": "Configure",
     "enable": "Enable",
-    "enabledBadge": "Enabled",
-    "disabledBadge": "Disabled",
     "running": "Running",
     "stopped": "Stopped",
     "unsaved": "Unsaved",

@@ -568,6 +568,7 @@ export function IntegrationsSettings(props: {
   const isFeishu = activePlatform === "feishu";
   const currentStatus = isFeishu ? fsStatus : tgStatus;
   const currentDirty = isFeishu ? feishuDirty : tgDirty;
+  const currentHasError = isFeishu ? fsHasError : Boolean(tgStatus?.lastError);
   const currentName = isFeishu ? t("integrations.feishuName") : t("integrations.telegramName");
   const currentTitle = isFeishu ? t("integrations.feishuTitle") : t("integrations.telegramTitle");
   const currentHint = isFeishu ? t("integrations.feishuHint") : t("integrations.telegramHint");
@@ -605,6 +606,9 @@ export function IntegrationsSettings(props: {
                 </span>
                 {currentDirty && (
                   <span className="status-pill warn">{t("integrations.unsaved")}</span>
+                )}
+                {currentHasError && (
+                  <span className="status-pill error">{t("integrations.hasError")}</span>
                 )}
               </div>
               <p className="settings-card-desc">{currentHint}</p>
@@ -652,13 +656,20 @@ export function IntegrationsSettings(props: {
                     <div className="im-feishu-app-head">
                       <div className="im-feishu-app-title">
                         <span>{appDisplayTitle}</span>
-                        <span className={`status-pill ${acctStatus?.running ? "ok" : ""}`}>
+                        <span
+                          className={`status-pill ${
+                            app.isNew ? "warn" : acctStatus?.running ? "ok" : ""
+                          }`}
+                        >
                           {app.isNew
                             ? t("integrations.unsaved")
                             : acctStatus?.running
                               ? t("integrations.running")
                               : t("integrations.stopped")}
                         </span>
+                        {!app.isNew && acctStatus?.lastError && (
+                          <span className="status-pill error">{t("integrations.hasError")}</span>
+                        )}
                       </div>
                       <div className="im-feishu-app-actions">
                         <label className="settings-check">
@@ -704,6 +715,7 @@ export function IntegrationsSettings(props: {
                         <input
                           id={appIdInputId}
                           type="text"
+                          autoComplete="off"
                           className="input"
                           value={app.appId}
                           onChange={(e) => updateFeishuDraft(app.id, { appId: e.target.value })}
@@ -719,6 +731,7 @@ export function IntegrationsSettings(props: {
                           <input
                             id={appSecretInputId}
                             type="password"
+                            autoComplete="new-password"
                             className="input settings-grow-input"
                             value={app.appSecretDraft}
                             onChange={(e) => updateFeishuDraft(app.id, { appSecretDraft: e.target.value })}
@@ -787,6 +800,7 @@ export function IntegrationsSettings(props: {
               <input
                 id={tgTokenInputId}
                 type="password"
+                autoComplete="new-password"
                 className="input settings-grow-input"
                 value={tgTokenDraft}
                 onChange={(e) => setTgTokenDraft(e.target.value)}
@@ -869,7 +883,7 @@ export function IntegrationsSettings(props: {
               <p className="settings-page-note">{t("integrations.feishuNoAppForMapping")}</p>
             ) : (
               <>
-                <div className="settings-hstack settings-hstack--wrap">
+                <div className="im-feishu-discover-controls">
                   <InspectorCompactSelect
                     ariaLabel={t("integrations.feishuAppSelectLabel")}
                     value={selectedFeishuAccountId}
@@ -938,6 +952,7 @@ export function IntegrationsSettings(props: {
               <input
                 id={externalIdInputId}
                 type="text"
+                autoComplete="off"
                 className="input"
                 value={currentExternalId}
                 onChange={(e) =>

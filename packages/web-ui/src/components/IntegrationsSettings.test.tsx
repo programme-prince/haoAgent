@@ -139,6 +139,7 @@ describe("IntegrationsSettings detail views", () => {
     expect(html).toContain("bot-detail-back-btn");
     expect(html).toContain("im-platform-logo--telegram");
     expect(html).toContain('type="password"');
+    expect(html).toContain('autoComplete="new-password"');
     expect(html).toContain(zhSettings.integrations.tokenConfiguredPlaceholder);
     expect(html).toContain(zhSettings.integrations.clearSecret);
     expect(html).toContain(zhSettings.integrations.telegramMappingsDesc);
@@ -165,6 +166,8 @@ describe("IntegrationsSettings detail views", () => {
     expect(html).toContain('value="Legacy Bot"');
     expect(html).toContain('value="cli_legacy"');
     expect(html).toContain('value="cli_new"');
+    expect(html).toContain('autoComplete="new-password"');
+    expect(html).toContain('autoComplete="off"');
     expect(html).toContain(zhSettings.integrations.feishuMappingsDesc);
     expect(html).toContain(zhSettings.integrations.feishuDiscoverTitle);
     expect(html).toContain(zhSettings.integrations.saveAndReconnect);
