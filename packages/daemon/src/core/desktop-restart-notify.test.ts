@@ -156,6 +156,71 @@ describe("DesktopRestartMarkerStore & DesktopControlService handshake", () => {
       db.close();
     }
   });
+
+  it("commits restartOrigin synchronously in receiveResponse and blocks stale re-population after marker persistence", async () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const store = new DesktopRestartMarkerStore(db);
+      let firstReqId = "";
+      let secondReqId = "";
+      const service = new DesktopControlService({
+        isConnected: () => true,
+        markerStore: store,
+        send: (msg) => {
+          if (!firstReqId) firstReqId = msg.requestId;
+          else secondReqId = msg.requestId;
+        },
+      });
+
+      const req1 = service.request("restart", {
+        source: "gateway",
+        delayMs: 0,
+        origin: {
+          source: "gateway",
+          platform: "feishu",
+          accountId: "acc_sync",
+          externalId: "oc_sync",
+          command: "/restart",
+          locale: "zh-CN",
+        },
+      });
+
+      // Simulate desktop_control_response and desktop_restart_executing arriving in the same IPC batch (no microtask yield).
+      service.receiveResponse({
+        type: "desktop_control_response",
+        requestId: firstReqId,
+        ok: true,
+        action: "restart",
+        alreadyScheduled: false,
+        scheduledDelayMs: 0,
+      });
+      const execOutcome = service.markRestartExecuting("exec_same_tick");
+      expect(execOutcome.ok).toBe(true);
+      await req1;
+
+      // A follow-up alreadyScheduled response must not re-populate restartOrigin after marker persistence.
+      const req2 = service.request("restart", {
+        source: "api",
+        force: true,
+        origin: { source: "api", channelId: "ch_late", command: "api:restart" },
+      });
+      service.receiveResponse({
+        type: "desktop_control_response",
+        requestId: secondReqId,
+        ok: true,
+        action: "restart",
+        alreadyScheduled: true,
+        scheduledDelayMs: 0,
+        forced: true,
+      });
+      await req2;
+      expect(service.markRestartExecuting("exec_after_already_scheduled")).toEqual({ ok: false });
+      expect(store.listAll()).toHaveLength(1);
+      expect(store.listAll()[0]?.externalId).toBe("oc_sync");
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe("deliverPendingRestartNotifications", () => {

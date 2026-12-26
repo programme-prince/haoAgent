@@ -17,6 +17,10 @@ import type { DesktopRestartMarkerStore, DesktopRestartOrigin } from "./desktop-
 
 interface PendingRequestEntry {
   action: DesktopControlAction;
+  force: boolean;
+  source?: DesktopControlSource;
+  delayMs?: number;
+  origin?: DesktopRestartOrigin;
   resolve: (result: DesktopControlResult) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -514,8 +518,60 @@ export class DesktopControlService {
       ...(msg.terminalCount !== undefined ? { terminalCount: msg.terminalCount } : {}),
       ...(msg.remoteTerminalCount !== undefined ? { remoteTerminalCount: msg.remoteTerminalCount } : {}),
     };
-    entry.resolve(result);
+    const normalizedResult = this.applyRestartResponseState(entry, result);
+    entry.resolve(normalizedResult);
     return true;
+  }
+
+  private applyRestartResponseState(
+    entry: PendingRequestEntry,
+    result: DesktopControlResult
+  ): DesktopControlResult {
+    const normalizedResult: DesktopControlResult =
+      entry.action === "restart" && result.ok && (entry.force || result.forced)
+        ? { ...result, forced: true }
+        : result;
+    if (entry.action === "restart" && normalizedResult.ok) {
+      const resolvedDelay = normalizedResult.scheduledDelayMs ?? entry.delayMs ?? 0;
+      const resultForced = Boolean(entry.force || normalizedResult.forced);
+      const alreadyForced = Boolean(this.pendingRestart?.force && !this.pendingRestart.waitingForIdle);
+      if (this.deferredRestart && (resultForced || !alreadyForced)) {
+        this.clearDeferredRestart();
+      }
+      if (alreadyForced && !resultForced) {
+        return {
+          ...normalizedResult,
+          alreadyScheduled: true,
+          forced: true,
+        };
+      }
+      if (
+        !normalizedResult.alreadyScheduled ||
+        (!this.lastMarkerId && (!this.pendingRestart || (resultForced && !this.pendingRestart.force)))
+      ) {
+        this.pendingRestart = {
+          scheduledAt: this.now(),
+          delayMs: resolvedDelay,
+          force: resultForced,
+          waitingForIdle: false,
+          ...(entry.source ? { source: entry.source } : {}),
+        };
+        if (entry.origin) {
+          this.restartOrigin = { ...entry.origin, force: resultForced };
+        } else {
+          this.restartOrigin = {
+            source: entry.source ?? "api",
+            force: resultForced,
+            requestedAt: new Date(this.now()).toISOString(),
+          };
+        }
+        this.lastExecRequestId = null;
+        this.lastMarkerId = null;
+      } else if (!this.restartOrigin && !this.lastMarkerId && entry.origin) {
+        this.restartOrigin = { ...entry.origin, force: resultForced };
+      }
+    }
+    return normalizedResult;
   }
 
   lost(): void {
@@ -594,7 +650,15 @@ export class DesktopControlService {
       }, timeoutMs);
       timer.unref?.();
 
-      this.pending.set(requestId, { action, resolve, timer });
+      this.pending.set(requestId, {
+        action,
+        force,
+        source: options?.source,
+        delayMs,
+        origin: options?.origin,
+        resolve,
+        timer,
+      });
 
       const message: DesktopControlRequest = {
         type: "desktop_control_request",
@@ -618,49 +682,6 @@ export class DesktopControlService {
           });
         }
       }
-    }).then((result) => {
-      const normalizedResult: DesktopControlResult =
-        action === "restart" && result.ok && (force || result.forced)
-          ? { ...result, forced: true }
-          : result;
-      if (action === "restart" && normalizedResult.ok) {
-        const resolvedDelay = normalizedResult.scheduledDelayMs ?? delayMs ?? 0;
-        const resultForced = Boolean(force || normalizedResult.forced);
-        const alreadyForced = Boolean(this.pendingRestart?.force && !this.pendingRestart.waitingForIdle);
-        if (this.deferredRestart && (resultForced || !alreadyForced)) {
-          this.clearDeferredRestart();
-        }
-        if (alreadyForced && !resultForced) {
-          return {
-            ...normalizedResult,
-            alreadyScheduled: true,
-            forced: true,
-          };
-        }
-        if (!normalizedResult.alreadyScheduled || !this.pendingRestart || (resultForced && !this.pendingRestart.force)) {
-          this.pendingRestart = {
-            scheduledAt: this.now(),
-            delayMs: resolvedDelay,
-            force: resultForced,
-            waitingForIdle: false,
-            ...(options?.source ? { source: options.source } : {}),
-          };
-          if (options?.origin) {
-            this.restartOrigin = { ...options.origin, force: resultForced };
-          } else {
-            this.restartOrigin = {
-              source: options?.source ?? "api",
-              force: resultForced,
-              requestedAt: new Date(this.now()).toISOString(),
-            };
-          }
-          this.lastExecRequestId = null;
-          this.lastMarkerId = null;
-        } else if (!this.restartOrigin && options?.origin) {
-          this.restartOrigin = { ...options.origin, force: resultForced };
-        }
-      }
-      return normalizedResult;
     }).finally(() => {
       if (this.inFlight.get(flightKey) === promise) {
         this.inFlight.delete(flightKey);

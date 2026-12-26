@@ -1329,12 +1329,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   };
   let imConfigGeneration = 0;
   let imGatewaysClosing = false;
+  let imReconfigureActive = 0;
+  let restartNotificationsDispatched = false;
+  const imReconfigureWaiters: Array<() => void> = [];
   let initialImGatewaySetup: Promise<void> | undefined;
   const reconfigureImGateways = async (): Promise<void> => {
     if (imGatewaysClosing) return;
-    const gen = ++imConfigGeneration;
-    await imGatewayManager.stopAll().catch(() => {});
-    if (gen !== imConfigGeneration) return;
+    imReconfigureActive++;
+    try {
+      const gen = ++imConfigGeneration;
+      await imGatewayManager.stopAll().catch(() => {});
+      if (gen !== imConfigGeneration) return;
     const prefs = settingsStore.getSettings().imGateways;
     if (prefs?.telegram.enabled && prefs.telegram.botToken) {
       imGatewayManager.registerAdapter(
@@ -1455,6 +1460,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     if (gen === imConfigGeneration) {
       await imGatewayManager.startAll().catch(() => {});
       if (gen === imConfigGeneration && prefs?.notifyOnDispatch !== false) imGatewayManager.resumeDispatchResults();
+    }
+    } finally {
+      imReconfigureActive--;
+      if (imReconfigureActive === 0) {
+        const waiters = imReconfigureWaiters.splice(0);
+        for (const resolve of waiters) resolve();
+      }
     }
   };
   const stallInFlight = new Set<string>();
@@ -5710,7 +5722,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
 
   const triggerPendingRestartNotifications = async (): Promise<void> => {
-    if (imGatewaysClosing) return;
+    if (imGatewaysClosing || restartNotificationsDispatched) return;
+    while (imReconfigureActive > 0 && !imGatewaysClosing) {
+      await new Promise<void>((resolve) => {
+        imReconfigureWaiters.push(resolve);
+      });
+    }
+    if (imGatewaysClosing || restartNotificationsDispatched) return;
+    restartNotificationsDispatched = true;
     try {
       await deliverPendingRestartNotifications({
         markerStore: restartMarkerStore,
