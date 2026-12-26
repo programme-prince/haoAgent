@@ -17,6 +17,7 @@ export * from "./core/collab-engine.js";
 export * from "./core/approval-hub.js";
 export * from "./core/event-bus.js";
 export * from "./core/settings-store.js";
+export * from "./core/search-telemetry.js";
 export * from "./core/ai-account-store.js";
 export * from "./core/ai-account-quota.js";
 export * from "./core/antigravity-credential-bridge.js";
