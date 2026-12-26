@@ -51,7 +51,11 @@ function Version({ title, disk }: { title: string; disk?: DiskSummary }) {
     <div>{t("checkpoint.workspaceIdentity", { identity: disk.identity ?? unknown })}</div>
     <div>{t("checkpoint.version", { version: disk.version })}</div>
     {!!disk.staged.length && <div>{t("checkpoint.stagedFiles", { files: disk.staged.join(t("common.listSep")) })}</div>}
-    {disk.reasons.map(reason => <div key={reason} className="review-warning">{reason}</div>)}
+    {disk.reasons.map(reason => (
+      <div key={reason} className="review-warning">
+        {reason === "git.snapshotTimeout" ? t("checkpoint.snapshotTimeout") : reason}
+      </div>
+    ))}
     {disk.excluded.map(f => <div key={f.path}>{f.path} · {f.reason}</div>)}
   </details>;
 }

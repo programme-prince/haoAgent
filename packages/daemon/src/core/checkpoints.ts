@@ -5,13 +5,25 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { gzipSync, gunzipSync } from "node:zlib";
 import type { ChannelRecord, CheckpointOutcome, CheckpointPreview, CheckpointSummary, DiskSummary } from "@haoagent/shared";
-import { captureDisk, compareDisk, digest, missing, verifySnapshot, type Snapshot } from "./checkpoint-disk.js";
+import {
+  captureDisk,
+  compareDisk,
+  DEFAULT_CAPTURE_TIMEOUT_MS,
+  digest,
+  missing,
+  SNAPSHOT_TIMEOUT_REASON,
+  verifySnapshot,
+  type CaptureDiskOptions,
+  type Snapshot,
+} from "./checkpoint-disk.js";
+import { runWithHardTimeout } from "./git-exec.js";
 import { containsDirectory } from "./git-workspace.js";
 import { isRunning } from "./project-runs.js";
 import type { CollabEngine } from "./collab-engine.js";
 
 const RETENTION = 7 * 86400_000;
 const STORE_BYTES = 128 * 1024 * 1024;
+export const CHECKPOINT_OPERATION_TIMEOUT_MS = 6000;
 const SUMMARY = `id, channel_id AS channelId, turn_id AS turnId, trace_id AS traceId, bot_id AS botId,
   status, attempt, started_at AS startedAt, finished_at AS finishedAt, expires_at AS expiresAt`;
 type Ticket = { id: string; cwd: string; project?: string };
@@ -47,6 +59,10 @@ function overlaps(root: string, other: string) {
 export class Checkpoints {
   // A3 can append relationship-specific reasons here even if a side chat has no own cwd.
   additionalOccupancy?: (context: Occupancy) => string[];
+  /** Override disk capture (primarily for tests simulating hanging or failing snapshots). */
+  captureDiskFn: (cwd: string, projectRoot?: string, options?: CaptureDiskOptions) => Promise<Snapshot> = captureDisk;
+  /** Hard wall-clock ceiling for begin/finish so turn lifecycle can never stall. */
+  operationTimeoutMs = CHECKPOINT_OPERATION_TIMEOUT_MS;
 
   constructor(private db: DatabaseSync, private engine: CollabEngine, private activity: () => Occupancy[]) {
     db.prepare("UPDATE turn_checkpoints SET status='interrupted', finished_at=? WHERE status='running'").run(Date.now());
@@ -91,7 +107,27 @@ export class Checkpoints {
       const turnId = this.userTurn(input);
       if (!turnId || this.engine.projectRuns.blocked(cwd)) return;
       const id = randomUUID(), project = this.projectRoot(channel), now = Date.now();
-      const snapshot = await captureDisk(cwd, project);
+      const capMs = Math.max(1, Math.floor(this.operationTimeoutMs));
+      const captured = await runWithHardTimeout(
+        (signal) => this.captureDiskFn(cwd, project, {
+          signal,
+          totalTimeoutMs: Math.min(DEFAULT_CAPTURE_TIMEOUT_MS, capMs),
+        }),
+        capMs
+      );
+      if (!captured.ok) {
+        console.warn(
+          captured.timedOut ? "[checkpoint] begin timed out; skipped" : "[checkpoint] begin failed",
+          channel.id
+        );
+        return;
+      }
+      const snapshot = captured.value;
+      if (snapshot.reasons.includes(SNAPSHOT_TIMEOUT_REASON)) {
+        // Avoid paying another full timeout at turn finish when the repo is already stalling.
+        console.warn("[checkpoint] begin git snapshot timed out; skipped", channel.id);
+        return;
+      }
       const data = pack(snapshot);
       const active = this.db.prepare("SELECT count(*) AS total, sum(length(before_disk)) AS bytes FROM turn_checkpoints WHERE status='running'").get()!;
       if (Number(active.total) >= 200 || Number(active.bytes) + data.length > STORE_BYTES) return;
@@ -107,9 +143,26 @@ export class Checkpoints {
   async finish(ticket: Ticket | undefined, status: CheckpointOutcome) {
     if (!ticket) return;
     try {
-      const snapshot = await captureDisk(ticket.cwd, ticket.project);
+      const capMs = Math.max(1, Math.floor(this.operationTimeoutMs));
+      const captured = await runWithHardTimeout(
+        (signal) => this.captureDiskFn(ticket.cwd, ticket.project, {
+          signal,
+          totalTimeoutMs: Math.min(DEFAULT_CAPTURE_TIMEOUT_MS, capMs),
+        }),
+        capMs
+      );
+      if (!captured.ok) {
+        console.warn(
+          captured.timedOut ? "[checkpoint] finish timed out; degraded" : "[checkpoint] finish failed",
+          ticket.id
+        );
+        this.db.prepare("UPDATE turn_checkpoints SET status=?, finished_at=?, after_disk=NULL WHERE id=? AND status='running'")
+          .run(status, Date.now(), ticket.id);
+        this.clean();
+        return;
+      }
       this.db.prepare("UPDATE turn_checkpoints SET status=?, finished_at=?, after_disk=? WHERE id=? AND status='running'")
-        .run(status, Date.now(), pack(snapshot), ticket.id);
+        .run(status, Date.now(), pack(captured.value), ticket.id);
       this.clean();
     } catch { console.warn("轮次终点未保存", ticket.id); }
   }
@@ -159,7 +212,7 @@ export class Checkpoints {
     if (checkpoint.status !== "done") blockers.add("轮次尚未成功结束");
     if (!after) blockers.add("缺少轮末快照");
     const current = channel && channel.workspaceRoot && !path.relative(channel.workspaceRoot, before.cwd)
-      ? await captureDisk(channel.workspaceRoot, this.projectRoot(channel)) : undefined;
+      ? await this.captureDiskFn(channel.workspaceRoot, this.projectRoot(channel)) : undefined;
     if (!current || !before.identity || current.identity !== before.identity || after?.identity !== before.identity) {
       blockers.add("工作区身份不一致或无法验证");
     }

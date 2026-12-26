@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
-import { captureDisk, compareDisk, verifySnapshot } from "./checkpoint-disk.js";
+import { expect, it, vi } from "vitest";
+import { captureDisk, compareDisk, SNAPSHOT_TIMEOUT_REASON, verifySnapshot } from "./checkpoint-disk.js";
 
 it("captures ordinary Git deltas and excludes ignored, linked and sensitive content without refreshing the index", async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-b3-"));
@@ -60,3 +60,44 @@ it("captures ordinary Git deltas and excludes ignored, linked and sensitive cont
     expect(index()).toEqual(initial);
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 }, 30000);
+
+it("degrades to missing snapshot within hard timeout when git hangs and terminates the process", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-b3-hang-"));
+  const root = path.join(temp, "repo");
+  const pidFile = path.join(temp, "git-hang.pid");
+  fs.mkdirSync(root);
+  try {
+    const started = Date.now();
+    const snap = await captureDisk(root, undefined, {
+      timeoutMs: 250,
+      totalTimeoutMs: 400,
+      gitCommand: process.execPath,
+      gitPrefixArgs: [
+        "-e",
+        `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`,
+      ],
+    });
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(snap.managed).toBe(false);
+    expect(snap.entries).toEqual([]);
+    expect(snap.reasons).toContain(SNAPSHOT_TIMEOUT_REASON);
+    expect(verifySnapshot(snap)).toBe(true);
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      await vi.waitFor(
+        () => {
+          let alive = true;
+          try { process.kill(pid, 0); } catch { alive = false; }
+          expect(alive).toBe(false);
+        },
+        { timeout: 3000, interval: 50 }
+      );
+    }
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}, 15_000);
