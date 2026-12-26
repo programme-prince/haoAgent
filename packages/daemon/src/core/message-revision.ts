@@ -154,14 +154,48 @@ export function buildSilentRevisionPrompt(params: {
   prefixContext?: string;
   suffixContext?: string;
   instruction: string;
+  locale?: "zh-CN" | "en-US";
 }): string {
+  const isEn = params.locale === "en-US";
   const ctxLines: string[] = [];
   if (params.prefixContext?.trim()) {
-    ctxLines.push(`选中前文：${params.prefixContext.trim()}`);
+    ctxLines.push(
+      isEn ? `Before selection: ${params.prefixContext.trim()}` : `选中前文：${params.prefixContext.trim()}`
+    );
   }
-  ctxLines.push(`选中片段：${params.selectedText}`);
+  ctxLines.push(isEn ? `Selected text: ${params.selectedText}` : `选中片段：${params.selectedText}`);
   if (params.suffixContext?.trim()) {
-    ctxLines.push(`选中后文：${params.suffixContext.trim()}`);
+    ctxLines.push(
+      isEn ? `After selection: ${params.suffixContext.trim()}` : `选中后文：${params.suffixContext.trim()}`
+    );
+  }
+
+  if (isEn) {
+    return [
+      INLINE_REVISION_PROMPT_TAG,
+      `The user initiated an inline question/revision on part of your previous reply (message ID: ${params.messageId}). This turn will not appear as a new bubble in the main chat stream.`,
+      "",
+      "Follow these rules strictly:",
+      "1. Text-only analysis and revision: do not call any tools, run commands, or modify workspace files.",
+      '2. If the user expresses intent to modify, replace, add, remove, or correct text, return mode="revise" with exact Markdown replacement patches. If the user is only asking a question or seeking an explanation, return mode="answer" with patches=[].',
+      "3. Keep changes minimal and local—edit only the selected passage and statements in the same reply that directly conflict with it, preserving original Markdown formatting (bold `**...**`, table separators, inline code, etc.).",
+      "4. Each patch's `find` field must be an exact substring present in the ORIGINAL_MESSAGE below.",
+      '5. Context authority: once you return mode="revise", treat the revised text as authoritative for all subsequent discussion and execution in this session.',
+      '6. Output a single valid JSON object only. Escape newlines as \\n and double-escape LaTeX backslashes. Keep `reply` plain text with no nested JSON.',
+      'Answer example: {"mode":"answer","reply":"$\\\\sum_{k=0}^n$ sums from 0 to n.","patches":[]}',
+      'Revise example: {"mode":"revise","reply":"Revision note","patches":[{"find":"exact original Markdown substring","replace":"revised Markdown substring"}]}',
+      "",
+      "[Selection]",
+      ...ctxLines,
+      "",
+      "[User Question / Revision Request]",
+      params.instruction,
+      "",
+      "[Original Reply Markdown]",
+      "<<<ORIGINAL_MESSAGE",
+      params.messageContent,
+      "ORIGINAL_MESSAGE>>>",
+    ].join("\n");
   }
 
   return [
@@ -452,25 +486,51 @@ export function revertRevisionPatches(
 /**
  * 将尚未同步给活跃运行时会话的修订/撤销记录拼成增量上下文提示块。
  */
-export function buildUnsyncedRevisionsNotice(revisions: MessageRevisionRecord[]): string {
+export function buildUnsyncedRevisionsNotice(
+  revisions: MessageRevisionRecord[],
+  locale: "zh-CN" | "en-US" = "zh-CN"
+): string {
   if (revisions.length === 0) return "";
+  const isEn = locale === "en-US";
   const lines: string[] = [];
   for (const rev of revisions) {
     if (rev.status === "reverted") {
       const diffs = rev.patches
-        .map((p) => `「${p.revisedText}」恢复为原内容「${p.originalText}」`)
-        .join("；");
-      lines.push(`- 撤销修订（消息 ${rev.messageId}）：已将 ${diffs}`);
+        .map((p) =>
+          isEn
+            ? `"${p.revisedText}" restored to "${p.originalText}"`
+            : `「${p.revisedText}」恢复为原内容「${p.originalText}」`
+        )
+        .join(isEn ? "; " : "；");
+      lines.push(
+        isEn
+          ? `- Reverted revision (message ${rev.messageId}): ${diffs}`
+          : `- 撤销修订（消息 ${rev.messageId}）：已将 ${diffs}`
+      );
     } else {
       const diffs = rev.patches
-        .map((p) => `「${p.originalText}」改为「${p.revisedText}」`)
-        .join("；");
-      const reason = rev.userInstruction ? `（用户意见：${rev.userInstruction}）` : "";
-      lines.push(`- 原位修订（消息 ${rev.messageId}）：将 ${diffs}${reason}`);
+        .map((p) =>
+          isEn
+            ? `"${p.originalText}" changed to "${p.revisedText}"`
+            : `「${p.originalText}」改为「${p.revisedText}」`
+        )
+        .join(isEn ? "; " : "；");
+      const reason = rev.userInstruction
+        ? isEn
+          ? ` (user note: ${rev.userInstruction})`
+          : `（用户意见：${rev.userInstruction}）`
+        : "";
+      lines.push(
+        isEn
+          ? `- Inline revision (message ${rev.messageId}): ${diffs}${reason}`
+          : `- 原位修订（消息 ${rev.messageId}）：将 ${diffs}${reason}`
+      );
     }
   }
   return [
-    "[用户在发送本消息前，对你之前的回复做了以下原位修订/撤销，后续讨论与执行请严格以最新内容为准]",
+    isEn
+      ? "[Before sending this message, the user made the following inline revisions/reversions to your previous replies. Treat the latest text as authoritative.]"
+      : "[用户在发送本消息前，对你之前的回复做了以下原位修订/撤销，后续讨论与执行请严格以最新内容为准]",
     "<<<",
     ...lines,
     ">>>",

@@ -77,21 +77,34 @@ export function buildProjectDispatchPrompt(input: {
   digestMarkdown?: string;
   recentMessages: string[];
   reusedExistingSession: boolean;
+  locale?: "zh-CN" | "en-US";
 }): string {
-  const lines: string[] = [
-    `[来自群聊「${input.groupName}」的委派任务]`,
-    `- 来源群聊 ID: \`${input.groupId}\``,
-    `- 派活 ID: \`${input.dispatchId}\`（发起方：${input.senderName}）`,
-    `- 工作目录: \`${input.workspaceRoot}\`${input.worktreeBranch ? ` (分支: ${input.worktreeBranch})` : ""}`,
-  ];
+  const isEn = input.locale === "en-US";
+  const lines: string[] = isEn
+    ? [
+        `[Delegated task from group chat "${input.groupName}"]`,
+        `- Source group ID: \`${input.groupId}\``,
+        `- Dispatch ID: \`${input.dispatchId}\` (initiator: ${input.senderName})`,
+        `- Working directory: \`${input.workspaceRoot}\`${input.worktreeBranch ? ` (branch: ${input.worktreeBranch})` : ""}`,
+      ]
+    : [
+        `[来自群聊「${input.groupName}」的委派任务]`,
+        `- 来源群聊 ID: \`${input.groupId}\``,
+        `- 派活 ID: \`${input.dispatchId}\`（发起方：${input.senderName}）`,
+        `- 工作目录: \`${input.workspaceRoot}\`${input.worktreeBranch ? ` (分支: ${input.worktreeBranch})` : ""}`,
+      ];
   if (input.itemId) {
-    lines.push(`- 关联工作项: ${input.itemId}`);
+    lines.push(isEn ? `- Linked work item: ${input.itemId}` : `- 关联工作项: ${input.itemId}`);
   }
   if (!input.expectedWrite) {
-    lines.push(`- 执行模式: 只读调研 / 审查（请勿修改工作区文件）`);
+    lines.push(
+      isEn
+        ? `- Execution mode: read-only research / review (do not modify workspace files)`
+        : `- 执行模式: 只读调研 / 审查（请勿修改工作区文件）`
+    );
   }
 
-  lines.push("", "## 任务指令", input.message);
+  lines.push("", isEn ? "## Task Instructions" : "## 任务指令", input.message);
 
   let backgroundBudget = 4500;
   const takeBudget = (text: string, maxLen: number): string => {
@@ -110,7 +123,9 @@ export function buildProjectDispatchPrompt(input: {
       if (snapshot) {
         lines.push(
           "",
-          `## 上次派活后群聊新增消息（${input.recentMessages.length} 条）`,
+          isEn
+            ? `## New Group Messages Since Last Dispatch (${input.recentMessages.length})`
+            : `## 上次派活后群聊新增消息（${input.recentMessages.length} 条）`,
           "<<<",
           snapshot,
           ">>>"
@@ -121,13 +136,27 @@ export function buildProjectDispatchPrompt(input: {
     if (input.latestUserMessage) {
       const orig = takeBudget(input.latestUserMessage, 1000);
       if (orig) {
-        lines.push("", "## 触发本次任务的原始用户需求（防转述失真参考）", "<<<", orig, ">>>");
+        lines.push(
+          "",
+          isEn
+            ? "## Original User Request (anti-drift reference)"
+            : "## 触发本次任务的原始用户需求（防转述失真参考）",
+          "<<<",
+          orig,
+          ">>>"
+        );
       }
     }
     if (input.digestMarkdown) {
       const digest = takeBudget(input.digestMarkdown, 1500);
       if (digest) {
-        lines.push("", "## 群聊当前阶段摘要（L1）", "<<<", digest, ">>>");
+        lines.push(
+          "",
+          isEn ? "## Current Group Stage Digest (L1)" : "## 群聊当前阶段摘要（L1）",
+          "<<<",
+          digest,
+          ">>>"
+        );
       }
     }
     if (input.recentMessages.length > 0) {
@@ -135,7 +164,9 @@ export function buildProjectDispatchPrompt(input: {
       if (snapshot) {
         lines.push(
           "",
-          `## 群聊最近 ${input.recentMessages.length} 条对话快照`,
+          isEn
+            ? `## Recent Group Conversation Snapshot (${input.recentMessages.length} messages)`
+            : `## 群聊最近 ${input.recentMessages.length} 条对话快照`,
           "<<<",
           snapshot,
           ">>>"
@@ -144,21 +175,39 @@ export function buildProjectDispatchPrompt(input: {
     }
   }
 
-  lines.push(
-    "",
-    "## 上下文回溯与交付规范（必须遵守）",
-    `1. **按需查群史**：若上述快照信息不足以决策，可随时调用 \`read_channel_messages(channel_id="${input.groupId}", limit=20)\` 或 \`search_conversations(channel_id="${input.groupId}", queries=[...])\` 查阅更早的群聊讨论与其他 Bot 产出。`,
-    "2. **自主执行**：你当前处于本项目的独立主会话，可自由使用文件/终端工具，必要时也可调用 `dispatch_subsession` 拆分并行子任务。",
-    "3. **防刷屏交付契约**：请在最终回复中自由给出完整分析与细节（将永久保留在本项目主会话中），并在回复末尾用固定标记附上一份 **≤ 600 字的精炼交付摘要**，该摘要将自动回传至群聊供主 Bot 与用户验收：",
-    `   ${GROUP_RESULT_START_MARKER}`,
-    "   - **状态**：已完成 / 部分完成 / 阻塞",
-    "   - **核心结论**：...",
-    "   - **改动与分支**：...",
-    "   - **验证情况**：...",
-    "   - **风险 / 待决项**：...",
-    `   ${GROUP_RESULT_END_MARKER}`,
-    "   （不要反向调用 `send_to_bot` 回发给发起方，直接输出最终回复即可。）"
-  );
+  if (isEn) {
+    lines.push(
+      "",
+      "## Context Lookup & Delivery Contract (Required)",
+      `1. **History lookup as needed**: If the snapshot above is insufficient, call \`read_channel_messages(channel_id="${input.groupId}", limit=20)\` or \`search_conversations(channel_id="${input.groupId}", queries=[...])\` to inspect earlier discussion and other Bots' outputs.`,
+      "2. **Autonomous execution**: You are in this project's dedicated primary session. Use file/terminal tools freely, and call `dispatch_subsession` when parallel subtasks make sense.",
+      "3. **Concise delivery contract**: Include full analysis and details in your final reply (saved permanently in this project session), and end your reply with a **<= 600-character concise summary** wrapped in the exact markers below so it relays cleanly back to the group chat:",
+      `   ${GROUP_RESULT_START_MARKER}`,
+      "   - **Status**: Done / Partial / Blocked",
+      "   - **Core conclusion**: ...",
+      "   - **Changes & branch**: ...",
+      "   - **Verification**: ...",
+      "   - **Risks / Open items**: ...",
+      `   ${GROUP_RESULT_END_MARKER}`,
+      "   (Do not call `send_to_bot` back to the initiator; simply output your final reply.)"
+    );
+  } else {
+    lines.push(
+      "",
+      "## 上下文回溯与交付规范（必须遵守）",
+      `1. **按需查群史**：若上述快照信息不足以决策，可随时调用 \`read_channel_messages(channel_id="${input.groupId}", limit=20)\` 或 \`search_conversations(channel_id="${input.groupId}", queries=[...])\` 查阅更早的群聊讨论与其他 Bot 产出。`,
+      "2. **自主执行**：你当前处于本项目的独立主会话，可自由使用文件/终端工具，必要时也可调用 `dispatch_subsession` 拆分并行子任务。",
+      "3. **防刷屏交付契约**：请在最终回复中自由给出完整分析与细节（将永久保留在本项目主会话中），并在回复末尾用固定标记附上一份 **≤ 600 字的精炼交付摘要**，该摘要将自动回传至群聊供主 Bot 与用户验收：",
+      `   ${GROUP_RESULT_START_MARKER}`,
+      "   - **状态**：已完成 / 部分完成 / 阻塞",
+      "   - **核心结论**：...",
+      "   - **改动与分支**：...",
+      "   - **验证情况**：...",
+      "   - **风险 / 待决项**：...",
+      `   ${GROUP_RESULT_END_MARKER}`,
+      "   （不要反向调用 `send_to_bot` 回发给发起方，直接输出最终回复即可。）"
+    );
+  }
 
   return lines.join("\n");
 }

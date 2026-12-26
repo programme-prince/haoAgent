@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { HubMcpHandler } from "@haoagent/hub-mcp";
 import { openDaemonDatabase } from "./db/schema.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
@@ -40,6 +41,83 @@ describe("daemon i18n locale support", () => {
     expect(infoRes.status).toBe(200);
     const infoBody = (await infoRes.json()) as { settings: { uiLocale?: string } };
     expect(infoBody.settings.uiLocale).toBe("en-US");
+  });
+
+  it("defaults agentLanguage to auto, sanitizes invalid values, and decouples Agent language from UI locale", async () => {
+    const initialInfo = (await (await fetch(`${daemon.baseUrl}/api/v1/system/info`)).json()) as {
+      settings: { agentLanguage?: string; uiLocale?: string };
+    };
+    expect(initialInfo.settings.agentLanguage).toBe("auto");
+
+    // Legacy DB JSON missing agentLanguage normalizes to "auto".
+    const rawDb = openDaemonDatabase(path.join(tmpDir, "haoagent.db"));
+    rawDb
+      .prepare(
+        `INSERT INTO app_settings (key, value_json, updated_at) VALUES ('app', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+      )
+      .run(JSON.stringify({ uiLocale: "en-US" }), new Date().toISOString());
+    rawDb.close();
+    expect(daemon.settingsStore.getSettings().agentLanguage).toBe("auto");
+    expect(daemon.collabEngine.currentAgentLanguage()).toBe("en-US");
+
+    // Invalid agentLanguage rejected by schema.
+    const invalidRes = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agentLanguage: "fr-FR" }),
+    });
+    expect(invalidRes.status).toBe(400);
+
+    // Decoupled: English UI + Chinese Agent.
+    const zhAgentRes = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uiLocale: "en-US", agentLanguage: "zh-CN" }),
+    });
+    expect(zhAgentRes.status).toBe(200);
+    expect(daemon.collabEngine.currentAgentLanguage()).toBe("zh-CN");
+
+    const mcp = new HubMcpHandler(daemon.collabEngine);
+    const bot = daemon.botRegistry.createBot({
+      id: "lang-bot",
+      name: "Lang Bot",
+      avatar: "",
+      role: "tester",
+      persona: "",
+      runtimeType: "codex-app",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      extraMcpServers: [],
+      isMaster: false,
+      approvalPolicy: "ask-all",
+    });
+    const session = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const ctx = { botId: bot.id, channelId: session.id, traceId: "t1", hopDepth: 0, issuedAt: Date.now() };
+
+    const zhList = (await mcp.handleJsonRpc(ctx, { id: 1, method: "tools/list" })) as {
+      result: { tools: Array<{ name: string; description: string }> };
+    };
+    expect(zhList.result.tools.find((t) => t.name === "list_bots")?.description).toMatch(/[\u4e00-\u9fff]/);
+
+    // Decoupled: Chinese UI + English Agent.
+    const enAgentRes = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uiLocale: "zh-CN", agentLanguage: "en-US" }),
+    });
+    expect(enAgentRes.status).toBe(200);
+    expect(daemon.collabEngine.currentAgentLanguage()).toBe("en-US");
+
+    const enList = (await mcp.handleJsonRpc(ctx, { id: 2, method: "tools/list" })) as {
+      result: { tools: Array<{ name: string; description: string }> };
+    };
+    expect(enList.result.tools.find((t) => t.name === "list_bots")?.description).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const enModels = await daemon.collabEngine.listAvailableModels(ctx, {});
+    expect(enModels).not.toMatch(/[\u4e00-\u9fff]/);
+    const enQuotas = await daemon.collabEngine.listAgentQuotas(ctx, {});
+    expect(enQuotas).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
   it("returns coded API errors localized by X-HaoAgent-Locale header", async () => {
