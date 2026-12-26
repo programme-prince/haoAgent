@@ -49,6 +49,7 @@ describe("haoAgent workbench architecture upgrade", () => {
       watchMemoryFiles: false,
       startAutomationScheduler: false,
     });
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
   });
 
   afterEach(async () => {
