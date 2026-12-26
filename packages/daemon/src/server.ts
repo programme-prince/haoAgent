@@ -186,6 +186,7 @@ import { McpOAuthManager } from "./core/mcp-oauth-manager.js";
 import { UserHooksRunner } from "./core/user-hooks.js";
 import { AfterTurnPipeline } from "./core/after-turn-pipeline.js";
 import { ImGatewayManager } from "./gateways/gateway-manager.js";
+import type { AttachmentRootCandidates } from "./gateways/attachment-resolver.js";
 import { TelegramGatewayAdapter } from "./gateways/telegram-adapter.js";
 import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
 import { SwarmStallSentinel, evaluateBudgetBreaker } from "./core/swarm-guard.js";
@@ -1607,6 +1608,44 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (first) return taskProject(first.content) ?? cwd;
     }
     return cwd;
+  }
+
+  function resolveChannelAttachmentRoots(channelId: string): AttachmentRootCandidates {
+    const channel = collabEngine.getChannel(channelId);
+    if (!channel) return {};
+    const wsRoot = previewRoot(channel);
+    if (channel.type === "group") {
+      const groupDir = getGroupDir(channel.id, dataDir);
+      const defaultWs = getGroupWorkspaceDir(channel.id, dataDir);
+      const useCustomDir =
+        Boolean(channel.workspaceRoot) &&
+        path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+      return {
+        workspaceRoot: wsRoot,
+        baseRoot: groupDir,
+        fallbackRoots: useCustomDir ? [channel.workspaceRoot] : [defaultWs],
+      };
+    }
+    const botId = channel.memberBotIds[0];
+    const botDir = botId ? getBotDir(botId, dataDir) : undefined;
+    return {
+      workspaceRoot: wsRoot,
+      baseRoot: botDir ?? wsRoot,
+      fallbackRoots: botDir ? [wsRoot] : [],
+    };
+  }
+
+  function readMessageAttachments(messageId: string): AttachmentRecord[] {
+    try {
+      const row = db
+        .prepare("SELECT attachments_json FROM messages WHERE id = ?")
+        .get(messageId) as { attachments_json?: string } | undefined;
+      if (!row?.attachments_json) return [];
+      const parsed = JSON.parse(row.attachments_json);
+      return Array.isArray(parsed) ? (parsed as AttachmentRecord[]) : [];
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -5438,19 +5477,72 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     } else if (envelope.event.type === "browser.op_requested") {
       collabEngine.recordRearviewWaypoint(envelope.channelId, "browser", false);
     } else if (
+      envelope.event.type === "message.created" &&
+      envelope.event.message.senderType === "bot" &&
+      envelope.event.message.status === "done" &&
+      envelope.event.message.sourceGateway === "api" &&
+      envelope.event.message.attachments.length > 0 &&
+      settingsStore.getSettings().imGateways?.notifyOnBotReply !== false
+    ) {
+      const msg = envelope.event.message;
+      const settings = settingsStore.getSettings();
+      const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+      const trimmed = msg.content?.trim() ?? "";
+      const primaryName = msg.attachments[0]?.name?.trim() ?? "";
+      const isDefaultCaption =
+        Boolean(primaryName) &&
+        (trimmed === formatMessage("artifact.defaultCaption", "zh-CN", { name: primaryName }) ||
+          trimmed === formatMessage("artifact.defaultCaption", "en-US", { name: primaryName }));
+      void (async () => {
+        if (trimmed && !isDefaultCaption) {
+          await imGatewayManager
+            .sendToChannel(envelope.channelId, trimmed, `artifact_caption:${msg.id}`, {
+              persistDedupe: true,
+              dedupeKind: "artifact_caption",
+            })
+            .catch(() => {});
+        }
+        await imGatewayManager
+          .sendAttachmentsToChannel(envelope.channelId, msg.attachments, {
+            messageId: msg.id,
+            kind: "artifact",
+            resolveRoots: () => resolveChannelAttachmentRoots(envelope.channelId),
+            notifyFailure: true,
+            locale,
+          })
+          .catch(() => {});
+      })();
+    } else if (
       envelope.event.type === "message.done" &&
       envelope.event.status === "done" &&
       !envelope.event.dispatchId &&
-      envelope.event.finalContent?.trim() &&
       settingsStore.getSettings().imGateways?.notifyOnBotReply !== false
     ) {
-      void imGatewayManager
-        .sendToChannel(
-          envelope.channelId,
-          envelope.event.finalContent.trim(),
-          `reply:${envelope.event.messageId}`
-        )
-        .catch(() => {});
+      const trimmedText = envelope.event.finalContent?.trim() ?? "";
+      const attachments = readMessageAttachments(envelope.event.messageId);
+      if (trimmedText || attachments.length > 0) {
+        const settings = settingsStore.getSettings();
+        const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+        const messageId = envelope.event.messageId;
+        void (async () => {
+          if (trimmedText) {
+            await imGatewayManager
+              .sendToChannel(envelope.channelId, trimmedText, `reply:${messageId}`)
+              .catch(() => {});
+          }
+          if (attachments.length > 0) {
+            await imGatewayManager
+              .sendAttachmentsToChannel(envelope.channelId, attachments, {
+                messageId,
+                kind: "reply_attachment",
+                resolveRoots: () => resolveChannelAttachmentRoots(envelope.channelId),
+                notifyFailure: true,
+                locale,
+              })
+              .catch(() => {});
+          }
+        })();
+      }
     }
     if (envelope.event.type === "terminal.op_requested" && envelope.event.op.hostId) {
       ssh.send({ type: "ssh.terminal_op_requested", op: envelope.event.op });

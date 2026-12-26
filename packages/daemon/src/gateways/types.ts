@@ -52,6 +52,26 @@ export interface ImSendMessageOptions {
   idempotencyKey?: string;
 }
 
+export interface ImOutboundAttachment {
+  name: string;
+  mimeType?: string;
+  /** Local file path (opened read-only by the adapter). */
+  filePath?: string;
+  /** In-memory payload (optional alternative to `filePath`, useful for tests). */
+  bytes?: Buffer;
+  /** Hint from AttachmentRecord (`image` | `file`); non-raster formats such as SVG are sent as files. */
+  kind?: "image" | "file";
+  /** Known byte size for early limit checks before reading disk. */
+  size?: number;
+}
+
+export interface ImSendAttachmentResult {
+  messageId: string;
+  msgType: "file" | "image";
+  fileKey?: string;
+  imageKey?: string;
+}
+
 export interface ImGatewayAdapter {
   readonly platform: ImPlatform;
   readonly accountId?: string;
@@ -61,6 +81,11 @@ export interface ImGatewayAdapter {
   isRunning(): boolean;
   getLastError(): string | undefined;
   sendMessage(externalId: string, text: string, options?: ImSendMessageOptions): Promise<{ messageId: string }>;
+  sendAttachment?(
+    externalId: string,
+    attachment: ImOutboundAttachment,
+    options?: ImSendMessageOptions
+  ): Promise<ImSendAttachmentResult>;
   editMessage(externalId: string, messageId: string, text: string): Promise<void>;
   sendApprovalCard(externalId: string, card: ImApprovalCardPayload): Promise<{ messageId?: string } | void>;
 }

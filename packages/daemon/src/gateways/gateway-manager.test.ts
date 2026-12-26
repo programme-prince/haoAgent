@@ -448,4 +448,101 @@ describe("ImGatewayManager", () => {
     // The registry stays empty so no untracked adapter is reported.
     expect(manager.getStatus({ feishuApps: [] }).find((s) => s.platform === "feishu")?.accounts).toEqual([]);
   });
+
+  it("sends attachments idempotently, isolates failures across mappings, skips missing/traversal files, and notifies redacted failure reasons", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-gm-att-"));
+    try {
+      fs.writeFileSync(path.join(tmpDir, "ok.txt"), "hello world");
+      fs.writeFileSync(path.join(tmpDir, "ok2.png"), "png-bytes");
+
+      const db = createImDb();
+      const guard = new OutboundSecretGuard();
+      const manager = new ImGatewayManager(db, guard);
+
+      const feishuASendAtt = vi.fn(async (_ext: string, att: { name: string }) => {
+        if (att.name === "ok2.png") {
+          throw new Error("upload failed ghp_1234567890abcdefghijklmnop");
+        }
+        return { messageId: `om_a_${att.name}`, msgType: "file" as const, fileKey: "fk_1" };
+      });
+      const feishuASendMsg = vi.fn(async () => ({ messageId: "om_a_notice" }));
+      const feishuBSendAtt = vi.fn(async (_ext: string, att: { name: string }) => ({
+        messageId: `om_b_${att.name}`,
+        msgType: "file" as const,
+        fileKey: "fk_b",
+      }));
+      const feishuBSendMsg = vi.fn(async () => ({ messageId: "om_b_notice" }));
+      const tgSendMsg = vi.fn(async () => ({ messageId: "tg_1" }));
+
+      manager.registerAdapter(
+        makeFakeAdapter("feishu", "app_a", {
+          sendAttachment: feishuASendAtt,
+          sendMessage: feishuASendMsg,
+        })
+      );
+      manager.registerAdapter(
+        makeFakeAdapter("feishu", "app_b", {
+          sendAttachment: feishuBSendAtt,
+          sendMessage: feishuBSendMsg,
+        })
+      );
+      // Telegram adapter intentionally omits sendAttachment.
+      manager.registerAdapter(makeFakeAdapter("telegram", undefined, { sendMessage: tgSendMsg }));
+
+      manager.bindChannel("feishu", "oc_shared", "bot1", "ch_att", "app_a");
+      manager.bindChannel("feishu", "oc_shared", "bot1", "ch_att", "app_b");
+      manager.bindChannel("telegram", "tg_chat", "bot1", "ch_att");
+
+      const attachments = [
+        { type: "file" as const, path: "ok.txt", name: "ok.txt" },
+        { type: "file" as const, path: "../escape.txt", name: "escape.txt" },
+        { type: "image" as const, path: "ok2.png", name: "ok2.png" },
+      ];
+
+      const res = await manager.sendAttachmentsToChannel("ch_att", attachments, {
+        messageId: "msg_att_1",
+        resolveRoots: () => ({ baseRoot: tmpDir }),
+        locale: "en-US",
+      });
+
+      // app_a: ok.txt sent, escape.txt failed, ok2.png failed (2 failed)
+      // app_b: ok.txt sent, escape.txt failed, ok2.png sent (1 failed)
+      // telegram: 3 skipped
+      expect(res.sent).toBe(3);
+      expect(res.skipped).toBe(3);
+      expect(res.failed).toBe(3);
+      expect(tgSendMsg).not.toHaveBeenCalled();
+
+      // Notice on app_a must redact secret token and stay concise.
+      expect(feishuASendMsg).toHaveBeenCalledTimes(1);
+      const noticeA = String((feishuASendMsg.mock.calls[0] as unknown[])[1]);
+      expect(noticeA).toContain("Failed to send attachment(s)");
+      expect(noticeA).toContain("escape.txt");
+      expect(noticeA).toContain("ok2.png");
+      expect(noticeA).not.toContain("ghp_1234567890abcdefghijklmnop");
+
+      expect(feishuBSendMsg).toHaveBeenCalledTimes(1);
+
+      // Replaying the same message must NOT resend already-sent attachments or duplicate notices.
+      feishuASendAtt.mockClear();
+      feishuBSendAtt.mockClear();
+      feishuASendMsg.mockClear();
+      feishuBSendMsg.mockClear();
+
+      const replay = await manager.sendAttachmentsToChannel("ch_att", attachments, {
+        messageId: "msg_att_1",
+        resolveRoots: () => ({ baseRoot: tmpDir }),
+        locale: "en-US",
+      });
+      // Already sent: app_a ok.txt (1) + app_b ok.txt & ok2.png (2) + telegram (3) = 6 skipped.
+      expect(replay.sent).toBe(0);
+      expect(replay.skipped).toBe(6);
+      expect(feishuASendAtt.mock.calls.map((c) => c[1].name)).toEqual(["ok2.png"]);
+      expect(feishuBSendAtt).not.toHaveBeenCalled();
+      expect(feishuASendMsg).not.toHaveBeenCalled();
+      expect(feishuBSendMsg).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

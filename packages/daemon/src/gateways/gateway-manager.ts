@@ -5,6 +5,7 @@ import {
   DEFAULT_FEISHU_ACCOUNT_ID,
   NO_REPLY_TOKEN,
   formatMessage,
+  type AttachmentRecord,
   type ImGatewayAccountStatus,
   type ImGatewayPlatformStatus,
   type ResolvedUiLocale,
@@ -12,12 +13,29 @@ import {
 import type { DispatchNotification, DispatchResultNotification, DispatchStartedNotification } from "../core/dispatch-notification.js";
 import { extractMarkedGroupResultSummary } from "../core/group-execution-helpers.js";
 import type { OutboundSecretGuard } from "../core/outbound-secret-guard.js";
+import {
+  resolveAttachmentFilePath,
+  type AttachmentRootCandidates,
+} from "./attachment-resolver.js";
 import type {
   ImApprovalCardPayload,
   ImChannelMapping,
   ImGatewayAdapter,
   ImPlatform,
 } from "./types.js";
+
+export interface SendAttachmentsResult {
+  sent: number;
+  skipped: number;
+  failed: number;
+  failures: Array<{
+    platform: ImPlatform;
+    accountId: string;
+    externalId: string;
+    name: string;
+    reason: string;
+  }>;
+}
 
 function adapterKey(platform: ImPlatform, accountId = ""): string {
   return `${platform}:${accountId}`;
@@ -389,6 +407,20 @@ export class ImGatewayManager {
     }
   }
 
+  private hasSentMessage(params: Omit<SentMessage, "messageId">, accountId: string): boolean {
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT 1 FROM im_sent_messages WHERE kind = ? AND ref_id = ? AND platform = ? AND account_id = ? AND external_id = ?`
+        )
+        .get(params.kind, params.refId, params.platform, accountId, params.externalId);
+      if (row) return true;
+    } catch {
+      // Fall back to in-memory dedupe set when im_sent_messages is unavailable.
+    }
+    return this.sentReplyIds.has(sentMessageKey(params, accountId));
+  }
+
   private writeSentMessage(params: SentMessage): void {
     const accountId =
       params.platform === "feishu" ? params.accountId?.trim() || DEFAULT_FEISHU_ACCOUNT_ID : params.accountId?.trim() || "";
@@ -597,15 +629,16 @@ export class ImGatewayManager {
     channelId: string,
     text: string,
     dedupeKey?: string,
-    options?: { persistDedupe?: boolean }
+    options?: { persistDedupe?: boolean; dedupeKind?: string }
   ): Promise<number> {
     const persistedRef = options?.persistDedupe ? dedupeKey : undefined;
+    const dedupeKind = options?.dedupeKind ?? "dispatch";
     if (!persistedRef && dedupeKey && this.sentReplyIds.has(dedupeKey)) {
       return 0;
     }
     const mappings = this.listMappingsForChannel(channelId);
     if (mappings.length === 0) return 0;
-    const alreadySent = persistedRef ? this.listSentMessagesForRef("dispatch", persistedRef) : [];
+    const alreadySent = persistedRef ? this.listSentMessagesForRef(dedupeKind, persistedRef) : [];
     const safeText = this.sanitize(text);
     let sent = 0;
     for (const m of mappings) {
@@ -620,14 +653,14 @@ export class ImGatewayManager {
         if (persistedRef && result?.messageId) {
           this.recordSentMessage({
             platform: m.platform, accountId, externalId: m.externalId, messageId: result.messageId,
-            kind: "dispatch", refId: persistedRef,
+            kind: dedupeKind, refId: persistedRef,
           });
         }
         sent++;
       } catch (err) {
         console.warn(
           `[ImGatewayManager] Failed to send message to ${m.platform}:${m.accountId}:${m.externalId}:`,
-          err instanceof Error ? err.message : "error"
+          this.sanitize(err instanceof Error ? err.message : "error")
         );
       }
     }
@@ -639,6 +672,169 @@ export class ImGatewayManager {
       }
     }
     return sent;
+  }
+
+  /**
+   * Sends a message's attachments sequentially to every mapped IM chat for the channel.
+   * Each (mapping, attachment) pair is idempotent via `im_sent_messages`, isolated from
+   * failures in other attachments or adapters, and resolved safely against channel roots.
+   */
+  async sendAttachmentsToChannel(
+    channelId: string,
+    attachments: ReadonlyArray<AttachmentRecord>,
+    options: {
+      messageId: string;
+      resolveRoots: () => AttachmentRootCandidates;
+      kind?: "reply_attachment" | "artifact";
+      notifyFailure?: boolean;
+      locale?: ResolvedUiLocale;
+      signal?: AbortSignal;
+    }
+  ): Promise<SendAttachmentsResult> {
+    const result: SendAttachmentsResult = { sent: 0, skipped: 0, failed: 0, failures: [] };
+    if (attachments.length === 0) return result;
+    const mappings = this.listMappingsForChannel(channelId);
+    if (mappings.length === 0) return result;
+
+    const kind = options.kind ?? "reply_attachment";
+    const locale: ResolvedUiLocale = options.locale ?? "zh-CN";
+    const roots = options.resolveRoots();
+
+    for (const m of mappings) {
+      const accountId = m.accountId || (m.platform === "feishu" ? DEFAULT_FEISHU_ACCOUNT_ID : "");
+      const adapter = this.resolveAdapterForRecord(m.platform, m.accountId);
+      if (!adapter || typeof adapter.sendAttachment !== "function") {
+        result.skipped += attachments.length;
+        continue;
+      }
+
+      const mappingFailures: Array<{ name: string; reason: string }> = [];
+
+      for (let index = 0; index < attachments.length; index++) {
+        if (options.signal?.aborted) {
+          result.skipped += attachments.length - index;
+          break;
+        }
+        const att = attachments[index];
+        const pathHash = crypto
+          .createHash("sha256")
+          .update(`${att.scope ?? ""}:${att.path}`)
+          .digest("hex")
+          .slice(0, 12);
+        const refId = `${options.messageId}:${index}:${pathHash}`;
+        const receipt = {
+          platform: m.platform,
+          accountId,
+          externalId: m.externalId,
+          kind,
+          refId,
+        };
+        if (this.hasSentMessage(receipt, accountId)) {
+          result.skipped++;
+          continue;
+        }
+
+        const displayName = this.sanitize(
+          att.name?.trim() || att.path.split(/[\\/]/).pop() || `attachment-${index + 1}`
+        );
+        const resolved = resolveAttachmentFilePath(att, roots);
+        if (!resolved.ok) {
+          const reasonText = formatMessage(`imAttachment.reason.${resolved.reason}`, locale);
+          console.warn(
+            `[ImGatewayManager] Skipped outbound attachment (${resolved.reason}) for ${m.platform}:${accountId}:${m.externalId}: ${displayName}`
+          );
+          mappingFailures.push({ name: displayName, reason: reasonText });
+          result.failures.push({
+            platform: m.platform,
+            accountId,
+            externalId: m.externalId,
+            name: displayName,
+            reason: resolved.reason,
+          });
+          result.failed++;
+          continue;
+        }
+
+        const idempotencyKey =
+          m.platform === "feishu"
+            ? crypto.createHash("sha256").update(sentMessageKey(receipt, accountId)).digest("base64url")
+            : undefined;
+
+        try {
+          const sent = await adapter.sendAttachment(
+            m.externalId,
+            {
+              name: resolved.name,
+              mimeType: resolved.mimeType,
+              filePath: resolved.filePath,
+              size: resolved.size,
+              kind: resolved.kind,
+            },
+            { signal: options.signal, idempotencyKey }
+          );
+          const sentKey = sentMessageKey(receipt, accountId);
+          this.sentReplyIds.add(sentKey);
+          if (this.sentReplyIds.size > 500) {
+            const first = this.sentReplyIds.values().next().value;
+            if (first) this.sentReplyIds.delete(first);
+          }
+          if (sent?.messageId) {
+            this.recordSentMessage({ ...receipt, messageId: sent.messageId });
+          }
+          result.sent++;
+        } catch (err) {
+          const safeError = this.sanitize(err instanceof Error ? err.message : String(err));
+          console.warn(
+            `[ImGatewayManager] Failed to send attachment "${displayName}" to ${m.platform}:${accountId}:${m.externalId}: ${safeError}`
+          );
+          const shortReason = safeError
+            ? truncate(safeError, 120)
+            : formatMessage("imAttachment.reason.upload_error", locale);
+          mappingFailures.push({ name: displayName, reason: shortReason });
+          result.failures.push({
+            platform: m.platform,
+            accountId,
+            externalId: m.externalId,
+            name: displayName,
+            reason: shortReason,
+          });
+          result.failed++;
+        }
+      }
+
+      if (options.notifyFailure !== false && mappingFailures.length > 0 && !options.signal?.aborted) {
+        const noticeHash = crypto
+          .createHash("sha256")
+          .update(mappingFailures.map((f) => `${f.name}:${f.reason}`).join("|"))
+          .digest("hex")
+          .slice(0, 12);
+        const noticeReceipt = {
+          platform: m.platform,
+          accountId,
+          externalId: m.externalId,
+          kind: "attachment_notice",
+          refId: `${options.messageId}:${noticeHash}`,
+        };
+        if (!this.hasSentMessage(noticeReceipt, accountId)) {
+          const items = mappingFailures.map((f) => `${f.name} (${f.reason})`).join("; ");
+          const noticeText = this.sanitize(formatMessage("imAttachment.sendFailed", locale, { items }));
+          try {
+            const noticeSent = await adapter.sendMessage(m.externalId, noticeText, { signal: options.signal });
+            this.sentReplyIds.add(sentMessageKey(noticeReceipt, accountId));
+            if (noticeSent?.messageId) {
+              this.recordSentMessage({ ...noticeReceipt, messageId: noticeSent.messageId });
+            }
+          } catch (err) {
+            console.warn(
+              `[ImGatewayManager] Failed to send attachment failure notice to ${m.platform}:${accountId}:${m.externalId}:`,
+              this.sanitize(err instanceof Error ? err.message : "error")
+            );
+          }
+        }
+      }
+    }
+
+    return result;
   }
 
   async broadcastApproval(channelId: string, card: ImApprovalCardPayload): Promise<number> {

@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { win32 as windowsPath } from "node:path";
 import { toUSVString } from "node:util";
 import * as lark from "@larksuiteoapi/node-sdk";
@@ -20,6 +21,8 @@ import type {
   ImGatewayAdapter,
   ImInboundAttachment,
   ImInboundMessageEvent,
+  ImOutboundAttachment,
+  ImSendAttachmentResult,
   ImSendMessageOptions,
 } from "./types.js";
 
@@ -52,6 +55,10 @@ export interface FeishuAdapterOptions {
   getLocale?: () => ResolvedUiLocale;
   onApprovalDecision?: (event: ImApprovalDecisionEvent) => Promise<{ ok: boolean; message?: string }>;
   redactQuestionText?: (text: string) => string;
+  /** Maximum outbound file upload size in bytes (defaults to 30 MiB). */
+  maxOutboundFileBytes?: number;
+  /** Maximum outbound image upload size in bytes (defaults to 10 MiB). */
+  maxOutboundImageBytes?: number;
 }
 
 export interface FeishuMessageEvent {
@@ -120,8 +127,57 @@ const MAX_INBOUND_TEXT_LENGTH = 8000;
 const MAX_CHAT_LIST_PAGES = 5;
 const MAX_INBOUND_RESOURCE_MIB = 25;
 const MAX_INBOUND_RESOURCE_BYTES = MAX_INBOUND_RESOURCE_MIB * 1024 * 1024;
+/** Default Feishu `im/v1/files` upload limit (30 MiB). */
+export const MAX_OUTBOUND_FILE_BYTES = 30 * 1024 * 1024;
+/** Default Feishu `im/v1/images` upload limit (10 MiB). */
+export const MAX_OUTBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
+const OUTBOUND_UPLOAD_TIMEOUT_MS = 60_000;
 // Fit the channel upload name limit and leave room for its collision suffix on disk.
 const MAX_INBOUND_FILE_NAME_BYTES = 120;
+
+export type FeishuFileType = "opus" | "mp4" | "pdf" | "doc" | "xls" | "ppt" | "stream";
+
+const OUTBOUND_FILE_TYPE_BY_EXT = new Map<string, FeishuFileType>([
+  [".opus", "opus"],
+  [".mp4", "mp4"],
+  [".pdf", "pdf"],
+  [".doc", "doc"],
+  [".docx", "doc"],
+  [".xls", "xls"],
+  [".xlsx", "xls"],
+  [".ppt", "ppt"],
+  [".pptx", "ppt"],
+]);
+
+const BITMAP_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
+const BITMAP_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/bmp",
+]);
+
+/** Maps a file extension to the `file_type` accepted by Feishu `POST /open-apis/im/v1/files`. */
+export function resolveFeishuFileType(fileName: string): FeishuFileType {
+  const ext = windowsPath.extname(fileName.trim()).toLowerCase();
+  return OUTBOUND_FILE_TYPE_BY_EXT.get(ext) ?? "stream";
+}
+
+/**
+ * Returns true only for raster bitmap formats supported by Feishu `im/v1/images`.
+ * Vector formats such as SVG are intentionally sent as file messages instead.
+ */
+export function isFeishuBitmapImage(fileName: string, mimeType?: string): boolean {
+  const ext = windowsPath.extname(fileName.trim()).toLowerCase();
+  const normalizedMime = mimeType?.split(";", 1)[0].trim().toLowerCase() ?? "";
+  if (ext === ".svg" || normalizedMime === "image/svg+xml") return false;
+  if (BITMAP_IMAGE_EXTS.has(ext)) return true;
+  if (normalizedMime && BITMAP_IMAGE_MIMES.has(normalizedMime)) {
+    return !ext || BITMAP_IMAGE_EXTS.has(ext);
+  }
+  return false;
+}
 
 type InboundAttachmentType = "image" | "file" | "media" | "audio";
 
@@ -305,6 +361,8 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
   private readonly fetchImpl: typeof fetch;
   private readonly apiBaseUrl: string;
   private readonly enableWs: boolean;
+  private readonly maxOutboundFileBytes: number;
+  private readonly maxOutboundImageBytes: number;
   private running = false;
   private tenantToken = "";
   private tokenExpiresAt = 0;
@@ -323,6 +381,8 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.apiBaseUrl = (options.apiBaseUrl ?? "https://open.feishu.cn").replace(/\/+$/, "");
     this.enableWs = options.enableWs ?? true;
+    this.maxOutboundFileBytes = options.maxOutboundFileBytes ?? MAX_OUTBOUND_FILE_BYTES;
+    this.maxOutboundImageBytes = options.maxOutboundImageBytes ?? MAX_OUTBOUND_IMAGE_BYTES;
   }
 
   private redactString(input: string): string {
@@ -1064,6 +1124,273 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     }
     if (!this.wsError) this.lastError = undefined;
     return { messageId: data.data?.message_id ?? "" };
+  }
+
+  private createRequestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    return signal ? AbortSignal.any([signal, timeout]) : timeout;
+  }
+
+  private async extractApiErrorReason(res: Response): Promise<string> {
+    const fallback = `HTTP ${res.status}`;
+    try {
+      const payload = (await res.json()) as { code?: number; msg?: string };
+      if (payload?.msg || payload?.code !== undefined) {
+        const parts = [`HTTP ${res.status}`];
+        if (payload.code !== undefined) parts.push(`code ${payload.code}`);
+        if (payload.msg) parts.push(payload.msg);
+        return this.redactString(parts.join(": "));
+      }
+    } catch {
+      // Ignore non-JSON error bodies.
+    }
+    return fallback;
+  }
+
+  private async readLocalFileChecked(
+    filePath: string,
+    maxBytes: number,
+    locale?: ResolvedUiLocale,
+    signal?: AbortSignal
+  ): Promise<{ bytes: Buffer; size: number }> {
+    if (signal?.aborted) {
+      throw this.redactError(signal.reason ?? new Error("Upload aborted"));
+    }
+    const handle = await fs.open(filePath, "r");
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile()) {
+        throw new Error("Attachment target is not a regular file");
+      }
+      if (stat.size === 0) {
+        throw new CodedError("feishu.outboundFileEmpty", undefined, 400, locale);
+      }
+      if (stat.size > maxBytes) {
+        const limit = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+        throw new CodedError("feishu.outboundFileTooLarge", { limit }, 413, locale);
+      }
+      const bytes = await handle.readFile();
+      if (bytes.byteLength === 0) {
+        throw new CodedError("feishu.outboundFileEmpty", undefined, 400, locale);
+      }
+      if (bytes.byteLength > maxBytes) {
+        const limit = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+        throw new CodedError("feishu.outboundFileTooLarge", { limit }, 413, locale);
+      }
+      return { bytes, size: bytes.byteLength };
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+
+  /** Uploads a file to Feishu `POST /open-apis/im/v1/files` and returns its `file_key`. */
+  async uploadFile(
+    input: { fileName: string; bytes: Buffer; mimeType?: string },
+    options?: ImSendMessageOptions
+  ): Promise<{ fileKey: string; fileType: FeishuFileType }> {
+    const locale = this.options.getLocale?.();
+    if (options?.signal?.aborted) {
+      throw this.redactError(options.signal.reason ?? new Error("Upload aborted"));
+    }
+    if (input.bytes.byteLength === 0) {
+      throw new CodedError("feishu.outboundFileEmpty", undefined, 400, locale);
+    }
+    if (input.bytes.byteLength > this.maxOutboundFileBytes) {
+      const limit = Math.max(1, Math.round(this.maxOutboundFileBytes / (1024 * 1024)));
+      throw new CodedError("feishu.outboundFileTooLarge", { limit }, 413, locale);
+    }
+
+    const safeName = sanitizeInboundFileName(input.fileName, "file");
+    const fileType = resolveFeishuFileType(safeName);
+    const token = await this.getTenantAccessToken();
+    const form = new FormData();
+    form.append("file_type", fileType);
+    form.append("file_name", safeName);
+    form.append(
+      "file",
+      new Blob([new Uint8Array(input.bytes)], { type: input.mimeType || "application/octet-stream" }),
+      safeName
+    );
+
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.apiBaseUrl}/open-apis/im/v1/files`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: this.createRequestSignal(OUTBOUND_UPLOAD_TIMEOUT_MS, options?.signal),
+        body: form,
+      });
+    } catch (err) {
+      const safe = this.redactError(err);
+      this.lastError = safe.message;
+      throw safe;
+    }
+    if (!res.ok) {
+      const reason = await this.extractApiErrorReason(res);
+      const err = new CodedError("feishu.outboundUploadFailed", { reason }, res.status, locale);
+      this.lastError = this.redactString(err.message);
+      throw err;
+    }
+    const data = (await res.json()) as {
+      code?: number;
+      msg?: string;
+      data?: { file_key?: string };
+    };
+    if ((data.code !== undefined && data.code !== 0) || !data.data?.file_key) {
+      const reason = this.redactString(String(data.msg || data.code || "missing file_key"));
+      const err = new CodedError("feishu.outboundUploadFailed", { reason }, 502, locale);
+      this.lastError = this.redactString(err.message);
+      throw err;
+    }
+    if (!this.wsError) this.lastError = undefined;
+    return { fileKey: data.data.file_key, fileType };
+  }
+
+  /** Uploads a bitmap image to Feishu `POST /open-apis/im/v1/images` and returns its `image_key`. */
+  async uploadImage(
+    input: { fileName: string; bytes: Buffer; mimeType?: string },
+    options?: ImSendMessageOptions
+  ): Promise<{ imageKey: string }> {
+    const locale = this.options.getLocale?.();
+    if (options?.signal?.aborted) {
+      throw this.redactError(options.signal.reason ?? new Error("Upload aborted"));
+    }
+    if (input.bytes.byteLength === 0) {
+      throw new CodedError("feishu.outboundFileEmpty", undefined, 400, locale);
+    }
+    if (input.bytes.byteLength > this.maxOutboundImageBytes) {
+      const limit = Math.max(1, Math.round(this.maxOutboundImageBytes / (1024 * 1024)));
+      throw new CodedError("feishu.outboundImageTooLarge", { limit }, 413, locale);
+    }
+
+    const safeName = sanitizeInboundFileName(input.fileName, "image", ".png");
+    const token = await this.getTenantAccessToken();
+    const form = new FormData();
+    form.append("image_type", "message");
+    form.append(
+      "image",
+      new Blob([new Uint8Array(input.bytes)], { type: input.mimeType || "application/octet-stream" }),
+      safeName
+    );
+
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.apiBaseUrl}/open-apis/im/v1/images`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: this.createRequestSignal(OUTBOUND_UPLOAD_TIMEOUT_MS, options?.signal),
+        body: form,
+      });
+    } catch (err) {
+      const safe = this.redactError(err);
+      this.lastError = safe.message;
+      throw safe;
+    }
+    if (!res.ok) {
+      const reason = await this.extractApiErrorReason(res);
+      const err = new CodedError("feishu.outboundUploadFailed", { reason }, res.status, locale);
+      this.lastError = this.redactString(err.message);
+      throw err;
+    }
+    const data = (await res.json()) as {
+      code?: number;
+      msg?: string;
+      data?: { image_key?: string };
+    };
+    if ((data.code !== undefined && data.code !== 0) || !data.data?.image_key) {
+      const reason = this.redactString(String(data.msg || data.code || "missing image_key"));
+      const err = new CodedError("feishu.outboundUploadFailed", { reason }, 502, locale);
+      this.lastError = this.redactString(err.message);
+      throw err;
+    }
+    if (!this.wsError) this.lastError = undefined;
+    return { imageKey: data.data.image_key };
+  }
+
+  async sendFileMessage(
+    chatId: string,
+    fileKey: string,
+    options?: ImSendMessageOptions
+  ): Promise<{ messageId: string }> {
+    return this.sendRawMessage(chatId, "file", JSON.stringify({ file_key: fileKey }), options);
+  }
+
+  async sendImageMessage(
+    chatId: string,
+    imageKey: string,
+    options?: ImSendMessageOptions
+  ): Promise<{ messageId: string }> {
+    return this.sendRawMessage(chatId, "image", JSON.stringify({ image_key: imageKey }), options);
+  }
+
+  async sendAttachment(
+    chatId: string,
+    attachment: ImOutboundAttachment,
+    options?: ImSendMessageOptions
+  ): Promise<ImSendAttachmentResult> {
+    const locale = this.options.getLocale?.();
+    if (options?.signal?.aborted) {
+      throw this.redactError(options.signal.reason ?? new Error("Upload aborted"));
+    }
+
+    const safeName = sanitizeInboundFileName(attachment.name, attachment.kind === "image" ? "image" : "file");
+    let sendAsImage = attachment.kind !== "file" && isFeishuBitmapImage(safeName, attachment.mimeType);
+
+    if (sendAsImage && attachment.size !== undefined && attachment.size > this.maxOutboundImageBytes) {
+      if (attachment.size <= this.maxOutboundFileBytes) {
+        sendAsImage = false;
+      } else {
+        const limit = Math.max(1, Math.round(this.maxOutboundFileBytes / (1024 * 1024)));
+        throw new CodedError("feishu.outboundFileTooLarge", { limit }, 413, locale);
+      }
+    }
+
+    let bytes: Buffer;
+    if (attachment.bytes) {
+      bytes = attachment.bytes;
+    } else if (attachment.filePath) {
+      const loaded = await this.readLocalFileChecked(
+        attachment.filePath,
+        this.maxOutboundFileBytes,
+        locale,
+        options?.signal
+      );
+      bytes = loaded.bytes;
+    } else {
+      throw new Error("Attachment is missing both filePath and bytes");
+    }
+
+    if (bytes.byteLength === 0) {
+      throw new CodedError("feishu.outboundFileEmpty", undefined, 400, locale);
+    }
+    if (sendAsImage && bytes.byteLength > this.maxOutboundImageBytes) {
+      if (bytes.byteLength <= this.maxOutboundFileBytes) {
+        sendAsImage = false;
+      } else {
+        const limit = Math.max(1, Math.round(this.maxOutboundFileBytes / (1024 * 1024)));
+        throw new CodedError("feishu.outboundFileTooLarge", { limit }, 413, locale);
+      }
+    }
+    if (!sendAsImage && bytes.byteLength > this.maxOutboundFileBytes) {
+      const limit = Math.max(1, Math.round(this.maxOutboundFileBytes / (1024 * 1024)));
+      throw new CodedError("feishu.outboundFileTooLarge", { limit }, 413, locale);
+    }
+
+    if (sendAsImage) {
+      const { imageKey } = await this.uploadImage(
+        { fileName: safeName, bytes, mimeType: attachment.mimeType },
+        options
+      );
+      const sent = await this.sendImageMessage(chatId, imageKey, options);
+      return { messageId: sent.messageId, msgType: "image", imageKey };
+    }
+
+    const { fileKey } = await this.uploadFile(
+      { fileName: safeName, bytes, mimeType: attachment.mimeType },
+      options
+    );
+    const sent = await this.sendFileMessage(chatId, fileKey, options);
+    return { messageId: sent.messageId, msgType: "file", fileKey };
   }
 
   async sendMessage(chatId: string, text: string, options?: ImSendMessageOptions): Promise<{ messageId: string }> {

@@ -1,6 +1,11 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   FeishuGatewayAdapter,
+  isFeishuBitmapImage,
+  resolveFeishuFileType,
   type FeishuMessageEvent,
   type FeishuWsClientLike,
 } from "./feishu-adapter.js";
@@ -902,5 +907,249 @@ describe("FeishuGatewayAdapter", () => {
     expect(res.toast?.type).toBe("warning");
     expect(res.toast?.i18n?.zh_cn).toBe("该审批已过期");
     expect(res.card?.type).toBe("raw");
+  });
+
+  it("maps file extensions to Feishu file_type and identifies raster bitmap images only", () => {
+    expect(resolveFeishuFileType("voice.opus")).toBe("opus");
+    expect(resolveFeishuFileType("clip.MP4")).toBe("mp4");
+    expect(resolveFeishuFileType("report.pdf")).toBe("pdf");
+    expect(resolveFeishuFileType("a.doc")).toBe("doc");
+    expect(resolveFeishuFileType("b.docx")).toBe("doc");
+    expect(resolveFeishuFileType("c.xls")).toBe("xls");
+    expect(resolveFeishuFileType("d.xlsx")).toBe("xls");
+    expect(resolveFeishuFileType("e.ppt")).toBe("ppt");
+    expect(resolveFeishuFileType("f.pptx")).toBe("ppt");
+    expect(resolveFeishuFileType("notes.txt")).toBe("stream");
+    expect(resolveFeishuFileType("archive.tar.gz")).toBe("stream");
+    expect(resolveFeishuFileType("noext")).toBe("stream");
+
+    expect(isFeishuBitmapImage("shot.png", "image/png")).toBe(true);
+    expect(isFeishuBitmapImage("photo.JPG")).toBe(true);
+    expect(isFeishuBitmapImage("photo.jpeg")).toBe(true);
+    expect(isFeishuBitmapImage("anim.gif")).toBe(true);
+    expect(isFeishuBitmapImage("pic.webp")).toBe(true);
+    expect(isFeishuBitmapImage("raw.bmp")).toBe(true);
+    expect(isFeishuBitmapImage("blob", "image/png")).toBe(true);
+    expect(isFeishuBitmapImage("diagram.svg", "image/svg+xml")).toBe(false);
+    expect(isFeishuBitmapImage("diagram.svg", "image/png")).toBe(false);
+    expect(isFeishuBitmapImage("doc.pdf", "application/pdf")).toBe(false);
+  });
+
+  it("uploads files and images with multipart FormData and sends file/image messages", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      const urlStr = String(url);
+      calls.push({ url: urlStr, init });
+      if (urlStr.includes("tenant_access_token")) {
+        return jsonResponse({ code: 0, tenant_access_token: "tok_outbound_1", expire: 7200 });
+      }
+      if (urlStr.endsWith("/open-apis/im/v1/files")) {
+        return jsonResponse({ code: 0, data: { file_key: "file_v3_abc" } });
+      }
+      if (urlStr.endsWith("/open-apis/im/v1/images")) {
+        return jsonResponse({ code: 0, data: { image_key: "img_v3_xyz" } });
+      }
+      return jsonResponse({ code: 0, data: { message_id: `om_${calls.length}` } });
+    });
+
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "sec_outbound_1",
+      fetchImpl,
+      enableWs: false,
+    });
+
+    const fileRes = await adapter.sendAttachment(
+      "oc_chat_1",
+      {
+        name: "summary.pdf",
+        mimeType: "application/pdf",
+        bytes: Buffer.from("%PDF-1.4 hello"),
+        kind: "file",
+      },
+      { idempotencyKey: "idem_file_1" }
+    );
+    expect(fileRes).toEqual({
+      messageId: "om_3",
+      msgType: "file",
+      fileKey: "file_v3_abc",
+    });
+
+    const fileUploadCall = calls[1];
+    expect(fileUploadCall.url).toBe("https://open.feishu.cn/open-apis/im/v1/files");
+    expect((fileUploadCall.init?.headers as Record<string, string>).Authorization).toBe("Bearer tok_outbound_1");
+    expect(fileUploadCall.init?.body).toBeInstanceOf(FormData);
+    const fileForm = fileUploadCall.init?.body as FormData;
+    expect(fileForm.get("file_type")).toBe("pdf");
+    expect(fileForm.get("file_name")).toBe("summary.pdf");
+    const uploadedFile = fileForm.get("file") as File;
+    expect(await uploadedFile.text()).toBe("%PDF-1.4 hello");
+
+    expect(JSON.parse(String(calls[2].init?.body))).toEqual({
+      receive_id: "oc_chat_1",
+      msg_type: "file",
+      content: JSON.stringify({ file_key: "file_v3_abc" }),
+      uuid: "idem_file_1",
+    });
+
+    const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const imgRes = await adapter.sendAttachment(
+      "oc_chat_1",
+      {
+        name: "chart.png",
+        mimeType: "image/png",
+        bytes: imgBytes,
+        kind: "image",
+      },
+      { idempotencyKey: "idem_img_1" }
+    );
+    expect(imgRes).toEqual({
+      messageId: "om_5",
+      msgType: "image",
+      imageKey: "img_v3_xyz",
+    });
+
+    const imgUploadCall = calls[3];
+    expect(imgUploadCall.url).toBe("https://open.feishu.cn/open-apis/im/v1/images");
+    expect((imgUploadCall.init?.headers as Record<string, string>).Authorization).toBe("Bearer tok_outbound_1");
+    const imgForm = imgUploadCall.init?.body as FormData;
+    expect(imgForm.get("image_type")).toBe("message");
+    expect((imgForm.get("image") as File).size).toBe(imgBytes.byteLength);
+
+    expect(JSON.parse(String(calls[4].init?.body))).toEqual({
+      receive_id: "oc_chat_1",
+      msg_type: "image",
+      content: JSON.stringify({ image_key: "img_v3_xyz" }),
+      uuid: "idem_img_1",
+    });
+  });
+
+  it("sends SVG images as file messages and reads local files read-only", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-feishu-out-"));
+    const svgPath = path.join(tmpDir, "arch.svg");
+    fs.writeFileSync(svgPath, "<svg xmlns='http://www.w3.org/2000/svg'></svg>");
+
+    try {
+      const urls: string[] = [];
+      const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+        const u = String(url);
+        urls.push(u);
+        if (u.includes("tenant_access_token")) {
+          return jsonResponse({ code: 0, tenant_access_token: "tok_svg", expire: 7200 });
+        }
+        if (u.endsWith("/open-apis/im/v1/files")) {
+          const form = init?.body as FormData;
+          expect(form.get("file_type")).toBe("stream");
+          expect(form.get("file_name")).toBe("arch.svg");
+          return jsonResponse({ code: 0, data: { file_key: "file_svg_1" } });
+        }
+        return jsonResponse({ code: 0, data: { message_id: "om_svg_1" } });
+      });
+
+      const adapter = new FeishuGatewayAdapter({
+        appId: "cli_0123456789abcdef",
+        appSecret: "sec_svg",
+        fetchImpl,
+        enableWs: false,
+      });
+
+      const res = await adapter.sendAttachment("oc_svg", {
+        name: "arch.svg",
+        mimeType: "image/svg+xml",
+        filePath: svgPath,
+        kind: "image",
+      });
+      expect(res).toEqual({
+        messageId: "om_svg_1",
+        msgType: "file",
+        fileKey: "file_svg_1",
+      });
+      expect(urls.some((u) => u.endsWith("/im/v1/images"))).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces outbound size limits, downgrades oversized images within file limit, and rejects empty files", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes("tenant_access_token")) {
+        return jsonResponse({ code: 0, tenant_access_token: "tok_lim", expire: 7200 });
+      }
+      if (u.endsWith("/open-apis/im/v1/files")) {
+        return jsonResponse({ code: 0, data: { file_key: "file_big_img" } });
+      }
+      return jsonResponse({ code: 0, data: { message_id: "om_lim" } });
+    });
+
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "sec_lim",
+      fetchImpl,
+      enableWs: false,
+      maxOutboundImageBytes: 10,
+      maxOutboundFileBytes: 25,
+    });
+
+    await expect(
+      adapter.uploadImage({ fileName: "big.png", bytes: Buffer.alloc(11, 1), mimeType: "image/png" })
+    ).rejects.toThrow();
+    await expect(
+      adapter.uploadFile({ fileName: "empty.txt", bytes: Buffer.alloc(0), mimeType: "text/plain" })
+    ).rejects.toThrow();
+    await expect(
+      adapter.sendAttachment("oc_lim", { name: "huge.bin", bytes: Buffer.alloc(30, 1) })
+    ).rejects.toThrow();
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    // Image above image limit (10) but within file limit (25) degrades to file upload.
+    const degraded = await adapter.sendAttachment("oc_lim", {
+      name: "mid.png",
+      mimeType: "image/png",
+      bytes: Buffer.alloc(15, 2),
+      kind: "image",
+    });
+    expect(degraded).toEqual({
+      messageId: "om_lim",
+      msgType: "file",
+      fileKey: "file_big_img",
+    });
+  });
+
+  it("redacts secrets in upload failure errors and honors AbortSignal", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes("tenant_access_token")) {
+        return jsonResponse({ code: 0, tenant_access_token: "tok_secret_999", expire: 7200 });
+      }
+      return jsonResponse(
+        { code: 99991672, msg: "no permission sec_upload_777 tok_secret_999" },
+        403
+      );
+    });
+
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_0123456789abcdef",
+      appSecret: "sec_upload_777",
+      fetchImpl,
+      enableWs: false,
+    });
+
+    let caught = "";
+    try {
+      await adapter.uploadFile({ fileName: "a.txt", bytes: Buffer.from("hi") });
+    } catch (err) {
+      caught = err instanceof Error ? err.message : String(err);
+    }
+    expect(caught).toContain("99991672");
+    expect(caught).not.toContain("sec_upload_777");
+    expect(caught).not.toContain("tok_secret_999");
+    expect(adapter.getLastError()).toContain("[REDACTED]");
+
+    const ac = new AbortController();
+    ac.abort(new Error("user cancelled"));
+    await expect(
+      adapter.sendAttachment("oc_abort", { name: "a.txt", bytes: Buffer.from("hi") }, { signal: ac.signal })
+    ).rejects.toThrow("user cancelled");
   });
 });
