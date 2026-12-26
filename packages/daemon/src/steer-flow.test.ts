@@ -257,31 +257,27 @@ describe("Mid-turn steer flow (native and fallback)", () => {
 
   it("preserves user steering blocks when the active turn completes with NO_REPLY", async () => {
     let sessionReady = false;
+    const finishTurn = Promise.withResolvers<void>();
     class NoReplySteerableSession implements RuntimeSession {
       readonly id = "noreply_steerable";
       readonly externalSessionId = "ext_noreply_steerable";
-      private release?: () => void;
 
       async *sendTurn(): AsyncIterable<RuntimeEvent> {
         yield { type: "session_ready", externalSessionId: this.externalSessionId };
         sessionReady = true;
-        await new Promise<void>((resolve) => {
-          this.release = resolve;
-          setTimeout(resolve, 4_000).unref?.();
-        });
+        await finishTurn.promise;
         yield { type: "text_delta", text: "NO_REPLY" };
         yield { type: "turn_complete", stopReason: "end_turn", finalText: "NO_REPLY" };
       }
 
-      async steerTurn(): Promise<void> {
-        this.release?.();
-      }
-
+      async steerTurn(): Promise<void> {}
       async resolveApproval(): Promise<void> {}
       async cancelTurn(): Promise<void> {
-        this.release?.();
+        finishTurn.resolve();
       }
-      async close(): Promise<void> {}
+      async close(): Promise<void> {
+        finishTurn.resolve();
+      }
     }
 
     const adapter: AgentRuntimeAdapter = {
@@ -327,6 +323,8 @@ describe("Mid-turn steer flow (native and fallback)", () => {
       sourceGateway: "desktop",
       mode: "steer",
     });
+    // Let the runtime finish after the daemon acknowledges the steer.
+    finishTurn.resolve();
     expect(steerRes.steeredInTurn).toBe(true);
 
     await waitUntil(() => {
@@ -335,7 +333,9 @@ describe("Mid-turn steer flow (native and fallback)", () => {
     });
 
     const botMsg = engine.listMessages(channelId).find((m) => m.id === steerRes.botMessageId);
-    expect(botMsg).toBeTruthy();
-    expect(botMsg?.blocks?.some((b) => b.type === "steering" && b.content === "记住这个关键插话")).toBe(true);
+    expect(botMsg).toMatchObject({
+      content: "",
+      blocks: [{ type: "steering", content: "记住这个关键插话" }],
+    });
   });
 });

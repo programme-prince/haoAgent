@@ -43,6 +43,7 @@ describe("group collaboration upgrades", () => {
       startAutomationScheduler: false,
       watchMemoryFiles: false,
     });
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
   });
 
   afterEach(async () => {

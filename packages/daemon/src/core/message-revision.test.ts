@@ -149,6 +149,7 @@ describe("inline message revision end-to-end", () => {
       seedDefaults: false,
       watchMemoryFiles: false,
     });
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
   });
 
   afterEach(async () => {
