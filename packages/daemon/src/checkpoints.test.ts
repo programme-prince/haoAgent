@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { expect, it, vi } from "vitest";
 import type { ChannelRecord } from "@haoagent/shared";
 import { startDaemonServer } from "./server.js";
+import { SNAPSHOT_TIMEOUT_REASON } from "./core/checkpoint-disk.js";
 
 it("checks initialized Worktrees by turn and attempt, rejects conflicts and retains interrupted attempts across restart", async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-b3-daemon-"));
@@ -123,3 +124,111 @@ it("checks initialized Worktrees by turn and attempt, rejects conflicts and reta
     fs.rmSync(temp, { recursive: true, force: true });
   }
 }, 60000);
+
+it("does not leave messages stuck streaming when checkpoint begin or finish hangs forever", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-b3-stall-"));
+  const root = path.join(temp, "repo");
+  const home = path.join(temp, "home");
+  fs.mkdirSync(root);
+  fs.mkdirSync(home);
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, windowsHide: true }).toString().trim();
+  git(root, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(root, "sample.txt"), "base");
+  git(root, "add", ".");
+  git(root, "-c", "user.name=Test", "-c", "user.email=t@example.com", "commit", "--no-gpg-sign", "-qm", "init");
+
+  const daemon = await startDaemonServer({
+    dataDir: path.join(temp, "data"),
+    dbPath: path.join(temp, "test.db"),
+    port: 0,
+    seedDefaults: false,
+    startAutomationScheduler: false,
+    watchMemoryFiles: false,
+  });
+  try {
+    daemon.botRegistry.createBot({
+      id: "dev", name: "Dev", role: "", avatar: "", persona: "", runtimeType: "mock",
+      runtimeConfig: {}, workspaceRoot: home, isMaster: true, extraMcpServers: [], approvalPolicy: "ask-all",
+    });
+    const request = async (endpoint: string, body: object) => {
+      const res = await fetch(daemon.baseUrl + "/api/v1/" + endpoint, { method: "POST", body: JSON.stringify(body) });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error);
+      return json;
+    };
+    const projectId = (await request("projects", { root })).project.id;
+    const { channel } = await request("bots/dev/sessions", { projectId, runtimeType: "codex-app", worktree: { branch: "b3/stall" } });
+    const engine = daemon.collabEngine;
+    const store = engine.checkpoints;
+    const originalCapture = store.captureDiskFn;
+    store.operationTimeoutMs = 200;
+
+    let onSendTurn: (() => void) | undefined;
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_, options) => ({
+      id: options.channelId,
+      async *sendTurn() {
+        onSendTurn?.();
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "finished" };
+      },
+      async resolveApproval() {},
+      async cancelTurn() {},
+      async close() {},
+    }));
+
+    const userMsg = engine.insertMessage({
+      channelId: channel.id, traceId: "tr_hang_1", parentMessageId: null, senderType: "user",
+      senderBotId: null, targetBotId: null, hopDepth: 0, content: "first",
+      thought: "", toolCalls: [], attachments: [], status: "done", sourceGateway: "api",
+    });
+
+    // Case 1: begin hangs completely (ignoring abort signal). Turn still completes cleanly and skips checkpoint.
+    store.captureDiskFn = () => new Promise(() => {});
+    const started1 = Date.now();
+    const res1 = await engine.runBotTurn({
+      botId: "dev", channel, traceId: "tr_hang_1", hopDepth: 0, prompt: "first", parentMessageId: userMsg.id,
+    });
+    expect(Date.now() - started1).toBeLessThan(3000);
+    expect(res1.message.status).toBe("done");
+    expect(res1.finalText).toBe("finished");
+    expect(store.list(channel.id, userMsg.id)).toEqual([]);
+
+    // Case 2: begin reports git timeout reason. Turn skips checkpoint immediately without paying another timeout at finish.
+    const timedOutCapture = vi.fn(async (cwd: string) => ({
+      cwd, managed: false, staged: [], entries: [], reasons: [SNAPSHOT_TIMEOUT_REASON], count: 0, version: "v",
+    }));
+    store.captureDiskFn = timedOutCapture;
+    const res2 = await engine.runBotTurn({
+      botId: "dev", channel, traceId: "tr_hang_2", hopDepth: 0, prompt: "second", parentMessageId: userMsg.id,
+    });
+    expect(res2.message.status).toBe("done");
+    expect(timedOutCapture).toHaveBeenCalledTimes(1);
+    expect(store.list(channel.id, userMsg.id)).toEqual([]);
+
+    // Case 3: begin succeeds, finish hangs completely. Turn still completes as done and checkpoint is not left running.
+    // Give real captureDisk enough budget for Case 3's begin under Windows CPU contention, then drop cap for the hanging finish.
+    store.operationTimeoutMs = 5000;
+    onSendTurn = () => { store.operationTimeoutMs = 200; };
+    let calls = 0;
+    store.captureDiskFn = (cwd, projectRoot, options) => {
+      calls += 1;
+      if (calls === 1) return originalCapture(cwd, projectRoot, options);
+      return new Promise(() => {});
+    };
+    const started3 = Date.now();
+    const res3 = await engine.runBotTurn({
+      botId: "dev", channel, traceId: "tr_hang_3", hopDepth: 0, prompt: "third", parentMessageId: userMsg.id,
+    });
+    expect(Date.now() - started3).toBeLessThan(10_000);
+    expect(res3.message.status).toBe("done");
+    expect(res3.finalText).toBe("finished");
+    const list3 = store.list(channel.id, userMsg.id);
+    expect(list3).toHaveLength(1);
+    expect(list3[0].status).toBe("done");
+    expect(list3[0].finishedAt).toBeTruthy();
+    store.captureDiskFn = originalCapture;
+    expect((await store.preview(channel.id, list3[0].id)).blockers).toContain("缺少轮末快照");
+  } finally {
+    await daemon.close();
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}, 30_000);

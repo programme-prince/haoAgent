@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import type { BotDispatchGitSummary } from "@haoagent/shared";
+import { runGitCommand } from "./git-exec.js";
 
 export const GROUP_RESULT_START_MARKER = "<!-- GROUP_RESULT_SUMMARY -->";
 export const GROUP_RESULT_END_MARKER = "<!-- /GROUP_RESULT_SUMMARY -->";
@@ -245,133 +245,21 @@ const DEFAULT_GIT_SHORTSTAT_ARGS = [
   "--shortstat",
 ];
 
-function killProcessTreeBestEffort(child: ChildProcess): void {
-  const pid = child.pid;
-  if (!pid) return;
-  try {
-    if (process.platform === "win32") {
-      // Terminate the full tree so descendants holding stdio pipes cannot keep handles alive.
-      // Do not kill the parent before taskkill runs, or grandchildren become orphaned.
-      const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      killer.once("error", () => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // ignore
-        }
-      });
-      killer.unref();
-    } else {
-      try {
-        process.kill(-pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
-    }
-  } catch {
-    // ignore cleanup errors
-  }
-}
-
-export function readGitShortStat(
+export async function readGitShortStat(
   cwd: string,
   timeoutMs = 1500,
   options?: ReadGitShortStatOptions
 ): Promise<BotDispatchGitSummary | undefined> {
-  if (!cwd) return Promise.resolve(undefined);
-  const safeTimeoutMs = Number.isFinite(timeoutMs) ? Math.max(1, Math.floor(timeoutMs)) : 1500;
-  const maxStdoutBytes = options?.maxStdoutBytes ?? 64 * 1024;
-  const command = options?.command ?? "git";
-  const args = options?.args ?? DEFAULT_GIT_SHORTSTAT_ARGS;
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_OPTIONAL_LOCKS: "0",
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_NO_LAZY_FETCH: "1",
-    GIT_PAGER: "cat",
-  };
-  for (const key of ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR"]) {
-    delete env[key];
-  }
-
-  return new Promise((resolve) => {
-    let settled = false;
-    let totalBytes = 0;
-    let truncated = false;
-    const chunks: Buffer[] = [];
-    let child: ChildProcess | undefined;
-    let timer: NodeJS.Timeout | undefined;
-
-    const finish = (result: BotDispatchGitSummary | undefined, terminate = false) => {
-      if (settled) return;
-      settled = true;
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      if (child?.stdout) {
-        child.stdout.removeAllListeners();
-        child.stdout.once("error", () => {});
-        child.stdout.destroy();
-      }
-      if (terminate && child) {
-        killProcessTreeBestEffort(child);
-      }
-      if (child) {
-        child.removeAllListeners();
-        // Prevent a late error event after listener teardown from crashing the process.
-        child.once("error", () => {});
-        child.unref();
-      }
-      resolve(result);
-    };
-
-    try {
-      child = spawn(command, args, {
-        cwd,
-        env,
-        stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
-        detached: process.platform !== "win32",
-      });
-    } catch {
-      finish(undefined);
-      return;
-    }
-
-    timer = setTimeout(() => finish(undefined, true), safeTimeoutMs);
-    timer.unref?.();
-
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      if (settled || truncated) return;
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      totalBytes += buf.length;
-      if (totalBytes > maxStdoutBytes) {
-        truncated = true;
-        chunks.length = 0;
-        return;
-      }
-      chunks.push(buf);
-    });
-
-    child.once("error", () => finish(undefined, true));
-    child.once("exit", (code) => {
-      if (code !== 0) {
-        // Do not wait for inherited stdio pipes to close after a failed exit.
-        finish(undefined, true);
-      }
-    });
-    child.once("close", (code) => {
-      if (code !== 0 || truncated) {
-        finish(undefined);
-        return;
-      }
-      finish(parseGitShortStat(Buffer.concat(chunks).toString("utf8")));
-    });
+  if (!cwd) return undefined;
+  const result = await runGitCommand({
+    cwd,
+    command: options?.command ?? "git",
+    args: options?.args ?? DEFAULT_GIT_SHORTSTAT_ARGS,
+    timeoutMs: Number.isFinite(timeoutMs) ? Math.max(1, Math.floor(timeoutMs)) : 1500,
+    maxStdoutBytes: options?.maxStdoutBytes ?? 64 * 1024,
   });
+  if (!result.ok) return undefined;
+  return parseGitShortStat(result.stdout.toString("utf8"));
 }
 
 export function formatContextSummaryLine(senderLabel: string, content: string, maxLen = 500): string {

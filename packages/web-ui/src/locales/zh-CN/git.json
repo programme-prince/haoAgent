@@ -427,6 +427,7 @@
     "excerptTruncated": "片段已截断",
     "showMoreFiles": "展开更多文件",
     "snapshotMissing": "{{title}} · 快照缺失",
+    "snapshotTimeout": "读取 Git 仓库超时，已跳过快照",
     "versionSummary": "{{title}} · HEAD {{head}} · 索引 {{index}} · {{count}} 个文件",
     "workspaceIdentity": "工作区身份 {{identity}}",
     "version": "版本 {{version}}",

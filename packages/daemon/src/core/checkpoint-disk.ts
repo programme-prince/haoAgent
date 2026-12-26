@@ -1,14 +1,14 @@
 import { CodedError } from "@haoagent/shared";
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import { isUtf8 } from "node:buffer";
 import path from "node:path";
-import { promisify } from "node:util";
 import type { DiskChange, DiskSummary } from "@haoagent/shared";
+import { DEFAULT_GIT_MAX_STDOUT_BYTES, DEFAULT_GIT_TIMEOUT_MS, runGitCommand } from "./git-exec.js";
 import { containsDirectory, localDirectory } from "./git-workspace.js";
 
-const exec = promisify(execFile);
+export const DEFAULT_CAPTURE_TIMEOUT_MS = 5000;
+export const SNAPSHOT_TIMEOUT_REASON = "git.snapshotTimeout";
 const FILE_LIMIT = 128 * 1024;
 const TEXT_LIMIT = 4 * 1024 * 1024;
 const ENTRY_LIMIT = 2500;
@@ -36,18 +36,58 @@ export interface Snapshot extends Omit<DiskSummary, "excluded"> {
   entries: Entry[];
 }
 
-async function git(cwd: string, args: string[]) {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" };
-  for (const key of ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR"]) delete (env as NodeJS.ProcessEnv)[key];
-  const { stdout } = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
-    { cwd, env, timeout: 5000, windowsHide: true, encoding: "buffer", maxBuffer: 2 * 1024 * 1024 });
-  if (!isUtf8(stdout)) throw new CodedError("core.filenameEncodingInvalid", undefined, 400);
-  return stdout.toString("utf8");
+export interface CaptureDiskOptions {
+  /** Per-command hard timeout in milliseconds (defaults to 5000). */
+  timeoutMs?: number;
+  /** Overall deadline across all git phases and file reads in milliseconds (defaults to 5000). */
+  totalTimeoutMs?: number;
+  /** Override git executable (primarily for tests simulating hanging/failing git). */
+  gitCommand?: string;
+  /** Optional prefix args override when using a custom `gitCommand` in tests. */
+  gitPrefixArgs?: string[];
+  /** Optional abort signal to cancel capture and kill any in-flight git process tree. */
+  signal?: AbortSignal;
 }
 
-async function metadata(cwd: string) {
+class GitCaptureTimeoutError extends Error {
+  constructor() {
+    super(SNAPSHOT_TIMEOUT_REASON);
+  }
+}
+
+interface GitRunContext {
+  perCallTimeoutMs: number;
+  deadlineMs: number;
+  command?: string;
+  prefixArgs: string[];
+  signal: AbortSignal;
+}
+
+async function git(cwd: string, args: string[], ctx: GitRunContext) {
+  const remainingMs = ctx.deadlineMs - Date.now();
+  if (ctx.signal.aborted || remainingMs <= 0) throw new GitCaptureTimeoutError();
+  const timeoutMs = Math.max(1, Math.min(ctx.perCallTimeoutMs, remainingMs));
+  const result = await runGitCommand({
+    cwd,
+    command: ctx.command,
+    args: [...ctx.prefixArgs, ...args],
+    timeoutMs,
+    maxStdoutBytes: DEFAULT_GIT_MAX_STDOUT_BYTES,
+    signal: ctx.signal,
+  });
+  if (!result.ok) {
+    if (result.reason === "timeout" || result.reason === "aborted") {
+      throw new GitCaptureTimeoutError();
+    }
+    throw new CodedError("core.headUnavailable", undefined, 409);
+  }
+  if (!isUtf8(result.stdout)) throw new CodedError("core.filenameEncodingInvalid", undefined, 400);
+  return result.stdout.toString("utf8");
+}
+
+async function metadata(cwd: string, ctx: GitRunContext) {
   const output = await git(cwd, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir",
-    "--git-common-dir", "HEAD", "--abbrev-ref", "HEAD"]);
+    "--git-common-dir", "HEAD", "--abbrev-ref", "HEAD"], ctx);
   const [repo, dir, base, head, branch] = output.trimEnd().split(/\r?\n/);
   if (!branch || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) throw new CodedError("core.headUnavailable", undefined, 409);
   const root = localDirectory(repo), gitDir = localDirectory(dir), common = localDirectory(base);
@@ -130,15 +170,40 @@ async function inspect(cwd: string, file: Entry, budget: { read: number }) {
 }
 
 // Git only enumerates paths and index entries. Never refresh the index, run clean filters or create Git objects.
-export async function captureDisk(cwd: string, projectRoot?: string): Promise<Snapshot> {
+export async function captureDisk(
+  cwd: string,
+  projectRoot?: string,
+  options?: CaptureDiskOptions
+): Promise<Snapshot> {
+  const perCallTimeoutMs = Number.isFinite(options?.timeoutMs)
+    ? Math.max(1, Math.floor(options!.timeoutMs!))
+    : DEFAULT_GIT_TIMEOUT_MS;
+  const totalTimeoutMs = Number.isFinite(options?.totalTimeoutMs)
+    ? Math.max(1, Math.floor(options!.totalTimeoutMs!))
+    : DEFAULT_CAPTURE_TIMEOUT_MS;
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (options?.signal) {
+    if (options.signal.aborted) return missing(cwd, SNAPSHOT_TIMEOUT_REASON);
+    options.signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), totalTimeoutMs);
+  timer.unref?.();
+  const ctx: GitRunContext = {
+    perCallTimeoutMs,
+    deadlineMs: Date.now() + totalTimeoutMs,
+    command: options?.gitCommand,
+    prefixArgs: options?.gitPrefixArgs ?? ["--no-optional-locks", "-c", "core.fsmonitor=false"],
+    signal: controller.signal,
+  };
   try {
     if (path.relative(cwd, localDirectory(cwd))) return missing(cwd, "工作目录经过链接");
-    const meta = await metadata(cwd);
+    const meta = await metadata(cwd, ctx);
     const [tracked, others, ignored, staged] = await Promise.all([
-      git(cwd, ["ls-files", "--stage", "-z", "--", "."]),
-      git(cwd, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."]),
-      git(cwd, ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z", "--", "."]),
-      git(cwd, ["diff", "--cached", "--relative", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", "--", "."]),
+      git(cwd, ["ls-files", "--stage", "-z", "--", "."], ctx),
+      git(cwd, ["ls-files", "--others", "--exclude-standard", "-z", "--", "."], ctx),
+      git(cwd, ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z", "--", "."], ctx),
+      git(cwd, ["diff", "--cached", "--relative", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "HEAD", "--", "."], ctx),
     ]);
     const excluded = new Set(ignored.split("\0"));
     const files = new Map<string, Entry>();
@@ -155,6 +220,7 @@ export async function captureDisk(cwd: string, projectRoot?: string): Promise<Sn
     const budget = { read: 0 };
     let textSize = 0;
     for (let i = 0; i < entries.length; i += 16) {
+      if (controller.signal.aborted || Date.now() >= ctx.deadlineMs) throw new GitCaptureTimeoutError();
       const batch = entries.slice(i, i + 16);
       await Promise.all(batch.map(async file => {
         file.reason = excluded.has(file.path) || /(^|\/)(node_modules|\.haoagent)(\/|$)/i.test(file.path)
@@ -173,8 +239,8 @@ export async function captureDisk(cwd: string, projectRoot?: string): Promise<Sn
     const candidate = projectRoot && !path.relative(path.dirname(meta.root), path.join(projectRoot, ".haoagent", "worktrees")) &&
       meta.gitDir !== meta.common && containsDirectory(path.join(meta.common, "worktrees"), meta.gitDir);
     const [end, registered] = await Promise.all([
-      metadata(cwd),
-      candidate ? git(projectRoot, ["worktree", "list", "--porcelain", "-z"]) : "",
+      metadata(cwd, ctx),
+      candidate ? git(projectRoot, ["worktree", "list", "--porcelain", "-z"], ctx) : "",
     ]);
     if (JSON.stringify(end) !== JSON.stringify(meta)) reasons.push("采集期间仓库、HEAD 或索引已变化");
     const managed = !!candidate && registered.split("\0\0").some(record => {
@@ -183,8 +249,19 @@ export async function captureDisk(cwd: string, projectRoot?: string): Promise<Sn
         head === "HEAD " + meta.head && branch === "branch refs/heads/" + meta.branch;
     });
     return seal({ cwd, ...meta, managed, staged: staged.split("\0").filter(Boolean), entries, reasons });
-  } catch {
+  } catch (error) {
+    const timedOut = error instanceof GitCaptureTimeoutError || controller.signal.aborted;
+    controller.abort();
+    if (timedOut) {
+      return missing(cwd, SNAPSHOT_TIMEOUT_REASON);
+    }
     return missing(cwd, "无法完整读取 Git 仓库、HEAD 或索引（目录失效、超限或无提交）");
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+    if (options?.signal) {
+      options.signal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 

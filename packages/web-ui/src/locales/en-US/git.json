@@ -427,6 +427,7 @@
     "excerptTruncated": "Excerpt truncated",
     "showMoreFiles": "Show more files",
     "snapshotMissing": "{{title}} · Snapshot missing",
+    "snapshotTimeout": "Git snapshot timed out; skipped",
     "versionSummary": "{{title}} · HEAD {{head}} · Index {{index}} · {{count}} files",
     "workspaceIdentity": "Workspace identity {{identity}}",
     "version": "Version {{version}}",

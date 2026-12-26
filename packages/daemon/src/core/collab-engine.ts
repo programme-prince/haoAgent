@@ -169,6 +169,7 @@ import type { OfferHub } from "./offer-hub.js";
 import type { SettingsStore } from "./settings-store.js";
 import { ToolOutputStore } from "./tool-output-store.js";
 import { Checkpoints } from "./checkpoints.js";
+import { runWithHardTimeout } from "./git-exec.js";
 import { ProjectRuns } from "./project-runs.js";
 import { TerminalAuthStore } from "./terminal-auth-store.js";
 import { BrowserControlStore } from "./browser-control-store.js";
@@ -5176,7 +5177,11 @@ export class CollabEngine implements HubBackendBridge {
         this.activeTurnBlockAppenders.delete(turnKey);
       }
       if (signal.aborted) finalStatus = "cancelled";
-      await this.checkpoints.finish(checkpoint, finalStatus);
+      try {
+        await this.checkpoints.finish(checkpoint, finalStatus);
+      } catch (error) {
+        console.warn("[checkpoint] finish threw unexpectedly", error);
+      }
     }
 
     if (runtimeType === "antigravity" && currentExternalSessionId) {
@@ -5878,20 +5883,11 @@ export class CollabEngine implements HubBackendBridge {
     timeoutMs = 1500,
     hardCapMs = 2000
   ): Promise<BotDispatchGitSummary | undefined> {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      return await Promise.race([
-        Promise.resolve()
-          .then(() => this.gitShortStatReader(cwd, timeoutMs))
-          .catch(() => undefined),
-        new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), hardCapMs);
-          timer.unref?.();
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    const result = await runWithHardTimeout(
+      () => this.gitShortStatReader(cwd, timeoutMs),
+      hardCapMs
+    );
+    return result.ok ? result.value : undefined;
   }
 
   startDispatchWatchdog(intervalMs = 15_000, graceMs = 15_000): void {
