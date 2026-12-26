@@ -1,5 +1,15 @@
 {
   "FEISHU_ACCOUNT_IN_USE": "This Feishu app is still referenced by {{count}} channel mapping(s). Remove those mappings first.",
+  "imDispatch": {
+    "started": "Assigned to {{bot}} · {{title}}",
+    "result": "{{status}} · {{bot}} · {{title}}",
+    "completed": "Task completed",
+    "error": "Task failed",
+    "timeout": "Task timed out",
+    "cancelled": "Task cancelled",
+    "untitled": "Untitled task",
+    "interrupted": "The task was interrupted when the service restarted."
+  },
   "agentHistory": {
     "desktopOnly": "Open the main desktop window to view agent session history.",
     "projectRemoved": "The project was removed. Refresh this view.",

@@ -29,18 +29,20 @@ export function deriveSessionTitleFromPrompt(prompt: string, fallback = "协作�
   return firstClause.length > maxLen ? `${firstClause.slice(0, maxLen).trim()}…` : firstClause;
 }
 
+export function extractMarkedGroupResultSummary(text: string): string {
+  const start = text.indexOf(GROUP_RESULT_START_MARKER);
+  if (start < 0) return "";
+  const bodyStart = start + GROUP_RESULT_START_MARKER.length;
+  const end = text.indexOf(GROUP_RESULT_END_MARKER, bodyStart);
+  return end < 0 ? "" : text.slice(bodyStart, end).trim();
+}
+
 export function extractGroupResultSummary(finalText: string): string {
   const trimmed = finalText.trim();
   if (!trimmed) return "";
 
-  const startIdx = trimmed.indexOf(GROUP_RESULT_START_MARKER);
-  const endIdx = trimmed.indexOf(GROUP_RESULT_END_MARKER);
-  if (startIdx >= 0 && endIdx > startIdx) {
-    const inner = trimmed.slice(startIdx + GROUP_RESULT_START_MARKER.length, endIdx).trim();
-    if (inner) {
-      return inner.length > 1200 ? `${inner.slice(0, 1200).trim()}…` : inner;
-    }
-  }
+  const marked = extractMarkedGroupResultSummary(trimmed);
+  if (marked) return marked.length > 1200 ? `${marked.slice(0, 1200).trim()}…` : marked;
 
   if (trimmed.length <= 900) {
     return trimmed;

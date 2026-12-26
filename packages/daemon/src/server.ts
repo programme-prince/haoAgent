@@ -1177,7 +1177,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore.setChromeRelayToken(persistedRelayToken);
   }
   const rearviewLedger = new RearviewLedger(path.join(dataDir, "rearview"));
-  const outboundSecretGuard = new OutboundSecretGuard();
+  const outboundSecretGuard = new OutboundSecretGuard({
+    getConfiguredSecrets: () => {
+      const prefs = settingsStore.getSettings().imGateways;
+      return prefs ? [prefs.telegram.botToken, ...prefs.feishuApps.map((app) => app.appSecret)].filter(
+        (secret): secret is string => Boolean(secret)
+      ) : [];
+    },
+  });
   const mcpOAuthManager = new McpOAuthManager(db);
   const runAfterTurnPrompt = async (
     channelId: string,
@@ -1289,6 +1296,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     };
   };
   let imConfigGeneration = 0;
+  let initialImGatewaySetup: Promise<void> | undefined;
   const reconfigureImGateways = async (): Promise<void> => {
     const gen = ++imConfigGeneration;
     await imGatewayManager.stopAll().catch(() => {});
@@ -1428,6 +1436,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     rearviewLedger,
     userHooksRunner,
     mcpOAuthManager,
+    onDispatchNotification: async (event) => {
+      const settings = settingsStore.getSettings();
+      if (settings.imGateways?.notifyOnDispatch === false) return;
+      if (initialImGatewaySetup) await initialImGatewaySetup;
+      const botName = botRegistry.getBot(event.botId)?.name || event.botId;
+      const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+      await imGatewayManager.sendDispatchNotification(event, botName, locale);
+    },
     listProjects,
   });
   const prCiWatcher = new PrCiWatcher({
@@ -5275,6 +5291,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     } else if (
       envelope.event.type === "message.done" &&
       envelope.event.status === "done" &&
+      !envelope.event.dispatchId &&
       envelope.event.finalContent?.trim() &&
       settingsStore.getSettings().imGateways?.notifyOnBotReply !== false
     ) {
@@ -5392,13 +5409,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     });
   });
 
+  if (dbPath !== ":memory:") {
+    initialImGatewaySetup = reconfigureImGateways().catch(() => {});
+  }
   collabEngine.recoverCollaboration();
   automationEngine.recoverInterruptedRuns();
   pulls.start();
   prCiWatcher.start();
-  if (dbPath !== ":memory:") {
-    void reconfigureImGateways().catch(() => {});
-  }
   let warmupTimer: NodeJS.Timeout | undefined;
   if (options.warmupRuntimes === true) {
     const overrides = settingsStore.getSettings().runtimeBinaryOverrides;

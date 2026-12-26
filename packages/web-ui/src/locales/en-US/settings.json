@@ -1162,6 +1162,7 @@
     "secretConfiguredPlaceholder": "Configured (leave blank to keep)",
     "clearSecret": "Clear secret",
     "notifyOnBotReply": "Forward Bot replies to mapped chats",
+    "notifyOnDispatch": "Send task assignments and results to mapped chats",
     "notifyOnApproval": "Forward approval alerts to mapped chats",
     "saveAndReconnect": "Save & reconnect",
     "mappingsTitle": "Channel mappings",
