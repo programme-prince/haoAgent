@@ -606,6 +606,9 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     "haoagent:browser-extensions-load-unpacked",
     async (event, partitionRaw: unknown) => {
       verifySender(event);
+      if (!activeExtensionsEnabled) {
+        return { ok: false, error: dtCurrent("browser.extensionsDisabled") };
+      }
       const pick = await dialog.showOpenDialog(win, {
         title: dtCurrent("browser.pickExtensionDirTitle"),
         properties: ["openDirectory"],

@@ -39,9 +39,7 @@ export function mergeTerminalPreferencesWithConfig(
   const normalizedFont = config.fontFamily === SYSTEM_MONO_FONT_LEGACY ? systemMonoFont : config.fontFamily;
   const font = !normalizedFont
     ? systemMonoFont
-    : fonts.includes(normalizedFont)
-      ? normalizedFont
-      : local.font;
+    : normalizedFont;
   const size = Number.isFinite(config.fontSize) && config.fontSize >= 10 && config.fontSize <= 28
     ? Math.round(config.fontSize)
     : local.size;
@@ -87,6 +85,14 @@ export function buildLegacyTerminalMigrationPatch(
     return Object.keys(patch).length > 0 ? patch : null;
   } catch {
     return null;
+  }
+}
+
+export function clearLegacyTerminalMigrationFlag(): void {
+  try {
+    localStorage.removeItem(settingsMigrationKey);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -137,7 +143,9 @@ export function useTerminalPreferences(
     migratedRef.current = true;
     const patch = buildLegacyTerminalMigrationPatch(localValue, config);
     if (patch) {
-      void Promise.resolve(onSaveConfigRef.current(patch)).catch(() => {});
+      void Promise.resolve(onSaveConfigRef.current(patch)).catch(() => {
+        clearLegacyTerminalMigrationFlag();
+      });
     }
   }, [config, localValue]);
   const value = useMemo(

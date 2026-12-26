@@ -8721,7 +8721,6 @@ export function App() {
           activeTabId={activeBrowserTabId}
           hidden={showSettings || workspaceView !== "chat" || !activeBrowserTabId || Boolean(expandedTerminal)}
           browserPrefs={browserSettingsConfig}
-          shortcutPrefs={shortcutPrefs}
           layoutMode={browserLayoutMode}
           splitWidth={browserSplitWidth}
           resizeHandle={

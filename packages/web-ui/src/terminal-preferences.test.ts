@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildLegacyTerminalMigrationPatch,
+  clearLegacyTerminalMigrationFlag,
   defaultFont,
   defaultFontSize,
   loadTerminalPreferences,
@@ -15,6 +16,7 @@ function storage(initial: Record<string, string> = {}) {
   return {
     getItem: (key: string) => data.get(key) ?? null,
     setItem: (key: string, value: string) => void data.set(key, value),
+    removeItem: (key: string) => void data.delete(key),
     data,
   };
 }
@@ -111,6 +113,10 @@ describe("terminal preferences defaults", () => {
     // Empty fontFamily maps to system monospace
     const sysFont = mergeTerminalPreferencesWithConfig(local, { ...config, fontFamily: "" }, true);
     expect(sysFont.font).toBe(systemMonoFont);
+
+    // Custom non-preset font family from settings.terminal is preserved
+    const customFont = mergeTerminalPreferencesWithConfig(local, { ...config, fontFamily: "Fira Code" }, true);
+    expect(customFont.font).toBe("Fira Code");
   });
 
   it("migrates legacy v2 localStorage values once when settings.terminal is at defaults", () => {
@@ -129,5 +135,9 @@ describe("terminal preferences defaults", () => {
     expect(store.data.get("haoagent:terminal:settings-migrated:v1")).toBe("1");
     // Second run is a no-op
     expect(buildLegacyTerminalMigrationPatch(local, cloneDefaultTerminalPreferences())).toBeNull();
+    // Clearing migration flag on save failure allows retry
+    clearLegacyTerminalMigrationFlag();
+    expect(store.data.get("haoagent:terminal:settings-migrated:v1")).toBeUndefined();
+    expect(buildLegacyTerminalMigrationPatch(local, cloneDefaultTerminalPreferences())).toEqual(patch);
   });
 });
