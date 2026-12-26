@@ -153,13 +153,13 @@ async function verify() {
   await check("!document.querySelector('.gh-card input[type=checkbox]').checked");
   await button("解除关联");
   await check("!!document.querySelector('.gh-card input.input')");
-  await click('[title="工作事项看板"]');
+  await click('[title="任务"]');
   const issue = "https://github.com/Acme/Alpha/issues/7";
   for (let i = 0; i < 2; i++) {
     if (i === 1) {
-      await click('[title="工作事项看板"]');
+      await click('[title="任务"]');
       await button("BETA", ".tab-select");
-      await click('[title="工作事项看板"]');
+      await click('[title="任务"]');
       await check(await contains("GitHub Issue · BETA"));
       await button("当前会话");
       await check(!(await contains("解除 Issue 关联")));
@@ -192,7 +192,7 @@ async function verify() {
   await snap("palette-issue");
   await button("处理会话 · ALPHA");
   await check(draft);
-  await click('[title="工作事项看板"]');
+  await click('[title="任务"]');
   await button("解除 Issue 关联");
   await check(!(await contains("解除 Issue 关联")));
   assert.equal(items()[0].githubIssueUrl,undefined);
