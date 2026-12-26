@@ -250,8 +250,9 @@ export async function captureDisk(
     });
     return seal({ cwd, ...meta, managed, staged: staged.split("\0").filter(Boolean), entries, reasons });
   } catch (error) {
+    const timedOut = error instanceof GitCaptureTimeoutError || controller.signal.aborted;
     controller.abort();
-    if (error instanceof GitCaptureTimeoutError || controller.signal.aborted) {
+    if (timedOut) {
       return missing(cwd, SNAPSHOT_TIMEOUT_REASON);
     }
     return missing(cwd, "无法完整读取 Git 仓库、HEAD 或索引（目录失效、超限或无提交）");

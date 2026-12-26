@@ -98,6 +98,22 @@ it("degrades to missing snapshot within hard timeout when git hangs and terminat
       const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
       try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
     }
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}, 15_000);
+
+it("preserves non-timeout missing reason when git fails without timing out", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-b3-nontimeout-"));
+  const root = path.join(temp, "empty-repo");
+  fs.mkdirSync(root);
+  try {
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root, windowsHide: true });
+    const snap = await captureDisk(root);
+    expect(snap.managed).toBe(false);
+    expect(snap.reasons).not.toContain(SNAPSHOT_TIMEOUT_REASON);
+    expect(snap.reasons).toContain("无法完整读取 Git 仓库、HEAD 或索引（目录失效、超限或无提交）");
+    expect(verifySnapshot(snap)).toBe(true);
+  } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
 }, 15_000);

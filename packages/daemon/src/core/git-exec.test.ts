@@ -54,7 +54,7 @@ describe("git-exec", () => {
         const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
         try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
       }
-      fs.rmSync(temp, { recursive: true, force: true });
+      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 15_000);
 
@@ -111,7 +111,7 @@ describe("git-exec", () => {
         const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
         try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
       }
-      fs.rmSync(temp, { recursive: true, force: true });
+      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 15_000);
 
@@ -142,7 +142,7 @@ describe("git-exec", () => {
         const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
         try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
       }
-      fs.rmSync(temp, { recursive: true, force: true });
+      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }, 15_000);
 
