@@ -82,6 +82,7 @@
     "reloadTitle": "Reload (Shift+click for hard reload)",
     "reloadAriaLabel": "Reload",
     "addressAriaLabel": "Browser address bar",
+    "worktreeBadgeTitle": "Associated Worktree branch for local server: {{branch}}",
     "addressPlaceholder": "Enter URL or search…",
     "suggestionsAriaLabel": "History suggestions",
     "openSource": "Open source file",
@@ -160,6 +161,8 @@
   "autofill": {
     "filledToast": "Saved password filled",
     "fillFailedToast": "Failed to fill password",
+    "suggestImportLabel": "Sign-in field detected on {{origin}} with no saved passwords",
+    "suggestImportBtn": "Import passwords",
     "barLabel": "Fill with saved password ({{origin}})",
     "fillButton": "Fill {{username}}",
     "defaultAccount": "account",
@@ -301,5 +304,15 @@
       "importing": "Importing…",
       "import": "Import"
     }
+  },
+  "linkMenu": {
+    "ariaLabel": "Link actions",
+    "openInApp": "Open in Built-in Browser",
+    "openExternal": "Open in System Browser",
+    "copyLink": "Copy Link",
+    "openFile": "Open File",
+    "copyPath": "Copy Path",
+    "copied": "Copied to clipboard",
+    "copyFailed": "Failed to copy"
   }
 }

@@ -13,6 +13,7 @@ import { remarkChatFiles, type ChatFiles } from "../chat-files.js";
 import { rehypeRevisionHighlights } from "./revision-highlight.js";
 import { GenUiWidget } from "./GenUiWidget.js";
 import { ReferencePill } from "./ReferencePill.js";
+import { useLinkRouting } from "./LinkRoutingContext.js";
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -384,6 +385,9 @@ function MarkdownContentImpl(props: MarkdownContentProps) {
   onClickRevisionRef.current = props.onClickRevision;
   const openFileRef = useRef(props.files?.open);
   openFileRef.current = props.files?.open;
+  const linkRouting = useLinkRouting();
+  const linkRoutingRef = useRef(linkRouting);
+  linkRoutingRef.current = linkRouting;
   const normalized = useMemo(() => normalizeLatexDelimiters(props.content), [props.content]);
   const remarkPlugins = useMemo(
     () => {
@@ -409,7 +413,29 @@ function MarkdownContentImpl(props: MarkdownContentProps) {
   const components = useMemo(
     () => ({
       button: ({ node: _node, ...p }: React.ButtonHTMLAttributes<HTMLButtonElement> & { node?: unknown; "data-chat-file"?: string }) => (
-        <button {...p} type="button" onClick={event => p["data-chat-file"] && openFileRef.current?.(p["data-chat-file"], Number(event.currentTarget.dataset.chatLine) || undefined)} />
+        <button
+          {...p}
+          type="button"
+          onClick={(event) => {
+            const filePath = p["data-chat-file"];
+            if (!filePath) return;
+            const line = Number(event.currentTarget.dataset.chatLine) || undefined;
+            const openFn = () => openFileRef.current?.(filePath, line);
+            if (linkRoutingRef.current) {
+              linkRoutingRef.current.handleFileLinkEvent(filePath, event, openFn, line, "primary");
+              return;
+            }
+            openFn();
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            const filePath = p["data-chat-file"];
+            if (!filePath) return;
+            const line = Number(event.currentTarget.dataset.chatLine) || undefined;
+            const openFn = () => openFileRef.current?.(filePath, line);
+            linkRoutingRef.current?.handleFileLinkEvent(filePath, event, openFn, line, "middle");
+          }}
+        />
       ),
       pre: ({ node: _node, ...p }: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) => (
         <CodeBlockPre {...p} />
@@ -425,7 +451,24 @@ function MarkdownContentImpl(props: MarkdownContentProps) {
             </ReferencePill>
           );
         }
-        return <a {...p} target="_blank" rel="noreferrer" />;
+        const href = typeof p.href === "string" ? p.href : "";
+        return (
+          <a
+            {...p}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(event) => {
+              p.onClick?.(event);
+              if (event.defaultPrevented || !href) return;
+              linkRoutingRef.current?.handleHttpLinkEvent(href, event, "primary");
+            }}
+            onAuxClick={(event) => {
+              p.onAuxClick?.(event);
+              if (event.defaultPrevented || event.button !== 1 || !href) return;
+              linkRoutingRef.current?.handleHttpLinkEvent(href, event, "middle");
+            }}
+          />
+        );
       },
       table: ({ node: _node, ...p }: React.TableHTMLAttributes<HTMLTableElement> & { node?: unknown }) => (
         <div className="md-table-wrap">

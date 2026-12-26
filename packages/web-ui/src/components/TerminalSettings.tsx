@@ -4,8 +4,8 @@ import { fonts, shellNames, systemMonoFont, type TerminalPreferences } from "../
 import { IconClose, IconFolder, IconMinus, IconPlus, IconSettings } from "../icons.js";
 import { InspectorCompactSelect, type InspectorSelectOption } from "./InspectorSelect.js";
 
-const MIN_FONT_SIZE = 11;
-const MAX_FONT_SIZE = 24;
+const MIN_FONT_SIZE = 10;
+const MAX_FONT_SIZE = 28;
 
 export function TerminalSettings({
   prefs,

@@ -153,6 +153,11 @@ import { type Annotate, type CodeReference, type CodeSelection, type DiffAnchor,
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
 import { dataUrlToFile } from "./components/browser-utils.js";
+import { LinkRoutingProvider } from "./components/LinkRoutingContext.js";
+import {
+  resolveBrowserTabPartition,
+  sanitizeBrowserHomepage,
+} from "./browser-link-routing.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { GroupDigestEntry } from "./components/GroupDigestPanel.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
@@ -533,6 +538,10 @@ export function App() {
   const openBrowserTabsRef = useRef<BrowserTabDescriptor[]>([]);
   openBrowserTabsRef.current = openBrowserTabs;
   const activeBrowserTabIdRef = useRef(activeBrowserTabId);
+  const closeFileTabRef = useRef<((tabId: string) => void)>(() => {});
+  const closeBrowserTabRef = useRef<((tabId: string) => void)>(() => {});
+  const openBrowserTabRef = useRef<(() => void)>(() => {});
+  const createTerminalTabRef = useRef<(() => void)>(() => {});
   activeBrowserTabIdRef.current = activeBrowserTabId;
   const browserHostRef = useRef<BrowserTabHostHandle | null>(null);
   const [browserHistory, setBrowserHistory] = useState<BrowserHistoryEntry[]>(() => loadBrowserHistory());
@@ -629,12 +638,21 @@ export function App() {
   const palette = useCommandPalette(commandPaletteChord);
 
   const browserSettingsConfig = systemInfo?.settings.browser;
+  const browserSettingsConfigRef = useRef(browserSettingsConfig);
+  browserSettingsConfigRef.current = browserSettingsConfig;
   useEffect(() => {
     const bridge = (window as Window & { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
     if (!bridge || !browserSettingsConfig) return;
     void bridge.setIdentityMode?.(browserSettingsConfig.identityMode).catch(() => {});
     void bridge.setSitePermissions?.(browserSettingsConfig.sitePermissions).catch(() => {});
-  }, [browserSettingsConfig?.identityMode, browserSettingsConfig?.sitePermissions]);
+    void bridge.setRequireBiometric?.(Boolean(browserSettingsConfig.passwords?.requireBiometric)).catch(() => {});
+    void bridge.setExtensionsEnabled?.(Boolean(browserSettingsConfig.extensions?.enabled)).catch(() => {});
+  }, [
+    browserSettingsConfig?.identityMode,
+    browserSettingsConfig?.sitePermissions,
+    browserSettingsConfig?.passwords?.requireBiometric,
+    browserSettingsConfig?.extensions?.enabled,
+  ]);
 
   useEffect(() => {
     const bridge = (window as Window & { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
@@ -817,8 +835,14 @@ export function App() {
     attachments: pendingAttachments[activeChannelId], reply: replyTargets[activeChannelId], group: groupReplyDrafts[activeChannelId] };
   const currentSendInputs = useRef(sendInputs);
   currentSendInputs.current = sendInputs;
-  const terminalPrefs = useTerminalPreferences();
   const terminalSettingsConfig = systemInfo?.settings.terminal;
+  const saveTerminalConfig = useCallback(async (patch: import("@haoagent/shared").TerminalPreferencesPatch) => {
+    const res = await api.updateSettings({ terminal: patch });
+    if (res?.settings) {
+      setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+    }
+  }, []);
+  const terminalPrefs = useTerminalPreferences(terminalSettingsConfig, saveTerminalConfig);
   useEffect(() => {
     if (!terminalSettingsConfig || !window.__HAOAGENT_TERMINAL__?.setRuntimeConfig) return;
     void window.__HAOAGENT_TERMINAL__.setRuntimeConfig({
@@ -1254,6 +1278,28 @@ export function App() {
         e.preventDefault();
         reopenLastClosedTabRef.current();
         return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("browser.openNewTab", prefs))) {
+        e.preventDefault();
+        openBrowserTabRef.current();
+        return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("terminal.newTab", prefs))) {
+        e.preventDefault();
+        createTerminalTabRef.current();
+        return;
+      }
+      if (!isEditing && matchShortcutEvent(e, resolveShortcutChord("app.closeActiveTab", prefs))) {
+        if (activeBrowserTabIdRef.current) {
+          e.preventDefault();
+          closeBrowserTabRef.current(activeBrowserTabIdRef.current);
+          return;
+        }
+        if (activeFileTabIdRef.current) {
+          e.preventDefault();
+          closeFileTabRef.current(activeFileTabIdRef.current);
+          return;
+        }
       }
       if (matchShortcutEvent(e, resolveShortcutChord("chat.focusComposer", prefs))) {
         e.preventDefault();
@@ -1966,40 +2012,58 @@ export function App() {
       url = "",
       profileId: BrowserProfileId = "default",
       channelIdOverride?: string,
-      preferredMode: "full" | "split" | "pip" = "full"
+      preferredMode: "full" | "split" | "pip" = "full",
+      options?: { background?: boolean; applyHomepage?: boolean }
     ): string => {
       const targetChannelId = channelIdOverride || activeChannelRef.current || "";
-      const profile = getBrowserProfileById(profileId);
+      const bPrefs = browserSettingsConfigRef.current;
+      const targetChannel = targetChannelId ? channels.find((c) => c.id === targetChannelId) : undefined;
+      const targetProject = targetChannel?.projectId
+        ? projects.find((p) => p.id === targetChannel.projectId)
+        : undefined;
+      const effectiveUrl =
+        url || (options?.applyHomepage ? sanitizeBrowserHomepage(bPrefs?.homepage) : "");
+      const resolvedPart = resolveBrowserTabPartition(bPrefs, {
+        profileId,
+        repoRoot: targetProject?.root,
+        workspaceRoot: targetChannel?.workspaceRoot,
+      });
+      const fallbackProfile = getBrowserProfileById(resolvedPart.profileId);
       const tabId = `bt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const nextTab: BrowserTabDescriptor = {
         tabId,
         channelId: targetChannelId,
-        url,
-        title: url ? (() => { try { return new URL(url).host.replace(/^www\./i, ""); } catch { return tc("browser.webPage"); } })() : tc("browser.newTab"),
-        profileId: profile.id,
-        profilePartition: profile.partition,
-        loading: Boolean(url),
-        isNewTab: !url,
+        url: effectiveUrl,
+        title: effectiveUrl
+          ? (() => { try { return new URL(effectiveUrl).host.replace(/^www\./i, ""); } catch { return tc("browser.webPage"); } })()
+          : tc("browser.newTab"),
+        profileId: fallbackProfile.id,
+        profilePartition: resolvedPart.partition || fallbackProfile.partition,
+        loading: Boolean(effectiveUrl),
+        isNewTab: !effectiveUrl,
+        worktreeBranch: targetChannel?.worktreeBranch,
         controlOwner: "user",
         agentControlled: false,
       };
       setOpenBrowserTabs((prev) => [...prev, nextTab]);
-      setActiveBrowserTabId(tabId);
-      const resolvedMode =
-        preferredMode === "split" && window.innerWidth < 960 ? "pip" : preferredMode;
-      setBrowserLayoutMode(resolvedMode);
-      if (resolvedMode === "full") {
-        setActiveFileTabId("");
-      }
-      terminalsSelectRef.current("");
-      closeSettings();
-      setWorkspaceView("chat");
-      if (!url) {
-        window.setTimeout(() => browserHostRef.current?.focusAddressBar(tabId), 60);
+      if (!options?.background) {
+        setActiveBrowserTabId(tabId);
+        const resolvedMode =
+          preferredMode === "split" && window.innerWidth < 960 ? "pip" : preferredMode;
+        setBrowserLayoutMode(resolvedMode);
+        if (resolvedMode === "full") {
+          setActiveFileTabId("");
+        }
+        terminalsSelectRef.current("");
+        closeSettings();
+        setWorkspaceView("chat");
+        if (!effectiveUrl) {
+          window.setTimeout(() => browserHostRef.current?.focusAddressBar(tabId), 60);
+        }
       }
       return tabId;
     },
-    [tc]
+    [tc, channels, projects]
   );
 
   const closeBrowserTab = useCallback((tabId: string, e?: React.MouseEvent) => {
@@ -2009,6 +2073,15 @@ export function App() {
     setActiveBrowserTabId((curr) => (curr === tabId ? next[next.length - 1]?.tabId ?? "" : curr));
     setPinnedTabKeys((prev) => prev.filter((k) => k !== browserTabKey(tabId)));
   }, []);
+
+  closeFileTabRef.current = (tabId: string) => { void closeFileTab(tabId); };
+  closeBrowserTabRef.current = (tabId: string) => closeBrowserTab(tabId);
+  openBrowserTabRef.current = () => {
+    openBrowserTab("", "default", undefined, "full", { applyHomepage: true });
+  };
+  createTerminalTabRef.current = () => {
+    if (terminals.available) terminals.create();
+  };
 
   const handleBrowserMetaChange = useCallback((tabId: string, meta: BrowserPaneMeta) => {
     setOpenBrowserTabs((prev) =>
@@ -5187,6 +5260,20 @@ export function App() {
   })();
 
   return (
+    <LinkRoutingProvider
+      linkRouting={browserSettingsConfig?.linkRouting}
+      linkClick={browserSettingsConfig?.linkClick}
+      onOpenInEmbedded={(url, opts) => {
+        openBrowserTab(
+          url,
+          "default",
+          undefined,
+          opts.mode === "split" ? "split" : "full",
+          { background: opts.background }
+        );
+      }}
+      onToast={showToastMsg}
+    >
     <div className={`shell${child ? " single-session" : ""}${showSidebar ? " sidebar-open" : ""}${window.__HAOAGENT_WINDOWS_TITLEBAR__ ? " windows-titlebar" : ""}`}
       style={{
         "--sidebar-user-width": leftPanelWidth === null ? undefined : `${leftPanelWidth}px`,
@@ -5403,7 +5490,7 @@ export function App() {
                     className="new-session-bot-main new-session-project-main"
                     onClick={() => {
                       setShowNewSessionMenu(false);
-                      openBrowserTab("");
+                      openBrowserTab("", "default", undefined, "full", { applyHomepage: true });
                     }}
                   >
                     <IconGlobe size={15} />
@@ -8583,6 +8670,7 @@ export function App() {
                   onAnnotate={targetChannel ? anchor => annotate(targetChannel, anchor) : undefined}
                   sharedGit={tab.channelId === activeChannelId ? git : undefined}
                   hidden={isHidden}
+                  reviewDefaults={systemInfo?.settings.git?.reviewDefaults}
                   onOpenFile={(relPath) => {
                     if (targetChannel) openChannelFileInCenter(targetChannel, relPath, true, "workspace");
                   }}
@@ -8609,7 +8697,7 @@ export function App() {
               />
             );
           })}
-          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
+          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
             remoteHosts={remote.hosts} onOpenRemoteTerminal={openRemoteTerminal}
             onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         </main>
@@ -8668,7 +8756,8 @@ export function App() {
               url || "",
               profileId || "default",
               undefined,
-              activeBrowserTabIdRef.current ? browserLayoutModeRef.current : "full"
+              activeBrowserTabIdRef.current ? browserLayoutModeRef.current : "full",
+              { applyHomepage: !url }
             )
           }
           onCloseTab={(tabId) => closeBrowserTab(tabId)}
@@ -8685,7 +8774,7 @@ export function App() {
           />
         )}
 
-        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
+        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         {/* Right Inspector Panel */}
         {sideVisible && sideSource && activeChannel && (
           <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name}
@@ -8932,6 +9021,7 @@ export function App() {
         onSave={saveProject} onRemove={() => void removeProject(projectSettings)} onClose={() => setProjectSettings(null)} />}
       {workspaceTarget && <WorkspaceDialog key={workspaceTarget.kind === "project" ? workspaceTarget.project.id : workspaceTarget.kind === "add" ? `add:${workspaceTarget.source ?? "local"}:${workspaceTarget.hostId ?? ""}` : workspaceTarget.kind}
         target={workspaceTarget} bots={enabledBots} projects={projects} remoteHosts={remote.hosts}
+        gitPreferences={systemInfo?.settings.git}
         onConnectRemoteHost={connectRemoteHostById}
         onProject={project => setWorkspaceTarget({ kind: "project", project })}
         onOpenRemoteTerminal={openProjectRemoteTerminal}
@@ -9196,6 +9286,7 @@ export function App() {
           host={remote.hosts.find(h => h.id === remote.prompt?.hostId)} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
+    </LinkRoutingProvider>
   );
 }
 
@@ -9203,6 +9294,7 @@ function GitChangesTabHost(props: {
   tab: OpenFileTab;
   channel?: ChannelRecord;
   sharedGit?: ReturnType<typeof useGitWorkspace>;
+  reviewDefaults?: import("@haoagent/shared").GitPreferences["reviewDefaults"];
   onAnnotate?: Annotate;
   hidden: boolean;
   onOpenFile: (relPath: string) => void;
@@ -9223,6 +9315,7 @@ function GitChangesTabHost(props: {
       focusPath={props.tab.gitChanges?.focusPath}
       focusNonce={props.tab.gitChanges?.focusNonce}
       hidden={props.hidden}
+      reviewDefaults={props.reviewDefaults}
       onOpenFile={props.onOpenFile}
       onAnnotate={props.onAnnotate}
       onToast={props.onToast}

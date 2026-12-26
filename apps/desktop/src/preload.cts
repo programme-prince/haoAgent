@@ -111,6 +111,10 @@ contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
     ipcRenderer.invoke("haoagent:browser-update-shortcuts", bindings),
   setIdentityMode: (mode: "clean" | "native") =>
     ipcRenderer.invoke("haoagent:browser-set-identity-mode", mode),
+  setRequireBiometric: (enabled: boolean) =>
+    ipcRenderer.invoke("haoagent:browser-set-require-biometric", enabled),
+  setExtensionsEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke("haoagent:browser-set-extensions-enabled", enabled),
   clearCookies: (partition: string, scope: "all" | "google") =>
     ipcRenderer.invoke("haoagent:browser-clear-cookies", { partition, scope }),
   getBiometricStatus: () => ipcRenderer.invoke("haoagent:browser-biometric-status"),

@@ -86,6 +86,14 @@
     "emptyHint": "Add common build, test, or inspection commands above for one-click execution.",
     "editAria": "Edit command",
     "deleteAria": "Delete command",
+    "configuredTitle": "Configured quick commands",
+    "insertBtn": "Insert",
+    "insertOnlyTitle": "Insert into terminal without pressing Enter",
+    "scopes": {
+      "global": "Global",
+      "project": "Project",
+      "host": "Remote host"
+    },
     "errors": {
       "saveFailed": "Failed to save favorites. Check local storage."
     }

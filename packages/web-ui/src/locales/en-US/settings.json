@@ -929,6 +929,8 @@
       "addedToast": "Quick command added",
       "deleteTitle": "Delete quick command",
       "empty": "No saved quick commands yet. Click Add command above.",
+      "autoRunLabel": "Auto-run on execute",
+      "insertOnlyBadge": "Insert only",
       "scopes": { "all": "All scopes", "global": "Global", "project": "Project", "host": "Remote host" }
     }
   },
@@ -1212,6 +1214,8 @@
     "backendLabel": "Browser backend",
     "backendEmbedded": "Embedded browser",
     "backendSystemChrome": "Real Chrome (Extension relay)",
+    "backendSystemChromeReserved": "Automatic backend switching is not wired into the browser toolchain yet; relay status and token remain available.",
+    "reservedBadge": "Reserved",
     "wsUrlLabel": "WebSocket URL",
     "tokenLabel": "Relay token",
     "show": "Show",

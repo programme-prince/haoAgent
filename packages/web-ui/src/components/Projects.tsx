@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  formatBranchSuggestion,
   getModelReasoningEffortOptions,
   getReasoningEffortMeta,
   type BotConfig,
   type ChannelRecord,
+  type GitPreferences,
   type GitWorkspace,
   type InteractiveRuntimeType,
   type ProjectRecord,
@@ -630,6 +632,7 @@ export function WorkspaceDialog(props: {
   target: WorkspaceTarget; projects: ProjectRecord[]; bots: BotConfig[]; busy: boolean;
   runtimes: RuntimeChoice[];
   remoteHosts: RemoteHostSummary[];
+  gitPreferences?: GitPreferences;
   onConnectRemoteHost?: (hostId: string) => Promise<void> | void;
   onProject: (project: ProjectRecord) => void;
   onOpenRemoteTerminal?: (project: ProjectRecord) => void;
@@ -669,7 +672,17 @@ export function WorkspaceDialog(props: {
   const bot = bots.find(b => b.id === botId);
   const [initialization, setInitialization] = useState("");
   const [branch, setBranch] = useState("");
+  const [gitUserName, setGitUserName] = useState("");
   const [mode, setMode] = useState<string>(target.kind === "bot" || (target.kind === "channel" && !target.current) ? "new" : defaults?.directory ?? "current");
+  useEffect(() => {
+    if (mode !== "new" || props.gitPreferences?.branchPrefixMode !== "git-user") return;
+    let live = true;
+    api.getGitIdentity().then((res) => { if (live) setGitUserName(res.name || ""); }).catch(() => {});
+    return () => { live = false; };
+  }, [mode, props.gitPreferences?.branchPrefixMode]);
+  const normalizedBranch = props.gitPreferences
+    ? (formatBranchSuggestion(branch, props.gitPreferences, gitUserName) || branch.trim())
+    : branch.trim();
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
   const busy = props.busy || adding;
@@ -799,7 +812,7 @@ export function WorkspaceDialog(props: {
           props.onAdded((await api.addProject(root.trim())).project);
         }
       } else if (bot && runtime) {
-        const worktree = mode === "current" ? undefined : mode === "new" ? { branch: branch.trim(), initializeWith: selectedAction?.id } : { path: mode };
+        const worktree = mode === "current" ? undefined : mode === "new" ? { branch: normalizedBranch, initializeWith: selectedAction?.id } : { path: mode };
         await props.onCreate(bot.id, runtime.type, {
           projectId,
           sourceChannelId,
@@ -1145,7 +1158,10 @@ export function WorkspaceDialog(props: {
             {existing && <div className="project-location">{mode}</div>}
           </div>
           {mode === "new" && git && <div className="field"><label htmlFor="project-branch">{t("workspace.newBranchLabel", { branch: git.branch })}</label>
-            <input id="project-branch" autoFocus maxLength={160} value={branch} required placeholder="feature/…" onChange={e => setBranch(e.target.value)} /></div>}
+            <input id="project-branch" autoFocus maxLength={160} value={branch} required placeholder="feature/…" onChange={e => setBranch(e.target.value)} />
+            {normalizedBranch && normalizedBranch !== branch.trim() && (
+              <div className="project-location">{t("workspace.branchNormalizedPreview", { branch: normalizedBranch })}</div>
+            )}</div>}
           {mode === "new" && git && !isRemoteProject && !!actions.length && <div className="field">
             <label htmlFor="project-initialization">{t("workspace.initBeforeStartLabel")}</label>
             <FormSelect

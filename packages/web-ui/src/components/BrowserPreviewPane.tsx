@@ -8,7 +8,8 @@ import type {
   BrowserProfileId,
   DesktopBrowserBridge,
 } from "@haoagent/shared";
-import { IconBot, IconCheck, IconChevronDown, IconChevronUp, IconClose, IconImport, IconKey, IconPause, IconPlay, IconRefresh, IconSearch } from "../icons.js";
+import { IconBot, IconCheck, IconChevronDown, IconChevronUp, IconClose, IconGitFork, IconImport, IconKey, IconPause, IconPlay, IconRefresh, IconSearch } from "../icons.js";
+import { isLocalhostUrl } from "../browser-link-routing.js";
 import {
   BROWSER_PROFILES,
   GRAB_CANCEL_TOKEN,
@@ -114,8 +115,12 @@ export const BrowserPreviewPane = forwardRef<
     mode?: "preview" | "browser";
     initialUrl: string;
     initialProfileId?: BrowserProfileId;
+    initialPartition?: string;
     defaultZoom?: number;
     defaultSearchEngine?: BrowserSearchEngine;
+    suggestImportOnLogin?: boolean;
+    worktreeBranch?: string;
+    showLocalhostWorktreeBadge?: boolean;
     localFileUrl?: string;
     sourceRelPath?: string;
     fileName: string;
@@ -167,6 +172,10 @@ export const BrowserPreviewPane = forwardRef<
   const [profile, setProfile] = useState<BrowserProfileOption>(() =>
     getBrowserProfileById(props.initialProfileId)
   );
+  const activePartition =
+    props.initialPartition && profile.id === (props.initialProfileId ?? "default")
+      ? props.initialPartition
+      : profile.partition;
   const [currentUrl, setCurrentUrl] = useState(props.initialUrl);
   const [pageTitle, setPageTitle] = useState(props.initialUrl ? props.fileName : t("tabs.newTab"));
   const [pageFavicon, setPageFavicon] = useState<string | undefined>(undefined);
@@ -282,9 +291,9 @@ export const BrowserPreviewPane = forwardRef<
       guestId: guestIdRef.current,
       loading: isLoading,
       profileId: profile.id,
-      profilePartition: profile.partition,
+      profilePartition: activePartition,
     });
-  }, [currentUrl, pageTitle, pageFavicon, isLoading, isNewTab, profile.id, profile.partition, webviewReady, t]);
+  }, [currentUrl, pageTitle, pageFavicon, isLoading, isNewTab, profile.id, activePartition, webviewReady, t]);
 
   const resolveReadyWaiters = useCallback((id: number | undefined) => {
     const waiters = readyWaitersRef.current.splice(0, readyWaitersRef.current.length);
@@ -498,7 +507,7 @@ export const BrowserPreviewPane = forwardRef<
       wv.removeEventListener("found-in-page", onFoundInPage);
       wv.removeEventListener("console-message", onConsoleMessage);
     };
-  }, [isElectron, webviewSrc, profile.partition, syncDisplayAddress, recordHistory, resolveReadyWaiters]);
+  }, [isElectron, webviewSrc, activePartition, syncDisplayAddress, recordHistory, resolveReadyWaiters]);
 
   // Listen for iframe postMessage grabber results (web fallback)
   useEffect(() => {
@@ -1049,6 +1058,18 @@ export const BrowserPreviewPane = forwardRef<
               }
             }}
           />
+          {props.showLocalhostWorktreeBadge !== false &&
+            props.worktreeBranch &&
+            isLocalhostUrl(currentUrl) && (
+              <span
+                className="settings-mini-pill"
+                title={t("toolbar.worktreeBadgeTitle", { branch: props.worktreeBranch })}
+                style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, marginLeft: 4 }}
+              >
+                <IconGitFork size={11} />
+                <span>{props.worktreeBranch}</span>
+              </span>
+            )}
           {addressSuggestions.length > 0 && (
             <div className="browser-address-suggest" role="listbox" aria-label={t("toolbar.suggestionsAriaLabel")}>
               {addressSuggestions.map((item) => (
@@ -1135,7 +1156,7 @@ export const BrowserPreviewPane = forwardRef<
           )}
           {!props.hidden && !isNewTab && desktopBridge?.recordingFrame && (
             <PreviewRecorder
-              key={JSON.stringify([props.recordingChannelId, props.initialUrl, profile.partition])}
+              key={JSON.stringify([props.recordingChannelId, props.initialUrl, activePartition])}
               channelId={props.recordingChannelId}
               disabled={!webviewReady || isLoading || Boolean(loadError) || grabActive || Boolean(annotatorImage)}
               webviewRef={webviewRef}
@@ -1446,7 +1467,7 @@ export const BrowserPreviewPane = forwardRef<
                       onClick={() => {
                         setMenuOpen(false);
                         setMenuSubpanel("none");
-                        props.onOpenImport?.(profile.partition);
+                        props.onOpenImport?.(activePartition);
                       }}
                     >
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -1601,7 +1622,7 @@ export const BrowserPreviewPane = forwardRef<
               <button
                 type="button"
                 className="btn sm"
-                onClick={() => props.onOpenImport?.(profile.partition)}
+                onClick={() => props.onOpenImport?.(activePartition)}
               >
                 {t("assist.importCookies")}
               </button>
@@ -1615,7 +1636,7 @@ export const BrowserPreviewPane = forwardRef<
         </div>
       )}
 
-      {/* Password Autofill Suggestion Bar (Phase 4) */}
+      {/* Password Autofill / Login Import Suggestion Bar (Phase 4) */}
       {!isPip && props.autofillMatch && props.autofillMatch.entries.length > 0 && (
         <div className="browser-autofill-bar">
           <div className="browser-autofill-info">
@@ -1639,6 +1660,34 @@ export const BrowserPreviewPane = forwardRef<
           </div>
         </div>
       )}
+      {!isPip &&
+        props.autofillMatch &&
+        props.autofillMatch.entries.length === 0 &&
+        props.autofillMatch.suggestImport &&
+        props.suggestImportOnLogin !== false &&
+        props.onOpenImport && (
+          <div className="browser-autofill-bar">
+            <div className="browser-autofill-info">
+              <IconImport size={13} />
+              <span>{t("autofill.suggestImportLabel", { origin: props.autofillMatch.origin })}</span>
+            </div>
+            <div className="browser-autofill-actions">
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={() => {
+                  props.onOpenImport?.(activePartition);
+                  props.onDismissAutofill?.();
+                }}
+              >
+                {t("autofill.suggestImportBtn")}
+              </button>
+              <button type="button" className="icon-btn" title={t("autofill.dismiss")} onClick={props.onDismissAutofill}>
+                <IconClose size={12} />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Viewport Host */}
       <div className={`browser-viewport-area ${viewportPreset.width && !isNewTab ? "is-framed" : ""}`}>
@@ -1647,17 +1696,18 @@ export const BrowserPreviewPane = forwardRef<
             history={mergedHistory}
             profileLabel={t(PROFILE_LABEL_KEYS[profile.id])}
             canImport={Boolean(props.onOpenImport)}
+            suggestImportOnLogin={props.suggestImportOnLogin}
             onNavigate={navigateTo}
-            onOpenImport={props.onOpenImport ? () => props.onOpenImport?.(profile.partition) : undefined}
+            onOpenImport={props.onOpenImport ? () => props.onOpenImport?.(activePartition) : undefined}
           />
         ) : (
         <div className={`browser-frame-box ${viewportPreset.width ? "is-framed" : ""}`} style={viewportFrameStyle}>
           {isElectron ? (
             React.createElement("webview", {
-              key: profile.partition,
+              key: activePartition,
               ref: webviewRef as unknown as React.Ref<HTMLElement>,
               src: webviewSrc,
-              partition: profile.partition,
+              partition: activePartition,
               className: "browser-webview",
             })
           ) : (

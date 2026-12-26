@@ -15,14 +15,15 @@ export function revealAnchor(container: HTMLElement | null, anchor: DiffAnchor) 
   });
 }
 
-export function ReviewGuide({ channelId, files, onJump, onAnnotate }: {
+export function ReviewGuide({ channelId, files, defaultOpen, onJump, onAnnotate }: {
   channelId: string;
   files: GuideFile[];
+  defaultOpen?: boolean;
   onJump: (anchor: DiffAnchor) => void;
   onAnnotate?: Annotate;
 }) {
   const { t } = useTranslation("editor");
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(defaultOpen));
   const [paths, setPaths] = useState<string[]>([]);
   const [result, setResult] = useState<{ version: string; steps: Step[] }>();
   const [pending, setPending] = useState(false);

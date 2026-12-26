@@ -55,7 +55,7 @@ export function quotedPath(path: string, shell: TerminalShell) {
 }
 
 export type OpenTerminalFile = (path: string, line?: number) => void;
-export function fileLinks(term: Terminal, row: number, cwd: string, open: OpenTerminalFile): ILink[] {
+function readWrappedRow(term: Terminal, row: number): { text: string; cells: { x: number; y: number }[] } {
   const buffer = term.buffer.active;
   let first = row - 1;
   while (first > 0 && buffer.getLine(first)?.isWrapped && row - first < 64) first--;
@@ -73,6 +73,16 @@ export function fileLinks(term: Terminal, row: number, cwd: string, open: OpenTe
       for (let i = 0; i < chars.length; i++) cells.push({ x: x + 1, y: y + 1 });
     }
   }
+  return { text, cells };
+}
+export function fileLinks(
+  term: Terminal,
+  row: number,
+  cwd: string,
+  open: OpenTerminalFile,
+  onActivate?: (event: MouseEvent, path: string, line?: number) => void
+): ILink[] {
+  const { text, cells } = readWrappedRow(term, row);
   const links: ILink[] = [];
   const pattern = /(?<![^\s('"`\[])(?:[a-z]:[\\/]|\/(?:mnt\/)?[a-z]\/)[^<>:"|?*\r\n]+?\.[a-z0-9]{1,12}(?=$|[\s)'"`,:;#\]])|(?<![^\s('"`\[])(?:[\w.\-\u0080-\uffff]+[\\/])*[\w.\-\u0080-\uffff]+\.[a-z0-9]{1,12}/gi;
   for (const match of text.matchAll(pattern)) {
@@ -83,8 +93,34 @@ export function fileLinks(term: Terminal, row: number, cwd: string, open: OpenTe
     const file = match[0].replace(/^\/(?:mnt\/)?([a-z])\//i, "$1:/");
     const path = resolveChatFile(/^(?:[a-z]:|\/)/i.test(file) ? file : `${cwd}/${file}`, { root: cwd, paths: [], open });
     if (!path) continue;
+    const lineNum = Number(suffix[1]) || undefined;
     links.push({ text: raw, range: { start: cells[index], end: cells[index + raw.length - 1] },
-      activate: () => open(path, Number(suffix[1]) || undefined) });
+      activate: (event) => {
+        if (onActivate) onActivate(event, path, lineNum);
+        else open(path, lineNum);
+      } });
+  }
+  return links;
+}
+export function httpLinks(
+  term: Terminal,
+  row: number,
+  onActivate: (event: MouseEvent, url: string) => void
+): ILink[] {
+  const { text, cells } = readWrappedRow(term, row);
+  const links: ILink[] = [];
+  const pattern = /https?:\/\/[^\s<>"'`\])}>]+/gi;
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index;
+    const raw = match[0].replace(/[.,;:!?]+$/, "");
+    if (!raw || raw.length < 10) continue;
+    const endIdx = index + raw.length - 1;
+    if (!cells[index] || !cells[endIdx]) continue;
+    links.push({
+      text: raw,
+      range: { start: cells[index], end: cells[endIdx] },
+      activate: (event) => onActivate(event, raw),
+    });
   }
   return links;
 }

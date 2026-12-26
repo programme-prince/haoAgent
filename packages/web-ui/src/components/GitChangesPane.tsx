@@ -58,7 +58,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
   const [sideBySide, setSideBySide] = useState(
     () => props.reviewDefaults?.diffLayout === "side-by-side"
   );
-  const [wordWrap, setWordWrap] = useState(() => props.reviewDefaults?.wordWrap ?? true);
+  const [wordWrap, setWordWrap] = useState(() => props.reviewDefaults?.wordWrap ?? false);
   const [showWhitespace, setShowWhitespace] = useState(
     () => props.reviewDefaults?.showWhitespace ?? false
   );
@@ -318,7 +318,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
         <span className="review-count">{t("changesPane.readProgress", { read: progress.count, total: changes.length })}{progress.temporary && ` · ${t("changesPane.thisSessionOnly")}`}</span>
       </div>
       {changes.length > 0 && !hidden && <ReviewGuide key={progressKey} channelId={channelId}
-        files={guideFiles} onAnnotate={props.onAnnotate}
+        files={guideFiles} defaultOpen={props.reviewDefaults?.autoOpenReviewGuide} onAnnotate={props.onAnnotate}
         onJump={anchor => {
           setExpanded(prev => new Set(prev).add(anchor.path));
           revealAnchor(cardRefs.current.get(anchor.path) ?? null, anchor);

@@ -333,12 +333,6 @@ export const BrowserTabHost = React.forwardRef<
       if (key === "l" && activeTabIdRef.current) {
         e.preventDefault();
         paneRefs.current.get(activeTabIdRef.current)?.focusAddressBar();
-      } else if (key === "t") {
-        e.preventDefault();
-        onNewTabRef.current();
-      } else if (key === "w" && activeTabIdRef.current) {
-        e.preventDefault();
-        onCloseTabRef.current(activeTabIdRef.current);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -453,8 +447,12 @@ export const BrowserTabHost = React.forwardRef<
             mode="browser"
             initialUrl={tab.url}
             initialProfileId={tab.profileId}
+            initialPartition={tab.profilePartition}
             defaultZoom={props.browserPrefs?.defaultZoom}
             defaultSearchEngine={props.browserPrefs?.searchEngine}
+            suggestImportOnLogin={props.browserPrefs?.suggestImportOnLogin ?? true}
+            worktreeBranch={tab.worktreeBranch}
+            showLocalhostWorktreeBadge={props.browserPrefs?.localhostWorktreeBadge !== false}
             fileName={tab.title || t("tabs.newTab")}
             hidden={!isActive}
             layoutMode={layoutMode}

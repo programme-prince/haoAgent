@@ -47,6 +47,7 @@ export function TerminalSettingsPanel(props: {
   const [newCmdLabel, setNewCmdLabel] = useState("");
   const [newCmdText, setNewCmdText] = useState("");
   const [newCmdScope, setNewCmdScope] = useState<TerminalQuickCommandScope>("global");
+  const [newCmdAutoRun, setNewCmdAutoRun] = useState(true);
 
   useEffect(() => setDirDraft(prefs.defaultDirectory), [prefs.defaultDirectory]);
   useEffect(() => setWordSepDraft(prefs.wordSeparator), [prefs.wordSeparator]);
@@ -148,11 +149,13 @@ export function TerminalSettingsPanel(props: {
       label: newCmdLabel.trim(),
       command: newCmdText.trim(),
       scope: newCmdScope,
+      autoRun: newCmdAutoRun,
       createdAt: Date.now(),
     };
     await save({ quickCommands: [...prefs.quickCommands, nextItem] });
     setNewCmdLabel("");
     setNewCmdText("");
+    setNewCmdAutoRun(true);
     setShowAddCmd(false);
     props.onToast(t("terminal.quickCommands.addedToast"));
   };
@@ -316,26 +319,6 @@ export function TerminalSettingsPanel(props: {
         <div className="settings-kv-list">
           <div className="settings-kv-row">
             <div className="settings-kv-info">
-              <div className="settings-kv-label">{t("terminal.gpu.label")}</div>
-              <div className="settings-kv-desc">{t("terminal.gpu.desc")}</div>
-            </div>
-            <div className="settings-segmented">
-              {(["auto", "on", "off"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  disabled={saving}
-                  className={`settings-seg-btn ${prefs.gpuAcceleration === mode ? "active" : ""}`}
-                  onClick={() => void save({ gpuAcceleration: mode })}
-                >
-                  {t(`terminal.gpu.modes.${mode}`)}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="settings-kv-row">
-            <div className="settings-kv-info">
               <div className="settings-kv-label">{t("terminal.contrast.label")}</div>
               <div className="settings-kv-desc">{t("terminal.contrast.desc")}</div>
             </div>
@@ -386,22 +369,6 @@ export function TerminalSettingsPanel(props: {
               <span className="settings-switch-slider" />
             </label>
           </div>
-
-          <div className="settings-kv-row">
-            <div className="settings-kv-info">
-              <div className="settings-kv-label">{t("terminal.imagePreview.label")}</div>
-              <div className="settings-kv-desc">{t("terminal.imagePreview.desc")}</div>
-            </div>
-            <label className="settings-switch">
-              <input
-                type="checkbox"
-                checked={prefs.paneHeaderImagePreview}
-                disabled={saving}
-                onChange={(e) => void save({ paneHeaderImagePreview: e.target.checked })}
-              />
-              <span className="settings-switch-slider" />
-            </label>
-          </div>
         </div>
       </div>
 
@@ -422,7 +389,7 @@ export function TerminalSettingsPanel(props: {
                 className="btn-secondary"
                 disabled={saving}
                 onClick={() =>
-                  void save({ scrollSensitivity: 1.15, fastScrollSensitivity: 5, tuiScrollMultiplier: 1 })
+                  void save({ scrollSensitivity: 1.15, fastScrollSensitivity: 5 })
                 }
               >
                 {t("terminal.scrollSpeed.reset")}
@@ -455,20 +422,6 @@ export function TerminalSettingsPanel(props: {
                   step={1}
                   value={prefs.fastScrollSensitivity}
                   onChange={(e) => void save({ fastScrollSensitivity: Number(e.target.value) })}
-                />
-              </div>
-              <div className="settings-slider-card">
-                <div className="settings-slider-head">
-                  <span>{t("terminal.scrollSpeed.tui")}</span>
-                  <strong>{prefs.tuiScrollMultiplier}x</strong>
-                </div>
-                <input
-                  type="range"
-                  min={1}
-                  max={10}
-                  step={1}
-                  value={prefs.tuiScrollMultiplier}
-                  onChange={(e) => void save({ tuiScrollMultiplier: Number(e.target.value) })}
                 />
               </div>
             </div>
@@ -766,13 +719,23 @@ export function TerminalSettingsPanel(props: {
               onChange={(e) => setNewCmdText(e.target.value)}
               style={{ fontFamily: "var(--font-mono, monospace)" }}
             />
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-              <button type="button" className="btn-secondary" onClick={() => setShowAddCmd(false)}>
-                {t("common.cancel")}
-              </button>
-              <button type="submit" className="btn-primary" disabled={saving || !newCmdLabel.trim() || !newCmdText.trim()}>
-                {t("common.save")}
-              </button>
+            <div style={{ display: "flex", gap: 8, justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={newCmdAutoRun}
+                  onChange={(e) => setNewCmdAutoRun(e.target.checked)}
+                />
+                <span>{t("terminal.quickCommands.autoRunLabel")}</span>
+              </label>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" className="btn-secondary" onClick={() => setShowAddCmd(false)}>
+                  {t("common.cancel")}
+                </button>
+                <button type="submit" className="btn-primary" disabled={saving || !newCmdLabel.trim() || !newCmdText.trim()}>
+                  {t("common.save")}
+                </button>
+              </div>
             </div>
           </form>
         )}
@@ -787,6 +750,9 @@ export function TerminalSettingsPanel(props: {
                   <div className="settings-kv-label">
                     <span>{cmd.label}</span>
                     <span className="settings-mini-pill">{t(`terminal.quickCommands.scopes.${cmd.scope}`)}</span>
+                    {cmd.autoRun === false && (
+                      <span className="settings-mini-pill">{t("terminal.quickCommands.insertOnlyBadge")}</span>
+                    )}
                   </div>
                   <div className="settings-kv-desc" style={{ fontFamily: "var(--font-mono, monospace)" }}>
                     {cmd.command}

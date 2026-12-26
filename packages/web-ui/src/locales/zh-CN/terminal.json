@@ -86,6 +86,14 @@
     "emptyHint": "在上方输入常用构建、测试或巡检命令，保存后即可一键发送。",
     "editAria": "编辑命令",
     "deleteAria": "删除命令",
+    "configuredTitle": "设置页快捷命令库",
+    "insertBtn": "填入",
+    "insertOnlyTitle": "仅填入终端，不自动回车执行",
+    "scopes": {
+      "global": "全局",
+      "project": "项目",
+      "host": "远程主机"
+    },
     "errors": {
       "saveFailed": "收藏保存失败，请检查本地存储"
     }

@@ -33,6 +33,7 @@ import {
 } from "../file-tree-drag.js";
 import { findExpandedLazyDirs, hydrateExpandedLazyDirs, mergeLazySubtree } from "../chat-files.js";
 import { baseNameSelection, validateRename } from "../file-tree-rename.js";
+import { matchShortcutEvent, resolveShortcutChord } from "../shortcuts/registry.js";
 import {
   EMPTY_FILE_TREE_SELECTION,
   collectFilterAncestorPaths,
@@ -1275,7 +1276,7 @@ export function Inspector(props: {
                   setSelection(EMPTY_FILE_TREE_SELECTION);
                   return;
                 }
-                if (event.key === "Delete") {
+                if (matchShortcutEvent(event.nativeEvent, resolveShortcutChord("files.delete", props.systemInfo?.settings.shortcuts))) {
                   event.preventDefault();
                   event.stopPropagation();
                   // Always follow the active selection set (never a deselected
@@ -1284,7 +1285,7 @@ export function Inspector(props: {
                   if (targets.length > 0) openDeleteForNodes(targets);
                   return;
                 }
-                if (event.key === "F2" && editable && selection.selected.size <= 1 && (selection.selected.size === 0 || isSelected)) {
+                if (matchShortcutEvent(event.nativeEvent, resolveShortcutChord("files.rename", props.systemInfo?.settings.shortcuts)) && editable && selection.selected.size <= 1 && (selection.selected.size === 0 || isSelected)) {
                   event.preventDefault();
                   setRenaming(node.path);
                 }

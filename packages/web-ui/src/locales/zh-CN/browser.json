@@ -82,6 +82,7 @@
     "reloadTitle": "刷新 (Shift+点击硬刷新)",
     "reloadAriaLabel": "刷新",
     "addressAriaLabel": "浏览器地址栏",
+    "worktreeBadgeTitle": "当前本地服务关联 Worktree 分支：{{branch}}",
     "addressPlaceholder": "输入网址或搜索关键词…",
     "suggestionsAriaLabel": "历史记录建议",
     "openSource": "打开源文件",
@@ -160,6 +161,8 @@
   "autofill": {
     "filledToast": "已填充已保存的密码",
     "fillFailedToast": "填充失败",
+    "suggestImportLabel": "检测到 {{origin}} 登录框，当前暂无已保存密码",
+    "suggestImportBtn": "导入浏览器密码",
     "barLabel": "使用已保存密码填充（{{origin}}）",
     "fillButton": "填充 {{username}}",
     "defaultAccount": "账号",
@@ -301,5 +304,15 @@
       "importing": "正在导入…",
       "import": "导入"
     }
+  },
+  "linkMenu": {
+    "ariaLabel": "链接操作",
+    "openInApp": "在内置浏览器中打开",
+    "openExternal": "在系统浏览器中打开",
+    "copyLink": "复制链接",
+    "openFile": "打开文件",
+    "copyPath": "复制路径",
+    "copied": "已复制到剪贴板",
+    "copyFailed": "复制失败"
   }
 }
