@@ -824,8 +824,14 @@ export function App() {
     attachments: pendingAttachments[activeChannelId], reply: replyTargets[activeChannelId], group: groupReplyDrafts[activeChannelId] };
   const currentSendInputs = useRef(sendInputs);
   currentSendInputs.current = sendInputs;
-  const terminalPrefs = useTerminalPreferences();
   const terminalSettingsConfig = systemInfo?.settings.terminal;
+  const saveTerminalConfig = useCallback(async (patch: import("@haoagent/shared").TerminalPreferencesPatch) => {
+    const res = await api.updateSettings({ terminal: patch });
+    if (res?.settings) {
+      setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+    }
+  }, []);
+  const terminalPrefs = useTerminalPreferences(terminalSettingsConfig, saveTerminalConfig);
   useEffect(() => {
     if (!terminalSettingsConfig || !window.__HAOAGENT_TERMINAL__?.setRuntimeConfig) return;
     void window.__HAOAGENT_TERMINAL__.setRuntimeConfig({

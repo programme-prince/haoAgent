@@ -929,6 +929,8 @@
       "addedToast": "已添加快捷命令",
       "deleteTitle": "删除快捷命令",
       "empty": "暂无保存的快捷命令，点击右上角添加。",
+      "autoRunLabel": "执行时自动回车",
+      "insertOnlyBadge": "仅填入",
       "scopes": { "all": "全部范围", "global": "全局", "project": "项目", "host": "远程主机" }
     }
   },

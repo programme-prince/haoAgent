@@ -1,5 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { defaultFont, defaultFontSize, loadTerminalPreferences, storageKey, systemMonoFont } from "./terminal-preferences.js";
+import {
+  buildLegacyTerminalMigrationPatch,
+  defaultFont,
+  defaultFontSize,
+  loadTerminalPreferences,
+  mergeTerminalPreferencesWithConfig,
+  storageKey,
+  systemMonoFont,
+} from "./terminal-preferences.js";
+import { cloneDefaultTerminalPreferences } from "@haoagent/shared";
 
 function storage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial));
@@ -70,5 +79,55 @@ describe("terminal preferences defaults", () => {
     expect(loadTerminalPreferences().size).toBe(defaultFontSize);
     stub({ [storageKey]: "[1,2,3]" });
     expect(loadTerminalPreferences().font).toBe(defaultFont);
+  });
+
+  it("unifies local terminal preferences with settings.terminal config", () => {
+    const local = {
+      dark: false,
+      font: "Consolas",
+      size: 16,
+      shell: "powershell" as const,
+      directory: "D:/old",
+      key: "J",
+    };
+    const config = {
+      ...cloneDefaultTerminalPreferences(),
+      theme: "light" as const,
+      fontFamily: "JetBrains Mono",
+      fontSize: 18,
+      defaultShell: "cmd",
+      defaultDirectory: "D:/work",
+    };
+    const merged = mergeTerminalPreferencesWithConfig(local, config, true);
+    expect(merged).toEqual({
+      dark: false,
+      font: "JetBrains Mono",
+      size: 18,
+      shell: "cmd",
+      directory: "D:/work",
+      key: "J",
+    });
+
+    // Empty fontFamily maps to system monospace
+    const sysFont = mergeTerminalPreferencesWithConfig(local, { ...config, fontFamily: "" }, true);
+    expect(sysFont.font).toBe(systemMonoFont);
+  });
+
+  it("migrates legacy v2 localStorage values once when settings.terminal is at defaults", () => {
+    const store = stub({
+      [storageKey]: JSON.stringify({ dark: false, font: "Consolas", size: 15, shell: "cmd", directory: "D:/repo" }),
+    });
+    const local = loadTerminalPreferences();
+    const patch = buildLegacyTerminalMigrationPatch(local, cloneDefaultTerminalPreferences());
+    expect(patch).toEqual({
+      theme: "light",
+      fontFamily: "Consolas",
+      fontSize: 15,
+      defaultShell: "cmd",
+      defaultDirectory: "D:/repo",
+    });
+    expect(store.data.get("haoagent:terminal:settings-migrated:v1")).toBe("1");
+    // Second run is a no-op
+    expect(buildLegacyTerminalMigrationPatch(local, cloneDefaultTerminalPreferences())).toBeNull();
   });
 });

@@ -1776,7 +1776,7 @@ export default function TerminalDock({
             dismiss={dismiss}
           />
         )}
-        {panel === "commands" && manualActive && <TerminalCommands key={manualActive.focus} target={manualActive.panes.find(p => p.id === manualActive.focus)!} dismiss={dismiss} />}
+        {panel === "commands" && manualActive && <TerminalCommands key={manualActive.focus} target={manualActive.panes.find(p => p.id === manualActive.focus)!} quickCommands={terminalConfig?.quickCommands} dismiss={dismiss} />}
         {panel === "cheatsheet" && manualActive && <TerminalCheatsheet key={manualActive.focus} target={manualActive.panes.find(p => p.id === manualActive.focus)!} dismiss={dismiss} focusPane={() => focusRegistryRef.current.get(manualActive.focus)?.()} />}
       </div>,
       document.body

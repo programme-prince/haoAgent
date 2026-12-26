@@ -929,6 +929,8 @@
       "addedToast": "Quick command added",
       "deleteTitle": "Delete quick command",
       "empty": "No saved quick commands yet. Click Add command above.",
+      "autoRunLabel": "Auto-run on execute",
+      "insertOnlyBadge": "Insert only",
       "scopes": { "all": "All scopes", "global": "Global", "project": "Project", "host": "Remote host" }
     }
   },
