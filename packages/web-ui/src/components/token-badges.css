@@ -19,9 +19,9 @@
   width: 100%;
   max-width: 424px;
   max-height: calc(100vh - 36px);
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 20px 24px 24px;
+  overflow: hidden;
+  overflow: clip;
+  padding: 0;
   border-radius: var(--radius-xl);
   color: var(--color-primary);
   background: linear-gradient(
@@ -57,21 +57,76 @@
   position: absolute;
   top: -36px;
   left: 50%;
-  width: 340px;
-  height: 280px;
+  width: 100%;
+  max-width: 380px;
+  height: 300px;
   transform: translateX(-50%);
   border-radius: var(--radius-full);
   background:
     radial-gradient(circle at 50% 48%, var(--badge-aura-1, rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.24)) 0%, transparent 64%),
     radial-gradient(circle at 28% 34%, var(--badge-aura-2, rgba(148, 197, 206, 0.2)) 0%, transparent 58%);
   filter: blur(22px);
+  opacity: 0.78;
   pointer-events: none;
   z-index: -2;
+}
+
+.token-badge-aura::after {
+  content: "";
+  position: absolute;
+  inset: 14px 28px 26px;
+  border-radius: var(--radius-full);
+  background:
+    radial-gradient(circle at 72% 38%, var(--badge-aura-2, rgba(229, 184, 98, 0.26)) 0%, transparent 56%),
+    radial-gradient(circle at 32% 62%, var(--badge-star-glow, rgba(240, 200, 105, 0.22)) 0%, transparent 54%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.token-badge-modal.is-preview .token-badge-aura {
+  opacity: 0.48;
+}
+
+.token-badge-modal.is-unlocked .token-badge-aura {
+  opacity: 0.88;
+  will-change: transform, opacity;
+  animation: token-badge-aura-breathe 5.6s ease-in-out infinite;
+}
+
+.token-badge-modal.is-unlocked .token-badge-aura::after {
+  opacity: 0.52;
+  will-change: transform, opacity;
+  animation: token-badge-aura-drift 7.4s ease-in-out infinite;
+}
+
+.token-badge-modal.is-current .token-badge-aura {
+  opacity: 1;
+  animation-duration: 4.4s;
+}
+
+.token-badge-modal.is-current .token-badge-aura::after {
+  opacity: 0.68;
+  animation-duration: 6.2s;
+}
+
+.token-badge-modal.is-current::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+  box-shadow:
+    inset 0 0 0 1px var(--badge-rim-stroke, rgba(197, 155, 73, 0.52)),
+    inset 0 2px 24px var(--badge-aura-1, rgba(232, 185, 82, 0.28));
+  animation: token-badge-current-rim 3.8s ease-in-out infinite;
 }
 
 .token-badge-sheen {
   position: absolute;
   inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
   background: linear-gradient(
     132deg,
     rgba(255, 255, 255, 0.56) 0%,
@@ -82,7 +137,52 @@
   z-index: -1;
 }
 
+.token-badge-modal.is-unlocked .token-badge-sheen::before {
+  content: "";
+  position: absolute;
+  top: -30%;
+  left: 0;
+  width: 58%;
+  height: 160%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--badge-aura-2, rgba(229, 184, 98, 0.16)) 28%,
+    rgba(255, 255, 255, 0.72) 50%,
+    var(--badge-aura-1, rgba(232, 185, 82, 0.20)) 72%,
+    transparent 100%
+  );
+  opacity: 0;
+  transform: translateX(-160%) skewX(-22deg);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: token-badge-card-sheen 7.8s ease-in-out infinite;
+  animation-delay: 0.9s;
+}
+
+.token-badge-modal.is-current .token-badge-sheen::before {
+  animation-duration: 6.2s;
+  animation-delay: 0.65s;
+}
+
+.token-badge-modal-scroll {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
 .token-badge-topbar {
+  position: relative;
+  z-index: 2;
   width: 100%;
   display: flex;
   align-items: center;
@@ -143,6 +243,8 @@
 }
 
 .token-badge-mode-switch {
+  position: relative;
+  z-index: 2;
   margin-top: 6px;
   display: inline-flex;
   align-items: center;
@@ -187,6 +289,7 @@
 
 .token-badge-stage {
   position: relative;
+  z-index: 1;
   width: 100%;
   display: flex;
   align-items: center;
@@ -197,6 +300,7 @@
 
 .token-badge-medal-wrap {
   position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -204,26 +308,274 @@
   will-change: transform;
 }
 
-.token-badge-medal-wrap.has-shimmer::after {
-  content: "";
+.token-badge-medal-enter {
+  position: relative;
+  width: 188px;
+  height: 191px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  isolation: isolate;
+  animation: token-badge-medal-pop-subtle 360ms var(--motion-surface-enter-easing) backwards;
+}
+
+.token-badge-medal-wrap.is-unlocked .token-badge-medal-enter {
+  animation: token-badge-medal-pop 420ms var(--motion-surface-enter-easing) backwards;
+}
+
+.token-badge-medal-art {
+  position: relative;
+  z-index: 1;
+}
+
+/* Centered at the medallion SVG circle center: (120/240 = 50%, 104/244 = 42.623%) */
+.token-badge-medal-glow {
   position: absolute;
-  inset: 14px 20px 36px;
-  border-radius: var(--radius-full);
-  background: linear-gradient(
-    115deg,
-    transparent 24%,
-    rgba(255, 255, 255, 0.42) 48%,
+  top: 42.623%;
+  left: 50%;
+  width: 236px;
+  height: 236px;
+  margin-top: -118px;
+  margin-left: -118px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, var(--badge-aura-1, rgba(217, 169, 78, 0.34)) 0%, transparent 62%),
+    radial-gradient(circle, var(--badge-aura-2, rgba(217, 119, 87, 0.20)) 24%, transparent 72%);
+  filter: blur(16px);
+  opacity: 0.35;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.token-badge-medal-wrap.is-unlocked .token-badge-medal-glow {
+  opacity: 0.78;
+  will-change: transform, opacity;
+  animation: token-badge-medal-glow-breathe 4.4s ease-in-out infinite;
+}
+
+.token-badge-medal-wrap.is-current .token-badge-medal-glow {
+  width: 252px;
+  height: 252px;
+  margin-top: -126px;
+  margin-left: -126px;
+  opacity: 0.96;
+  animation-duration: 3.6s;
+}
+
+.token-badge-medal-rays {
+  position: absolute;
+  top: 42.623%;
+  left: 50%;
+  width: 224px;
+  height: 224px;
+  margin-top: -112px;
+  margin-left: -112px;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    from 0deg,
+    var(--badge-aura-1, rgba(232, 185, 82, 0.36)) 0deg 9deg,
+    transparent 9deg 30deg
+  );
+  -webkit-mask: radial-gradient(
+    circle,
+    transparent 26%,
+    rgba(0, 0, 0, 0.9) 34%,
+    rgba(0, 0, 0, 0.45) 56%,
     transparent 72%
   );
-  background-size: 220% 100%;
-  mix-blend-mode: soft-light;
+  mask: radial-gradient(
+    circle,
+    transparent 26%,
+    rgba(0, 0, 0, 0.9) 34%,
+    rgba(0, 0, 0, 0.45) 56%,
+    transparent 72%
+  );
+  opacity: 0.32;
   pointer-events: none;
-  animation: token-badge-shimmer 3.8s ease-in-out infinite;
+  z-index: 0;
+  will-change: transform;
+  animation: token-badge-rays-spin 32s linear infinite;
+}
+
+.token-badge-medal-wrap.is-current .token-badge-medal-rays {
+  opacity: 0.56;
+}
+
+.token-badge-medal-halo {
+  position: absolute;
+  top: 42.623%;
+  left: 50%;
+  width: 156px;
+  height: 156px;
+  margin-top: -78px;
+  margin-left: -78px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    var(--badge-aura-1, rgba(217, 169, 78, 0.42)) 48deg,
+    var(--badge-rim-stroke, rgba(216, 168, 70, 0.92)) 88deg,
+    var(--badge-rim-mid, rgba(240, 200, 105, 0.96)) 110deg,
+    transparent 168deg,
+    transparent 216deg,
+    var(--badge-aura-2, rgba(217, 119, 87, 0.32)) 268deg,
+    var(--badge-rim-stroke, rgba(216, 168, 70, 0.78)) 308deg,
+    transparent 352deg
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 3px),
+    rgba(0, 0, 0, 1) calc(100% - 2.2px)
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 3px),
+    rgba(0, 0, 0, 1) calc(100% - 2.2px)
+  );
+  opacity: 0.62;
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+  animation: token-wall-halo-spin 13s linear infinite;
+}
+
+.token-badge-medal-wrap.is-current .token-badge-medal-halo {
+  opacity: 0.96;
+  animation-duration: 8.5s;
+}
+
+.token-badge-medal-sheen {
+  position: absolute;
+  top: 42.623%;
+  left: 50%;
+  width: 138px;
+  height: 138px;
+  margin-top: -69px;
+  margin-left: -69px;
+  border-radius: 50%;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.token-badge-medal-sheen::before {
+  content: "";
+  position: absolute;
+  top: -25%;
+  left: 0;
+  width: 60%;
+  height: 150%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 252, 240, 0.44) 42%,
+    rgba(255, 255, 255, 0.84) 50%,
+    rgba(255, 252, 240, 0.38) 58%,
+    transparent 100%
+  );
+  mix-blend-mode: screen;
+  opacity: 0;
+  transform: translateX(-165%) skewX(-24deg);
+  animation: token-badge-sheen-sweep 5.4s ease-in-out infinite;
+  animation-delay: 0.65s;
+}
+
+.token-badge-medal-wrap.has-shimmer .token-badge-medal-sheen::before,
+.token-badge-medal-wrap.is-current .token-badge-medal-sheen::before {
+  animation-duration: 4s;
+  animation-delay: 0.35s;
+}
+
+.token-badge-medal-wrap:hover .token-badge-medal-sheen::before {
+  animation: token-wall-sheen-hover 720ms ease-out 1 both;
+}
+
+.token-badge-sparkles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.token-badge-sparkle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: var(--badge-sparkle, #d8a846);
+  clip-path: polygon(
+    50% 0%,
+    62% 38%,
+    100% 50%,
+    62% 62%,
+    50% 100%,
+    38% 62%,
+    0% 50%,
+    38% 38%
+  );
+  opacity: 0;
+  transform: scale(0.3) rotate(0deg);
+  will-change: transform, opacity;
+  animation: token-badge-sparkle-twinkle 3.2s ease-in-out infinite;
+}
+
+.token-badge-sparkle.s1 {
+  top: 12px;
+  left: 6px;
+  width: 12px;
+  height: 12px;
+  animation-delay: 0.2s;
+  animation-duration: 2.9s;
+}
+
+.token-badge-sparkle.s2 {
+  top: 24px;
+  right: 2px;
+  width: 9px;
+  height: 9px;
+  animation-delay: 1.1s;
+  animation-duration: 3.3s;
+}
+
+.token-badge-sparkle.s3 {
+  top: 86px;
+  left: -10px;
+  width: 8px;
+  height: 8px;
+  animation-delay: 1.9s;
+  animation-duration: 3.5s;
+}
+
+.token-badge-sparkle.s4 {
+  top: 98px;
+  right: -8px;
+  width: 11px;
+  height: 11px;
+  animation-delay: 0.65s;
+  animation-duration: 3.1s;
+}
+
+.token-badge-sparkle.s5 {
+  top: 4px;
+  right: 26px;
+  width: 7px;
+  height: 7px;
+  animation-delay: 2.4s;
+  animation-duration: 2.8s;
+}
+
+.token-badge-sparkle.s6 {
+  top: 136px;
+  left: 10px;
+  width: 8px;
+  height: 8px;
+  animation-delay: 1.5s;
+  animation-duration: 3.6s;
 }
 
 .token-badge-nav {
   position: absolute;
   top: 50%;
+  z-index: 3;
   transform: translateY(-50%);
   width: 30px;
   height: 30px;
@@ -260,6 +612,8 @@
 }
 
 .token-badge-title-row {
+  position: relative;
+  z-index: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -277,6 +631,8 @@
 }
 
 .token-badge-greeting {
+  position: relative;
+  z-index: 2;
   margin: 10px 0 0;
   font-size: 15px;
   font-weight: 600;
@@ -284,6 +640,8 @@
 }
 
 .token-badge-copy {
+  position: relative;
+  z-index: 2;
   margin-top: 8px;
   display: flex;
   flex-direction: column;
@@ -304,6 +662,8 @@
 }
 
 .token-badge-platforms {
+  position: relative;
+  z-index: 2;
   width: 100%;
   max-width: 320px;
   margin-top: 14px;
@@ -356,6 +716,8 @@
 }
 
 .token-badge-date-pill {
+  position: relative;
+  z-index: 2;
   margin-top: 14px;
   padding: 6px 14px;
   border-radius: var(--radius-full);
@@ -375,6 +737,8 @@
 }
 
 .token-badge-dots {
+  position: relative;
+  z-index: 2;
   margin-top: 14px;
   display: inline-flex;
   flex-wrap: wrap;
@@ -418,6 +782,8 @@
 }
 
 .token-badge-actions {
+  position: relative;
+  z-index: 2;
   width: 100%;
   margin-top: 18px;
   display: grid;
@@ -972,13 +1338,146 @@
   }
 }
 
-@keyframes token-badge-shimmer {
+@keyframes token-badge-aura-breathe {
   0%,
   100% {
-    background-position: 160% 0;
+    opacity: 0.72;
+    transform: translateX(-50%) scale(0.95);
   }
   50% {
-    background-position: -60% 0;
+    opacity: 1;
+    transform: translateX(-50%) scale(1.06);
+  }
+}
+
+@keyframes token-badge-aura-drift {
+  0%,
+  100% {
+    opacity: 0.34;
+    transform: translate(-10px, 6px) scale(0.94);
+  }
+  50% {
+    opacity: 0.78;
+    transform: translate(12px, -8px) scale(1.08);
+  }
+}
+
+@keyframes token-badge-current-rim {
+  0%,
+  100% {
+    opacity: 0.52;
+  }
+  50% {
+    opacity: 0.96;
+  }
+}
+
+@keyframes token-badge-card-sheen {
+  0%,
+  68% {
+    opacity: 0;
+    transform: translateX(-160%) skewX(-22deg);
+  }
+  78% {
+    opacity: 0.58;
+  }
+  92% {
+    opacity: 0.44;
+    transform: translateX(260%) skewX(-22deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(260%) skewX(-22deg);
+  }
+}
+
+@keyframes token-badge-medal-pop {
+  0% {
+    opacity: 0.35;
+    transform: scale(0.84) rotate(-5deg);
+  }
+  62% {
+    opacity: 1;
+    transform: scale(1.045) rotate(1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes token-badge-medal-pop-subtle {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+  68% {
+    opacity: 1;
+    transform: scale(1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes token-badge-medal-glow-breathe {
+  0%,
+  100% {
+    opacity: 0.62;
+    transform: scale(0.93);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.07);
+  }
+}
+
+@keyframes token-badge-rays-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes token-badge-sheen-sweep {
+  0%,
+  56% {
+    opacity: 0;
+    transform: translateX(-165%) skewX(-24deg);
+  }
+  68% {
+    opacity: 0.86;
+  }
+  84% {
+    opacity: 0.72;
+    transform: translateX(265%) skewX(-24deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(265%) skewX(-24deg);
+  }
+}
+
+@keyframes token-badge-sparkle-twinkle {
+  0%,
+  100% {
+    opacity: 0;
+    transform: scale(0.25) rotate(0deg);
+  }
+  42% {
+    opacity: 0.92;
+    transform: scale(1) rotate(22deg);
+  }
+  60% {
+    opacity: 0.65;
+    transform: scale(0.75) rotate(36deg);
+  }
+  80% {
+    opacity: 0;
+    transform: scale(0.25) rotate(45deg);
   }
 }
 
@@ -1148,7 +1647,30 @@
 @media (prefers-reduced-motion: reduce) {
   .token-badge-backdrop,
   .token-badge-modal,
-  .token-badge-medal-wrap.has-shimmer::after,
+  .token-badge-modal.is-current::after,
+  .token-badge-aura,
+  .token-badge-aura::after,
+  .token-badge-modal.is-unlocked .token-badge-aura,
+  .token-badge-modal.is-unlocked .token-badge-aura::after,
+  .token-badge-modal.is-current .token-badge-aura,
+  .token-badge-modal.is-current .token-badge-aura::after,
+  .token-badge-sheen::before,
+  .token-badge-modal.is-unlocked .token-badge-sheen::before,
+  .token-badge-modal.is-current .token-badge-sheen::before,
+  .token-badge-medal-enter,
+  .token-badge-medal-wrap.is-unlocked .token-badge-medal-enter,
+  .token-badge-medal-glow,
+  .token-badge-medal-wrap.is-unlocked .token-badge-medal-glow,
+  .token-badge-medal-wrap.is-current .token-badge-medal-glow,
+  .token-badge-medal-rays,
+  .token-badge-medal-wrap.is-current .token-badge-medal-rays,
+  .token-badge-medal-halo,
+  .token-badge-medal-wrap.is-current .token-badge-medal-halo,
+  .token-badge-medal-sheen::before,
+  .token-badge-medal-wrap.has-shimmer .token-badge-medal-sheen::before,
+  .token-badge-medal-wrap.is-current .token-badge-medal-sheen::before,
+  .token-badge-medal-wrap:hover .token-badge-medal-sheen::before,
+  .token-badge-sparkle,
   .token-wall,
   .token-wall-card,
   .token-wall-card.is-unlocked::before,
@@ -1185,6 +1707,11 @@
       box-shadow var(--motion-state-change-duration) var(--motion-state-change-easing),
       opacity var(--motion-state-change-duration) var(--motion-state-change-easing);
   }
+  .token-badge-sheen::before,
+  .token-badge-modal.is-unlocked .token-badge-sheen::before,
+  .token-badge-modal.is-current .token-badge-sheen::before,
+  .token-badge-medal-sheen,
+  .token-badge-sparkles,
   .token-wall-sheen,
   .token-wall-card.is-next .token-wall-medal::before {
     display: none;

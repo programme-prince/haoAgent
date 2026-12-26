@@ -109,6 +109,10 @@ export function TokenBadgeModal({
   const localizedStarLabel =
     earnedStars > 0 ? t(`tokenBadge.stars.${earnedStars}` as "tokenBadge.stars.1") : "";
   const isHighestUnlocked = data.highestUnlockedId === milestone.id;
+  const isHeroTier = status.unlocked && (isHighestUnlocked || Boolean(palette.hasStarFacets));
+  const hasStarRays = status.unlocked && (isHighestUnlocked || Boolean(palette.hasStarFacets));
+  const sparkleCount =
+    status.unlocked && (isHighestUnlocked || palette.hasStarFacets || earnedStars > 0) ? 6 : 4;
   const canToggleLive =
     status.unlocked && isHighestUnlocked && data.totalTokens >= milestone.threshold * 1.1;
   const [displayMode, setDisplayMode] = useState<"live" | "milestone">(
@@ -220,13 +224,18 @@ export function TokenBadgeModal({
       }}
     >
       <div
-        className={`token-badge-modal${status.unlocked ? " is-unlocked" : " is-preview"}`}
+        className={`token-badge-modal${status.unlocked ? " is-unlocked" : " is-preview"}${status.unlocked && isHighestUnlocked ? " is-current" : ""}${isHeroTier ? " is-hero" : ""}`}
         style={
           {
             "--badge-aura-1": palette.auraPrimary,
             "--badge-aura-2": palette.auraSecondary,
             "--badge-pill-bg": palette.accentPillBg,
             "--badge-pill-text": palette.accentPillText,
+            "--badge-rim-light": palette.rimLight,
+            "--badge-rim-mid": palette.rimMid,
+            "--badge-rim-stroke": palette.rimStroke,
+            "--badge-sparkle": palette.hasVioletHalo ? palette.logoStar : palette.rimStroke,
+            "--badge-star-glow": palette.logoStarGlow,
           } as React.CSSProperties
         }
       >
@@ -234,6 +243,7 @@ export function TokenBadgeModal({
         <div className="token-badge-aura" aria-hidden="true" />
         <div className="token-badge-sheen" aria-hidden="true" />
 
+        <div className="token-badge-modal-scroll">
         {/* Top brand bar */}
         <div className="token-badge-topbar">
           <div className="token-badge-brand">
@@ -309,17 +319,31 @@ export function TokenBadgeModal({
           )}
 
           <div
-            className={`token-badge-medal-wrap${palette.hasStarFacets ? " has-shimmer" : ""}`}
+            className={`token-badge-medal-wrap${palette.hasStarFacets ? " has-shimmer" : ""}${status.unlocked ? " is-unlocked" : " is-preview"}${status.unlocked && isHighestUnlocked ? " is-current" : ""}`}
             style={{
               transform: `perspective(680px) rotateX(${tilt.rx.toFixed(2)}deg) rotateY(${tilt.ry.toFixed(2)}deg)`,
             }}
           >
-            <TokenBadgeMedal
-              tierId={milestone.id}
-              size={188}
-              customLabel={isLiveMode ? liveShort : undefined}
-              stars={earnedStars}
-            />
+            <div key={milestone.id} className="token-badge-medal-enter">
+              <div className="token-badge-medal-glow" aria-hidden="true" />
+              {hasStarRays && <div className="token-badge-medal-rays" aria-hidden="true" />}
+              {status.unlocked && <div className="token-badge-medal-halo" aria-hidden="true" />}
+              {status.unlocked && (
+                <div className="token-badge-sparkles" aria-hidden="true">
+                  {Array.from({ length: sparkleCount }, (_, idx) => (
+                    <span key={idx} className={`token-badge-sparkle s${idx + 1}`} />
+                  ))}
+                </div>
+              )}
+              <TokenBadgeMedal
+                tierId={milestone.id}
+                size={188}
+                customLabel={isLiveMode ? liveShort : undefined}
+                stars={earnedStars}
+                className="token-badge-medal-art"
+              />
+              {status.unlocked && <span className="token-badge-medal-sheen" aria-hidden="true" />}
+            </div>
           </div>
 
           {allowBrowse && onSelectMilestone && (
@@ -509,6 +533,7 @@ export function TokenBadgeModal({
                   : t("tokenBadge.modal.share")}
             </span>
           </button>
+        </div>
         </div>
       </div>
     </div>
