@@ -1,9 +1,15 @@
 import * as lark from "@larksuiteoapi/node-sdk";
-import { DEFAULT_FEISHU_ACCOUNT_ID, type FeishuChatSummary } from "@haoagent/shared";
+import { DEFAULT_FEISHU_ACCOUNT_ID, type FeishuChatSummary, type UserQuestion } from "@haoagent/shared";
+import {
+  renderFeishuQuestionCard,
+  type FeishuQuestionAction,
+  type FeishuQuestionDraft,
+} from "./feishu-question-card.js";
 import type {
   ImApprovalCardPayload,
   ImApprovalDecisionEvent,
   ImGatewayAdapter,
+  ImInboundAttachment,
   ImInboundMessageEvent,
 } from "./types.js";
 
@@ -32,7 +38,9 @@ export interface FeishuAdapterOptions {
     onReconnected: () => void;
   }) => FeishuWsClientLike;
   onInboundMessage?: (event: ImInboundMessageEvent) => Promise<void> | void;
+  acceptsInboundAttachment?: (chatId: string) => boolean;
   onApprovalDecision?: (event: ImApprovalDecisionEvent) => Promise<{ ok: boolean; message?: string }>;
+  redactQuestionText?: (text: string) => string;
 }
 
 export interface FeishuMessageEvent {
@@ -99,6 +107,13 @@ const MAX_DISCOVERED_CHATS = 500;
 const MAX_CACHED_CARDS = 200;
 const MAX_INBOUND_TEXT_LENGTH = 8000;
 const MAX_CHAT_LIST_PAGES = 5;
+const MAX_INBOUND_IMAGE_BYTES = 25 * 1024 * 1024;
+
+interface QuestionCardState extends FeishuQuestionDraft {
+  chatId: string;
+  card: ImApprovalCardPayload & { questions: UserQuestion[] };
+  submitting: boolean;
+}
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
   if (map.has(key)) map.delete(key);
@@ -162,7 +177,9 @@ function parseApprovalStatusText(statusText: string): {
   };
 }
 
-function parseCardActionValue(raw: unknown): { approvalId: string; decision: "allow" | "deny" } | null {
+type CardAction = { approvalId: string; decision: "allow" | "deny" } | FeishuQuestionAction;
+
+function parseCardActionValue(raw: unknown): CardAction | null {
   let obj: unknown = raw;
   if (typeof raw === "string") {
     try {
@@ -172,11 +189,39 @@ function parseCardActionValue(raw: unknown): { approvalId: string; decision: "al
     }
   }
   if (!obj || typeof obj !== "object") return null;
-  const rec = obj as { approvalId?: unknown; decision?: unknown };
+  const rec = obj as Record<string, unknown>;
   const approvalId = typeof rec.approvalId === "string" ? rec.approvalId.trim() : "";
+  if (!approvalId) return null;
+  if (rec.questionAction !== undefined) {
+    const { questionAction, questionIndex, optionIndex, revision } = rec;
+    if (typeof questionIndex !== "number" || !Number.isSafeInteger(questionIndex) || questionIndex < 0 ||
+        typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) return null;
+    if (questionAction === "skip" || questionAction === "submit") return { approvalId, questionAction, questionIndex, revision };
+    if (questionAction === "select" && typeof optionIndex === "number" && Number.isSafeInteger(optionIndex) && optionIndex >= 0) {
+      return { approvalId, questionAction, questionIndex, revision, optionIndex };
+    }
+    return null;
+  }
   const decision = rec.decision;
-  if (!approvalId || (decision !== "allow" && decision !== "deny")) return null;
+  if (decision !== "allow" && decision !== "deny") return null;
   return { approvalId, decision };
+}
+
+function toast(type: NonNullable<FeishuCardCallbackResponse["toast"]>["type"], zh: string, en: string): FeishuCardCallbackResponse {
+  return { toast: { type, content: en, i18n: { zh_cn: zh, en_us: en } } };
+}
+
+function identifyImage(bytes: Buffer): { extension: string; mimeType: string } | undefined {
+  if (bytes.subarray(0, 8).toString("hex") === "89504e470d0a1a0a") return { extension: "png", mimeType: "image/png" };
+  if (bytes.subarray(0, 3).toString("hex") === "ffd8ff") return { extension: "jpg", mimeType: "image/jpeg" };
+  const gif = bytes.toString("ascii", 0, 6);
+  if (gif === "GIF87a" || gif === "GIF89a") return { extension: "gif", mimeType: "image/gif" };
+  if (bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") {
+    return { extension: "webp", mimeType: "image/webp" };
+  }
+  if (bytes.toString("ascii", 0, 2) === "BM") return { extension: "bmp", mimeType: "image/bmp" };
+  if (bytes.toString("ascii", 4, 12) === "ftypavif") return { extension: "avif", mimeType: "image/avif" };
+  return undefined;
 }
 
 /**
@@ -201,6 +246,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
   private readonly discoveredChats = new Map<string, FeishuChatSummary>();
   private readonly approvalCardsById = new Map<string, ImApprovalCardPayload>();
   private readonly approvalCardsByMessageId = new Map<string, ImApprovalCardPayload>();
+  private readonly questionCards = new Map<string, QuestionCardState>();
 
   constructor(private readonly options: FeishuAdapterOptions) {
     this.accountId = options.accountId?.trim() || DEFAULT_FEISHU_ACCOUNT_ID;
@@ -282,13 +328,13 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       loggerLevel: lark.LoggerLevel.warn,
     }).register({
       "im.message.receive_v1": async (data: FeishuMessageEvent) => {
-        try {
-          await this.processMessageEvent(data);
-        } catch (err) {
+        const handling = this.processMessageEvent(data).catch((err) => {
           const safe = this.redactError(err);
           this.lastError = safe.message;
           console.warn(`[FeishuGatewayAdapter:${this.accountId}] Failed to handle inbound message:`, safe.message);
-        }
+        });
+        // Acknowledge image events before waiting on network and disk I/O.
+        if (data.message?.message_type !== "image") await handling;
       },
       "card.action.trigger": async (data: FeishuCardActionEvent) => {
         return await this.processCardActionEvent(data);
@@ -462,19 +508,40 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     if (this.seenMessageIds.has(messageId)) return false;
     addBounded(this.seenMessageIds, messageId, MAX_SEEN_MESSAGES);
 
-    if (message.message_type !== "text") return false;
+    if (message.message_type !== "text" && message.message_type !== "image") return false;
     if (typeof message.content !== "string") return false;
 
-    let rawText = "";
+    let content: { text?: unknown; image_key?: unknown } | null;
     try {
-      const parsed = JSON.parse(message.content) as { text?: unknown };
-      if (typeof parsed.text !== "string") return false;
-      rawText = parsed.text;
+      content = JSON.parse(message.content);
     } catch {
       return false;
     }
 
-    let text = rawText;
+    const context = {
+      platform: "feishu" as const,
+      accountId: this.accountId,
+      externalId: chatId,
+      externalMessageId: messageId,
+    };
+    if (message.message_type === "image") {
+      const imageKey = typeof content?.image_key === "string" ? content.image_key.trim() : "";
+      if (!imageKey || !this.options.onInboundMessage || this.options.acceptsInboundAttachment?.(chatId) === false) return false;
+      let attachment: ImInboundAttachment;
+      try {
+        attachment = await this.downloadImage(messageId, imageKey);
+      } catch (err) {
+        this.lastError = this.redactError(err).message;
+        this.seenMessageIds.delete(messageId);
+        return false;
+      }
+      await this.options.onInboundMessage({ ...context, text: "", attachments: [attachment] });
+      if (!this.wsError) this.lastError = undefined;
+      return true;
+    }
+
+    if (typeof content?.text !== "string") return false;
+    let text = content.text;
     if (Array.isArray(message.mentions)) {
       for (const mention of message.mentions) {
         if (typeof mention?.key === "string" && mention.key) {
@@ -486,76 +553,138 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     if (!text) return false;
 
     await this.options.onInboundMessage?.({
-      platform: "feishu",
-      accountId: this.accountId,
-      externalId: chatId,
-      externalMessageId: messageId,
+      ...context,
       text: text.slice(0, MAX_INBOUND_TEXT_LENGTH),
     });
     return true;
   }
 
+  private async downloadImage(messageId: string, imageKey: string): Promise<ImInboundAttachment> {
+    const token = await this.getTenantAccessToken({ updateLastError: false });
+    const resource = `${encodeURIComponent(messageId)}/resources/${encodeURIComponent(imageKey)}`;
+    const res = await this.fetchImpl(`${this.apiBaseUrl}/open-apis/im/v1/messages/${resource}?type=image`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok || Number(res.headers.get("content-length")) > MAX_INBOUND_IMAGE_BYTES) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(res.ok
+        ? "飞书图片超过 25 MB / Feishu image exceeds 25 MB"
+        : `飞书图片下载失败 / Feishu image download failed (HTTP ${res.status})`);
+    }
+    const reader = res.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    if (reader) {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > MAX_INBOUND_IMAGE_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw new Error("飞书图片超过 25 MB / Feishu image exceeds 25 MB");
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    const bytes = Buffer.concat(chunks, size);
+    const image = identifyImage(bytes);
+    if (!image) throw new Error("无法识别飞书图片格式 / Unsupported Feishu image format");
+    const { extension, mimeType } = image;
+    return { name: `feishu-${messageId.replace(/[^\w-]/g, "_").slice(0, 80)}.${extension}`, mimeType, bytes };
+  }
+
   /** Exposed for deterministic unit testing of `card.action.trigger`. */
   async processCardActionEvent(event: FeishuCardActionEvent): Promise<FeishuCardCallbackResponse> {
     const parsed = parseCardActionValue(event?.action?.value);
-    if (!parsed) {
-      return {
-        toast: {
-          type: "error",
-          content: "Invalid approval payload",
-          i18n: {
-            zh_cn: "无效的审批参数",
-            en_us: "Invalid approval payload",
-          },
-        },
-      };
-    }
+    if (!parsed) return toast("error", "无效的审批参数", "Invalid approval payload");
 
     const chatId = (event.context?.open_chat_id || event.open_chat_id || "").trim();
     const messageId = (event.context?.open_message_id || event.open_message_id || "").trim();
     const senderId = event.operator?.open_id || event.operator?.user_id || event.open_id || event.user_id;
     const senderName = event.operator?.name;
 
-    if (!chatId) {
-      return {
-        toast: {
-          type: "error",
-          content: "Missing chat context",
-          i18n: {
-            zh_cn: "缺少会话上下文",
-            en_us: "Missing chat context",
-          },
-        },
-      };
-    }
+    if (!chatId) return toast("error", "缺少会话上下文", "Missing chat context");
 
     this.recordDiscoveredChat(chatId);
 
-    if (!this.options.onApprovalDecision) {
-      return {
-        toast: {
-          type: "warning",
-          content: "Approval handler unavailable",
-          i18n: {
-            zh_cn: "审批处理器不可用",
-            en_us: "Approval handler unavailable",
-          },
-        },
-      };
+    const context = {
+      platform: "feishu" as const,
+      accountId: this.accountId,
+      externalId: chatId,
+      approvalId: parsed.approvalId,
+      ...(messageId ? { messageId } : {}),
+      ...(senderId ? { senderId } : {}),
+      ...(senderName ? { senderName } : {}),
+    };
+    if ("questionAction" in parsed) return this.processQuestionAction(parsed, context);
+    return this.resolveApproval({ ...context, decision: parsed.decision });
+  }
+
+  private async processQuestionAction(
+    action: FeishuQuestionAction,
+    context: Omit<ImApprovalDecisionEvent, "decision" | "answers">
+  ): Promise<FeishuCardCallbackResponse> {
+    const messageId = context.messageId ?? "";
+    const state = this.questionCards.get(messageId);
+    if (!state || state.chatId !== context.externalId || state.card.approvalId !== action.approvalId) {
+      return toast("warning", "此提问卡片已不可用，请在 haoAgent 中查看", "This question card is unavailable. Open haoAgent to view it.");
     }
+    if (state.submitting) return toast("info", "正在提交", "Submitting");
+
+    const { approvalId, questions } = state.card;
+    const current = () => ({ card: { type: "raw" as const, data: this.renderQuestionCard(approvalId, questions, state) } });
+    const questionIndex = state.answers.length;
+    const question = questions[questionIndex];
+    if (action.questionIndex !== questionIndex || action.revision !== state.revision) return current();
+
+    let answer = "";
+    if (action.questionAction === "select") {
+      const option = question.options[action.optionIndex];
+      if (!option) return toast("error", "无效选项", "Invalid option");
+      if (question.multiSelect) {
+        if (!state.selected.delete(action.optionIndex)) state.selected.add(action.optionIndex);
+        state.revision++;
+        return current();
+      }
+      answer = option.label;
+    } else if (action.questionAction === "submit") {
+      if (!question.multiSelect || !state.selected.size) return toast("warning", "请至少选择一项", "Select at least one option");
+      answer = [...state.selected].map((index) => question.options[index].label).join(", ");
+    }
+
+    const skip = action.questionAction === "skip";
+    if (!skip && questionIndex + 1 < questions.length) {
+      state.answers.push(answer);
+      state.selected.clear();
+      state.revision++;
+      return current();
+    }
+
+    const answers = skip ? undefined : Object.fromEntries(questions.map(({ question }, index) => [
+      question, index === questionIndex ? answer : state.answers[index],
+    ]));
+    state.submitting = true;
+    try {
+      const result = await this.resolveApproval({ ...context, decision: skip ? "deny" : "allow", ...(answers && { answers }) }, state.card);
+      if (result.card) this.questionCards.delete(messageId);
+      return result;
+    } finally {
+      state.submitting = false;
+    }
+  }
+
+  private async resolveApproval(event: ImApprovalDecisionEvent, questionCard?: ImApprovalCardPayload): Promise<FeishuCardCallbackResponse> {
+    if (!this.options.onApprovalDecision) return toast("warning", "审批处理器不可用", "Approval handler unavailable");
 
     let outcome: { ok: boolean; message?: string };
     try {
-      outcome = await this.options.onApprovalDecision({
-        platform: "feishu",
-        accountId: this.accountId,
-        externalId: chatId,
-        approvalId: parsed.approvalId,
-        decision: parsed.decision,
-        ...(messageId ? { messageId } : {}),
-        ...(senderId ? { senderId } : {}),
-        ...(senderName ? { senderName } : {}),
-      });
+      outcome = await this.options.onApprovalDecision(event);
     } catch (err) {
       const safe = this.redactError(err);
       return {
@@ -570,16 +699,18 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       };
     }
 
-    const cachedCard =
-      (messageId ? this.approvalCardsByMessageId.get(messageId) : undefined) ??
-      this.approvalCardsById.get(parsed.approvalId);
+    const { approvalId, decision, messageId } = event;
+    const cachedCard = questionCard ?? (messageId ? this.approvalCardsByMessageId.get(messageId) : undefined) ??
+      this.approvalCardsById.get(approvalId);
 
     if (outcome.ok) {
-      const defaultMsg = parsed.decision === "allow" ? "Approved" : "Denied";
-      const feedback = outcome.message || defaultMsg;
-      const zhMsg = parsed.decision === "allow" ? "已批准" : "已拒绝";
+      const allowed = decision === "allow";
+      const isQuestion = Boolean(cachedCard?.questions?.length);
+      const defaultMsg = allowed ? "Approved" : "Denied";
+      const feedback = isQuestion ? (allowed ? "Answers submitted" : "Question skipped") : outcome.message || defaultMsg;
+      const zhMsg = isQuestion ? (allowed ? "已提交答案" : "已跳过提问") : (allowed ? "已批准" : "已拒绝");
       const statusCard = this.buildResolvedApprovalCard(
-        parsed.decision === "allow" ? "[Approval allowed]" : "[Approval denied]",
+        allowed ? "[Approval allowed]" : "[Approval denied]",
         cachedCard
       );
       return {
@@ -632,7 +763,12 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     };
   }
 
+  private renderQuestionCard(approvalId: string, questions: UserQuestion[], draft?: FeishuQuestionDraft) {
+    return renderFeishuQuestionCard(approvalId, questions, draft, this.options.redactQuestionText ?? ((text) => text));
+  }
+
   buildApprovalCardPayload(card: ImApprovalCardPayload): Record<string, unknown> {
+    if (card.questions?.length) return this.renderQuestionCard(card.approvalId, card.questions);
     const headerTitle = card.danger
       ? "haoAgent 紧急审批 / Urgent Approval"
       : "haoAgent 审批提醒 / Needs Approval";
@@ -688,6 +824,11 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
 
   buildResolvedApprovalCard(statusText: string, original?: ImApprovalCardPayload): Record<string, unknown> {
     const meta = parseApprovalStatusText(statusText);
+    if (original?.questions?.length) {
+      meta.title = "haoAgent 提问 / Question";
+      if (meta.template === "green") meta.label = "已提交答案 / Answers submitted";
+      if (meta.template === "red") meta.label = "已跳过提问 / Question skipped";
+    }
     const elements: Array<Record<string, unknown>> = [];
     if (original?.summary) {
       elements.push({
@@ -812,6 +953,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
   }
 
   async editMessage(_chatId: string, messageId: string, text: string): Promise<void> {
+    this.questionCards.delete(messageId);
     const token = await this.getTenantAccessToken();
     const originalCard = this.approvalCardsByMessageId.get(messageId);
     const updatedCard = this.buildResolvedApprovalCard(text, originalCard);
@@ -857,6 +999,16 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     setBounded(this.approvalCardsById, card.approvalId, card, MAX_CACHED_CARDS);
     if (sent.messageId) {
       setBounded(this.approvalCardsByMessageId, sent.messageId, card, MAX_CACHED_CARDS);
+      if (card.questions?.length) {
+        setBounded(this.questionCards, sent.messageId, {
+          chatId,
+          card: { ...card, questions: card.questions },
+          answers: [],
+          selected: new Set<number>(),
+          revision: 0,
+          submitting: false,
+        }, MAX_CACHED_CARDS);
+      }
     }
     return sent;
   }
