@@ -301,5 +301,15 @@
       "importing": "正在导入…",
       "import": "导入"
     }
+  },
+  "linkMenu": {
+    "ariaLabel": "链接操作",
+    "openInApp": "在内置浏览器中打开",
+    "openExternal": "在系统浏览器中打开",
+    "copyLink": "复制链接",
+    "openFile": "打开文件",
+    "copyPath": "复制路径",
+    "copied": "已复制到剪贴板",
+    "copyFailed": "复制失败"
   }
 }

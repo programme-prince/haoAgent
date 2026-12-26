@@ -153,6 +153,11 @@ import { type Annotate, type CodeReference, type CodeSelection, type DiffAnchor,
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
 import { dataUrlToFile } from "./components/browser-utils.js";
+import { LinkRoutingProvider } from "./components/LinkRoutingContext.js";
+import {
+  resolveBrowserTabPartition,
+  sanitizeBrowserHomepage,
+} from "./browser-link-routing.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { GroupDigestEntry } from "./components/GroupDigestPanel.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
@@ -629,6 +634,8 @@ export function App() {
   const palette = useCommandPalette(commandPaletteChord);
 
   const browserSettingsConfig = systemInfo?.settings.browser;
+  const browserSettingsConfigRef = useRef(browserSettingsConfig);
+  browserSettingsConfigRef.current = browserSettingsConfig;
   useEffect(() => {
     const bridge = (window as Window & { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
     if (!bridge || !browserSettingsConfig) return;
@@ -1966,40 +1973,57 @@ export function App() {
       url = "",
       profileId: BrowserProfileId = "default",
       channelIdOverride?: string,
-      preferredMode: "full" | "split" | "pip" = "full"
+      preferredMode: "full" | "split" | "pip" = "full",
+      options?: { background?: boolean; applyHomepage?: boolean }
     ): string => {
       const targetChannelId = channelIdOverride || activeChannelRef.current || "";
-      const profile = getBrowserProfileById(profileId);
+      const bPrefs = browserSettingsConfigRef.current;
+      const targetChannel = targetChannelId ? channels.find((c) => c.id === targetChannelId) : undefined;
+      const targetProject = targetChannel?.projectId
+        ? projects.find((p) => p.id === targetChannel.projectId)
+        : undefined;
+      const effectiveUrl =
+        url || (options?.applyHomepage ? sanitizeBrowserHomepage(bPrefs?.homepage) : "");
+      const resolvedPart = resolveBrowserTabPartition(bPrefs, {
+        profileId,
+        repoRoot: targetProject?.root,
+        workspaceRoot: targetChannel?.workspaceRoot,
+      });
+      const fallbackProfile = getBrowserProfileById(resolvedPart.profileId);
       const tabId = `bt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const nextTab: BrowserTabDescriptor = {
         tabId,
         channelId: targetChannelId,
-        url,
-        title: url ? (() => { try { return new URL(url).host.replace(/^www\./i, ""); } catch { return tc("browser.webPage"); } })() : tc("browser.newTab"),
-        profileId: profile.id,
-        profilePartition: profile.partition,
-        loading: Boolean(url),
-        isNewTab: !url,
+        url: effectiveUrl,
+        title: effectiveUrl
+          ? (() => { try { return new URL(effectiveUrl).host.replace(/^www\./i, ""); } catch { return tc("browser.webPage"); } })()
+          : tc("browser.newTab"),
+        profileId: fallbackProfile.id,
+        profilePartition: resolvedPart.partition || fallbackProfile.partition,
+        loading: Boolean(effectiveUrl),
+        isNewTab: !effectiveUrl,
         controlOwner: "user",
         agentControlled: false,
       };
       setOpenBrowserTabs((prev) => [...prev, nextTab]);
-      setActiveBrowserTabId(tabId);
-      const resolvedMode =
-        preferredMode === "split" && window.innerWidth < 960 ? "pip" : preferredMode;
-      setBrowserLayoutMode(resolvedMode);
-      if (resolvedMode === "full") {
-        setActiveFileTabId("");
-      }
-      terminalsSelectRef.current("");
-      closeSettings();
-      setWorkspaceView("chat");
-      if (!url) {
-        window.setTimeout(() => browserHostRef.current?.focusAddressBar(tabId), 60);
+      if (!options?.background) {
+        setActiveBrowserTabId(tabId);
+        const resolvedMode =
+          preferredMode === "split" && window.innerWidth < 960 ? "pip" : preferredMode;
+        setBrowserLayoutMode(resolvedMode);
+        if (resolvedMode === "full") {
+          setActiveFileTabId("");
+        }
+        terminalsSelectRef.current("");
+        closeSettings();
+        setWorkspaceView("chat");
+        if (!effectiveUrl) {
+          window.setTimeout(() => browserHostRef.current?.focusAddressBar(tabId), 60);
+        }
       }
       return tabId;
     },
-    [tc]
+    [tc, channels, projects]
   );
 
   const closeBrowserTab = useCallback((tabId: string, e?: React.MouseEvent) => {
@@ -5187,6 +5211,20 @@ export function App() {
   })();
 
   return (
+    <LinkRoutingProvider
+      linkRouting={browserSettingsConfig?.linkRouting}
+      linkClick={browserSettingsConfig?.linkClick}
+      onOpenInEmbedded={(url, opts) => {
+        openBrowserTab(
+          url,
+          "default",
+          undefined,
+          opts.mode === "split" ? "split" : "full",
+          { background: opts.background }
+        );
+      }}
+      onToast={showToastMsg}
+    >
     <div className={`shell${child ? " single-session" : ""}${showSidebar ? " sidebar-open" : ""}${window.__HAOAGENT_WINDOWS_TITLEBAR__ ? " windows-titlebar" : ""}`}
       style={{
         "--sidebar-user-width": leftPanelWidth === null ? undefined : `${leftPanelWidth}px`,
@@ -5403,7 +5441,7 @@ export function App() {
                     className="new-session-bot-main new-session-project-main"
                     onClick={() => {
                       setShowNewSessionMenu(false);
-                      openBrowserTab("");
+                      openBrowserTab("", "default", undefined, "full", { applyHomepage: true });
                     }}
                   >
                     <IconGlobe size={15} />
@@ -8668,7 +8706,8 @@ export function App() {
               url || "",
               profileId || "default",
               undefined,
-              activeBrowserTabIdRef.current ? browserLayoutModeRef.current : "full"
+              activeBrowserTabIdRef.current ? browserLayoutModeRef.current : "full",
+              { applyHomepage: !url }
             )
           }
           onCloseTab={(tabId) => closeBrowserTab(tabId)}
@@ -9196,6 +9235,7 @@ export function App() {
           host={remote.hosts.find(h => h.id === remote.prompt?.hostId)} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
+    </LinkRoutingProvider>
   );
 }
 

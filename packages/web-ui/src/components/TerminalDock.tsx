@@ -1,6 +1,7 @@
 import { ownsSession } from "../session-window.js";
 import { alertDialog } from "../app-dialog.js";
-import { clipboardImageFile, fileLinks, parseDraggedFilePaths, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
+import { clipboardImageFile, fileLinks, httpLinks, parseDraggedFilePaths, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
+import { useLinkRouting } from "./LinkRoutingContext.js";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -105,6 +106,9 @@ function AiOutputScreen({
   const { t } = useTranslation("terminal");
   const currentOpen = useRef(openFile);
   currentOpen.current = openFile;
+  const linkRouting = useLinkRouting();
+  const linkRoutingRef = useRef(linkRouting);
+  linkRoutingRef.current = linkRouting;
   const container = useRef<HTMLDivElement>(null);
   const instance = useRef<{ term: Terminal; search: SearchAddon; fit: FitAddon } | null>(null);
   const writtenRef = useRef({ text: "", totalChars: 0, droppedChars: 0, usingFallback: false });
@@ -153,9 +157,26 @@ function AiOutputScreen({
       const cwd = entry.cwd;
       term.registerLinkProvider({
         provideLinks: (row, done) =>
-          done(fileLinks(term, row, cwd, (path, line) => currentOpen.current(path, line))),
+          done(fileLinks(term, row, cwd, (path, line) => currentOpen.current(path, line), (event, path, line) => {
+            const openFn = () => currentOpen.current(path, line);
+            if (linkRoutingRef.current) {
+              linkRoutingRef.current.handleFileLinkEvent(path, event, openFn, line, event.button === 1 ? "middle" : "primary");
+            } else {
+              openFn();
+            }
+          })),
       });
     }
+    term.registerLinkProvider({
+      provideLinks: (row, done) =>
+        done(httpLinks(term, row, (event, url) => {
+          if (linkRoutingRef.current) {
+            linkRoutingRef.current.handleHttpLinkEvent(url, event, event.button === 1 ? "middle" : "primary");
+          } else {
+            window.open(url, "_blank", "noopener,noreferrer");
+          }
+        })),
+    });
     term.onSelectionChange(() => setSelected(term.hasSelection()));
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return false;
@@ -432,6 +453,9 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, tab, box
   tRef.current = t;
   const currentOpen = useRef(openFile);
   currentOpen.current = openFile;
+  const linkRouting = useLinkRouting();
+  const linkRoutingRef = useRef(linkRouting);
+  linkRoutingRef.current = linkRouting;
   const visible = !!box;
   const focusedRef = useRef(visible && focused);
   focusedRef.current = visible && focused;
@@ -506,7 +530,21 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, tab, box
     };
     instance.current = { term, search, fit, fitAndSync };
     term.open(node);
-    if (!tab.hostId) term.registerLinkProvider({ provideLinks: (row, done) => done(fileLinks(term, row, cwd, (path, line) => currentOpen.current(path, line))) });
+    if (!tab.hostId) term.registerLinkProvider({ provideLinks: (row, done) => done(fileLinks(term, row, cwd, (path, line) => currentOpen.current(path, line), (event, path, line) => {
+      const openFn = () => currentOpen.current(path, line);
+      if (linkRoutingRef.current) {
+        linkRoutingRef.current.handleFileLinkEvent(path, event, openFn, line, event.button === 1 ? "middle" : "primary");
+      } else {
+        openFn();
+      }
+    })) });
+    term.registerLinkProvider({ provideLinks: (row, done) => done(httpLinks(term, row, (event, url) => {
+      if (linkRoutingRef.current) {
+        linkRoutingRef.current.handleHttpLinkEvent(url, event, event.button === 1 ? "middle" : "primary");
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    })) });
     const captureLocalSnapshot = () => {
       if (tab.hostId) return;
       const raw = readTerminalBufferTail(term, 400);
