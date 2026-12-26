@@ -3,6 +3,7 @@ import type { ChannelRecord, RemoteHostSummary, RuntimeHealthInfo } from "@haoag
 import {
   createRemotePool, isRemoteCli, remoteChoices, remoteRuntimeIssue, remoteRuntimePatch, sessionInput,
 } from "./remote-cli.js";
+import { i18n } from "./i18n/index.js";
 
 function result(id: string) {
   return {
@@ -71,6 +72,36 @@ describe("remote CLI pool", () => {
     expect(remoteRuntimeIssue(runtimes[1])).toContain("不支持");
     expect(remoteRuntimeIssue(runtimes[4])).toContain("登录");
     expect(remoteRuntimeIssue(runtimes[5])).toBe("");
+  });
+
+  it("prefers structured authDetailCode and hintCode when formatting remote issues", async () => {
+    const prev = i18n.language;
+    await i18n.changeLanguage("en-US");
+    try {
+      expect(remoteRuntimeIssue({
+        type: "claude-sdk",
+        available: true,
+        authStatus: "unauthenticated",
+        authDetail: "尚未登录",
+        authDetailCode: "runtime.auth.detail.signedOut",
+      })).toBe("Not signed in yet");
+      expect(remoteRuntimeIssue({
+        type: "codex-app",
+        available: false,
+        hint: "未检测到 Codex CLI",
+        hintCode: "runtime.hint.codexNotFound",
+        hintParams: { bin: "codex" },
+      })).toContain("codex");
+      expect(remoteRuntimeIssue({
+        type: "codex-app",
+        available: false,
+        hint: "未检测到 Codex CLI",
+        hintCode: "runtime.hint.codexNotFound",
+        hintParams: { bin: "codex" },
+      })).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      await i18n.changeLanguage(prev);
+    }
   });
 });
 

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { RUNTIME_METADATA, type RuntimeHealthInfo } from "@haoagent/shared";
-import { probeOpenCodeAuthStatus } from "../auth-status.js";
+import { AuthDetailCodes, AuthLabelCodes, probeOpenCodeAuthStatus } from "../auth-status.js";
 import { readOpenCodeContext } from "../context/opencode-context.js";
 import type {
   AgentRuntimeAdapter,
@@ -73,12 +73,15 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
           auth = {
             authStatus: "free",
             authLabel: "免费可用",
+            authLabelCode: AuthLabelCodes.free,
             authDetail: "未配置付费凭证，可直接使用 OpenCode 内置免费模型",
+            authDetailCode: AuthDetailCodes.openCodeFreeOnly,
           };
         } else if (rawAuth.authStatus === "configured" && rawAuth.authDetail) {
           auth = {
             ...rawAuth,
             authDetail: `${rawAuth.authDetail}（另含内置免费模型）`,
+            authDetailSuffixCode: AuthDetailCodes.withBuiltInFreeModels,
           };
         }
       }

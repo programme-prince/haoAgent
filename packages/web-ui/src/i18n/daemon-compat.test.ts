@@ -5,10 +5,14 @@ import {
   isCustomApiPlanLabel,
   localizeAuthDetail,
   localizeAuthLabel,
+  localizeCodedText,
   localizeDaemonError,
+  localizeLoginMessage,
   localizeMcpDescription,
   localizePlanLabel,
   localizeProviderSubtitle,
+  localizeRuntimeAuthDetail,
+  localizeRuntimeAuthLabel,
   localizeRuntimeDescription,
   localizeRuntimeDisplayName,
   localizeRuntimeNotice,
@@ -182,5 +186,63 @@ describe("daemon compat localization", () => {
         params: { runtimeType: "claude-sdk", attempt: 1, unsafe: "0", wake: "0" },
       })
     ).toBe("引擎未返回有效回复（claude-sdk）。本轮未生成正文。");
+  });
+
+  it("localizes structured runtime auth, hint, and login codes in zh-CN and en-US", async () => {
+    await i18n.changeLanguage("en-US");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabel: "免费可用",
+        authLabelCode: "runtime.auth.free",
+      })
+    ).toBe("Free tier available");
+    // When code is omitted, fallback still translates legacy Chinese labels via compat rules.
+    expect(localizeRuntimeAuthLabel({ authLabel: "已登录" })).toBe("Signed in");
+    expect(
+      localizeRuntimeAuthDetail({
+        authDetail: "已配置供应商凭证：DeepSeek、OpenAI、Anthropic 等 4 项（另含内置免费模型）",
+        authDetailCode: "runtime.auth.detail.providersConfiguredMore",
+        authDetailParams: { preview: "DeepSeek、OpenAI、Anthropic", count: 4 },
+        authDetailSuffixCode: "runtime.auth.detail.withBuiltInFreeModels",
+      })
+    ).toBe(
+      "Provider credentials configured: DeepSeek, OpenAI, Anthropic and 4 total (includes built-in free models)"
+    );
+    expect(
+      localizeRuntimeAuthDetail({
+        authDetail: "已配置供应商凭证：DeepSeek",
+        authDetailCode: "runtime.auth.detail.providersConfigured",
+        authDetailParams: { preview: "DeepSeek" },
+      })
+    ).toBe("Provider credentials configured: DeepSeek");
+    expect(
+      localizeRuntimeAuthDetail({ authDetail: "自定义供应商（custom · api.example.com）" })
+    ).toBe("Custom provider (custom · api.example.com)");
+    expect(
+      localizeCodedText("runtime.hint.ptyDesktopRequired", undefined, "fallback")
+    ).toContain("PTY fallback sessions");
+    expect(
+      localizeCodedText(
+        "runtime.hint.dshCatalogUnavailable",
+        { detail: "DSH 握手成功但未返回模型目录（可能尚未登录或未配置 provider）。" },
+        "fallback"
+      )
+    ).toContain("DSH is online, but its model catalog is unavailable");
+    expect(
+      localizeLoginMessage({
+        message: "已启动「OpenAI Codex 登录」终端窗口…",
+        messageCode: "runtime.login.terminalLaunched",
+        messageParams: { title: "OpenAI Codex 登录" },
+        titleCode: "runtime.login.titleCodex",
+      })
+    ).toContain("OpenAI Codex Sign-in");
+    expect(
+      localizeLoginMessage({
+        message: "已启动「OpenAI Codex 登录」终端窗口…",
+        messageCode: "runtime.login.terminalLaunched",
+        messageParams: { title: "OpenAI Codex 登录" },
+        titleCode: "runtime.login.titleCodex",
+      })
+    ).not.toMatch(/[\u4e00-\u9fff]/);
   });
 });

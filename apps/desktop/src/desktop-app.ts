@@ -10,6 +10,7 @@ import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, formatMessage, getDataDir, ty
 import { configureAboutPanel, getDesktopLocale, getEditContextMenuLabels, registerApplicationMenu } from "./application-menu.js";
 import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
+import { registerWorkspaceFileIpc } from "./workspace-ipc.js";
 import { registerNotificationBridge } from "./notifications.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -434,17 +435,12 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
     const result = await dialog.showOpenDialog(win, { title: dtCurrent("dialog.addProjectTitle"), properties: ["openDirectory"] });
     return result.filePaths[0] ?? null;
   });
-  win.webContents.ipc.handle("haoagent:reveal-file", async (event, file: unknown) => {
-    if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl.href ||
-        typeof file !== "string" || !path.isAbsolute(file) ||
-        (process.platform === "win32" && !/^[a-z]:[\\/][^:]*$/i.test(file))) {
-      throw new Error(formatMessage("file.invalidPath", getDesktopLocale()));
-    }
-    const stat = await fs.promises.stat(file).catch(() => null);
-    if (!stat || (!stat.isFile() && !stat.isDirectory())) {
-      throw new Error(formatMessage("file.notFound", getDesktopLocale()));
-    }
-    shell.showItemInFolder(path.normalize(file));
+  registerWorkspaceFileIpc(win.webContents.ipc, {
+    mainFrame: win.webContents.mainFrame,
+    entryUrl: entryUrl.href,
+    getLocale: getDesktopLocale,
+    showItemInFolder: (fullPath) => shell.showItemInFolder(fullPath),
+    openPath: (fullPath) => shell.openPath(fullPath),
   });
   win.on("close", event => {
     if (closeApproved) return;

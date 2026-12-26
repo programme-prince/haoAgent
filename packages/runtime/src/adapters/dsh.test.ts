@@ -322,6 +322,46 @@ describe("DSH ACP session lifecycle", () => {
     expect(await adapter.readContextUsage({ ...read, externalSessionId: "other-session" })).toBeNull();
   });
 
+  // Verified against a live `dsh --profile acp` (DeepSeek Harness 0.3.0-rc.5, 2026-12-25):
+  // - `session/prompt` responds with `{ stopReason: "end_turn" }` and NO `usage` field.
+  // - Billing tokens are never exposed over ACP; only a `session/update` notification with
+  //   `update: { sessionUpdate: "usage_update", used: <int>, size: <int> }` arrives after the
+  //   final assistant message (`used` = context occupancy, `size` = context window).
+  // - Raw usage inside the DSH durable transcript (assistant/message.data.usage) uses
+  //   `{ inputTokens, outputTokens, totalTokens, cacheReadTokens }` where
+  //   `totalTokens === inputTokens + outputTokens + cacheReadTokens`, i.e. `inputTokens`
+  //   is UNCACHED input and `cacheReadTokens` is reported separately (matches the
+  //   `tokenUsage("dsh", …)` normalization that recombines them into cache-inclusive input).
+  // - The `session/prompt` handler in dsh-acp/src/session.ts only ever returns `{ stopReason }`.
+  it("emits no billing usage events because session/prompt does not carry usage (verified live)", async () => {
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") return { agentCapabilities: { sessionCapabilities: { close: {} } } };
+      if (method === "session/new") return { sessionId: "sid-no-usage", configOptions: sampleConfigOptions() };
+      // Real DSH payload: the prompt response carries no usage field at all.
+      if (method === "session/prompt") return { stopReason: "end_turn" };
+      return {};
+    });
+    const adapter = new DshAdapter();
+    const options = startOptions();
+    const session = await adapter.createSession(options);
+    const notify = (used: number, size: number) => {
+      rpc.getNotification()!("session/update", {
+        sessionId: "sid-no-usage",
+        update: { sessionUpdate: "usage_update", used, size },
+      });
+    };
+    const pending = session.sendTurn("Reply with exactly the single word: ok");
+    // Real captured notification: {"sessionUpdate":"usage_update","used":9947,"size":1000000}
+    notify(9_947, 1_000_000);
+    const events: RuntimeEvent[] = [];
+    for await (const event of pending) events.push(event);
+    const promptCall = rpc.calls.find((call) => call.method === "session/prompt");
+    expect(promptCall).toBeDefined();
+    expect(events.filter((event) => event.type === "usage")).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: "turn_complete", stopReason: "end_turn" });
+    await session.close();
+  });
+
   it("resumes via session/resume and applies model + reasoning_effort in order", async () => {
     let currentModel = FLASH_OFFICIAL;
     let currentEffort = "high";

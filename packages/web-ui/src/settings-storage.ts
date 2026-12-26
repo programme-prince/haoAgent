@@ -30,9 +30,17 @@ export function checkWorkspacePath(raw: string, platform?: string): WorkspacePat
 
   const isWindows = platform
     ? platform === "win32"
-    : WINDOWS_DRIVE.test(value) || value.startsWith("\\\\");
+    : WINDOWS_DRIVE.test(value) || value.startsWith("\\\\") || value.startsWith("~\\");
 
   if (isWindows) {
+    if (value === "~" || /^~[\\/]/.test(value)) {
+      // `~`, `~/…`, and `~\…` expand against the host's home directory via expandHomePath.
+      const rest = value.slice(2);
+      if (WINDOWS_ILLEGAL.test(rest)) {
+        return { ok: false, reason: tr("settings:storageLib.illegalChars") };
+      }
+      return { ok: true, value };
+    }
     if (!WINDOWS_DRIVE.test(value) && !WINDOWS_UNC.test(value)) {
       return { ok: false, reason: tr("settings:storageLib.needFullPathWindows") };
     }
@@ -44,12 +52,13 @@ export function checkWorkspacePath(raw: string, platform?: string): WorkspacePat
   }
 
   if (!value.startsWith("/")) {
-    return {
-      ok: false,
-      reason: value.startsWith("~")
-        ? tr("settings:storageLib.noTilde")
-        : tr("settings:storageLib.needAbsoluteUnix"),
-    };
+    if (value === "~" || value.startsWith("~/")) {
+      // `~/` expands against the daemon host's home directory at resolution time
+      // (matching the daemon's expandHomePath semantics); it is stored verbatim.
+      if (value.includes("\u0000")) return { ok: false, reason: tr("settings:storageLib.illegalCharGeneric") };
+      return { ok: true, value };
+    }
+    return { ok: false, reason: tr("settings:storageLib.needAbsoluteUnix") };
   }
   if (value.includes("\u0000")) return { ok: false, reason: tr("settings:storageLib.illegalCharGeneric") };
   return { ok: true, value };

@@ -26,10 +26,11 @@
     "dev:desktop": "pnpm --filter @haoagent/desktop dev",
     "build": "pnpm -r --workspace-concurrency=1 build",
     "typecheck": "pnpm -r typecheck",
-    "test": "node scripts/i18n-check.mjs && node scripts/run-tests.mjs --workspace",
+    "test": "node scripts/i18n-check.mjs && node scripts/check-home-paths.mjs && node scripts/run-tests.mjs --workspace",
     "design:sync": "node scripts/design-tokens.mjs sync",
     "design:check": "node scripts/design-tokens.mjs check",
-    "i18n:check": "node scripts/i18n-check.mjs"
+    "i18n:check": "node scripts/i18n-check.mjs",
+    "home-paths:check": "node scripts/check-home-paths.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

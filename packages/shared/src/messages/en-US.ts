@@ -31,8 +31,14 @@ export const EN_US_MESSAGES: Record<SharedMessageKey, string> = {
   // System notices
   "notice.emptyReply": "Engine did not return a valid reply",
   "notice.emptyReplyRuntime": "Engine did not return a valid reply ({{runtimeType}}). {{detail}}",
+  "notice.emptyReplyUnsafe": "Execution activity was detected, so automatic retry was skipped; review the result first.",
+  "notice.emptyReplyAfterRetry": "Still empty after one automatic retry.",
+  "notice.emptyReplyNoContent": "No assistant text was produced this turn.",
   "notice.emptyReplyWakeRetained": "Sub-session callback result has been retained.",
   "notice.codexThreadBusy": "Session is currently in use by another Codex client",
+  "notice.codexThreadBusyWithThread": "Session is currently in use by another Codex client (thread {{threadId}})",
+  "notice.codexRequestFailed": "Codex request failed",
+  "notice.openCodeQuota": "The current model's quota is exhausted. Switch to an available model in the main session and retry.",
   "notice.mainSessionEmptyRetry": "Main session returned an empty result, retrying…",
 
   // Default team seed templates (used ONLY on fresh install / empty DB)

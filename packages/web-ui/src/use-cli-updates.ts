@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { api, type RuntimeInstallResult } from "./api.js";
+import { localizeCodedText } from "./i18n/daemon-compat.js";
 import { tr } from "./i18n/tr.js";
 
 export type CliUpdateCheckSummary =
@@ -17,6 +18,20 @@ export function formatCliVersion(version?: string): string {
 
 export function isInstalledRealRuntime(rt: RuntimeHealthInfo): boolean {
   return !rt.isDebug && rt.type !== "mock" && rt.available;
+}
+
+/**
+ * Localizes a structured install/update result: the failure hint code resolves the final
+ * diagnostic line in the current UI language while the rest of `output` (raw CLI stderr
+ * and infrastructure diagnostics) is passed through unchanged.
+ */
+export function localizeInstallOutput(res: RuntimeInstallResult): string | undefined {
+  if (!res.failureHintCode || !res.output) return undefined;
+  const lines = res.output.split("\n\n");
+  const last = lines.at(-1) ?? "";
+  const localized = localizeCodedText(res.failureHintCode, res.failureHintParams, last);
+  if (!localized || localized === last) return undefined;
+  return [...lines.slice(0, -1), localized].join("\n\n");
 }
 
 export function getUpdatableRuntimes(runtimes: RuntimeHealthInfo[]): RuntimeHealthInfo[] {
@@ -161,7 +176,9 @@ export function createCliUpdateExecutor(deps: CliUpdateExecutorDeps) {
           [rt.type]: {
             action,
             ok: res.ok,
-            text: res.output || (res.ok ? tr("misc:cliUpdateLib.execDone") : tr("misc:cliUpdateLib.execFailed")),
+            text: localizeInstallOutput(res)
+              || res.output
+              || (res.ok ? tr("misc:cliUpdateLib.execDone") : tr("misc:cliUpdateLib.execFailed")),
             visible: !res.ok,
           },
         },
@@ -186,6 +203,7 @@ export function createCliUpdateExecutor(deps: CliUpdateExecutorDeps) {
       }
 
       const message =
+        localizeInstallOutput(res) ||
         res.output ||
         (action === "update"
           ? tr("misc:cliUpdateLib.updateIncomplete")

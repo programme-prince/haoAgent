@@ -609,7 +609,6 @@
   "storageLib": {
     "needFullPathWindows": "需要填写完整路径，例如 D:\\Projects\\MyApp",
     "illegalChars": "路径包含 Windows 不允许的字符：< > : \" | ? *",
-    "noTilde": "不支持 ~，请填写以 / 开头的完整路径",
     "needAbsoluteUnix": "需要填写以 / 开头的完整路径",
     "illegalCharGeneric": "路径包含非法字符",
     "daemonOk": "运行中",

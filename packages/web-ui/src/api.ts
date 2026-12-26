@@ -283,6 +283,9 @@ export interface RuntimeInstallResult {
   packageName: string;
   command: string;
   output: string;
+  /** Structured locale key for the final actionable diagnostic line (if any). */
+  failureHintCode?: string;
+  failureHintParams?: Record<string, string | number>;
   runtime: RuntimeHealthInfo;
 }
 
@@ -296,6 +299,8 @@ export interface RuntimeLoginResult {
   message: string;
   messageCode?: string;
   messageParams?: Record<string, string | number>;
+  /** Structured locale key for the runtime's login title (e.g. `runtime.login.titleClaude`). */
+  titleCode?: string;
   mode?: RuntimeLoginMode;
   sessionId?: string;
   status?: RuntimeLoginStatus;

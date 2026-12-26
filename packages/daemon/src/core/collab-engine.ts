@@ -46,10 +46,11 @@ import {
   CreateAutomationInputSchema,
   CreateBotInputSchema,
   CreateChannelInputSchema,
-  CODEX_THREAD_BUSY_NOTICE,
+  CODEX_THREAD_BUSY_ERROR_CODE,
   DEFAULT_MAX_BOT_TURNS,
-  EMPTY_REPLY_NOTICE,
+  EMPTY_REPLY_ERROR_CODE,
   NO_REPLY_TOKEN,
+  formatMessage,
   getBotDir,
   getBotWorkspaceDir,
   getGroupDir,
@@ -60,6 +61,7 @@ import {
   isTurnAggregatedUsageRuntime,
   normalizeMcpServerPayload,
   normalizeRuntimeApprovalPolicy,
+  expandHomePath,
   resolveReasoningEffortForModel,
   RUNTIME_SHORT_LABELS,
   sideChatEngine,
@@ -344,18 +346,25 @@ const STRUCTURED_ERROR_CODES = new Set([
   "OPENCODE_QUOTA_ERROR",
 ]);
 
-/** Rebuild a plain-text diagnostic from a persisted structured message error (recovery/callback paths). */
-function describeMessageError(error: MessageErrorInfo | null | undefined): string {
+/** Rebuild a localized plain-text diagnostic from a persisted structured message error (recovery/callback paths). */
+function describeMessageError(
+  error: MessageErrorInfo | null | undefined,
+  locale: "zh-CN" | "en-US" = "zh-CN"
+): string {
   if (!error) return "";
   switch (error.code) {
-    case "EMPTY_REPLY":
-      return EMPTY_REPLY_NOTICE;
-    case "CODEX_THREAD_BUSY":
-      return CODEX_THREAD_BUSY_NOTICE;
+    case EMPTY_REPLY_ERROR_CODE:
+      return formatMessage("notice.emptyReply", locale);
+    case CODEX_THREAD_BUSY_ERROR_CODE: {
+      const threadId = error.params?.threadId;
+      return threadId
+        ? formatMessage("notice.codexThreadBusyWithThread", locale, { threadId: String(threadId) })
+        : formatMessage("notice.codexThreadBusy", locale);
+    }
     case "CODEX_REQUEST_FAILED":
-      return "Codex 请求失败";
+      return formatMessage("notice.codexRequestFailed", locale);
     case "OPENCODE_QUOTA_ERROR":
-      return "当前模型额度已用尽，请在主会话切换可用模型后重试。";
+      return formatMessage("notice.openCodeQuota", locale);
     default:
       return error.detail || error.code;
   }
@@ -953,7 +962,7 @@ export class CollabEngine implements HubBackendBridge {
   ): ChannelRecord | null {
     const parent = parentSessionId ? this.getChannel(parentSessionId) : null;
     const root = binding?.workspaceRoot || parent?.workspaceRoot || this.botRegistry.getBot(botId)?.workspaceRoot ||
-      this.settingsStore?.getSettings().defaultWorkspaceRoot || (this.dataDir ? getBotWorkspaceDir(botId, this.dataDir) : "");
+      expandHomePath(this.settingsStore?.getSettings().defaultWorkspaceRoot || "") || (this.dataDir ? getBotWorkspaceDir(botId, this.dataDir) : "");
     const candidates = this.listChannels().filter(
       (channel) =>
         channel.projectId === (binding?.projectId ?? parent?.projectId) &&
@@ -1050,7 +1059,7 @@ export class CollabEngine implements HubBackendBridge {
     if (projectId && !project) throw new CodedError("agentHistory.projectRemoved", undefined, 404);
     const projectHostId = project?.host_id ?? parent?.hostId ?? null;
     const workspaceRoot = internalOptions?.workspaceRoot ?? (parent?.workspaceRoot || String(project?.root ?? "") ||
-      bot.workspaceRoot || this.settingsStore?.getSettings().defaultWorkspaceRoot || "");
+      bot.workspaceRoot || expandHomePath(this.settingsStore?.getSettings().defaultWorkspaceRoot || "") || "");
     if (projectHostId) {
       if (!validRemoteCwd(workspaceRoot)) throw new CodedError("collab.remoteProjectCwdInvalid", undefined, 400);
     } else if (projectId && !fs.statSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory()) {
@@ -1671,11 +1680,16 @@ export class CollabEngine implements HubBackendBridge {
     const nextPinnedAt =
       patch.pinned === undefined ? (existing.pinnedAt ?? null) : patch.pinned ? (existing.pinnedAt || now) : null;
 
+    const nameChanged = patch.name !== undefined && patch.name !== existing.name;
     this.db
       .prepare(
-        `UPDATE channels
-         SET name = ?, project_id = ?, host_id = ?, master_bot_id = ?, workspace_root = ?, max_hops = ?, pinned_at = ?, updated_at = ?
-         WHERE id = ?`
+        nameChanged
+          ? `UPDATE channels
+             SET name = ?, project_id = ?, host_id = ?, master_bot_id = ?, workspace_root = ?, max_hops = ?, pinned_at = ?, builtin_key = NULL, builtin_hash = NULL, updated_at = ?
+             WHERE id = ?`
+          : `UPDATE channels
+             SET name = ?, project_id = ?, host_id = ?, master_bot_id = ?, workspace_root = ?, max_hops = ?, pinned_at = ?, updated_at = ?
+             WHERE id = ?`
       )
       .run(
         patch.name ?? existing.name,
@@ -2361,7 +2375,7 @@ export class CollabEngine implements HubBackendBridge {
           channel.workspaceRoot ||
           (channel.session && !channel.session.primary && this.dataDir
             ? getBotDir(bot.id, this.dataDir)
-            : bot.workspaceRoot || appSettings?.defaultWorkspaceRoot || fallbackWorkspace);
+            : bot.workspaceRoot || expandHomePath(appSettings?.defaultWorkspaceRoot || "") || fallbackWorkspace);
         this.assertWorkspaceAvailable(cwd);
         if (cwd === fallbackWorkspace && this.dataDir) {
           fs.mkdirSync(cwd, { recursive: true });
@@ -3349,7 +3363,7 @@ export class CollabEngine implements HubBackendBridge {
         automation.workspaceRoot?.trim() ||
         sourceChannel?.workspaceRoot ||
         bot.workspaceRoot ||
-        this.settingsStore?.getSettings().defaultWorkspaceRoot ||
+        expandHomePath(this.settingsStore?.getSettings().defaultWorkspaceRoot || "") ||
         "";
       targetChannel = this.createAutomationSession({
         bot,
@@ -3729,7 +3743,7 @@ export class CollabEngine implements HubBackendBridge {
         (params.channel.session && !params.channel.session.primary && this.dataDir
           ? getBotDir(bot.id, this.dataDir)
           : bot.workspaceRoot ||
-            appSettings?.defaultWorkspaceRoot ||
+            expandHomePath(appSettings?.defaultWorkspaceRoot || "") ||
             fallbackWorkspace);
       this.assertWorkspaceAvailable(cwd);
       if (cwd === fallbackWorkspace && this.dataDir) {
@@ -4433,6 +4447,7 @@ export class CollabEngine implements HubBackendBridge {
       const currentBotName = bot.name;
       const trackSessionFn = (chId: string, s: RuntimeSession) => this.trackSession(chId, s);
       const untrackSessionFn = (chId: string, s: RuntimeSession) => this.untrackSession(chId, s);
+      const getUiLocale = () => this.currentUiLocale();
       const effectiveApprovalPolicy = normalizeRuntimeApprovalPolicy(
         params.channel.session?.approvalPolicy ??
           this.resolveDefaultApprovalPolicy(bot, runtimeType),
@@ -4600,11 +4615,21 @@ export class CollabEngine implements HubBackendBridge {
               usage.size ? totals.input : null, usage.size ? totals.output : null, retry ? "retry" : "failed", new Date().toISOString());
           if (!retry) {
             emptyReply = true;
-            const detail = unsafe ? "检测到执行活动，未自动重试，请先核对执行结果。" : attempt > 1 ? "自动重试一次后仍为空。" : "本轮未生成正文。";
+            const locale = getUiLocale();
+            const detail = formatMessage(
+              unsafe
+                ? "notice.emptyReplyUnsafe"
+                : attempt > 1
+                  ? "notice.emptyReplyAfterRetry"
+                  : "notice.emptyReplyNoContent",
+              locale
+            );
+            const baseNotice = formatMessage("notice.emptyReplyRuntime", locale, { runtimeType, detail });
+            const wakeSuffix = wake ? `${locale === "en-US" ? " " : ""}${formatMessage("notice.emptyReplyWakeRetained", locale)}` : "";
             yield {
               type: "error",
-              code: "EMPTY_REPLY",
-              message: `${EMPTY_REPLY_NOTICE}（${runtimeType}）。${detail}${wake ? "分会话回报已保留。" : ""}`,
+              code: EMPTY_REPLY_ERROR_CODE,
+              message: `${baseNotice}${wakeSuffix}`,
               params: {
                 runtimeType,
                 unsafe: unsafe ? "1" : "0",
@@ -6088,7 +6113,7 @@ export class CollabEngine implements HubBackendBridge {
       const status = target?.status === "done" ? "completed" : target?.status === "error" ? "error" : "cancelled";
       const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
       const rawText = targetFinished
-        ? (String(target.content) || describeMessageError(parseStoredMessageError(target.error_json)) || "执行失败")
+        ? (String(target.content) || describeMessageError(parseStoredMessageError(target.error_json), this.currentUiLocale()) || "执行失败")
         : "服务重启，Bot 委派执行中断";
       const text =
         targetFinished && sent.sessionMode && sent.sessionMode !== "inline"
@@ -7622,7 +7647,7 @@ export class CollabEngine implements HubBackendBridge {
       const settled = message && message.status !== "streaming";
       this.finishTask(String(task.id), settled ? String(message.status) : "cancelled",
         settled
-          ? (String(message.content) || describeMessageError(parseStoredMessageError(message.error_json)) || "执行失败")
+          ? (String(message.content) || describeMessageError(parseStoredMessageError(message.error_json), this.currentUiLocale()) || "执行失败")
           : "服务重启，分会话执行中断", !settled);
     }
     this.db.exec(`UPDATE subsession_tasks SET delivery = CASE WHEN EXISTS (
@@ -7818,7 +7843,7 @@ export class CollabEngine implements HubBackendBridge {
         project ||
         callerChannel.workspaceRoot ||
         bot.workspaceRoot ||
-        appSettings?.defaultWorkspaceRoot ||
+        expandHomePath(appSettings?.defaultWorkspaceRoot || "") ||
         (this.dataDir ? getBotWorkspaceDir(bot.id, this.dataDir) : "");
       targetChannel = this.createBotSession(
         ctx.botId,
@@ -8729,7 +8754,7 @@ export class CollabEngine implements HubBackendBridge {
     const fallback = this.dataDir ? getBotWorkspaceDir(botId, this.dataDir) : process.cwd();
     const resolvedBot = bot ?? this.botRegistry.getBot(botId);
     const appSettings = this.settingsStore?.getSettings();
-    const cwd = channel.workspaceRoot || resolvedBot?.workspaceRoot || appSettings?.defaultWorkspaceRoot || fallback;
+    const cwd = channel.workspaceRoot || resolvedBot?.workspaceRoot || expandHomePath(appSettings?.defaultWorkspaceRoot || "") || fallback;
     if (
       !channel.projectId &&
       channel.session?.parentSessionId &&
@@ -8786,7 +8811,7 @@ export class CollabEngine implements HubBackendBridge {
           channel.workspaceRoot ||
           (channel.session && !channel.session.primary && this.dataDir
             ? baseRoot
-            : bot.workspaceRoot || appSettings?.defaultWorkspaceRoot || workspaceRoot);
+            : bot.workspaceRoot || expandHomePath(appSettings?.defaultWorkspaceRoot || "") || workspaceRoot);
 
     const directWorkspaceRoot = this.resolveChannelPreviewWorkspaceRoot(channel, bot);
     const allowedRoots = [sessionWorkspace, directWorkspaceRoot, channel.workspaceRoot, workspaceRoot, baseRoot];

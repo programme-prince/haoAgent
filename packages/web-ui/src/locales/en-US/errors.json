@@ -481,6 +481,43 @@
     "itemVersionConflictClose": "VERSION_CONFLICT: Work item {{id}} is at v{{current}} (received expected_version=v{{expected}}). Re-read before closing."
   },
   "runtime": {
+    "auth": {
+      "signedIn": "Signed in",
+      "signedInWith": "Signed in ({{account}})",
+      "signedOut": "Not signed in",
+      "customApi": "Custom API",
+      "apiKey": "API Key",
+      "credentialsConfigured": "Credentials configured",
+      "free": "Free tier available",
+      "detail": {
+        "officialSignedInWith": "Official account signed in ({{account}})",
+        "officialSignedIn": "Official account signed in",
+        "officialLocalCreds": "Detected official local login credentials",
+        "officialLocalAuthJson": "Detected official local credentials (auth.json)",
+        "signedOut": "Not signed in yet",
+        "anthropicApiKey": "Anthropic API Key configured",
+        "authTokenApiKey": "Auth token / API Key configured (not official OAuth)",
+        "apiKeyToken": "API Key / Token configured",
+        "thirdParty": "Third-party endpoint ({{host}}), not an official account",
+        "customProvider": "Custom provider ({{provider}})",
+        "customProviderWithHost": "Custom provider ({{provider}} · {{host}})",
+        "openaiApiKey": "OpenAI API Key configured",
+        "openaiApiKeyWithSuffix": "OpenAI API Key configured ({{suffix}})",
+        "openaiApiKeyAuthJson": "API Key configured (auth.json)",
+        "envOpenaiApiKey": "OPENAI_API_KEY environment variable configured",
+        "signedInOpenCodeWith": "Signed in to the official OpenCode account ({{account}})",
+        "signedInOpenCodeWithProviders": "Signed in to the official OpenCode account (credentials: {{preview}})",
+        "signedInOpenCodeWithProvidersMore": "Signed in to the official OpenCode account (credentials: {{preview}} and {{count}} total)",
+        "providersConfigured": "Provider credentials configured: {{preview}}",
+        "providersConfiguredMore": "Provider credentials configured: {{preview}} and {{count}} total",
+        "configuredPreview": "Configured: {{preview}}",
+        "configuredPreviewMore": "Configured: {{preview}} and {{count}} total",
+        "envApiKey": "Detected API Key environment variable",
+        "noCredentials": "No provider credentials configured",
+        "openCodeFreeOnly": "No paid credentials configured; built-in free OpenCode models are ready to use",
+        "withBuiltInFreeModels": " (includes built-in free models)"
+      }
+    },
     "hint": {
       "acpNotFound": "ACP executable ({{bin}}) was not detected. Install @agentclientprotocol/claude-agent-acp or configure a custom path.",
       "antigravityNotFound": "Antigravity CLI ({{bin}}) was not detected. Install it or specify an executable path.",
@@ -494,10 +531,12 @@
       "dshAcpHelpMismatch": "The dsh command was found, but its --profile acp help output is unexpected. Please upgrade DeepSeek Harness.",
       "dshAcpTimeout": "dsh ({{version}}) was found, but the ACP service probe timed out. Please refresh and retry.",
       "dshAcpUnavailable": "dsh ({{version}}) was found, but the ACP service is unavailable ({{bin}} --profile acp --help failed): {{detail}}",
+      "dshCatalogUnavailable": "DSH is online, but its model catalog is unavailable: {{detail}} Sign in through the official DeepSeek Harness desktop app, then click \"Re-probe\".",
       "mockOffline": "Built-in offline debug adapter; does not consume external tokens.",
       "openCodeNotFound": "OpenCode CLI ({{bin}}) was not detected. Install it or configure a custom path.",
       "openCodeProbeTimeout": "OpenCode CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
-      "piNotFound": "Pi CLI ({{bin}}) was not detected. Install it or configure a custom path."
+      "piNotFound": "Pi CLI ({{bin}}) was not detected. Install it or configure a custom path.",
+      "ptyDesktopRequired": "PTY fallback sessions require the desktop interactive terminal bridge (headless HTTP mode does not expose a local shell)."
     },
     "modelDesc": {
       "antigravityDefault": "Default configuration from ~/.gemini/antigravity-cli/settings.json",
@@ -511,7 +550,8 @@
     },
     "install": {
       "requiresProxy": "Verify your network or proxy (VPN) can reach Google services and try again.",
-      "lockBusy": "Another CLI update appears to be in progress (or left a stale lock file). Wait a moment and retry, or check that no update process is still running."
+      "lockBusy": "Another CLI update appears to be in progress (or left a stale lock file). Wait a moment and retry, or check that no update process is still running.",
+      "npmPrefixUnknown": "Could not determine the global npm directory for {{bin}}. Update it using its original installation method, or specify an npm-installed CLI path in settings and retry."
     },
     "login": {
       "titleClaude": "Claude Code Sign-in",

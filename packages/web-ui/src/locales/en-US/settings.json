@@ -609,7 +609,6 @@
   "storageLib": {
     "needFullPathWindows": "Enter a full path, for example D:\\Projects\\MyApp",
     "illegalChars": "Path contains characters Windows does not allow: < > : \" | ? *",
-    "noTilde": "~ is not supported. Enter a full path starting with /",
     "needAbsoluteUnix": "Enter a full path starting with /",
     "illegalCharGeneric": "Path contains an illegal character",
     "daemonOk": "Running",

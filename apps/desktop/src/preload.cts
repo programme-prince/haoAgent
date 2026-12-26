@@ -15,6 +15,12 @@ contextBridge.exposeInMainWorld("__HAOAGENT_REVEAL_FILE__", async (filePath: str
   }
   return ipcRenderer.invoke("haoagent:reveal-file", filePath);
 });
+contextBridge.exposeInMainWorld("__HAOAGENT_OPEN_WORKSPACE__", async (dirPath: string) => {
+  if (!navigator.userActivation.isActive) {
+    throw new Error(isZh() ? "请通过点击按钮打开工作目录" : "Click a button to open the workspace folder");
+  }
+  return ipcRenderer.invoke("haoagent:open-workspace", dirPath);
+});
 
 // A presentation flag only. Window operations stay in the native overlay.
 if (process.platform === "win32") {

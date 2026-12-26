@@ -197,6 +197,42 @@ describe("session-stats", () => {
     }
   });
 
+  // DSH never reports billing usage over ACP (session/prompt returns only stopReason, verified
+  // live 2026-12-25 against DeepSeek Harness 0.3.0-rc.5), so no token_usage row can exist yet.
+  // The persistence contract this test locks in: when a future DSH runtime does surface usage,
+  // the collab engine writes the tokenUsage("dsh", …) output — cache-inclusive input with the
+  // cache read split into `cached` — and session-stats keeps reporting cache hit rate from it.
+  it("aggregates a persisted DSH usage row with cache-inclusive input and split cache reads", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const now = new Date().toISOString();
+      const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+      db.prepare(`INSERT INTO channels (id, type, name, created_at, updated_at) VALUES ('ch_dsh', 'dm', 'dsh', ?, ?)`).run(now, now);
+      db.prepare(
+        `INSERT INTO messages (id, channel_id, trace_id, sender_type, content, status, created_at, updated_at)
+         VALUES ('m_dsh', 'ch_dsh', 'tr_dsh', 'bot', 'ok', 'done', ?, ?)`
+      ).run(now, now);
+      // Shape produced by tokenUsage("dsh", { inputTokens: 3238, outputTokens: 140,
+      // totalTokens: 34482, cacheReadTokens: 31104 }) — the format captured from a live
+      // DSH durable transcript. DeepSeek official pricing: 49970 uncached-inclusive input
+      // (34342 input + 31104 cache read), 140 output.
+      db.prepare(
+        `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, aggregated, at)
+         VALUES ('m_dsh', 'id:prompt', 'ch_dsh', 'bot1', 'dsh', 'deepseek-v4.1-flash', 34342, 140, 31104, NULL, NULL, 1, ?)`
+      ).run(now);
+      const stats = computeChannelSessionStats(db, pricing, "ch_dsh");
+      expect(stats.totalInputTokens).toBe(34_342);
+      expect(stats.totalOutputTokens).toBe(140);
+      expect(stats.totalCachedTokens).toBe(31_104);
+      // (31104 / 34342) cached share of the reported input.
+      expect(stats.cacheHitRate).toBeCloseTo(31104 / 34342, 5);
+      expect(stats.byModel[0]?.model).toBe("deepseek-v4.1-flash");
+      expect(stats.byModel[0]?.runtime).toBe("dsh");
+    } finally {
+      db.close();
+    }
+  });
+
   it("includes live in-progress TTFT and TPS from activeTurn.getLiveMetrics before turn_metrics is persisted", () => {
     const db = openDaemonDatabase(":memory:");
     try {

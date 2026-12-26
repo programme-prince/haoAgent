@@ -6,12 +6,14 @@ import { redactSensitiveText } from "@haoagent/memory";
 import {
   LOCAL_HISTORY_AGENTS,
   formatMessage,
+  type AcpHistorySessionSummary,
   type AgentHistoryList, type AgentHistoryScan, type AgentHistoryScope, type AgentHistoryTranscript,
   type ExternalAgentName, type ExternalAgentSessionRecord, type SharedMessageKey,
 } from "@haoagent/shared";
 import { listRegisteredWorktrees } from "../core/git-workspace.js";
 import { canonicalDirectory, includesDirectory } from "./paths.js";
 import { HistoryReadError, withHistoryReader } from "./reader.js";
+import { RemoteHistoryScanner, type RemoteHistoryGateway } from "./remote-scanner.js";
 import { resolveHistoryHome, type HistorySource, type SourceSession } from "./sources.js";
 
 const NATIVE_RUNTIMES = {
@@ -96,9 +98,30 @@ function record(row: SessionRow): ExternalAgentSessionRecord {
     worktreeBranch: row.worktree_branch ?? undefined, createdAt: row.created_at ?? undefined, updatedAt: row.updated_at,
     messageCount: row.message_count, totalTokens: row.total_tokens ?? undefined, sourceState: row.state,
     supportsNativeResume: row.state === "indexed" && Boolean(row.canonical_cwd && row.project_id),
+    transcriptAvailable: true,
+    sourcePath: row.source_path,
+    sourceKind: "local",
     linkedChannelId: row.channel_id ?? undefined,
     ...(row.channel_id && row.channel_archived === 1 ? { linkedChannelArchived: true } : {}),
   };
+}
+
+export interface AgentHistoryServiceOptions {
+  remoteSsh?: RemoteHistoryGateway | (() => RemoteHistoryGateway | undefined);
+  acpListSessions?: (project: Project, signal: AbortSignal) => Promise<AcpHistorySessionSummary[]>;
+}
+
+function decodeHistoryCursor(raw: string): [string, string] {
+  let cursor: unknown;
+  try { cursor = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")); } catch { /* validated below */ }
+  if (!Array.isArray(cursor) || cursor.length !== 2 || !cursor.every(item => typeof item === "string")) {
+    throw AgentHistoryError.coded(400, "agentHistory.invalidCursor");
+  }
+  return [cursor[0], cursor[1]];
+}
+
+function encodeHistoryCursor(updatedAt: string, id: string): string {
+  return Buffer.from(JSON.stringify([updatedAt, id])).toString("base64url");
 }
 
 export class AgentHistoryError extends Error {
@@ -125,13 +148,99 @@ export class AgentHistoryService {
   private readonly shutdown = new AbortController();
   private get stopping() { return this.shutdown.signal.aborted; }
   private previewReaders = 0;
+  private remoteScannerInstance?: { gateway: RemoteHistoryGateway; scanner: RemoteHistoryScanner };
 
   constructor(
     private readonly db: DatabaseSync,
     private readonly runtimeEnv: (type: HistoryRestoreBinding["runtimeType"]) => Record<string, string> | undefined = () => undefined,
+    private readonly options: AgentHistoryServiceOptions = {},
   ) {
     db.prepare(`UPDATE external_agent_scan_runs SET status = 'partial', finished_at = ?
       WHERE finished_at IS NULL`).run(new Date().toISOString());
+  }
+
+  private getRemoteScanner(): RemoteHistoryScanner | undefined {
+    const raw = this.options.remoteSsh;
+    const gateway = typeof raw === "function" ? raw() : raw;
+    if (!gateway) return undefined;
+    if (!this.remoteScannerInstance || this.remoteScannerInstance.gateway !== gateway) {
+      this.remoteScannerInstance = { gateway, scanner: new RemoteHistoryScanner(gateway) };
+    }
+    return this.remoteScannerInstance.scanner;
+  }
+
+  private async listRemote(project: Project, options: ListQuery, force = false): Promise<AgentHistoryList> {
+    const hostId = project.host_id!;
+    const scanner = this.getRemoteScanner();
+    if (!scanner) {
+      return {
+        sessions: [],
+        scan: { ...IDLE, remoteOffline: true },
+        remote: true,
+        remoteStatus: "host_offline",
+        hostId,
+      };
+    }
+    const result = await scanner.scan(hostId, project.id, { force });
+    if (result.status === "host_offline" || result.status === "remote_offline") {
+      return {
+        sessions: [],
+        scan: result.scan,
+        remote: true,
+        remoteStatus: result.status,
+        hostId,
+        hostState: result.hostState,
+        hostError: result.hostError,
+      };
+    }
+    let items = result.sessions.slice();
+    if (options.scope === "project") {
+      const rootNorm = project.root.replace(/\/+$/, "");
+      items = items.filter(s => {
+        if (!s.cwd) return true;
+        const cwdNorm = s.cwd.replace(/\/+$/, "");
+        return cwdNorm === rootNorm || cwdNorm.startsWith(rootNorm + "/");
+      });
+    } else if (options.scope === "worktree" && options.worktreePath) {
+      const wtNorm = options.worktreePath.replace(/\/+$/, "");
+      items = items.filter(s => {
+        if (!s.cwd) return false;
+        const cwdNorm = s.cwd.replace(/\/+$/, "");
+        return cwdNorm === wtNorm || cwdNorm.startsWith(wtNorm + "/");
+      });
+    }
+    if (options.agents.length) {
+      const allow = new Set(options.agents);
+      items = items.filter(s => allow.has(s.agent));
+    }
+    if (options.query) {
+      const q = options.query.toLowerCase();
+      items = items.filter(s =>
+        s.title.toLowerCase().includes(q)
+        || (s.firstPrompt?.toLowerCase().includes(q) ?? false)
+        || (s.cwd?.toLowerCase().includes(q) ?? false),
+      );
+    }
+    if (options.restorable) items = items.filter(s => s.supportsNativeResume);
+    if (options.linked) items = items.filter(s => Boolean(s.linkedChannelId));
+    items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+    if (options.cursor) {
+      const [cursorTime, cursorId] = decodeHistoryCursor(options.cursor);
+      items = items.filter(s => s.updatedAt < cursorTime || (s.updatedAt === cursorTime && s.id < cursorId));
+    }
+    const page = items.slice(0, options.limit);
+    const tail = page.at(-1);
+    return {
+      sessions: page,
+      nextCursor: tail && items.length > page.length ? encodeHistoryCursor(tail.updatedAt, tail.id) : undefined,
+      scan: result.scan,
+      remote: true,
+      remoteStatus: result.status,
+      hostId,
+      hostState: result.hostState,
+      hostError: result.hostError,
+      cachedAt: result.cachedAt,
+    };
   }
 
   private assertOpen() {
@@ -186,7 +295,12 @@ export class AgentHistoryService {
   }
 
   async waitForCurrent(projectId: string) {
-    if (this.project(projectId).host_id) return IDLE;
+    const project = this.project(projectId);
+    if (project.host_id) {
+      const scanner = this.getRemoteScanner();
+      if (!scanner) return IDLE;
+      return (await scanner.scan(project.host_id, project.id, { force: true })).scan;
+    }
     this.start(projectId);
     const timer = new AbortController();
     try {
@@ -346,7 +460,7 @@ export class AgentHistoryService {
 
   async list(projectId: string, options: ListQuery): Promise<AgentHistoryList> {
     const project = this.project(projectId);
-    if (project.host_id) return { sessions: [], scan: IDLE, remote: true };
+    if (project.host_id) return this.listRemote(project, options);
     const params: SQLInputValue[] = [];
     const predicates: string[] = ["row_number = 1"];
     if (options.scope !== "all") {
@@ -388,11 +502,7 @@ export class AgentHistoryService {
     if (options.restorable) predicates.push("state='indexed' AND canonical_cwd IS NOT NULL AND project_id IS NOT NULL");
     if (options.linked) predicates.push("channel_id IS NOT NULL");
     if (options.cursor) {
-      let cursor: unknown;
-      try { cursor = JSON.parse(Buffer.from(options.cursor, "base64url").toString("utf8")); } catch { /* validated below */ }
-      if (!Array.isArray(cursor) || cursor.length !== 2 || !cursor.every(item => typeof item === "string")) {
-        throw AgentHistoryError.coded(400, "agentHistory.invalidCursor");
-      }
+      const cursor = decodeHistoryCursor(options.cursor);
       predicates.push("(updated_at, id) < (?, ?)");
       params.push(...cursor);
     }
@@ -404,9 +514,45 @@ export class AgentHistoryService {
       .all(...params, options.limit + 1) as SessionRow[];
     const page = rows.slice(0, options.limit);
     const tail = page.at(-1);
+    const sessions = page.map(record);
+    // Optional ACP session/list merge (only for first page so SQL cursor pagination stays deterministic).
+    if (!options.cursor && this.options.acpListSessions) {
+      try {
+        const acpRows = await this.options.acpListSessions(project, this.shutdown.signal);
+        for (const item of acpRows) {
+          const id = "ahs_" + createHash("sha256").update(JSON.stringify(["acp", project.id, item.providerSessionId])).digest("hex");
+          if (sessions.some(existing => existing.id === id)) continue;
+          if (options.query) {
+            const q = options.query.toLowerCase();
+            if (!(item.title?.toLowerCase().includes(q) || item.firstPrompt?.toLowerCase().includes(q) || item.cwd?.toLowerCase().includes(q))) {
+              continue;
+            }
+          }
+          sessions.push({
+            id,
+            agent: "dsh",
+            providerSessionId: item.providerSessionId,
+            title: item.title || item.providerSessionId,
+            firstPrompt: item.firstPrompt,
+            cwd: item.cwd,
+            projectId: project.id,
+            createdAt: item.createdAt,
+            updatedAt: item.updatedAt,
+            messageCount: item.messageCount ?? 0,
+            totalTokens: item.totalTokens,
+            sourceState: "indexed",
+            supportsNativeResume: Boolean(item.cwd),
+            transcriptAvailable: item.transcriptAvailable,
+            sourceKind: "acp",
+          });
+        }
+      } catch {
+        // ACP session/list is optional; never break local history on unsupported or failed probes.
+      }
+    }
     return {
-      sessions: page.map(record),
-      nextCursor: tail && rows.length > page.length ? Buffer.from(JSON.stringify([tail.updated_at, tail.id])).toString("base64url") : undefined,
+      sessions,
+      nextCursor: tail && rows.length > page.length ? encodeHistoryCursor(tail.updated_at, tail.id) : undefined,
       scan: this.scanStatus(), remote: false,
     };
   }

@@ -134,14 +134,14 @@ export function addSavedPassword(
   password: string
 ): { ok: boolean; id?: string; error?: string } {
   const origin = normalizeOrigin(originRaw);
-  if (!origin) return { ok: false, error: "请输入有效的 http:// 或 https:// 站点地址" };
-  if (!password) return { ok: false, error: "密码不能为空" };
+  if (!origin) return { ok: false, error: dtCurrent("browser.passwordVaultInvalidOrigin") };
+  if (!password) return { ok: false, error: dtCurrent("browser.passwordVaultEmptyPassword") };
   try {
     upsertVaultEntries([{ origin, username: username.trim(), password }]);
     const saved = readVault().find((e) => e.origin === origin && e.username === username.trim());
     return { ok: true, id: saved?.id };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : "保存密码失败" };
+    return { ok: false, error: err instanceof Error ? err.message : dtCurrent("browser.passwordVaultSaveFailed") };
   }
 }
 

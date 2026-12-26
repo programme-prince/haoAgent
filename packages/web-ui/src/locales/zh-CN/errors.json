@@ -481,6 +481,43 @@
     "itemVersionConflictClose": "VERSION_CONFLICT: 工作项 {{id}} 当前版本为 v{{current}}（传入 expected_version=v{{expected}}），请先重读后再关闭。"
   },
   "runtime": {
+    "auth": {
+      "signedIn": "已登录",
+      "signedInWith": "已登录（{{account}}）",
+      "signedOut": "未登录",
+      "customApi": "自定义接口",
+      "apiKey": "API Key",
+      "credentialsConfigured": "已配置凭证",
+      "free": "免费可用",
+      "detail": {
+        "officialSignedInWith": "官方账号已登录（{{account}}）",
+        "officialSignedIn": "官方账号已登录",
+        "officialLocalCreds": "已检测到官方本地登录凭证",
+        "officialLocalAuthJson": "已检测到官方本地凭证（auth.json）",
+        "signedOut": "尚未登录",
+        "anthropicApiKey": "已配置 Anthropic API Key",
+        "authTokenApiKey": "已配置认证 Token / API Key（非官方 OAuth 登录）",
+        "apiKeyToken": "已配置 API Key / Token",
+        "thirdParty": "第三方接口（{{host}}），非官方账号",
+        "customProvider": "自定义供应商（{{provider}}）",
+        "customProviderWithHost": "自定义供应商（{{provider}} · {{host}}）",
+        "openaiApiKey": "已配置 OpenAI API Key",
+        "openaiApiKeyWithSuffix": "已配置 OpenAI API Key ({{suffix}})",
+        "openaiApiKeyAuthJson": "已配置 API Key（auth.json）",
+        "envOpenaiApiKey": "已配置环境变量 OPENAI_API_KEY",
+        "signedInOpenCodeWith": "已登录 OpenCode 官方账号（{{account}}）",
+        "signedInOpenCodeWithProviders": "已登录 OpenCode 官方账号（凭证：{{preview}}）",
+        "signedInOpenCodeWithProvidersMore": "已登录 OpenCode 官方账号（凭证：{{preview}} 等 {{count}} 项）",
+        "providersConfigured": "已配置供应商凭证：{{preview}}",
+        "providersConfiguredMore": "已配置供应商凭证：{{preview}} 等 {{count}} 项",
+        "configuredPreview": "已配置：{{preview}}",
+        "configuredPreviewMore": "已配置：{{preview}} 等 {{count}} 项",
+        "envApiKey": "已检测到环境变量 API Key",
+        "noCredentials": "尚未配置供应商凭证",
+        "openCodeFreeOnly": "未配置付费凭证，可直接使用 OpenCode 内置免费模型",
+        "withBuiltInFreeModels": "（另含内置免费模型）"
+      }
+    },
     "hint": {
       "acpNotFound": "未检测到 ACP 可执行文件 ({{bin}})，可安装 @agentclientprotocol/claude-agent-acp 或配置自定义路径",
       "antigravityNotFound": "未检测到 Antigravity CLI ({{bin}})，可按需点击安装或指定可执行路径",
@@ -494,10 +531,12 @@
       "dshAcpHelpMismatch": "检测到 dsh 命令，但 --profile acp 帮助信息与预期不符，请升级 DeepSeek Harness。",
       "dshAcpTimeout": "检测到 dsh ({{version}})，但 ACP 服务探测超时，请稍后刷新重试",
       "dshAcpUnavailable": "检测到 dsh ({{version}})，但 ACP 服务不可用（{{bin}} --profile acp --help 失败）：{{detail}}",
+      "dshCatalogUnavailable": "DSH 在线，但模型目录不可用：{{detail}} 可在 DSH 官方桌面端完成登录后点击「重新探测」。",
       "mockOffline": "内置离线调试适配器，不消耗外部 Token",
       "openCodeNotFound": "未检测到 OpenCode CLI ({{bin}})，可按需点击安装或配置自定义路径",
       "openCodeProbeTimeout": "检测到 OpenCode CLI ({{bin}})，但本次探测超时或暂时无响应，请稍后刷新重试",
-      "piNotFound": "未检测到 Pi CLI ({{bin}})，可按需点击安装或配置自定义路径"
+      "piNotFound": "未检测到 Pi CLI ({{bin}})，可按需点击安装或配置自定义路径",
+      "ptyDesktopRequired": "PTY 兜底会话需通过桌面端交互终端桥接运行（普通无头 HTTP 模式不直接暴露本地 Shell）"
     },
     "modelDesc": {
       "antigravityDefault": "来自 ~/.gemini/antigravity-cli/settings.json 默认配置",
@@ -511,7 +550,8 @@
     },
     "install": {
       "requiresProxy": "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
-      "lockBusy": "检测到 CLI 自身已有更新任务正在进行（或上次更新异常中断留下了锁）。请稍候片刻重试，或在任务管理器中确认没有残留的更新进程。"
+      "lockBusy": "检测到 CLI 自身已有更新任务正在进行（或上次更新异常中断留下了锁）。请稍候片刻重试，或在任务管理器中确认没有残留的更新进程。",
+      "npmPrefixUnknown": "无法确认 CLI 路径 {{bin}} 所属的 npm 全局目录。请使用原安装方式更新，或在设置中指定由 npm 安装的 CLI 路径后重试。"
     },
     "login": {
       "titleClaude": "Claude Code 登录",

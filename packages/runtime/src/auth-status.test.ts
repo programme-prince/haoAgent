@@ -40,7 +40,10 @@ describe("runtime CLI auth status parsers", () => {
     ).toEqual({
       authStatus: "authenticated",
       authLabel: "已登录",
+      authLabelCode: "runtime.auth.signedIn",
       authDetail: "官方账号已登录（oauth_token）",
+      authDetailCode: "runtime.auth.detail.officialSignedInWith",
+      authDetailParams: { account: "oauth_token" },
     });
 
     expect(
@@ -50,13 +53,17 @@ describe("runtime CLI auth status parsers", () => {
     ).toEqual({
       authStatus: "configured",
       authLabel: "API Key",
+      authLabelCode: "runtime.auth.apiKey",
       authDetail: "已配置 Anthropic API Key",
+      authDetailCode: "runtime.auth.detail.anthropicApiKey",
     });
 
     expect(parseClaudeAuthStatusOutput(JSON.stringify({ loggedIn: false }))).toEqual({
       authStatus: "unauthenticated",
       authLabel: "未登录",
+      authLabelCode: "runtime.auth.signedOut",
       authDetail: "尚未登录",
+      authDetailCode: "runtime.auth.detail.signedOut",
     });
   });
 
@@ -77,7 +84,10 @@ describe("runtime CLI auth status parsers", () => {
     expect(res).toEqual({
       authStatus: "configured",
       authLabel: "自定义接口",
+      authLabelCode: "runtime.auth.customApi",
       authDetail: "第三方接口（api.deepseek.com），非官方账号",
+      authDetailCode: "runtime.auth.detail.thirdParty",
+      authDetailParams: { host: "api.deepseek.com" },
     });
   });
 
@@ -93,7 +103,9 @@ describe("runtime CLI auth status parsers", () => {
     expect(res).toEqual({
       authStatus: "authenticated",
       authLabel: "已登录",
+      authLabelCode: "runtime.auth.signedIn",
       authDetail: "已检测到官方本地登录凭证",
+      authDetailCode: "runtime.auth.detail.officialLocalCreds",
     });
   });
 
@@ -113,7 +125,10 @@ describe("runtime CLI auth status parsers", () => {
     expect(res).toEqual({
       authStatus: "configured",
       authLabel: "自定义接口",
+      authLabelCode: "runtime.auth.customApi",
       authDetail: "第三方接口（api.example.com），非官方账号",
+      authDetailCode: "runtime.auth.detail.thirdParty",
+      authDetailParams: { host: "api.example.com" },
     });
   });
 
@@ -174,7 +189,10 @@ describe("runtime CLI auth status parsers", () => {
     expect(thirdParty).toEqual({
       authStatus: "configured",
       authLabel: "已配置凭证",
+      authLabelCode: "runtime.auth.credentialsConfigured",
       authDetail: "已配置供应商凭证：qingyangwanxi",
+      authDetailCode: "runtime.auth.detail.providersConfigured",
+      authDetailParams: { preview: "qingyangwanxi" },
     });
 
     fs.writeFileSync(
@@ -185,7 +203,10 @@ describe("runtime CLI auth status parsers", () => {
     expect(official).toEqual({
       authStatus: "authenticated",
       authLabel: "已登录",
+      authLabelCode: "runtime.auth.signedIn",
       authDetail: "已登录 OpenCode 官方账号（凭证：opencode）",
+      authDetailCode: "runtime.auth.detail.signedInOpenCodeWithProviders",
+      authDetailParams: { preview: "opencode" },
     });
   });
 
@@ -255,7 +276,31 @@ describe("runtime CLI auth status parsers", () => {
     expect(probed).toEqual({
       authStatus: "authenticated",
       authLabel: "已登录",
+      authLabelCode: "runtime.auth.signedIn",
       authDetail: "已登录 OpenCode 官方账号（user@example.com）",
+      authDetailCode: "runtime.auth.detail.signedInOpenCodeWith",
+      authDetailParams: { account: "user@example.com" },
+    });
+  });
+
+  it("emits *More authDetailCode when more than 3 provider credentials are configured", async () => {
+    const home = makeTempHome();
+    const authDir = path.join(home, ".local", "share", "opencode");
+    fs.mkdirSync(authDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(authDir, "auth.json"),
+      JSON.stringify({
+        deepseek: { type: "api", key: "k1" },
+        openai: { type: "api", key: "k2" },
+        anthropic: { type: "api", key: "k3" },
+        moonshot: { type: "api", key: "k4" },
+      })
+    );
+    const res = await probeOpenCodeAuthStatus("__nonexistent_opencode_bin__", { XDG_DATA_HOME: path.join(home, ".local", "share") }, home);
+    expect(res.authDetailCode).toBe("runtime.auth.detail.providersConfiguredMore");
+    expect(res.authDetailParams).toEqual({
+      preview: "deepseek、openai、anthropic",
+      count: 4,
     });
   });
 
@@ -280,7 +325,10 @@ base_url = "https://api.example.com/v1"
     expect(customRes).toEqual({
       authStatus: "configured",
       authLabel: "自定义接口",
+      authLabelCode: "runtime.auth.customApi",
       authDetail: "自定义供应商（custom · api.example.com）",
+      authDetailCode: "runtime.auth.detail.customProviderWithHost",
+      authDetailParams: { provider: "custom", host: "api.example.com" },
     });
   });
 
@@ -297,7 +345,9 @@ base_url = "https://api.example.com/v1"
     expect(apiKeyRes).toEqual({
       authStatus: "configured",
       authLabel: "API Key",
+      authLabelCode: "runtime.auth.apiKey",
       authDetail: "已配置 API Key（auth.json）",
+      authDetailCode: "runtime.auth.detail.openaiApiKeyAuthJson",
     });
 
     fs.writeFileSync(
@@ -308,7 +358,9 @@ base_url = "https://api.example.com/v1"
     expect(oauthRes).toEqual({
       authStatus: "authenticated",
       authLabel: "已登录",
+      authLabelCode: "runtime.auth.signedIn",
       authDetail: "已检测到官方本地凭证（auth.json）",
+      authDetailCode: "runtime.auth.detail.officialLocalAuthJson",
     });
   });
 

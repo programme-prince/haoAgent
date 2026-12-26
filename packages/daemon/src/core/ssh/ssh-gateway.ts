@@ -119,6 +119,15 @@ export class SshGateway {
     return this.store.getHostLabel(hostId);
   }
 
+  getHostState(hostId: string): { state?: string; error?: string } | undefined {
+    try {
+      const { state, error } = this.store.state(hostId);
+      return { state, error };
+    } catch {
+      return undefined;
+    }
+  }
+
   send(event: SshControlEvent) {
     const ws = this.control;
     if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));

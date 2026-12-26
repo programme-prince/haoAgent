@@ -112,11 +112,12 @@ import {
   reconcileBotReasoningEffortOnModelChange,
 } from "./bot-reasoning-effort.js";
 import {
-  localizeAuthDetail,
-  localizeAuthLabel,
   localizeCodedText,
   localizeDaemonError,
+  localizeLoginMessage,
   localizeMcpDescription,
+  localizeRuntimeAuthDetail,
+  localizeRuntimeAuthLabel,
   localizeRuntimeDescription,
   localizeRuntimeDisplayName,
 } from "../i18n/daemon-compat.js";
@@ -841,7 +842,7 @@ export function SettingsPage(props: {
     }
     try {
       const res = await api.loginRuntime(rt.type, mode);
-      const loginMessage = localizeCodedText(res.messageCode, res.messageParams, res.message);
+      const loginMessage = localizeLoginMessage(res);
       if (mode === "terminal") {
         setLoginSessions((prev) => {
           const next = { ...prev };
@@ -1075,8 +1076,8 @@ export function SettingsPage(props: {
     const canLoginAction = Boolean(rt.canLogin || rt.loginCommand);
     const showLatestBadge =
       latestBadgeTarget === "all" || latestBadgeTarget === rt.type;
-    const authLabel = localizeAuthLabel(rt.authLabel);
-    const authDetail = localizeAuthDetail(rt.authDetail);
+    const authLabel = localizeRuntimeAuthLabel(rt);
+    const authDetail = localizeRuntimeAuthDetail(rt);
     const authBadgeLabel =
       hasAuthenticatedAccount
         ? authLabel || ts("runtimes.auth.authenticated")
@@ -1347,7 +1348,7 @@ export function SettingsPage(props: {
                           ? ts("runtimes.login.statusWaitingAuth")
                           : ts("runtimes.login.statusFetching")}
                   </span>
-                  <span className="cli-login-msg">{localizeCodedText(login.messageCode, login.messageParams, login.message)}</span>
+                  <span className="cli-login-msg">{localizeLoginMessage(login)}</span>
                 </div>
                 <button
                   type="button"
@@ -3641,7 +3642,7 @@ export function SettingsPage(props: {
                     <div className="bgfx-setting-copy">
                       <div className="bgfx-setting-label">{t("settings.appearance.chat.fontSizeLabel")}</div>
                       <div className="bgfx-setting-desc">
-                        {t("settings.appearance.chat.fontSizeDesc", { size: DEFAULT_CHAT_APPEARANCE.fontSize, defaultValue: `消息、工具活动与输入框的字号，默认 ${DEFAULT_CHAT_APPEARANCE.fontSize}px` })}
+                        {t("settings.appearance.chat.fontSizeDesc", { size: DEFAULT_CHAT_APPEARANCE.fontSize })}
                       </div>
                     </div>
                     <ChatNumberField
@@ -3659,7 +3660,7 @@ export function SettingsPage(props: {
                     <div className="bgfx-setting-copy">
                       <div className="bgfx-setting-label">{t("settings.appearance.chat.codeFontSizeLabel")}</div>
                       <div className="bgfx-setting-desc">
-                        {t("settings.appearance.chat.codeFontSizeDesc", { size: DEFAULT_CHAT_APPEARANCE.codeFontSize, defaultValue: `代码块与行内代码的字号，默认 ${DEFAULT_CHAT_APPEARANCE.codeFontSize}px` })}
+                        {t("settings.appearance.chat.codeFontSizeDesc", { size: DEFAULT_CHAT_APPEARANCE.codeFontSize })}
                       </div>
                     </div>
                     <ChatNumberField
@@ -3677,7 +3678,7 @@ export function SettingsPage(props: {
                     <div className="bgfx-setting-copy">
                       <div className="bgfx-setting-label">{t("settings.appearance.chat.lineHeightLabel")}</div>
                       <div className="bgfx-setting-desc">
-                        {t("settings.appearance.chat.lineHeightDesc", { value: DEFAULT_CHAT_APPEARANCE.lineHeight, defaultValue: `消息段落与列表的行间距，默认 ${DEFAULT_CHAT_APPEARANCE.lineHeight}` })}
+                        {t("settings.appearance.chat.lineHeightDesc", { value: DEFAULT_CHAT_APPEARANCE.lineHeight })}
                       </div>
                     </div>
                     <ChatNumberField

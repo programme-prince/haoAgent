@@ -187,10 +187,67 @@ export function localizeCodedText(
   if (code) {
     const key = `errors:${code}`;
     if (hasLocaleKey(key)) {
-      return tr(key, params ?? {});
+      const resolvedParams = params ? { ...params } : {};
+      if (typeof resolvedParams.detail === "string" && code === "runtime.hint.dshCatalogUnavailable") {
+        resolvedParams.detail = localizeDaemonError(resolvedParams.detail);
+      }
+      return tr(key, resolvedParams);
     }
   }
   return fallback ? localizeDaemonError(fallback) : "";
+}
+
+/** Localize a runtime auth label preferring its structured code before legacy string matching. */
+export function localizeRuntimeAuthLabel(rt: {
+  authLabel?: string | null;
+  authLabelCode?: string | null;
+}): string | null {
+  if (rt.authLabelCode) {
+    const key = `errors:${rt.authLabelCode}`;
+    if (hasLocaleKey(key)) return tr(key);
+  }
+  return localizeAuthLabel(rt.authLabel);
+}
+
+/** Localize a runtime auth detail preferring its structured code (and optional suffix code). */
+export function localizeRuntimeAuthDetail(rt: {
+  authDetail?: string | null;
+  authDetailCode?: string | null;
+  authDetailParams?: Record<string, string | number>;
+  authDetailSuffixCode?: string | null;
+}): string | null {
+  if (rt.authDetailCode) {
+    const key = `errors:${rt.authDetailCode}`;
+    if (hasLocaleKey(key)) {
+      const params: Record<string, string | number> = { ...(rt.authDetailParams ?? {}) };
+      if (typeof params.preview === "string") {
+        params.preview = formatPreview(params.preview);
+      }
+      let rendered = tr(key, params);
+      if (rt.authDetailSuffixCode) {
+        const suffixKey = `errors:${rt.authDetailSuffixCode}`;
+        if (hasLocaleKey(suffixKey)) {
+          rendered += tr(suffixKey);
+        }
+      }
+      return rendered;
+    }
+  }
+  return localizeAuthDetail(rt.authDetail);
+}
+
+/**
+ * Localizes a runtime login result message, substituting the localized login title
+ * (via `titleCode`) into the `{{title}}` placeholder when present.
+ */
+export function localizeLoginMessage(
+  result: { message?: string | null; messageCode?: string | null; messageParams?: Record<string, string | number>; titleCode?: string | null }
+): string {
+  const params: Record<string, string | number> = { ...(result.messageParams ?? {}) };
+  if (result.titleCode && hasLocaleKey(`errors:${result.titleCode}`) && "title" in params) {
+    params.title = tr(`errors:${result.titleCode}`);
+  }
+  return localizeCodedText(result.messageCode, params, result.message);
 }
 
 /** Format a structured message error in the current UI language. */

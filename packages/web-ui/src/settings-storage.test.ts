@@ -33,18 +33,32 @@ describe("checkWorkspacePath", () => {
     expect(checkWorkspacePath("D:\\a:b", "win32").ok).toBe(false);
   });
 
+  it("Windows 下支持 ~、~/ 与 ~\\ 展开并拒绝 ~user 与非法字符", () => {
+    expect(checkWorkspacePath("~", "win32")).toEqual({ ok: true, value: "~" });
+    expect(checkWorkspacePath("~/projects", "win32")).toEqual({ ok: true, value: "~/projects" });
+    expect(checkWorkspacePath("~\\projects", "win32")).toEqual({ ok: true, value: "~\\projects" });
+    expect(checkWorkspacePath("~other\\projects", "win32").ok).toBe(false);
+    expect(checkWorkspacePath("~\\bad|name", "win32").ok).toBe(false);
+  });
+
   it("去掉粘贴时带入的首尾引号", () => {
     expect(checkWorkspacePath('"D:\\Projects"', "win32")).toEqual({ ok: true, value: "D:\\Projects" });
   });
 
-  it("POSIX 下要求以 / 开头，且不接受 ~", () => {
+  it("POSIX 下要求以 / 开头，~ 与 ~/ 交给守护进程按家目录展开", () => {
     expect(checkWorkspacePath("/home/me/code", "linux")).toEqual({ ok: true, value: "/home/me/code" });
-    expect(checkWorkspacePath("~/code", "linux").ok).toBe(false);
+    // `~` and `~/…` are stored verbatim; the daemon expands them via expandHomePath.
+    expect(checkWorkspacePath("~", "linux")).toEqual({ ok: true, value: "~" });
+    expect(checkWorkspacePath("~/code", "linux")).toEqual({ ok: true, value: "~/code" });
+    // `~user` forms are not supported (ambiguous across local/remote hosts).
+    expect(checkWorkspacePath("~other/code", "linux").ok).toBe(false);
     expect(checkWorkspacePath("code", "linux").ok).toBe(false);
   });
 
   it("未提供平台时按路径形态推断", () => {
     expect(checkWorkspacePath("D:\\Projects").ok).toBe(true);
+    expect(checkWorkspacePath("~\\Projects").ok).toBe(true);
+    expect(checkWorkspacePath("~/Projects").ok).toBe(true);
     expect(checkWorkspacePath("/home/me").ok).toBe(true);
     expect(checkWorkspacePath("relative").ok).toBe(false);
   });

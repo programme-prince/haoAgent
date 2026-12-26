@@ -1,6 +1,7 @@
 export const LOCAL_HISTORY_AGENTS = ["codex", "claude", "opencode", "pi", "dsh", "antigravity"] as const;
 export type ExternalAgentName = typeof LOCAL_HISTORY_AGENTS[number];
 export type AgentHistoryScope = "project" | "worktree" | "all";
+export type AgentHistoryRemoteStatus = "available" | "host_offline" | "remote_offline" | "error";
 
 export interface ExternalAgentSessionRecord {
   id: string;
@@ -19,6 +20,12 @@ export interface ExternalAgentSessionRecord {
   totalTokens?: number;
   sourceState: "indexed" | "missing" | "unreadable";
   supportsNativeResume: boolean;
+  /** False when the adapter only exposes session metadata (resume-only, no readable transcript). */
+  transcriptAvailable?: boolean;
+  /** Local desktop-only path to the backing session file/log. Omitted for remote sessions. */
+  sourcePath?: string;
+  sourceKind?: "local" | "acp" | "remote";
+  remote?: boolean;
   linkedChannelId?: string;
   linkedChannelArchived?: boolean;
 }
@@ -30,6 +37,7 @@ export interface AgentHistoryScan {
   errors: number;
   agentErrors?: Array<{ agent: ExternalAgentName; errors: number }>;
   finishedAt?: string;
+  remoteOffline?: boolean;
 }
 
 export interface AgentHistoryList {
@@ -37,6 +45,23 @@ export interface AgentHistoryList {
   nextCursor?: string;
   scan: AgentHistoryScan;
   remote: boolean;
+  remoteStatus?: AgentHistoryRemoteStatus;
+  hostId?: string;
+  hostState?: string;
+  hostError?: string;
+  cachedAt?: string;
+}
+
+export interface AcpHistorySessionSummary {
+  providerSessionId: string;
+  title?: string;
+  firstPrompt?: string;
+  cwd?: string;
+  createdAt?: string;
+  updatedAt: string;
+  messageCount?: number;
+  totalTokens?: number;
+  transcriptAvailable: boolean;
 }
 
 export interface AgentHistoryTranscript {

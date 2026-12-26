@@ -5,6 +5,14 @@ import {
   formatMessage,
   getDefaultTeamTemplates,
 } from "./index.js";
+import {
+  CODEX_THREAD_BUSY_ERROR_CODE,
+  CODEX_THREAD_BUSY_NOTICE,
+  EMPTY_REPLY_ERROR_CODE,
+  EMPTY_REPLY_NOTICE,
+  isCodexThreadBusyMessage,
+  isEmptyReplyMessage,
+} from "../constants.js";
 import { normalizeUiLocalePref, resolveUiLocale } from "../types/settings.js";
 
 describe("shared messages and locale helpers", () => {
@@ -53,5 +61,20 @@ describe("shared messages and locale helpers", () => {
     expect(en.master.name).toContain("Hao Master");
     expect(zh.defaultGroup.name).toBe("多 Bot 协作频道");
     expect(en.defaultGroup.name).toBe("Multi-Bot Collaboration");
+  });
+
+  it("matches EMPTY_REPLY and CODEX_THREAD_BUSY by structured error code with legacy fallback", () => {
+    expect(isEmptyReplyMessage({ error: { code: EMPTY_REPLY_ERROR_CODE }, content: "" })).toBe(true);
+    expect(isEmptyReplyMessage({ content: `${EMPTY_REPLY_NOTICE}（claude-sdk）` })).toBe(true);
+    expect(isEmptyReplyMessage({ error: { code: "OTHER" }, content: "normal reply" })).toBe(false);
+
+    expect(isCodexThreadBusyMessage({ error: { code: CODEX_THREAD_BUSY_ERROR_CODE }, content: "" })).toBe(true);
+    expect(isCodexThreadBusyMessage({ content: `${CODEX_THREAD_BUSY_NOTICE}（thread t1）` })).toBe(true);
+    expect(isCodexThreadBusyMessage({ error: { code: "OTHER" }, content: "ok" })).toBe(false);
+
+    expect(formatMessage("notice.emptyReply", "en-US")).toBe("Engine did not return a valid reply");
+    expect(formatMessage("notice.codexThreadBusyWithThread", "en-US", { threadId: "thr_9" })).toBe(
+      "Session is currently in use by another Codex client (thread thr_9)"
+    );
   });
 });

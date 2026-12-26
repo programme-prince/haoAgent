@@ -1,0 +1,6 @@
+{
+  "description": "Baseline of hardcoded agent-home literals (~/ .agent globs or homedir() concatenations) outside the audited exemption list. This count may only decrease.",
+  "total": 0,
+  "fileCount": 0,
+  "files": {}
+}
