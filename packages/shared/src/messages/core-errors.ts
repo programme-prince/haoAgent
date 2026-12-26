@@ -73,6 +73,14 @@ export const ZH_CN_CORE_ERRORS = {
   "core.recoveryBackupSpaceLow": "本机恢复备份空间不足",
   "core.backupVerifyFailed": "备份校验失败",
 
+  // window-occupancy.ts
+  "core.windowInventoryUnknown": "无法确认所有桌面窗口状态",
+  "core.windowWorkspaceChanged": "窗口工作区已变化",
+  "core.windowUnsavedEdits": "窗口有未保存编辑",
+  "core.windowActiveTerminal": "窗口有活动终端",
+  "core.detachedWindowOccupiesWorkspace": "独立窗口占用工作区",
+  "core.otherSessionWindowSharesWorkspace": "其他会话窗口共享工作区",
+
   // checkpoints.ts
   "core.snapshotVerifyFailed": "快照校验失败，无法预览",
   "core.snapshotNotFound": "快照不存在或已过期",
@@ -275,6 +283,14 @@ export const EN_US_CORE_ERRORS: Record<keyof typeof ZH_CN_CORE_ERRORS, string> =
   "core.sessionOccupancyChanged": "Session or directory occupancy changed",
   "core.recoveryBackupSpaceLow": "Insufficient local backup space for recovery",
   "core.backupVerifyFailed": "Backup verification failed",
+
+  // window-occupancy.ts
+  "core.windowInventoryUnknown": "Cannot verify the state of all desktop windows",
+  "core.windowWorkspaceChanged": "The window workspace has changed",
+  "core.windowUnsavedEdits": "A window has unsaved edits",
+  "core.windowActiveTerminal": "A window has an active terminal",
+  "core.detachedWindowOccupiesWorkspace": "A separate window occupies the workspace",
+  "core.otherSessionWindowSharesWorkspace": "Another session window shares the workspace",
 
   // checkpoints.ts
   "core.snapshotVerifyFailed": "Snapshot verification failed; cannot preview",

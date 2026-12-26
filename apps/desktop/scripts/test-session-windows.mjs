@@ -87,6 +87,7 @@ async function verify() {
   git('worktree', 'add', '-qb', 'beta', beta);
   daemon = await startDaemonServer({ port: 0, dataDir: process.env.HAOAGENT_DATA_DIR, seedDefaults: false,
     watchMemoryFiles: false, startAutomationScheduler: false });
+  await request('settings', { uiLocale: 'zh-CN' }, 'PATCH');
   assert.notEqual(daemon.port, 18790);
   process.env.HAOAGENT_PORT = String(daemon.port);
   daemon.runtimeManager.checkAllHealth = async () => [{ type: 'codex-app', available: true, displayName: 'Mock Codex' }];
