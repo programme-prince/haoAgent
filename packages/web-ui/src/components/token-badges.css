@@ -19,9 +19,9 @@
   width: 100%;
   max-width: 424px;
   max-height: calc(100vh - 36px);
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 20px 24px 24px;
+  overflow: hidden;
+  overflow: clip;
+  padding: 0;
   border-radius: var(--radius-xl);
   color: var(--color-primary);
   background: linear-gradient(
@@ -57,7 +57,8 @@
   position: absolute;
   top: -36px;
   left: 50%;
-  width: 380px;
+  width: 100%;
+  max-width: 380px;
   height: 300px;
   transform: translateX(-50%);
   border-radius: var(--radius-full);
@@ -162,6 +163,21 @@
 .token-badge-modal.is-current .token-badge-sheen::before {
   animation-duration: 6.2s;
   animation-delay: 0.65s;
+}
+
+.token-badge-modal-scroll {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
 }
 
 .token-badge-topbar {
@@ -1634,12 +1650,25 @@
   .token-badge-modal.is-current::after,
   .token-badge-aura,
   .token-badge-aura::after,
+  .token-badge-modal.is-unlocked .token-badge-aura,
+  .token-badge-modal.is-unlocked .token-badge-aura::after,
+  .token-badge-modal.is-current .token-badge-aura,
+  .token-badge-modal.is-current .token-badge-aura::after,
   .token-badge-sheen::before,
+  .token-badge-modal.is-unlocked .token-badge-sheen::before,
+  .token-badge-modal.is-current .token-badge-sheen::before,
   .token-badge-medal-enter,
+  .token-badge-medal-wrap.is-unlocked .token-badge-medal-enter,
   .token-badge-medal-glow,
+  .token-badge-medal-wrap.is-unlocked .token-badge-medal-glow,
+  .token-badge-medal-wrap.is-current .token-badge-medal-glow,
   .token-badge-medal-rays,
+  .token-badge-medal-wrap.is-current .token-badge-medal-rays,
   .token-badge-medal-halo,
+  .token-badge-medal-wrap.is-current .token-badge-medal-halo,
   .token-badge-medal-sheen::before,
+  .token-badge-medal-wrap.has-shimmer .token-badge-medal-sheen::before,
+  .token-badge-medal-wrap.is-current .token-badge-medal-sheen::before,
   .token-badge-medal-wrap:hover .token-badge-medal-sheen::before,
   .token-badge-sparkle,
   .token-wall,
@@ -1679,6 +1708,8 @@
       opacity var(--motion-state-change-duration) var(--motion-state-change-easing);
   }
   .token-badge-sheen::before,
+  .token-badge-modal.is-unlocked .token-badge-sheen::before,
+  .token-badge-modal.is-current .token-badge-sheen::before,
   .token-badge-medal-sheen,
   .token-badge-sparkles,
   .token-wall-sheen,

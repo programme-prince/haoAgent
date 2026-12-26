@@ -243,6 +243,7 @@ export function TokenBadgeModal({
         <div className="token-badge-aura" aria-hidden="true" />
         <div className="token-badge-sheen" aria-hidden="true" />
 
+        <div className="token-badge-modal-scroll">
         {/* Top brand bar */}
         <div className="token-badge-topbar">
           <div className="token-badge-brand">
@@ -532,6 +533,7 @@ export function TokenBadgeModal({
                   : t("tokenBadge.modal.share")}
             </span>
           </button>
+        </div>
         </div>
       </div>
     </div>
