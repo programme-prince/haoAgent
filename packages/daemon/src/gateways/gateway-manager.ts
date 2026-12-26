@@ -2,9 +2,14 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_FEISHU_ACCOUNT_ID,
+  NO_REPLY_TOKEN,
+  formatMessage,
   type ImGatewayAccountStatus,
   type ImGatewayPlatformStatus,
+  type ResolvedUiLocale,
 } from "@haoagent/shared";
+import type { DispatchNotification } from "../core/dispatch-notification.js";
+import { extractMarkedGroupResultSummary } from "../core/group-execution-helpers.js";
 import type { OutboundSecretGuard } from "../core/outbound-secret-guard.js";
 import type {
   ImApprovalCardPayload,
@@ -15,6 +20,11 @@ import type {
 
 function adapterKey(platform: ImPlatform, accountId = ""): string {
   return `${platform}:${accountId}`;
+}
+
+function truncate(text: string, limit: number): string {
+  const characters = Array.from(text);
+  return characters.length > limit ? `${characters.slice(0, limit - 1).join("").trimEnd()}…` : text;
 }
 
 interface ImChannelMappingRow {
@@ -48,6 +58,7 @@ function rowToMapping(row: ImChannelMappingRow): ImChannelMapping {
 export class ImGatewayManager {
   private readonly adapters = new Map<string, ImGatewayAdapter>();
   private readonly sentReplyIds = new Set<string>();
+  private readonly dispatchSends = new Map<string, Promise<number>>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -402,18 +413,67 @@ export class ImGatewayManager {
     return this.secretGuard ? this.secretGuard.redact(text) : text;
   }
 
-  async sendToChannel(channelId: string, text: string, dedupeKey?: string): Promise<number> {
-    if (dedupeKey && this.sentReplyIds.has(dedupeKey)) {
+  async sendDispatchNotification(event: DispatchNotification, botName: string, locale: ResolvedUiLocale): Promise<void> {
+    if (!this.listMappingsForChannel(event.channelId).length) return;
+
+    // Redact the original text before shortening it so a limit cannot split a credential.
+    const title = truncate(this.sanitize(event.title).replace(/\s+/g, " ").trim(), 120)
+      || formatMessage("imDispatch.untitled", locale);
+    const bot = truncate(this.sanitize(botName).replace(/\s+/g, " ").trim(), 80);
+    const started = event.status === "started";
+    const status = started ? "" : formatMessage(`imDispatch.${event.status}`, locale);
+    const heading = formatMessage(started ? "imDispatch.started" : "imDispatch.result", locale, { title, bot, status });
+    const safeDetail = this.sanitize(event.detail ?? "").trim();
+    // A silent worker (NO_REPLY) has no user-facing result; never forward the internal sentinel.
+    const summary = extractMarkedGroupResultSummary(safeDetail) || safeDetail;
+    const detail = event.interrupted
+      ? formatMessage("imDispatch.interrupted", locale)
+      : summary === NO_REPLY_TOKEN ? "" : truncate(summary, 1200);
+    const text = detail ? `${heading}\n\n${detail}` : heading;
+    const dedupeKey = `dispatch:${event.id}:${started ? "started" : "result"}`;
+    // A fast task can finish while its assignment is still being sent.
+    const previous = this.dispatchSends.get(event.id);
+    const sending = (previous ?? Promise.resolve(0))
+      .catch(() => 0)
+      .then(() => this.sendToChannel(event.channelId, text, dedupeKey, { persistDedupe: true }));
+    this.dispatchSends.set(event.id, sending);
+    try {
+      await sending;
+    } finally {
+      if (this.dispatchSends.get(event.id) === sending) this.dispatchSends.delete(event.id);
+    }
+  }
+
+  async sendToChannel(
+    channelId: string,
+    text: string,
+    dedupeKey?: string,
+    options?: { persistDedupe?: boolean }
+  ): Promise<number> {
+    const persistedRef = options?.persistDedupe ? dedupeKey : undefined;
+    if (!persistedRef && dedupeKey && this.sentReplyIds.has(dedupeKey)) {
       return 0;
     }
     const mappings = this.listMappingsForChannel(channelId);
+    if (mappings.length === 0) return 0;
+    const alreadySent = persistedRef ? this.listSentMessagesForRef("dispatch", persistedRef) : [];
     const safeText = this.sanitize(text);
     let sent = 0;
     for (const m of mappings) {
+      const accountId = m.accountId || (m.platform === "feishu" ? DEFAULT_FEISHU_ACCOUNT_ID : "");
+      if (alreadySent.some((record) =>
+        record.platform === m.platform && record.accountId === accountId && record.externalId === m.externalId
+      )) continue;
       const adapter = this.resolveAdapterForRecord(m.platform, m.accountId);
       if (!adapter) continue;
       try {
-        await adapter.sendMessage(m.externalId, safeText);
+        const result = await adapter.sendMessage(m.externalId, safeText);
+        if (persistedRef && result?.messageId) {
+          this.recordSentMessage({
+            platform: m.platform, accountId, externalId: m.externalId, messageId: result.messageId,
+            kind: "dispatch", refId: persistedRef,
+          });
+        }
         sent++;
       } catch (err) {
         console.warn(
@@ -422,7 +482,7 @@ export class ImGatewayManager {
         );
       }
     }
-    if (dedupeKey && sent > 0) {
+    if (!persistedRef && dedupeKey && sent > 0) {
       this.sentReplyIds.add(dedupeKey);
       if (this.sentReplyIds.size > 500) {
         const first = this.sentReplyIds.values().next().value;

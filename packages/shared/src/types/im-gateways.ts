@@ -79,6 +79,7 @@ export interface ImGatewayPreferences {
   };
   feishuApps: FeishuAppConfig[];
   notifyOnBotReply: boolean;
+  notifyOnDispatch: boolean;
   notifyOnApproval: boolean;
 }
 
@@ -86,6 +87,7 @@ export const DEFAULT_IM_GATEWAY_PREFERENCES: ImGatewayPreferences = {
   telegram: { enabled: false },
   feishuApps: [],
   notifyOnBotReply: true,
+  notifyOnDispatch: true,
   notifyOnApproval: true,
 };
 
@@ -94,6 +96,7 @@ export function cloneDefaultImGatewayPreferences(): ImGatewayPreferences {
     telegram: { enabled: false },
     feishuApps: [],
     notifyOnBotReply: true,
+    notifyOnDispatch: true,
     notifyOnApproval: true,
   };
 }
@@ -137,6 +140,7 @@ export const ImGatewayPreferencesPatchSchema = z.object({
     })
     .optional(),
   notifyOnBotReply: z.boolean().optional(),
+  notifyOnDispatch: z.boolean().optional(),
   notifyOnApproval: z.boolean().optional(),
 });
 export type ImGatewayPreferencesPatch = z.infer<typeof ImGatewayPreferencesPatchSchema>;
@@ -195,6 +199,7 @@ export function normalizeImGatewayPreferences(raw: unknown): ImGatewayPreference
     },
     feishuApps,
     notifyOnBotReply: typeof o.notifyOnBotReply === "boolean" ? o.notifyOnBotReply : true,
+    notifyOnDispatch: typeof o.notifyOnDispatch === "boolean" ? o.notifyOnDispatch : true,
     notifyOnApproval: typeof o.notifyOnApproval === "boolean" ? o.notifyOnApproval : true,
   };
 }
@@ -296,6 +301,7 @@ export function mergeImGatewayPreferences(
     },
     feishuApps: nextApps,
     notifyOnBotReply: patch.notifyOnBotReply ?? base.notifyOnBotReply,
+    notifyOnDispatch: patch.notifyOnDispatch ?? base.notifyOnDispatch,
     notifyOnApproval: patch.notifyOnApproval ?? base.notifyOnApproval,
   });
 }
@@ -314,6 +320,7 @@ export function maskImGatewayPreferences(prefs: ImGatewayPreferences): ImGateway
       hasAppSecret: Boolean(app.appSecret),
     })),
     notifyOnBotReply: prefs.notifyOnBotReply,
+    notifyOnDispatch: prefs.notifyOnDispatch,
     notifyOnApproval: prefs.notifyOnApproval,
   };
 }

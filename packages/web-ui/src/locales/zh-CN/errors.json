@@ -1,5 +1,15 @@
 {
   "FEISHU_ACCOUNT_IN_USE": "该飞书应用仍被 {{count}} 条频道映射引用，请先删除对应映射后再删除应用。",
+  "imDispatch": {
+    "started": "已派发给 {{bot}} · {{title}}",
+    "result": "{{status}} · {{bot}} · {{title}}",
+    "completed": "任务完成",
+    "error": "任务失败",
+    "timeout": "任务超时",
+    "cancelled": "任务已取消",
+    "untitled": "未命名任务",
+    "interrupted": "服务重启时任务中断。"
+  },
   "agentHistory": {
     "desktopOnly": "请在本机桌面主窗口查看智能体会话历史。",
     "projectRemoved": "项目已移除，请刷新。",

@@ -71,6 +71,7 @@ export function IntegrationsSettings(props: {
   const [feishuDrafts, setFeishuDrafts] = useState<FeishuAppDraft[]>(() => toDrafts(prefs?.feishuApps));
   const [removedFeishuIds, setRemovedFeishuIds] = useState<string[]>([]);
   const [notifyOnBotReply, setNotifyOnBotReply] = useState(prefs?.notifyOnBotReply ?? true);
+  const [notifyOnDispatch, setNotifyOnDispatch] = useState(prefs?.notifyOnDispatch ?? true);
   const [notifyOnApproval, setNotifyOnApproval] = useState(prefs?.notifyOnApproval ?? true);
   const [saving, setSaving] = useState(false);
 
@@ -103,6 +104,7 @@ export function IntegrationsSettings(props: {
     setFeishuDrafts(toDrafts(prefs?.feishuApps));
     setRemovedFeishuIds([]);
     setNotifyOnBotReply(prefs?.notifyOnBotReply ?? true);
+    setNotifyOnDispatch(prefs?.notifyOnDispatch ?? true);
     setNotifyOnApproval(prefs?.notifyOnApproval ?? true);
   }, [prefs]);
 
@@ -218,6 +220,7 @@ export function IntegrationsSettings(props: {
           ...(removedFeishuIds.length > 0 ? { remove: removedFeishuIds } : {}),
         },
         notifyOnBotReply,
+        notifyOnDispatch,
         notifyOnApproval,
       });
       setTgTokenDraft("");
@@ -517,6 +520,14 @@ export function IntegrationsSettings(props: {
               onChange={(e) => setNotifyOnBotReply(e.target.checked)}
             />
             <span>{t("integrations.notifyOnBotReply")}</span>
+          </label>
+          <label className="settings-check">
+            <input
+              type="checkbox"
+              checked={notifyOnDispatch}
+              onChange={(e) => setNotifyOnDispatch(e.target.checked)}
+            />
+            <span>{t("integrations.notifyOnDispatch")}</span>
           </label>
           <label className="settings-check">
             <input

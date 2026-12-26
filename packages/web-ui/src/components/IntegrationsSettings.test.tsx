@@ -13,6 +13,7 @@ describe("IntegrationsSettings multi-app Feishu", () => {
         { id: "fapp_new", enabled: false, appId: "cli_new", hasAppSecret: false },
       ],
       notifyOnBotReply: true,
+      notifyOnDispatch: true,
       notifyOnApproval: true,
     };
     const html = renderToStaticMarkup(
@@ -36,6 +37,7 @@ describe("IntegrationsSettings multi-app Feishu", () => {
       telegram: { enabled: false },
       feishuApps: [],
       notifyOnBotReply: true,
+      notifyOnDispatch: true,
       notifyOnApproval: true,
     };
     const html = renderToStaticMarkup(

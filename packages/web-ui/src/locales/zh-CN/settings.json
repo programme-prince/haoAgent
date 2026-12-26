@@ -1162,6 +1162,7 @@
     "secretConfiguredPlaceholder": "已配置（留空保持不变）",
     "clearSecret": "清除密钥",
     "notifyOnBotReply": "推送 Bot 回复到映射聊天",
+    "notifyOnDispatch": "推送任务派发和结果到映射聊天",
     "notifyOnApproval": "推送审批提醒到映射聊天",
     "saveAndReconnect": "保存并重连",
     "mappingsTitle": "频道映射",

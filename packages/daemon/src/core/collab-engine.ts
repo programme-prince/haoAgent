@@ -1,5 +1,6 @@
 import { SideChats } from "./side-chat.js";
 import { deliverArtifactFile } from "./artifact-delivery.js";
+import type { DispatchNotification } from "./dispatch-notification.js";
 import {
   buildProjectDispatchPrompt,
   extractGroupResultSummary,
@@ -316,6 +317,7 @@ interface BotTurnParams {
   targetBotId?: string | null;
   attachments?: AttachmentRecord[];
   dispatchId?: string;
+  subsessionTaskId?: string;
   dispatchCallbackId?: string;
   dispatchCallbackIds?: string[];
   workspaceRoot?: string;
@@ -814,6 +816,7 @@ export class CollabEngine implements HubBackendBridge {
         options?: { tokenEndpoint?: string; clientId?: string; clientSecret?: string }
       ) => Promise<string | null>;
     };
+    onDispatchNotification?: (event: DispatchNotification) => Promise<void>;
     listProjects?: () => Array<{ root?: string }>;
   } = {};
 
@@ -5221,6 +5224,7 @@ export class CollabEngine implements HubBackendBridge {
 
     this.emitChannelStats(params.channel.id, params.traceId);
 
+    const dispatchId = params.dispatchId ?? params.subsessionTaskId;
     this.eventBus.emit(params.channel.id, params.traceId, {
       type: "message.done",
       messageId: updated.id,
@@ -5229,6 +5233,7 @@ export class CollabEngine implements HubBackendBridge {
       reason: finalStatus === "cancelled" ? "aborted" : finalStatus === "error" ? "error" : "completed",
       finalContent: content,
       blocks: finalBlocks,
+      ...(dispatchId ? { dispatchId } : {}),
       ...(updated.error ? { error: updated.error } : {}),
     });
 
@@ -5779,6 +5784,10 @@ export class CollabEngine implements HubBackendBridge {
     this.dispatchSettlementClaims.delete(dispatchId);
   }
 
+  private notifyDispatch(event: DispatchNotification): void {
+    void this.almaExtensions.onDispatchNotification?.(event).catch(() => {});
+  }
+
   private settleBotDispatch(
     sent: BotDispatchTimelineBlock,
     outcome: {
@@ -5789,6 +5798,8 @@ export class CollabEngine implements HubBackendBridge {
       channelId?: string;
       groupReceiptMessageId?: string;
       gitSummary?: BotDispatchGitSummary;
+      notificationDetail?: string;
+      interrupted?: boolean;
     }
   ): boolean {
     const {
@@ -5836,7 +5847,7 @@ export class CollabEngine implements HubBackendBridge {
             target_message_id = COALESCE(?, target_message_id),
             group_receipt_message_id = COALESCE(?, group_receipt_message_id),
             finished_at_ms = ?
-        WHERE id = ? AND terminal_json IS NULL RETURNING channel_id, origin_message_id`)
+        WHERE id = ? AND terminal_json IS NULL RETURNING channel_id, origin_message_id, task_title, prompt_text`)
         .get(
           JSON.stringify(terminal),
           callbackPayload,
@@ -5853,6 +5864,22 @@ export class CollabEngine implements HubBackendBridge {
     if (typeof settled?.origin_message_id === "string") this.publishStoredBlock(settled.origin_message_id, terminal);
     if (settled) {
       const originChannelId = typeof settled.channel_id === "string" ? settled.channel_id : channelIdHint;
+      if (originChannelId) {
+        const prompt = String(settled.prompt_text ?? "");
+        const taskTitle = String(settled.task_title ?? "");
+        // Older project dispatches stored a shortened prompt in task_title.
+        const legacyPreview = taskTitle.endsWith("…") && taskTitle === deriveSessionTitleFromPrompt(prompt);
+        const title = legacyPreview ? prompt : taskTitle || prompt;
+        this.notifyDispatch({
+          id: sent.dispatchId,
+          channelId: originChannelId,
+          botId: sent.targetBotId,
+          title,
+          status,
+          detail: outcome.notificationDetail ?? text,
+          interrupted: outcome.interrupted,
+        });
+      }
       this.recordRearviewWaypoint(originChannelId, "subsession", status !== "completed");
       if (this.almaExtensions.userHooksRunner) {
         const wsRoot = originChannelId ? this.getChannel(originChannelId)?.workspaceRoot || undefined : undefined;
@@ -6068,6 +6095,8 @@ export class CollabEngine implements HubBackendBridge {
       this.settleBotDispatch(sent, {
         status,
         text,
+        notificationDetail: targetFinished ? String(target.content) || describeMessageError(parseStoredMessageError(target.error_json)) : "",
+        interrupted: !targetFinished,
         durationMs: Number.isFinite(finishedAt) ? Math.max(0, finishedAt - row.started_at_ms) : undefined,
         targetMessageId: targetFinished ? row.target_message_id ?? undefined : undefined,
         channelId: row.channel_id,
@@ -6520,6 +6549,7 @@ export class CollabEngine implements HubBackendBridge {
       this.settleBotDispatch(sent, {
         status: "cancelled",
         text: cancelText,
+        notificationDetail: "",
         durationMs,
         channelId: groupId,
         groupReceiptMessageId,
@@ -6866,7 +6896,8 @@ export class CollabEngine implements HubBackendBridge {
     let reusedExistingSession = false;
     let previousDispatchStartedAtMs: number | undefined;
     let worktreeBranch: string | undefined;
-    let taskTitle = params.title?.trim() || "";
+    const explicitTitle = params.title?.trim() || "";
+    let taskTitle = explicitTitle;
     let workspaceLockHeld = false;
     let lockEntry: { dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean } | null = null;
     let createdProjectSessionId: string | undefined;
@@ -6994,7 +7025,7 @@ export class CollabEngine implements HubBackendBridge {
             effectiveWorkspaceRoot,
             worktreeBranch ?? null,
             expectedWrite ? 1 : 0,
-            taskTitle,
+            explicitTitle,
             params.message,
             params.itemId ?? null
           );
@@ -7003,6 +7034,13 @@ export class CollabEngine implements HubBackendBridge {
       });
       dispatchMsg = created.dispatchMsg;
       originMessageId = created.originMessageId;
+      this.notifyDispatch({
+        id: dispatchId,
+        channelId: channel.id,
+        botId: target.id,
+        title: explicitTitle || params.message,
+        status: "started",
+      });
       if (dispatchMsg) this.publishMessage(dispatchMsg.id === originMessageId ? { ...dispatchMsg, blocks: [sent] } : dispatchMsg);
       if (originMessageId && originMessageId !== dispatchMsg?.id) this.publishStoredBlock(originMessageId, sent);
 
@@ -7149,6 +7187,7 @@ export class CollabEngine implements HubBackendBridge {
           this.settleBotDispatch(sent, {
             status,
             text: summaryText,
+            notificationDetail: result.finalText,
             durationMs,
             targetMessageId: result.suppressed ? undefined : result.message.id,
             channelId: channel.id,
@@ -7176,6 +7215,7 @@ export class CollabEngine implements HubBackendBridge {
           this.settleBotDispatch(sent, {
             status,
             text: rawText,
+            notificationDetail: result.finalText,
             durationMs,
             targetMessageId: result.suppressed ? undefined : result.message.id,
             channelId: channel.id,
@@ -7195,6 +7235,7 @@ export class CollabEngine implements HubBackendBridge {
         this.settleBotDispatch(sent, {
           status,
           text: errText,
+          notificationDetail: status === "timeout" ? "" : errText,
           durationMs: Math.max(0, Date.now() - startTime),
           channelId: channel.id,
         });
@@ -7324,13 +7365,26 @@ export class CollabEngine implements HubBackendBridge {
     this.publishTaskChannels(childId);
   }
 
-  private finishTask(id: string, state: string, result: string): void {
+  private finishTask(id: string, state: string, result: string, interrupted = false): void {
     if (this.deliveryStopped) return;
     const row = this.db.prepare(`UPDATE subsession_tasks SET state = ?, result = ?, updated_at = ?
-      WHERE id = ? AND state = 'running' RETURNING parent_id, child_id`).get(state, result, new Date().toISOString(), id);
+      WHERE id = ? AND state = 'running' RETURNING parent_id, child_id, title`).get(state, result, new Date().toISOString(), id);
     if (!row) return;
-    this.publishTaskChannels(String(row.child_id), String(row.parent_id));
-    this.scheduleTaskDelivery(String(row.parent_id));
+    const parentId = String(row.parent_id);
+    const botId = this.getChannel(parentId)?.memberBotIds[0];
+    if (botId && (state === "done" || state === "error" || state === "cancelled")) {
+      this.notifyDispatch({
+        id,
+        channelId: parentId,
+        botId,
+        title: String(row.title),
+        status: state === "done" ? "completed" : state,
+        detail: interrupted ? "" : result,
+        interrupted,
+      });
+    }
+    this.publishTaskChannels(String(row.child_id), parentId);
+    this.scheduleTaskDelivery(parentId);
   }
 
   private getSubsessionTask(id: string): SubsessionTaskRow | undefined {
@@ -7561,7 +7615,7 @@ export class CollabEngine implements HubBackendBridge {
       this.finishTask(String(task.id), settled ? String(message.status) : "cancelled",
         settled
           ? (String(message.content) || describeMessageError(parseStoredMessageError(message.error_json)) || "执行失败")
-          : "服务重启，分会话执行中断");
+          : "服务重启，分会话执行中断", !settled);
     }
     this.db.exec(`UPDATE subsession_tasks SET delivery = CASE WHEN EXISTS (
       SELECT 1 FROM messages WHERE channel_id = parent_id AND trace_id = COALESCE(wake_trace_id, 'wake_' || subsession_tasks.id)
@@ -7780,6 +7834,13 @@ export class CollabEngine implements HubBackendBridge {
     this.db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(subTraceId, callerChannel.id, targetChannel.id, params.title,
         params.notifyOnComplete ? "pending" : "off", appender?.messageId() ?? ctx.traceId, taskCreatedAt, taskCreatedAt);
+    this.notifyDispatch({
+      id: subTraceId,
+      channelId: callerChannel.id,
+      botId: bot.id,
+      title: params.title,
+      status: "started",
+    });
     this.publishTaskChannels(targetChannel.id, callerChannel.id);
     this.traceTurnCounts.set(subTraceId, 0);
 
@@ -7833,6 +7894,7 @@ export class CollabEngine implements HubBackendBridge {
       hopDepth: 1,
       prompt: workerPrompt,
       parentMessageId: taskMsg.id,
+      subsessionTaskId: subTraceId,
       sourceGateway: "api",
     });
 

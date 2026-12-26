@@ -27,6 +27,19 @@ describe("im-gateways preferences", () => {
     expect(second.feishuApps).toEqual(first.feishuApps);
     expect(first.notifyOnBotReply).toBe(false);
     expect(first.notifyOnApproval).toBe(true);
+    expect(first.notifyOnDispatch).toBe(true);
+  });
+
+  it("validates and preserves the dispatch notification switch independently", () => {
+    const patch = ImGatewayPreferencesPatchSchema.parse({ notifyOnDispatch: false });
+    const prefs = mergeImGatewayPreferences(normalizeImGatewayPreferences({}), patch);
+    expect(maskImGatewayPreferences(prefs)).toMatchObject({
+      notifyOnDispatch: false,
+      notifyOnApproval: true,
+      notifyOnBotReply: true,
+    });
+    expect(normalizeImGatewayPreferences(prefs).notifyOnDispatch).toBe(false);
+    expect(ImGatewayPreferencesPatchSchema.safeParse({ notifyOnDispatch: "false" }).success).toBe(false);
   });
 
   it("keeps feishuApps empty for blank legacy config and respects explicit empty array", () => {
