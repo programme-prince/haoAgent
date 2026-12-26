@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { TokenMilestonesResponse } from "@haoagent/shared";
 import { expect, it } from "vitest";
 import { FormSelect } from "./InspectorSelect.js";
+import { TokenBadgeModal } from "./TokenBadgeModal.js";
 import { TokenBadgeWall } from "./TokenBadgeWall.js";
 
 function isExecutable(path: string | undefined): path is string {
@@ -392,6 +393,186 @@ it("animates the expanded token badge wall cleanly without overflowing desktop o
     expect(result.desktop.lockedHasSheen, diag).toBe(false);
     expect(result.desktop.sheenInsideCard, diag).toBe(true);
     expect(result.desktop.medalCenterDeltaY, diag).toBeLessThanOrEqual(2);
+  } finally {
+    server.close();
+    for (const profile of profiles) {
+      try {
+        await rm(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch (err) {
+        if (!crashedProfiles.has(profile)) throw err;
+      }
+    }
+  }
+}, 40_000);
+
+it("animates the expanded token badge modal cleanly without pointer obstruction or overflow", async context => {
+  if (!chrome) {
+    const reason = "Chromium not found; set CHROME_BIN to run the badge modal browser test.";
+    process.stderr.write(reason + "\n");
+    return context.skip(reason);
+  }
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const styles = await Promise.all(
+    ["tokens.css", "claude-theme.css", "components/token-badges.css", "components/usage.css"].map(file =>
+      readFile(join(root, "src", file), "utf8"),
+    ),
+  );
+  const sampleData: TokenMilestonesResponse = {
+    totalTokens: 3_703_000_000,
+    totalInput: 3_000_000_000,
+    totalOutput: 703_000_000,
+    highestUnlockedId: "35y",
+    celebratedId: "35y",
+    recentDailyAverage: 150_000_000,
+    platforms: [
+      { runtime: "claude-sdk", label: "Claude", tokens: 2_600_000_000, input: 2_000_000_000, output: 600_000_000, share: 0.7 },
+      { runtime: "codex-app", label: "Codex", tokens: 500_000_000, input: 450_000_000, output: 50_000_000, share: 0.13 },
+    ],
+    milestones: [
+      { id: "1m", threshold: 1_000_000, unlocked: true, achievedAt: "2026-12-07T00:00:00Z" },
+      { id: "10m", threshold: 10_000_000, unlocked: true, achievedAt: "2026-12-07T00:00:00Z" },
+      { id: "100m", threshold: 100_000_000, unlocked: true, achievedAt: "2026-12-11T00:00:00Z" },
+      { id: "1b", threshold: 1_000_000_000, unlocked: true, achievedAt: "2026-12-18T00:00:00Z" },
+      { id: "35y", threshold: 3_500_000_000, unlocked: true, achievedAt: "2026-12-26T00:00:00Z" },
+      { id: "40y", threshold: 4_000_000_000, unlocked: false, achievedAt: null },
+    ],
+  };
+  const renderCase = (id: string, milestoneId: "35y" | "40y") =>
+    renderToStaticMarkup(
+      createElement(
+        "div",
+        { id },
+        createElement(TokenBadgeModal, {
+          data: sampleData,
+          milestoneId,
+          onSelectMilestone: () => {},
+          onClose: () => {},
+        }),
+      ),
+    );
+  const fixtures = [
+    renderCase("current-modal", "35y"),
+    renderCase("preview-modal", "40y"),
+  ].join("\n");
+  const measureScript = `
+    function inspect(id) {
+      const host = document.getElementById(id);
+      const modal = host.querySelector(".token-badge-modal");
+      const aura = modal.querySelector(".token-badge-aura");
+      const sheen = modal.querySelector(".token-badge-sheen");
+      const enter = modal.querySelector(".token-badge-medal-enter");
+      const glow = modal.querySelector(".token-badge-medal-glow");
+      const rays = modal.querySelector(".token-badge-medal-rays");
+      const halo = modal.querySelector(".token-badge-medal-halo");
+      const medalSheen = modal.querySelector(".token-badge-medal-sheen");
+      const sparkles = modal.querySelector(".token-badge-sparkles");
+      const sparkle = modal.querySelector(".token-badge-sparkle");
+      const medalArt = modal.querySelector(".token-badge-medal-art");
+      const prevBtn = modal.querySelector(".token-badge-nav.prev");
+      const nextBtn = modal.querySelector(".token-badge-nav.next");
+      const medalRect = medalArt.getBoundingClientRect();
+      const sheenRect = medalSheen ? medalSheen.getBoundingClientRect() : null;
+      const modalRect = modal.getBoundingClientRect();
+      const prevRect = prevBtn.getBoundingClientRect();
+      const nextRect = nextBtn.getBoundingClientRect();
+      return {
+        overflowX: modal.scrollWidth > modal.clientWidth + 1,
+        auraAnimation: getComputedStyle(aura).animationName,
+        auraAfterAnimation: getComputedStyle(aura, "::after").animationName,
+        rimAnimation: getComputedStyle(modal, "::after").animationName,
+        cardSheenAnimation: getComputedStyle(sheen, "::before").animationName,
+        medalEnterAnimation: getComputedStyle(enter).animationName,
+        glowAnimation: getComputedStyle(glow).animationName,
+        raysAnimation: rays ? getComputedStyle(rays).animationName : null,
+        haloAnimation: halo ? getComputedStyle(halo).animationName : null,
+        medalSheenAnimation: medalSheen ? getComputedStyle(medalSheen, "::before").animationName : null,
+        sparkleAnimation: sparkle ? getComputedStyle(sparkle).animationName : null,
+        sparkleCount: modal.querySelectorAll(".token-badge-sparkle").length,
+        pointerEvents: [aura, sheen, glow, rays, halo, medalSheen, sparkles]
+          .filter(Boolean)
+          .map(el => getComputedStyle(el).pointerEvents),
+        sheenCenterDeltaX: sheenRect ? Math.abs((sheenRect.left + sheenRect.width / 2) - (medalRect.left + medalRect.width / 2)) : null,
+        sheenCenterDeltaY: sheenRect ? Math.abs((sheenRect.top + sheenRect.height / 2) - (medalRect.top + medalRect.height * (104 / 244))) : null,
+        navInsideModal: prevRect.left >= modalRect.left && nextRect.right <= modalRect.right,
+      };
+    }
+    document.querySelector("body > pre").textContent = JSON.stringify({
+      current: inspect("current-modal"),
+      preview: inspect("preview-modal"),
+    });
+  `;
+  const html = `<!doctype html><meta charset=utf-8><style>*,*::before,*::after{box-sizing:border-box}body{margin:0}.token-badge-backdrop{position:relative;inset:auto}</style><link rel=stylesheet href=/style.css><body>${fixtures}<pre></pre><script>${measureScript}</script></body>`;
+  const server = createServer((req, res) => {
+    if (req.url === "/style.css") {
+      res.setHeader("Content-Type", "text/css");
+      res.end(styles.join("\n"));
+    } else {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(html);
+    }
+  });
+  const profiles: string[] = [];
+  const crashedProfiles = new Set<string>();
+  try {
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing browser fixture port");
+    let stdout = "";
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const profile = await mkdtemp(join(tmpdir(), "hao-badge-modal-"));
+      profiles.push(profile);
+      const args = [
+        "--headless=new", "--disable-gpu", "--disable-features=Vulkan", "--disable-dev-shm-usage",
+        "--no-first-run", "--disable-background-networking", "--user-data-dir=" + profile, "--virtual-time-budget=5000",
+        "--window-size=900,1600",
+      ];
+      if (process.getuid?.() === 0 || attempt === 2) args.push("--no-sandbox");
+      if (attempt === 2) args.push("--in-process-gpu");
+      args.push("--dump-dom", "http://127.0.0.1:" + address.port);
+      try {
+        ({ stdout } = await promisify(execFile)(chrome, args, {
+          timeout: launchTimeout, encoding: "utf8", maxBuffer: 8_000_000, windowsHide: true,
+        }));
+        break;
+      } catch (error) {
+        const failure = error as ExecFileException & { stdout?: string; stderr?: string };
+        const diagnostic = failure.stderr?.split(/\r?\n/).find(line => startupCrash.test(line));
+        const abnormalExit = (typeof failure.code === "number" && failure.code !== 0) ||
+          (failure.code == null && Boolean(failure.signal));
+        if (!abnormalExit || !diagnostic || resultElement.test(failure.stdout ?? "")) throw error;
+        crashedProfiles.add(profile);
+        const reason = `Chromium startup failed (${attempt}/2): ${diagnostic.trim()}`;
+        process.stderr.write(reason + "\n");
+        if (attempt === 2) return context.skip(reason);
+      }
+    }
+    const result = JSON.parse(stdout.match(resultElement)?.[1] ?? "null");
+    expect(result).toBeTruthy();
+    const diag = JSON.stringify(result);
+
+    expect(result.current.overflowX, diag).toBe(false);
+    expect(result.current.navInsideModal, diag).toBe(true);
+    expect(result.current.auraAnimation, diag).toBe("token-badge-aura-breathe");
+    expect(result.current.auraAfterAnimation, diag).toBe("token-badge-aura-drift");
+    expect(result.current.rimAnimation, diag).toBe("token-badge-current-rim");
+    expect(result.current.cardSheenAnimation, diag).toBe("token-badge-card-sheen");
+    expect(result.current.medalEnterAnimation, diag).toBe("token-badge-medal-pop");
+    expect(result.current.glowAnimation, diag).toBe("token-badge-medal-glow-breathe");
+    expect(result.current.raysAnimation, diag).toBe("token-badge-rays-spin");
+    expect(result.current.haloAnimation, diag).toBe("token-wall-halo-spin");
+    expect(result.current.medalSheenAnimation, diag).toBe("token-badge-sheen-sweep");
+    expect(result.current.sparkleAnimation, diag).toBe("token-badge-sparkle-twinkle");
+    expect(result.current.sparkleCount, diag).toBe(6);
+    expect(result.current.pointerEvents.every((v: string) => v === "none"), diag).toBe(true);
+    expect(result.current.sheenCenterDeltaX, diag).toBeLessThanOrEqual(2);
+    expect(result.current.sheenCenterDeltaY, diag).toBeLessThanOrEqual(2);
+
+    expect(result.preview.overflowX, diag).toBe(false);
+    expect(result.preview.auraAnimation, diag).toBe("none");
+    expect(result.preview.raysAnimation, diag).toBeNull();
+    expect(result.preview.haloAnimation, diag).toBeNull();
+    expect(result.preview.medalSheenAnimation, diag).toBeNull();
+    expect(result.preview.sparkleCount, diag).toBe(0);
   } finally {
     server.close();
     for (const profile of profiles) {

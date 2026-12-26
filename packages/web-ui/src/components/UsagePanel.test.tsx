@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { BotConfig, TokenMilestonesResponse } from "@haoagent/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { TokenBadgeModal } from "./TokenBadgeModal.js";
 import {
   buildUsageFilterOptions,
   buildUsageQueryParams,
@@ -190,6 +191,104 @@ describe("UsagePanel subcomponents", () => {
     expect(reducedBlock).toContain(".token-wall-card.is-current .token-wall-medal::before");
     expect(reducedBlock).toContain(".token-wall-card.is-next .token-wall-medal::before");
     expect(reducedBlock).toContain("animation: none;");
+  });
+
+  it("renders celebratory effects for unlocked/current modal badges and stays restrained for preview", () => {
+    const heroData: TokenMilestonesResponse = {
+      ...sampleMilestones,
+      totalTokens: 3_500_000_000,
+      highestUnlockedId: "35y",
+      celebratedId: "35y",
+      milestones: [
+        { id: "1m", threshold: 1_000_000, unlocked: true, achievedAt: "2026-12-01T00:00:00Z" },
+        { id: "35y", threshold: 3_500_000_000, unlocked: true, achievedAt: "2026-12-26T00:00:00Z" },
+        { id: "40y", threshold: 4_000_000_000, unlocked: false, achievedAt: null },
+      ],
+    };
+
+    const currentHtml = renderToStaticMarkup(
+      <TokenBadgeModal data={heroData} milestoneId="35y" onSelectMilestone={() => {}} onClose={() => {}} />
+    );
+    expect(currentHtml).toContain("token-badge-modal is-unlocked is-current is-hero");
+    expect(currentHtml).toContain("has-shimmer");
+    expect(currentHtml).toContain("token-badge-medal-enter");
+    expect(currentHtml).toContain("token-badge-medal-glow");
+    expect(currentHtml).toContain("token-badge-medal-rays");
+    expect(currentHtml).toContain("token-badge-medal-halo");
+    expect(currentHtml).toContain("token-badge-medal-sheen");
+    expect(currentHtml.match(/class="token-badge-sparkle s\d+"/g)).toHaveLength(6);
+
+    const unlockedHtml = renderToStaticMarkup(
+      <TokenBadgeModal data={heroData} milestoneId="1m" onSelectMilestone={() => {}} onClose={() => {}} />
+    );
+    expect(unlockedHtml).toContain("token-badge-modal is-unlocked");
+    expect(unlockedHtml).not.toContain("is-current");
+    expect(unlockedHtml).not.toContain("token-badge-medal-rays");
+    expect(unlockedHtml).toContain("token-badge-medal-halo");
+    expect(unlockedHtml).toContain("token-badge-medal-sheen");
+    // 1m has 3 forging stars at 3.5B tokens, so it renders the full 6-sparkle set.
+    expect(unlockedHtml.match(/class="token-badge-sparkle s\d+"/g)).toHaveLength(6);
+
+    const unlockedZeroStarData: TokenMilestonesResponse = {
+      ...sampleMilestones,
+      totalTokens: 1_100_000,
+      highestUnlockedId: "10m",
+      celebratedId: "10m",
+      milestones: [
+        { id: "1m", threshold: 1_000_000, unlocked: true, achievedAt: "2026-12-01T00:00:00Z" },
+        { id: "10m", threshold: 10_000_000, unlocked: true, achievedAt: "2026-12-02T00:00:00Z" },
+      ],
+    };
+    const unlockedZeroStarHtml = renderToStaticMarkup(
+      <TokenBadgeModal data={unlockedZeroStarData} milestoneId="1m" onSelectMilestone={() => {}} onClose={() => {}} />
+    );
+    expect(unlockedZeroStarHtml).not.toContain("token-badge-medal-rays");
+    expect(unlockedZeroStarHtml.match(/class="token-badge-sparkle s\d+"/g)).toHaveLength(4);
+
+    const previewHtml = renderToStaticMarkup(
+      <TokenBadgeModal data={heroData} milestoneId="40y" onSelectMilestone={() => {}} onClose={() => {}} />
+    );
+    expect(previewHtml).toContain("token-badge-modal is-preview");
+    expect(previewHtml).not.toContain("token-badge-medal-rays");
+    expect(previewHtml).not.toContain("token-badge-medal-halo");
+    expect(previewHtml).not.toContain("token-badge-medal-sheen");
+    expect(previewHtml).not.toContain("token-badge-sparkles");
+  });
+
+  it("defines badge modal ambient, medal, sheen, sparkle, and reduced-motion CSS rules", () => {
+    const cssPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "token-badges.css");
+    const css = fs.readFileSync(cssPath, "utf8");
+    for (const keyframe of [
+      "token-badge-aura-breathe",
+      "token-badge-aura-drift",
+      "token-badge-current-rim",
+      "token-badge-card-sheen",
+      "token-badge-medal-pop",
+      "token-badge-medal-pop-subtle",
+      "token-badge-medal-glow-breathe",
+      "token-badge-rays-spin",
+      "token-badge-sheen-sweep",
+      "token-badge-sparkle-twinkle",
+    ]) {
+      expect(css, keyframe).toContain(`@keyframes ${keyframe}`);
+    }
+    const reducedBlock = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+    for (const selector of [
+      ".token-badge-modal.is-current::after",
+      ".token-badge-aura",
+      ".token-badge-aura::after",
+      ".token-badge-sheen::before",
+      ".token-badge-medal-enter",
+      ".token-badge-medal-glow",
+      ".token-badge-medal-rays",
+      ".token-badge-medal-halo",
+      ".token-badge-medal-sheen::before",
+      ".token-badge-sparkle",
+    ]) {
+      expect(reducedBlock, selector).toContain(selector);
+    }
+    expect(reducedBlock).toContain(".token-badge-sparkles");
+    expect(reducedBlock).toContain(".token-badge-medal-sheen");
   });
 
   it("renders dismissible active filter chips and clear action only when filters are active", () => {
