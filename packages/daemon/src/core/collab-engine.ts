@@ -571,6 +571,9 @@ export class CollabEngine implements HubBackendBridge {
   private readonly activeTurnBlockAppenders = new Map<string, TurnBlockAppender>();
   private readonly scheduledDispatchCallbacks = new Set<string>();
   private readonly dispatchCallbackRetryTimers = new Map<string, { dueAt: number; timer: NodeJS.Timeout }>();
+  private dispatchWatchdogTimer: NodeJS.Timeout | undefined;
+  private gitShortStatReader: (cwd: string, timeoutMs: number) => Promise<BotDispatchGitSummary | undefined> =
+    readGitShortStat;
   private readonly activeSessions = new Map<string, Set<RuntimeSession>>();
   private deliveryStopped = false;
   private readonly dispatchTokens = new Map<string, HubCallerContext>();
@@ -5870,6 +5873,160 @@ export class CollabEngine implements HubBackendBridge {
     if (messageId && this.appendStoredBlock(messageId, block)) this.publishStoredBlock(messageId, block);
   }
 
+  private async readBoundedGitSummary(
+    cwd: string,
+    timeoutMs = 1500,
+    hardCapMs = 2000
+  ): Promise<BotDispatchGitSummary | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve()
+          .then(() => this.gitShortStatReader(cwd, timeoutMs))
+          .catch(() => undefined),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), hardCapMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  startDispatchWatchdog(intervalMs = 15_000, graceMs = 15_000): void {
+    if (this.deliveryStopped || this.dispatchWatchdogTimer) return;
+    const safeIntervalMs = Math.max(100, Math.floor(intervalMs));
+    this.dispatchWatchdogTimer = setInterval(() => {
+      if (this.deliveryStopped) return;
+      this.sweepStalledBotDispatches({ graceMs });
+    }, safeIntervalMs);
+    this.dispatchWatchdogTimer.unref?.();
+  }
+
+  sweepStalledBotDispatches(options?: { graceMs?: number; nowMs?: number }): number {
+    if (this.deliveryStopped) return 0;
+    const graceMs = Math.max(0, options?.graceMs ?? 15_000);
+    const nowMs = options?.nowMs ?? Date.now();
+    const rows = this.db
+      .prepare("SELECT * FROM bot_dispatches WHERE terminal_json IS NULL")
+      .all() as unknown as DispatchRow[];
+    if (rows.length === 0) return 0;
+
+    const activeDispatchIds = new Set<string>();
+    for (const turn of this.activeTurns.values()) {
+      if (turn.dispatchId) activeDispatchIds.add(turn.dispatchId);
+    }
+
+    let settledCount = 0;
+    for (const row of rows) {
+      if (!row.target_message_id) continue;
+      if (activeDispatchIds.has(row.id) || this.dispatchSettlementClaims.has(row.id)) continue;
+      const target = this.db
+        .prepare("SELECT status, content, error_json, updated_at FROM messages WHERE id = ?")
+        .get(row.target_message_id) as
+        | { status: string; content: string; error_json: string | null; updated_at: string }
+        | undefined;
+      if (!target) continue;
+      if (target.status !== "done" && target.status !== "error" && target.status !== "cancelled") continue;
+      const finishedAt = Date.parse(String(target.updated_at));
+      if (!Number.isFinite(finishedAt) || nowMs - finishedAt < graceMs) continue;
+      if (!this.beginDispatchSettlement(row.id)) continue;
+      try {
+        const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
+        const status: BotDispatchTimelineBlock["status"] =
+          target.status === "done" ? "completed" : target.status === "cancelled" ? "cancelled" : "error";
+        const errorText = describeMessageError(parseStoredMessageError(target.error_json), this.currentUiLocale());
+        const rawText = String(target.content || "") || (status === "completed" ? "" : errorText || target.status);
+        const isProjectMode = Boolean(sent.sessionMode && sent.sessionMode !== "inline");
+        const summaryText =
+          status === "completed" && isProjectMode
+            ? extractGroupResultSummary(rawText) || rawText
+            : rawText;
+        const durationMs = Math.max(0, finishedAt - row.started_at_ms);
+
+        let groupReceiptMessageId: string | undefined;
+        if (isProjectMode && !row.group_receipt_message_id && summaryText.trim()) {
+          const groupChannel = this.getChannel(row.channel_id);
+          const alreadySynced = this.db
+            .prepare("SELECT 1 FROM messages WHERE channel_id = ? AND trace_id = ? LIMIT 1")
+            .get(row.channel_id, `sync_${row.target_message_id}`);
+          if (groupChannel && groupChannel.type === "group" && !groupChannel.archived && !alreadySynced) {
+            const originRow = row.origin_message_id
+              ? (this.db
+                  .prepare("SELECT trace_id, hop_depth FROM messages WHERE id = ? AND channel_id = ?")
+                  .get(row.origin_message_id, row.channel_id) as { trace_id: string; hop_depth: number } | undefined)
+              : undefined;
+            const receiptMsg = this.insertMessage(
+              {
+                channelId: row.channel_id,
+                traceId: originRow?.trace_id ?? `dsp_${row.id}`,
+                parentMessageId: row.origin_message_id,
+                senderType: "bot",
+                senderBotId: row.target_bot_id || sent.targetBotId,
+                targetBotId: row.from_bot_id,
+                hopDepth: typeof originRow?.hop_depth === "number" ? originRow.hop_depth + 1 : 1,
+                content: summaryText,
+                thought: "",
+                toolCalls: [],
+                attachments: [],
+                status: status === "completed" ? "done" : status === "cancelled" ? "cancelled" : "error",
+                sourceGateway: "api",
+              },
+              { publish: false }
+            );
+            groupReceiptMessageId = receiptMsg.id;
+            const receiptRef: BotDispatchTimelineBlock = {
+              ...sent,
+              kind: status === "completed" ? "reply" : "failed",
+              status,
+              summary: summarizeSubsessionText(summaryText),
+              resultSummary: summaryText,
+              targetMessageId: row.target_message_id,
+              groupReceiptMessageId,
+              durationMs,
+            };
+            this.appendStoredBlock(receiptMsg.id, receiptRef);
+            this.publishMessage({ ...receiptMsg, blocks: [receiptRef] });
+          }
+        }
+
+        const settled = this.settleBotDispatch(sent, {
+          status,
+          text: summaryText,
+          notificationDetail: status === "cancelled" ? "" : rawText,
+          durationMs,
+          targetMessageId: status === "completed" && !rawText.trim() ? undefined : row.target_message_id,
+          channelId: row.channel_id,
+          groupReceiptMessageId,
+        });
+        if (settled) {
+          settledCount++;
+          console.warn(
+            `[dispatch-watchdog] settled stalled dispatch ${row.id} (status=${status}, lagMs=${nowMs - finishedAt})`
+          );
+          if (isProjectMode) {
+            this.eventBus.emit(row.channel_id, row.id, {
+              type: "dispatch.progress",
+              dispatchId: row.id,
+              originMessageId: row.origin_message_id ?? undefined,
+              targetChannelId: row.target_channel_id ?? sent.targetChannelId ?? row.channel_id,
+              targetBotId: row.target_bot_id || sent.targetBotId,
+              status,
+              pendingApprovals: 0,
+              needsHumanInput: false,
+            });
+          }
+        }
+      } catch (error) {
+        console.error(`[dispatch-watchdog] failed to settle stalled dispatch ${row.id}`, error);
+      } finally {
+        this.endDispatchSettlement(row.id);
+      }
+    }
+    return settledCount;
+  }
+
   private beginDispatchSettlement(dispatchId: string): boolean {
     const row = this.db
       .prepare("SELECT terminal_json FROM bot_dispatches WHERE id = ?")
@@ -7297,7 +7454,7 @@ export class CollabEngine implements HubBackendBridge {
         const summaryText = status === "completed" ? (extractGroupResultSummary(rawText) || rawText) : rawText;
         const gitSummary =
           status === "completed" && expectedWrite && effectiveWorkspaceRoot
-            ? await readGitShortStat(effectiveWorkspaceRoot)
+            ? await this.readBoundedGitSummary(effectiveWorkspaceRoot)
             : undefined;
         // Cancel may have already settled while we awaited git summary; only the claim
         // winner writes the receipt, terminal state and progress event.
@@ -7710,6 +7867,10 @@ export class CollabEngine implements HubBackendBridge {
 
   async stopTaskDelivery(): Promise<void> {
     this.deliveryStopped = true;
+    if (this.dispatchWatchdogTimer) {
+      clearInterval(this.dispatchWatchdogTimer);
+      this.dispatchWatchdogTimer = undefined;
+    }
     await this.sideChats.close();
     for (const { timer } of this.dispatchCallbackRetryTimers.values()) clearTimeout(timer);
     this.dispatchCallbackRetryTimers.clear();

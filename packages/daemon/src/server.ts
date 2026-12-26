@@ -5461,6 +5461,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     imGatewayManager.resumeDispatchResults();
   }
   collabEngine.recoverCollaboration();
+  collabEngine.startDispatchWatchdog();
   automationEngine.recoverInterruptedRuns();
   pulls.start();
   prCiWatcher.start();

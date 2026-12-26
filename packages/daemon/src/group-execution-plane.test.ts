@@ -11,6 +11,7 @@ import {
   GROUP_RESULT_END_MARKER,
   GROUP_RESULT_START_MARKER,
   parseGitShortStat,
+  readGitShortStat,
 } from "./core/group-execution-helpers.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
@@ -798,4 +799,291 @@ describe("group execution plane integration", () => {
       unsubscribe();
     }
   });
+
+  it("readGitShortStat parses real dirty repo diffs and hard-times out hanging processes", async () => {
+    fs.appendFileSync(path.join(repoRoot, "README.md"), "extra line\n");
+    const stat = await readGitShortStat(repoRoot, 3000);
+    expect(stat).toEqual({ filesChanged: 1, additions: 1, deletions: 0 });
+
+    const pidFile = path.join(temp, "hanging.pid");
+    const started = Date.now();
+    const result = await readGitShortStat(repoRoot, 250, {
+      command: process.execPath,
+      args: [
+        "-e",
+        `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`,
+      ],
+    });
+    const elapsed = Date.now() - started;
+    expect(result).toBeUndefined();
+    expect(elapsed).toBeLessThan(1500);
+
+    const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    await vi.waitFor(
+      () => {
+        let alive = true;
+        try {
+          process.kill(pid, 0);
+        } catch {
+          alive = false;
+        }
+        expect(alive).toBe(false);
+      },
+      { timeout: 3000, interval: 50 }
+    );
+
+    const grandPidFile = path.join(temp, "grandchild.pid");
+    try {
+      const openPipeStart = Date.now();
+      const openPipeResult = await readGitShortStat(repoRoot, 250, {
+        command: process.execPath,
+        args: [
+          "-e",
+          `const { spawn } = require("node:child_process"); const fs = require("node:fs"); ` +
+            `const g = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: ["ignore", 1, "ignore"], detached: true, windowsHide: true }); ` +
+            `fs.writeFileSync(${JSON.stringify(grandPidFile)}, String(g.pid)); g.unref(); ` +
+            `process.stdout.write(" 1 file changed, 1 insertion(+)\\n");`,
+        ],
+      });
+      expect(openPipeResult).toBeUndefined();
+      expect(Date.now() - openPipeStart).toBeLessThan(1500);
+
+      const nonZeroStart = Date.now();
+      const nonZeroResult = await readGitShortStat(repoRoot, 3000, {
+        command: process.execPath,
+        args: ["-e", "process.exit(1)"],
+      });
+      expect(nonZeroResult).toBeUndefined();
+      expect(Date.now() - nonZeroStart).toBeLessThan(1500);
+    } finally {
+      if (fs.existsSync(grandPidFile)) {
+        const gpid = Number(fs.readFileSync(grandPidFile, "utf8").trim());
+        try {
+          process.kill(gpid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+    }
+  }, 15_000);
+
+  it("settles dispatch and triggers callback wake even when git shortstat hangs forever", async () => {
+    const { master, coder } = seedBots();
+    const { project } = await apiReq<{ project: ProjectRecord }>("projects", { root: repoRoot });
+    const { channel: group } = await apiReq<{ channel: ChannelRecord }>("channels", {
+      type: "group",
+      name: "阻塞兜底群",
+      masterBotId: master.id,
+      memberBotIds: [master.id, coder.id],
+      projectId: project.id,
+    });
+    const origin = daemon.collabEngine.insertMessage({
+      channelId: group.id,
+      traceId: "tr_git_hang_origin",
+      parentMessageId: null,
+      senderType: "bot",
+      senderBotId: master.id,
+      targetBotId: null,
+      hopDepth: 0,
+      content: "派活给 coder",
+      thought: "",
+      toolCalls: [],
+      attachments: [],
+      status: "done",
+      sourceGateway: "api",
+    });
+
+    const engineInternal = daemon.collabEngine as unknown as {
+      gitShortStatReader: (cwd: string, timeoutMs: number) => Promise<unknown>;
+      db: import("node:sqlite").DatabaseSync;
+    };
+    const originalReader = engineInternal.gitShortStatReader;
+    engineInternal.gitShortStatReader = () => new Promise(() => {});
+    try {
+      const started = Date.now();
+      const dispatched = await daemon.collabEngine.sendToBot(
+        { channelId: group.id, botId: master.id, traceId: "tr_git_hang", hopDepth: 0, messageId: origin.id },
+        {
+          targetBotId: coder.id,
+          message: "执行修改任务",
+          expectedWrite: true,
+          waitReply: false,
+          notifyOnComplete: true,
+          timeoutSec: 30,
+        }
+      );
+      const dispatchId = String(dispatched.dispatch_id);
+
+      await vi.waitFor(
+        () => {
+          const row = engineInternal.db
+            .prepare("SELECT terminal_json, callback_status, group_receipt_message_id FROM bot_dispatches WHERE id = ?")
+            .get(dispatchId) as { terminal_json: string | null; callback_status: string; group_receipt_message_id: string | null } | undefined;
+          expect(row?.terminal_json).toBeTruthy();
+          expect(row?.group_receipt_message_id).toBeTruthy();
+          expect(["pending", "sending", "delivered"]).toContain(row?.callback_status);
+        },
+        { timeout: 6000, interval: 100 }
+      );
+      expect(Date.now() - started).toBeLessThan(6000);
+
+      await vi.waitFor(
+        () => {
+          const row = engineInternal.db
+            .prepare("SELECT callback_status FROM bot_dispatches WHERE id = ?")
+            .get(dispatchId) as { callback_status: string } | undefined;
+          expect(row?.callback_status).toBe("delivered");
+        },
+        { timeout: 6000, interval: 100 }
+      );
+    } finally {
+      engineInternal.gitShortStatReader = originalReader;
+    }
+  }, 15_000);
+
+  it("watchdog rescues orphaned finished dispatches without mis-settling active, cancelled, or timed-out ones", async () => {
+    const { master, coder } = seedBots();
+    const { project } = await apiReq<{ project: ProjectRecord }>("projects", { root: repoRoot });
+    const { channel: group } = await apiReq<{ channel: ChannelRecord }>("channels", {
+      type: "group",
+      name: "看门狗测试群",
+      masterBotId: master.id,
+      memberBotIds: [master.id, coder.id],
+      projectId: project.id,
+    });
+    const dm = daemon.collabEngine.createBotSession(
+      coder.id,
+      { runtimeType: "mock", projectId: project.id, name: "执行任务" },
+      { workspaceRoot: repoRoot, projectId: project.id, sourceGroupId: group.id }
+    );
+    const db = (daemon.collabEngine as unknown as {
+      db: import("node:sqlite").DatabaseSync;
+      activeTurns: Map<string, { botId: string; channelId: string; controller: AbortController; dispatchId?: string }>;
+    }).db;
+    const activeTurns = (daemon.collabEngine as unknown as {
+      activeTurns: Map<string, { botId: string; channelId: string; controller: AbortController; dispatchId?: string }>;
+    }).activeTurns;
+
+    const nowMs = Date.now();
+    const oldIso = new Date(nowMs - 60_000).toISOString();
+    const freshIso = new Date(nowMs - 1_000).toISOString();
+
+    const makeMsg = (id: string, status: string, content: string, updatedAt: string) => {
+      db.prepare(
+        `INSERT INTO messages (id, channel_id, trace_id, sender_type, sender_bot_id, content, thought, tool_calls_json, attachments_json, status, source_gateway, created_at, updated_at)
+         VALUES (?, ?, ?, 'bot', ?, ?, '', '[]', '[]', ?, 'api', ?, ?)`
+      ).run(id, dm.id, `tr_${id}`, coder.id, content, status, oldIso, updatedAt);
+    };
+    const makeDispatch = (id: string, targetMsgId: string | null, terminalJson: string | null = null, status = "running") => {
+      const sent = {
+        type: "bot_dispatch",
+        kind: "sent",
+        dispatchId: id,
+        fromBotId: master.id,
+        targetBotId: coder.id,
+        targetChannelId: dm.id,
+        targetChannelName: dm.name,
+        targetMessageId: targetMsgId ?? undefined,
+        waitReply: false,
+        notifyOnComplete: true,
+        status,
+        sessionMode: "new_project_session",
+        workspaceRoot: repoRoot,
+        summary: `task ${id}`,
+      };
+      db.prepare(
+        `INSERT INTO bot_dispatches
+           (id, channel_id, from_bot_id, started_at_ms, sent_json, terminal_json, callback_status, target_bot_id, target_channel_id, target_message_id, session_mode, workspace_root)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new_project_session', ?)`
+      ).run(id, group.id, master.id, nowMs - 120_000, JSON.stringify(sent), terminalJson, terminalJson ? "delivered" : "off", coder.id, dm.id, targetMsgId, repoRoot);
+    };
+
+    // 1. Orphaned completed dispatch (should be rescued + receipt + callback)
+    makeMsg("msg_wd_done", "done", "任务已完成", oldIso);
+    makeDispatch("dsp_wd_done", "msg_wd_done");
+
+    // 2. Orphaned completed dispatch that was already manually synced (settle without duplicate receipt)
+    makeMsg("msg_wd_synced", "done", "已同步任务", oldIso);
+    makeDispatch("dsp_wd_synced", "msg_wd_synced");
+    db.prepare(
+      `INSERT INTO messages (id, channel_id, trace_id, sender_type, sender_bot_id, content, thought, tool_calls_json, attachments_json, status, source_gateway, created_at, updated_at)
+       VALUES ('msg_manual_sync', ?, 'sync_msg_wd_synced', 'bot', ?, '已同步任务', '', '[]', '[]', 'done', 'api', ?, ?)`
+    ).run(group.id, coder.id, oldIso, oldIso);
+
+    // 3. Within grace period (must NOT be settled yet)
+    makeMsg("msg_wd_fresh", "done", "刚完成", freshIso);
+    makeDispatch("dsp_wd_fresh", "msg_wd_fresh");
+
+    // 4. Still streaming (must NOT be settled)
+    makeMsg("msg_wd_stream", "streaming", "进行中", oldIso);
+    makeDispatch("dsp_wd_stream", "msg_wd_stream");
+
+    // 5. Active turn in memory even with done message (must NOT be settled)
+    makeMsg("msg_wd_active", "done", "还在收尾", oldIso);
+    makeDispatch("dsp_wd_active", "msg_wd_active");
+    activeTurns.set("fake_active_turn", {
+      botId: coder.id,
+      channelId: dm.id,
+      controller: new AbortController(),
+      dispatchId: "dsp_wd_active",
+    });
+
+    // 6. Deleted/suppressed NO_REPLY message (FK sets target_message_id to NULL; must NOT be settled)
+    makeDispatch("dsp_wd_deleted", null);
+
+    // 7. Already cancelled / already timed-out (must remain untouched)
+    makeMsg("msg_wd_cancelled_done", "done", "迟到的结果", oldIso);
+    const cancelledTerminal = JSON.stringify({ type: "bot_dispatch", kind: "failed", dispatchId: "dsp_wd_cancelled", status: "cancelled", summary: "已取消" });
+    makeDispatch("dsp_wd_cancelled", "msg_wd_cancelled_done", cancelledTerminal, "cancelled");
+    const timeoutTerminal = JSON.stringify({ type: "bot_dispatch", kind: "failed", dispatchId: "dsp_wd_timeout", status: "timeout", summary: "已超时" });
+    makeDispatch("dsp_wd_timeout", "msg_wd_cancelled_done", timeoutTerminal, "timeout");
+
+    // 8. Orphaned error message (should settle as error, never completed)
+    makeMsg("msg_wd_error", "error", "执行报错", oldIso);
+    makeDispatch("dsp_wd_error", "msg_wd_error");
+
+    try {
+      const rescued = daemon.collabEngine.sweepStalledBotDispatches({ graceMs: 15_000, nowMs });
+      expect(rescued).toBe(3); // dsp_wd_done, dsp_wd_synced, dsp_wd_error
+
+      const readRow = (id: string) =>
+        db
+          .prepare("SELECT terminal_json, callback_status, group_receipt_message_id FROM bot_dispatches WHERE id = ?")
+          .get(id) as { terminal_json: string | null; callback_status: string; group_receipt_message_id: string | null };
+
+      const doneRow = readRow("dsp_wd_done");
+      expect(JSON.parse(doneRow.terminal_json!).status).toBe("completed");
+      expect(doneRow.group_receipt_message_id).toBeTruthy();
+      expect(["pending", "sending", "delivered"]).toContain(doneRow.callback_status);
+
+      const syncedRow = readRow("dsp_wd_synced");
+      expect(JSON.parse(syncedRow.terminal_json!).status).toBe("completed");
+      expect(syncedRow.group_receipt_message_id).toBeNull();
+      expect(
+        db.prepare("SELECT COUNT(*) AS cnt FROM messages WHERE channel_id = ? AND trace_id = 'sync_msg_wd_synced'").get(group.id)
+      ).toEqual({ cnt: 1 });
+
+      const errRow = readRow("dsp_wd_error");
+      expect(JSON.parse(errRow.terminal_json!).status).toBe("error");
+
+      expect(readRow("dsp_wd_fresh").terminal_json).toBeNull();
+      expect(readRow("dsp_wd_stream").terminal_json).toBeNull();
+      expect(readRow("dsp_wd_active").terminal_json).toBeNull();
+      expect(readRow("dsp_wd_deleted").terminal_json).toBeNull();
+      expect(JSON.parse(readRow("dsp_wd_cancelled").terminal_json!).status).toBe("cancelled");
+      expect(JSON.parse(readRow("dsp_wd_timeout").terminal_json!).status).toBe("timeout");
+
+      // Second sweep is strictly idempotent.
+      expect(daemon.collabEngine.sweepStalledBotDispatches({ graceMs: 15_000, nowMs })).toBe(0);
+
+      await vi.waitFor(
+        () => {
+          expect(readRow("dsp_wd_done").callback_status).toBe("delivered");
+        },
+        { timeout: 6000, interval: 100 }
+      );
+    } finally {
+      activeTurns.delete("fake_active_turn");
+    }
+  }, 15_000);
 });
