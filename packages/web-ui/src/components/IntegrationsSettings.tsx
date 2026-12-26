@@ -5,7 +5,6 @@ import {
   type BotConfig,
   type ChannelRecord,
   type FeishuAppConfig,
-  type FeishuChatSummary,
   type ImChannelMappingRecord,
   type ImGatewayAccountStatus,
   type ImGatewayPlatformStatus,
@@ -23,6 +22,11 @@ import {
 } from "../icons.js";
 import { ImPlatformLogo } from "./ImPlatformLogo.js";
 import { InspectorCompactSelect } from "./InspectorSelect.js";
+import {
+  FEISHU_DISCOVERY_INTERVAL_MS,
+  FEISHU_DISCOVERY_TIMEOUT_MS,
+  FeishuChatDiscovery,
+} from "./FeishuChatDiscovery.js";
 
 interface FeishuAppDraft {
   id: string;
@@ -96,7 +100,6 @@ export function IntegrationsSettings(props: {
   const onToastRef = useRef(props.onToast);
   onToastRef.current = props.onToast;
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const feishuChatsRequestRef = useRef(0);
 
   const [activePlatform, setActivePlatform] = useState<ImPlatform | null>(props.initialPlatform ?? null);
 
@@ -118,22 +121,19 @@ export function IntegrationsSettings(props: {
   });
   const [newBotId, setNewBotId] = useState(props.bots[0]?.id ?? "");
   const [newChannelId, setNewChannelId] = useState(props.channels.find((c) => !c.archived)?.id ?? "");
-  const [feishuChats, setFeishuChats] = useState<FeishuChatSummary[]>([]);
-  const [feishuChatsLoading, setFeishuChatsLoading] = useState(false);
-  const [feishuChatsLoadedFor, setFeishuChatsLoadedFor] = useState<string | undefined>(undefined);
-  const [feishuChatsError, setFeishuChatsError] = useState<string | undefined>(undefined);
+  const [feishuReconnectVersion, setFeishuReconnectVersion] = useState(0);
 
   const savedFeishuApps = useMemo(() => prefs?.feishuApps ?? [], [prefs?.feishuApps]);
 
-  const resetFeishuChats = useCallback(() => {
-    // Invalidate any in-flight chat request so results for a previously
-    // selected account can never be shown/selected for another account.
-    feishuChatsRequestRef.current += 1;
-    setFeishuChats([]);
-    setFeishuChatsError(undefined);
-    setFeishuChatsLoadedFor(undefined);
-    setFeishuChatsLoading(false);
+  const selectFeishuAccount = useCallback((accountId: string) => {
+    setSelectedFeishuAccountId(accountId);
+    setNewExternalIds((prev) => ({ ...prev, feishu: "" }));
   }, []);
+
+  const resetFeishuConnection = () => {
+    setStatuses((prev) => prev.filter((status) => status.platform !== "feishu"));
+    setFeishuReconnectVersion((prev) => prev + 1);
+  };
 
   useEffect(() => {
     setTgEnabled(Boolean(prefs?.telegram.enabled));
@@ -164,14 +164,11 @@ export function IntegrationsSettings(props: {
   }, [props.channels, newChannelId]);
 
   useEffect(() => {
-    if (savedFeishuApps.length === 0) {
-      if (selectedFeishuAccountId) setSelectedFeishuAccountId("");
-      return;
+    if (!savedFeishuApps.some((app) => app.id === selectedFeishuAccountId)) {
+      const fallback = savedFeishuApps[0]?.id ?? "";
+      if (fallback !== selectedFeishuAccountId) selectFeishuAccount(fallback);
     }
-    if (!savedFeishuApps.some((a) => a.id === selectedFeishuAccountId)) {
-      setSelectedFeishuAccountId(savedFeishuApps[0].id);
-    }
-  }, [savedFeishuApps, selectedFeishuAccountId]);
+  }, [savedFeishuApps, selectedFeishuAccountId, selectFeishuAccount]);
 
   const refresh = useCallback(async () => {
     try {
@@ -250,6 +247,9 @@ export function IntegrationsSettings(props: {
 
     setSaving(true);
     try {
+      const newAccountId = visibleFeishuDrafts
+        .filter((row) => row.isNew && row.enabled && row.appId.trim() && row.appSecretDraft.trim())
+        .at(-1)?.id;
       const upsert = visibleFeishuDrafts.map((row) => ({
         id: row.id,
         name: row.name.trim(),
@@ -273,7 +273,8 @@ export function IntegrationsSettings(props: {
       });
       setTgTokenDraft("");
       setRemovedFeishuIds([]);
-      resetFeishuChats();
+      if (newAccountId) selectFeishuAccount(newAccountId);
+      resetFeishuConnection();
       onToastRef.current(t("integrations.saved"));
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => void refresh(), 500);
@@ -289,9 +290,7 @@ export function IntegrationsSettings(props: {
     setSaving(true);
     try {
       await props.onSave(patch);
-      if (patch.feishu || patch.feishuApps) {
-        resetFeishuChats();
-      }
+      resetFeishuConnection();
       onToastRef.current(t("integrations.saved"));
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = setTimeout(() => void refresh(), 500);
@@ -335,58 +334,39 @@ export function IntegrationsSettings(props: {
     }
   };
 
-  const refreshFeishuChats = useCallback(
-    async (accountId: string) => {
-      if (!accountId) return;
-      const reqId = ++feishuChatsRequestRef.current;
-      setFeishuChatsLoading(true);
-      setFeishuChatsError(undefined);
-      try {
-        const res = await api.listFeishuChats(accountId);
-        if (feishuChatsRequestRef.current !== reqId) return;
-        setFeishuChats(res.chats);
-        setFeishuChatsError(res.error);
-        setFeishuChatsLoadedFor(accountId);
-      } catch (err) {
-        if (feishuChatsRequestRef.current !== reqId) return;
-        setFeishuChats([]);
-        setFeishuChatsError(err instanceof Error ? err.message : t("integrations.loadFailed"));
-        setFeishuChatsLoadedFor(accountId);
-      } finally {
-        if (feishuChatsRequestRef.current === reqId) setFeishuChatsLoading(false);
-      }
-    },
-    [t]
-  );
-
   const activeChannels = props.channels.filter((c) => !c.archived);
   const tgStatus = statuses.find((s) => s.platform === "telegram");
   const fsStatus = statuses.find((s) => s.platform === "feishu");
   const fsAccountStatuses = useMemo(() => fsStatus?.accounts ?? [], [fsStatus?.accounts]);
   const selectedFsAccountStatus = fsAccountStatuses.find((a) => a.accountId === selectedFeishuAccountId);
+  const selectedFeishuApp = savedFeishuApps.find((app) => app.id === selectedFeishuAccountId);
+  const awaitingFeishuStart = activePlatform === "feishu" &&
+    !saving && selectedFeishuApp?.enabled && Boolean(selectedFeishuApp.appId && selectedFeishuApp.hasAppSecret) &&
+    !selectedFsAccountStatus?.running && !selectedFsAccountStatus?.lastError;
 
   useEffect(() => {
-    resetFeishuChats();
-  }, [selectedFeishuAccountId, resetFeishuChats]);
+    if (!awaitingFeishuStart) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let next = setTimeout(checkStatus, FEISHU_DISCOVERY_INTERVAL_MS);
+    const timeout = setTimeout(stop, FEISHU_DISCOVERY_TIMEOUT_MS);
 
-  useEffect(() => {
-    if (
-      activePlatform === "feishu" &&
-      selectedFeishuAccountId &&
-      selectedFsAccountStatus?.running &&
-      feishuChatsLoadedFor !== selectedFeishuAccountId &&
-      !feishuChatsLoading
-    ) {
-      void refreshFeishuChats(selectedFeishuAccountId);
+    async function checkStatus() {
+      try {
+        const result = await api.getImGatewaysStatus(signal);
+        if (!signal.aborted) setStatuses(result.platforms);
+      } catch {
+        // A transient failure can be retried while the adapter is starting.
+      }
+      if (!signal.aborted) next = setTimeout(checkStatus, FEISHU_DISCOVERY_INTERVAL_MS);
     }
-  }, [
-    activePlatform,
-    selectedFeishuAccountId,
-    selectedFsAccountStatus?.running,
-    feishuChatsLoadedFor,
-    feishuChatsLoading,
-    refreshFeishuChats,
-  ]);
+    function stop() {
+      controller.abort();
+      clearTimeout(next);
+      clearTimeout(timeout);
+    }
+    return stop;
+  }, [awaitingFeishuStart, feishuReconnectVersion, selectedFeishuAccountId]);
 
   const fsConfiguredCount = savedFeishuApps.length;
   const fsRunningCount = savedFeishuApps.filter((app) =>
@@ -877,70 +857,19 @@ export function IntegrationsSettings(props: {
         )}
 
         {isFeishu && (
-          <div className="im-feishu-discover-box">
-            <span className="im-field-label">{t("integrations.feishuDiscoverTitle")}</span>
-            {savedFeishuApps.length === 0 ? (
-              <p className="settings-page-note">{t("integrations.feishuNoAppForMapping")}</p>
-            ) : (
-              <>
-                <div className="im-feishu-discover-controls">
-                  <InspectorCompactSelect
-                    ariaLabel={t("integrations.feishuAppSelectLabel")}
-                    value={selectedFeishuAccountId}
-                    options={savedFeishuApps.map((app) => ({
-                      value: app.id,
-                      label: formatFeishuAppLabel(app.id, savedFeishuApps, fsAccountStatuses),
-                    }))}
-                    onChange={(val) => setSelectedFeishuAccountId(val)}
-                  />
-                  <button
-                    type="button"
-                    className="btn sm"
-                    disabled={feishuChatsLoading || !selectedFeishuAccountId}
-                    onClick={() => void refreshFeishuChats(selectedFeishuAccountId)}
-                  >
-                    <IconRefresh size={14} />
-                    <span>
-                      {feishuChatsLoading
-                        ? t("integrations.loadingFeishuChats")
-                        : t("integrations.refreshFeishuChats")}
-                    </span>
-                  </button>
-                  {feishuChats.length > 0 && (
-                    <InspectorCompactSelect
-                      ariaLabel={t("integrations.feishuChatSelectPlaceholder")}
-                      value={
-                        feishuChats.some((c) => c.chatId === currentExternalId.trim())
-                          ? currentExternalId.trim()
-                          : ""
-                      }
-                      options={[
-                        { value: "", label: t("integrations.feishuChatSelectPlaceholder") },
-                        ...feishuChats.map((chat) => ({
-                          value: chat.chatId,
-                          label:
-                            chat.kind === "p2p"
-                              ? `${t("integrations.feishuDirectChat")} (${chat.chatId})`
-                              : chat.name
-                                ? `${chat.name} (${chat.chatId})`
-                                : chat.chatId,
-                        })),
-                      ]}
-                      onChange={(val) => {
-                        if (val) setNewExternalIds((prev) => ({ ...prev, feishu: val }));
-                      }}
-                    />
-                  )}
-                </div>
-                {feishuChatsError && <p className="im-error-banner">{feishuChatsError}</p>}
-                {feishuChatsLoadedFor === selectedFeishuAccountId &&
-                  !feishuChatsError &&
-                  feishuChats.length === 0 && (
-                    <p className="settings-page-note">{t("integrations.feishuChatsEmpty")}</p>
-                  )}
-              </>
-            )}
-          </div>
+          <FeishuChatDiscovery
+            key={`${selectedFeishuAccountId}:${feishuReconnectVersion}`}
+            accountId={selectedFeishuAccountId}
+            accountOptions={savedFeishuApps.map((app) => ({
+              value: app.id,
+              label: formatFeishuAppLabel(app.id, savedFeishuApps, fsAccountStatuses),
+            }))}
+            running={Boolean(selectedFsAccountStatus?.running)}
+            saving={saving}
+            externalId={currentExternalId}
+            onAccountChange={selectFeishuAccount}
+            onChatSelect={(chatId) => setNewExternalIds((prev) => ({ ...prev, feishu: chatId }))}
+          />
         )}
 
         <form onSubmit={(e) => void handleAddMapping(e, activePlatform)} className="im-mapping-form">

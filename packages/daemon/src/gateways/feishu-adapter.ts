@@ -16,6 +16,7 @@ import {
   type FeishuQuestionDraft,
 } from "./feishu-question-card.js";
 import { parseDesktopControlCommand } from "./desktop-control-command.js";
+import { MAX_DISCOVERED_CHATS, type FeishuDiscoveredChat } from "./feishu-discovered-chats.js";
 import type {
   ImApprovalCardPayload,
   ImApprovalDecisionEvent,
@@ -37,6 +38,10 @@ export interface FeishuAdapterOptions {
   accountId?: string;
   appId: string;
   appSecret: string;
+  discoveredChats?: {
+    load: () => FeishuDiscoveredChat[];
+    save: (chat: FeishuDiscoveredChat) => void;
+  };
   fetchImpl?: typeof fetch;
   /** Optional API base override (defaults to https://open.feishu.cn). */
   apiBaseUrl?: string;
@@ -130,7 +135,6 @@ export interface FeishuCardCallbackResponse {
 }
 
 const MAX_SEEN_MESSAGES = 500;
-const MAX_DISCOVERED_CHATS = 500;
 const MAX_CACHED_CARDS = 200;
 const MAX_INBOUND_TEXT_LENGTH = 8000;
 const MAX_CHAT_LIST_PAGES = 5;
@@ -380,7 +384,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
   private wsError?: string;
   private wsClient: FeishuWsClientLike | null = null;
   private readonly seenMessageIds = new Set<string>();
-  private readonly discoveredChats = new Map<string, FeishuChatSummary>();
+  private readonly discoveredChats = new Map<string, FeishuDiscoveredChat>();
   private readonly approvalCardsById = new Map<string, ImApprovalCardPayload>();
   private readonly approvalCardsByMessageId = new Map<string, ImApprovalCardPayload>();
   private readonly questionCards = new Map<string, QuestionCardState>();
@@ -392,6 +396,12 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     this.enableWs = options.enableWs ?? true;
     this.maxOutboundFileBytes = options.maxOutboundFileBytes ?? MAX_OUTBOUND_FILE_BYTES;
     this.maxOutboundImageBytes = options.maxOutboundImageBytes ?? MAX_OUTBOUND_IMAGE_BYTES;
+    try {
+      const stored = options.discoveredChats?.load() ?? [];
+      for (const chat of stored.reverse()) this.discoveredChats.set(chat.chatId, chat);
+    } catch {
+      console.warn("[FeishuGatewayAdapter] Failed to load discovered chats");
+    }
   }
 
   private redactString(input: string): string {
@@ -575,17 +585,24 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     return this.lastError;
   }
 
-  private recordDiscoveredChat(chatId: string, kind?: "group" | "p2p", name?: string): void {
+  private saveDiscoveredChat(chat: FeishuDiscoveredChat): void {
+    setBounded(this.discoveredChats, chat.chatId, chat, MAX_DISCOVERED_CHATS);
+    try {
+      this.options.discoveredChats?.save(chat);
+    } catch {
+      console.warn("[FeishuGatewayAdapter] Failed to save a discovered chat");
+    }
+  }
+
+  private recordDiscoveredChat(chatId: string, kind?: "group" | "p2p"): void {
     const existing = this.discoveredChats.get(chatId);
-    const entry: FeishuChatSummary = {
+    this.saveDiscoveredChat({
+      ...existing,
       chatId,
       kind: kind ?? existing?.kind ?? "group",
-      ...(name || existing?.name ? { name: name || existing?.name } : {}),
-      ...(existing?.description ? { description: existing.description } : {}),
       lastSeenAt: new Date().toISOString(),
       discovered: true,
-    };
-    setBounded(this.discoveredChats, chatId, entry, MAX_DISCOVERED_CHATS);
+    });
   }
 
   private async fetchChatNameSilently(chatId: string): Promise<void> {
@@ -610,16 +627,11 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
           ? data.data.description.trim()
           : undefined;
       if (name || description) {
-        setBounded(
-          this.discoveredChats,
-          chatId,
-          {
-            ...existing,
-            ...(name ? { name } : {}),
-            ...(description ? { description } : {}),
-          },
-          MAX_DISCOVERED_CHATS
-        );
+        this.saveDiscoveredChat({
+          ...existing,
+          ...(name ? { name } : {}),
+          ...(description ? { description } : {}),
+        });
       }
     } catch {
       // Best-effort metadata lookup; do not disturb message handling or lastError.
@@ -1532,6 +1544,10 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     return sent;
   }
 
+  listDiscoveredChats(): FeishuDiscoveredChat[] {
+    return Array.from(this.discoveredChats.values()).sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt));
+  }
+
   async listChats(): Promise<FeishuChatSummary[]> {
     const merged = new Map<string, FeishuChatSummary>();
     let apiError: Error | null = null;
@@ -1590,7 +1606,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       if (existing) {
         merged.set(chatId, {
           ...existing,
-          ...(disc.lastSeenAt ? { lastSeenAt: disc.lastSeenAt } : {}),
+          lastSeenAt: disc.lastSeenAt,
           ...(!existing.name && disc.name ? { name: disc.name } : {}),
         });
       } else {

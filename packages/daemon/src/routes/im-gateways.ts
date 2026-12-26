@@ -66,7 +66,9 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
       return true;
     }
     try {
-      const chats = await adapter.listChats();
+      const chats = url.searchParams.get("discoveredOnly") === "1"
+        ? adapter.listDiscoveredChats()
+        : await adapter.listChats();
       ctx.sendJson(res, 200, { chats });
     } catch (err) {
       ctx.sendJson(res, 200, {

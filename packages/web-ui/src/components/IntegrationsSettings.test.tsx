@@ -7,6 +7,7 @@ import zhSettings from "../locales/zh-CN/settings.json";
 import enSettings from "../locales/en-US/settings.json";
 import { ImPlatformLogo } from "./ImPlatformLogo.js";
 import { IntegrationsSettings } from "./IntegrationsSettings.js";
+import { FeishuChatDiscovery } from "./FeishuChatDiscovery.js";
 
 const basePreferences: ImGatewayPreferences = {
   telegram: { enabled: true, hasBotToken: true },
@@ -204,5 +205,32 @@ describe("Integrations i18n parity", () => {
     const zhKeys = Object.keys(zhSettings.integrations).sort();
     const enKeys = Object.keys(enSettings.integrations).sort();
     expect(enKeys).toEqual(zhKeys);
+  });
+
+  it.each([
+    ["zh-CN", zhSettings.integrations],
+    ["en-US", enSettings.integrations],
+  ] as const)("renders the three discovery steps and prerequisites in %s", async (language, locale) => {
+    await i18n.changeLanguage(language);
+    const html = renderToStaticMarkup(
+      React.createElement(FeishuChatDiscovery, {
+        accountId: "fapp_a",
+        accountOptions: [{ value: "fapp_a", label: "App A" }],
+        running: true,
+        saving: false,
+        externalId: "",
+        onAccountChange: () => {},
+        onChatSelect: () => {},
+      })
+    );
+    expect(html.match(/<li>/g)).toHaveLength(3);
+    expect(html.replaceAll("&amp;", "&")).toContain(locale.feishuGuideConnect.replace("{{save}}", locale.saveAndReconnect));
+    expect(html).toContain(locale.feishuGuideSendMessage);
+    expect(html).toContain(locale.feishuGuideAddMapping.replace("{{add}}", locale.addMapping));
+    expect(html).toContain(locale.feishuGuidePrerequisites.replace("{{event}}", "im.message.receive_v1"));
+    expect(html).toContain(locale.feishuWaiting);
+    expect(html).toContain(locale.feishuStopWaiting);
+    expect(locale.feishuWaitStopped.trim()).not.toBe("");
+    expect(locale.feishuWaitTimedOut.trim()).not.toBe("");
   });
 });

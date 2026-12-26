@@ -23938,6 +23938,21 @@ textarea.input {
   flex-shrink: 0;
 }
 
+.im-feishu-discover-wait {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+}
+
+.im-feishu-discover-guide {
+  display: grid;
+  gap: var(--space-xs);
+  margin: 0;
+  padding-inline-start: var(--space-xl);
+  list-style: decimal;
+}
+
 .im-mapping-list {
   display: flex;
   flex-direction: column;
