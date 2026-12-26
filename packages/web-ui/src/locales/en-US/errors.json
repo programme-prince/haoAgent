@@ -448,6 +448,7 @@
     "syncFromPrimaryOnly": "Results can only be synced back to a group chat from a project primary session",
     "notDispatchedFromGroup": "Current session was not dispatched from a group chat",
     "sourceGroupMissingOrArchived": "Source group chat does not exist or is archived",
+    "sessionBusyCannotSync": "A task is currently running in this session. Sync results back to the group after it completes.",
     "noCompletedReplyToSync": "No completed Bot reply available to sync in this session",
     "blockerReasonRequired": "Provide a blocker reason during the dispatched task turn",
     "sshProbeNotReady": "SSH remote gateway is not ready; cannot probe remote engines",

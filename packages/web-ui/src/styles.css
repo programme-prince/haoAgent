@@ -17139,6 +17139,20 @@ textarea.input {
   font-size: 11.5px;
 }
 
+.subsession-sync-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.subsession-sync-wrap .btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.subsession-sync-wrap .btn:disabled:hover {
+  background: var(--bg-canvas);
+}
+
 .subsession-meta-rt {
   display: inline-flex;
   align-items: center;

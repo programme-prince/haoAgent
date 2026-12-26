@@ -210,12 +210,19 @@ describe("group execution plane integration", () => {
     expect(dispatches[0].targetChannelId).toBe(targetChannelId);
 
     // Manual sync-to-group works from the project DM session
-    const syncRes = await apiReq<{ groupId: string; receiptMessageId: string }>(
+    const syncRes = await apiReq<{
+      groupId: string;
+      receiptMessageId: string;
+      alreadySynced: boolean;
+      wokeMaster: boolean;
+    }>(
       `channels/${targetChannelId}/sync-to-group`,
       { wakeMaster: false }
     );
     expect(syncRes.groupId).toBe(group.id);
     expect(syncRes.receiptMessageId).toBeTruthy();
+    expect(syncRes.alreadySynced).toBe(false);
+    expect(syncRes.wokeMaster).toBe(false);
   }, 20_000);
 
   it("keeps inline mode for unbound group channels", async () => {
@@ -693,6 +700,8 @@ describe("group execution plane integration", () => {
       messageId: firstBotMsg!.id,
     });
     expect(sync1.wokeMaster).toBe(true);
+    expect(sync1.alreadySynced).toBe(false);
+    expect(sync1.masterBusy).toBeUndefined();
     const syncMessages1 = daemon.collabEngine
       .listMessages(group.id, 100)
       .filter((m) => m.traceId === `sync_${firstBotMsg!.id}`);
@@ -708,6 +717,7 @@ describe("group execution plane integration", () => {
     expect(sync2.receiptMessageId).toBe(sync1.receiptMessageId);
     expect(sync2.summary).toBe(sync1.summary);
     expect(sync2.wokeMaster).toBe(false);
+    expect(sync2.alreadySynced).toBe(true);
     expect(
       daemon.collabEngine.listMessages(group.id, 200).filter((m) => m.traceId === `sync_${firstBotMsg!.id}`)
     ).toHaveLength(1);
@@ -738,6 +748,7 @@ describe("group execution plane integration", () => {
         messageId: secondBotMsg!.id,
       });
       expect(sync3.wokeMaster).toBe(false);
+      expect(sync3.alreadySynced).toBe(false);
       expect(
         daemon.collabEngine.listMessages(group.id, 200).filter((m) => m.traceId === `sync_${secondBotMsg!.id}`)
       ).toHaveLength(1);
@@ -745,6 +756,109 @@ describe("group execution plane integration", () => {
       wakeSpy.mockRestore();
       errorSpy.mockRestore();
     }
+  }, 30_000);
+
+  it("rejects sync-to-group with 409 while session is busy or streaming and marks masterBusy when group is busy", async () => {
+    const { master, coder } = seedBots();
+    const { project } = await apiReq<{ project: ProjectRecord }>("projects", { root: repoRoot });
+    const { channel: group } = await apiReq<{ channel: ChannelRecord }>("channels", {
+      type: "group",
+      name: "同步忙碌防护群",
+      masterBotId: master.id,
+      memberBotIds: [master.id, coder.id],
+      projectId: project.id,
+    });
+    const ctx = { botId: master.id, channelId: group.id, traceId: "tr_busy_guard", hopDepth: 0, issuedAt: Date.now() };
+    const first = await daemon.collabEngine.sendToBot(ctx, {
+      targetBotId: coder.id,
+      message: "第一轮任务",
+      itemId: "item_busy_guard",
+      waitReply: true,
+      notifyOnComplete: false,
+      timeoutSec: 30,
+    });
+    const dmId = String(first.target_channel_id);
+    const engine = daemon.collabEngine as unknown as {
+      activeTurns: Map<string, { botId: string; channelId: string; controller: AbortController }>;
+      db: {
+        prepare: (sql: string) => { run: (...args: unknown[]) => void };
+      };
+    };
+    const turnKey = JSON.stringify([dmId, coder.id]);
+    const runSpy = vi.spyOn(daemon.collabEngine, "runBotTurn");
+
+    // 1) Active turn on the project DM session -> 409 in zh-CN & en-US, no receipt, no wake.
+    engine.activeTurns.set(turnKey, {
+      botId: coder.id,
+      channelId: dmId,
+      controller: new AbortController(),
+    });
+    try {
+      const resZh = await fetch(`${daemon.baseUrl}/api/v1/channels/${dmId}/sync-to-group`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-HaoAgent-Locale": "zh-CN" },
+        body: JSON.stringify({ wakeMaster: true }),
+      });
+      expect(resZh.status).toBe(409);
+      const bodyZh = (await resZh.json()) as { code?: string; error?: string };
+      expect(bodyZh.code).toBe("collab.sessionBusyCannotSync");
+      expect(bodyZh.error).toBe("当前会话任务进行中，完成后可同步结果回群聊");
+
+      const resEn = await fetch(`${daemon.baseUrl}/api/v1/channels/${dmId}/sync-to-group`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-HaoAgent-Locale": "en-US" },
+        body: JSON.stringify({ wakeMaster: true }),
+      });
+      expect(resEn.status).toBe(409);
+      const bodyEn = (await resEn.json()) as { code?: string; error?: string };
+      expect(bodyEn.code).toBe("collab.sessionBusyCannotSync");
+      expect(bodyEn.error).toBe("A task is currently running in this session. Sync results back to the group after it completes.");
+
+      expect(daemon.collabEngine.listMessages(group.id, 100).filter((m) => m.traceId.startsWith("sync_"))).toHaveLength(0);
+      expect(runSpy).not.toHaveBeenCalled();
+    } finally {
+      engine.activeTurns.delete(turnKey);
+    }
+
+    // 2) Streaming message row without activeTurns -> still rejected with 409, no receipt, no wake.
+    const now = new Date().toISOString();
+    engine.db
+      .prepare(
+        `INSERT INTO messages (id, channel_id, trace_id, sender_type, sender_bot_id, hop_depth, content, thought, tool_calls_json, blocks_json, attachments_json, status, source_gateway, created_at, updated_at)
+         VALUES (?, ?, ?, 'bot', ?, 0, 'partial', '', '[]', '[]', '[]', 'streaming', 'api', ?, ?)`
+      )
+      .run("msg_streaming_guard", dmId, "tr_stream_guard", coder.id, now, now);
+    try {
+      await expect(
+        daemon.collabEngine.syncSessionToGroup(dmId, { wakeMaster: true })
+      ).rejects.toMatchObject({ code: "collab.sessionBusyCannotSync", statusCode: 409 });
+      expect(daemon.collabEngine.listMessages(group.id, 100).filter((m) => m.traceId.startsWith("sync_"))).toHaveLength(0);
+      expect(runSpy).not.toHaveBeenCalled();
+    } finally {
+      engine.db.prepare("DELETE FROM messages WHERE id = ?").run("msg_streaming_guard");
+    }
+
+    // 3) Once DM is idle, if the origin group is busy, receipt is posted with masterBusy=true and wokeMaster=false.
+    const groupTurnKey = JSON.stringify([group.id, master.id]);
+    engine.activeTurns.set(groupTurnKey, {
+      botId: master.id,
+      channelId: group.id,
+      controller: new AbortController(),
+    });
+    try {
+      const syncedWhileMasterBusy = await daemon.collabEngine.syncSessionToGroup(dmId, { wakeMaster: true });
+      expect(syncedWhileMasterBusy.alreadySynced).toBe(false);
+      expect(syncedWhileMasterBusy.wokeMaster).toBe(false);
+      expect(syncedWhileMasterBusy.masterBusy).toBe(true);
+      expect(
+        daemon.collabEngine.listMessages(group.id, 100).filter((m) => m.id === syncedWhileMasterBusy.receiptMessageId)
+      ).toHaveLength(1);
+      expect(runSpy).not.toHaveBeenCalled();
+    } finally {
+      engine.activeTurns.delete(groupTurnKey);
+    }
+
+    runSpy.mockRestore();
   }, 30_000);
 
   it("bubbles pending approvals from dispatched project session to origin group", async () => {

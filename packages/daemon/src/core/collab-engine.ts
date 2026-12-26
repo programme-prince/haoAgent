@@ -6987,12 +6987,23 @@ export class CollabEngine implements HubBackendBridge {
   async syncSessionToGroup(
     sessionId: string,
     options?: { wakeMaster?: boolean; messageId?: string }
-  ): Promise<{ groupId: string; receiptMessageId: string; summary: string; wokeMaster: boolean }> {
+  ): Promise<{ groupId: string; receiptMessageId: string; summary: string; wokeMaster: boolean; alreadySynced: boolean; masterBusy?: boolean }> {
     const session = this.getChannel(sessionId);
     if (!session || session.type !== "dm") throw new CodedError("collab.syncFromPrimaryOnly", undefined, 400);
     if (!session.sourceGroupId) throw new CodedError("collab.notDispatchedFromGroup", undefined, 400);
     const group = this.getChannel(session.sourceGroupId);
     if (!group || group.archived) throw new CodedError("collab.sourceGroupMissingOrArchived", undefined, 404);
+
+    // Reject syncing while the target session still has an active turn or streaming reply
+    // to avoid sending stale results from a previous round back to the group.
+    const hasStreamingMessage = Boolean(
+      this.db
+        .prepare("SELECT 1 FROM messages WHERE channel_id = ? AND status = 'streaming' LIMIT 1")
+        .get(sessionId)
+    );
+    if (this.isSessionBusy(sessionId) || hasStreamingMessage) {
+      throw new CodedError("collab.sessionBusyCannotSync", undefined, 409);
+    }
 
     const botId = session.memberBotIds[0];
     const bot = this.botRegistry.getBot(botId);
@@ -7029,6 +7040,7 @@ export class CollabEngine implements HubBackendBridge {
         receiptMessageId: existingReceipt.id,
         summary: existingSummary,
         wokeMaster: false,
+        alreadySynced: true,
       };
     }
 
@@ -7073,42 +7085,54 @@ export class CollabEngine implements HubBackendBridge {
     this.publishMessage({ ...receiptMsg, blocks: [receiptRef] });
 
     let wokeMaster = false;
+    let masterBusy = false;
     const masterId = group.masterBotId;
-    if (options?.wakeMaster && masterId && masterId !== botId && !this.isSessionBusy(group.id)) {
-      const isSyncEn = this.currentAgentLanguage() === "en-US";
-      const wakePrompt = isSyncEn
-        ? `[Manual execution session sync] "${bot?.name || botId}" updated results in project primary session "${session.name}" (channel_id="${session.id}", message_id="${botMsg.id}"), manually synced to this group by the user.\nLatest summary:\n<<<\n${summary}\n>>>\nReview or advance as needed; if no user-facing update is necessary, reply only ${NO_REPLY_TOKEN}.`
-        : `[执行会话人工同步] 「${bot?.name || botId}」在项目主会话「${session.name}」（channel_id="${session.id}", message_id="${botMsg.id}"）中更新了最新结果，已由用户手动同步回本群。\n最新摘要：\n<<<\n${summary}\n>>>\n请按需验收或继续推进；若无需打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
-      const masterKey = JSON.stringify([group.id, masterId]);
-      const wakeState: { value: "pending" | "fulfilled" | "rejected" } = { value: "pending" };
-      const wakePromise = this.runBotTurn({
-        botId: masterId,
-        channel: group,
-        traceId: `sync_wake_${receiptMsg.id}`,
-        hopDepth: 0,
-        prompt: wakePrompt,
-        parentMessageId: receiptMsg.id,
-        sourceGateway: "api",
-        silentReply: true,
-      });
-      wakePromise.then(
-        () => {
-          wakeState.value = "fulfilled";
-        },
-        (err) => {
-          wakeState.value = "rejected";
-          console.error("Failed to wake group master after sync-to-group", err);
-        }
-      );
-      // Give synchronous validation failures a chance to surface before reporting success,
-      // without blocking the HTTP response on the whole master turn.
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      wokeMaster =
-        wakeState.value !== "rejected" &&
-        (wakeState.value === "fulfilled" || this.activeTurns.has(masterKey));
+    if (options?.wakeMaster && masterId && masterId !== botId) {
+      if (this.isSessionBusy(group.id)) {
+        masterBusy = true;
+      } else {
+        const isSyncEn = this.currentAgentLanguage() === "en-US";
+        const wakePrompt = isSyncEn
+          ? `[Manual execution session sync] "${bot?.name || botId}" updated results in project primary session "${session.name}" (channel_id="${session.id}", message_id="${botMsg.id}"), manually synced to this group by the user.\nLatest summary:\n<<<\n${summary}\n>>>\nReview or advance as needed; if no user-facing update is necessary, reply only ${NO_REPLY_TOKEN}.`
+          : `[执行会话人工同步] 「${bot?.name || botId}」在项目主会话「${session.name}」（channel_id="${session.id}", message_id="${botMsg.id}"）中更新了最新结果，已由用户手动同步回本群。\n最新摘要：\n<<<\n${summary}\n>>>\n请按需验收或继续推进；若无需打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
+        const masterKey = JSON.stringify([group.id, masterId]);
+        const wakeState: { value: "pending" | "fulfilled" | "rejected" } = { value: "pending" };
+        const wakePromise = this.runBotTurn({
+          botId: masterId,
+          channel: group,
+          traceId: `sync_wake_${receiptMsg.id}`,
+          hopDepth: 0,
+          prompt: wakePrompt,
+          parentMessageId: receiptMsg.id,
+          sourceGateway: "api",
+          silentReply: true,
+        });
+        wakePromise.then(
+          () => {
+            wakeState.value = "fulfilled";
+          },
+          (err) => {
+            wakeState.value = "rejected";
+            console.error("Failed to wake group master after sync-to-group", err);
+          }
+        );
+        // Give synchronous validation failures a chance to surface before reporting success,
+        // without blocking the HTTP response on the whole master turn.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        wokeMaster =
+          wakeState.value !== "rejected" &&
+          (wakeState.value === "fulfilled" || this.activeTurns.has(masterKey));
+      }
     }
 
-    return { groupId: group.id, receiptMessageId: receiptMsg.id, summary, wokeMaster };
+    return {
+      groupId: group.id,
+      receiptMessageId: receiptMsg.id,
+      summary,
+      wokeMaster,
+      alreadySynced: false,
+      ...(masterBusy ? { masterBusy: true } : {}),
+    };
   }
 
   async sendToBot(
