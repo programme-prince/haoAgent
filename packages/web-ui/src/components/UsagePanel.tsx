@@ -353,8 +353,8 @@ function ModelBreakdown({
             <div
               key={day(date)}
               title={[
-                `${day(date)} · ${barSum.toLocaleString(i18n.language)} Token`,
-                ...[...values].map(([name, n]) => `${name}: ${n.toLocaleString(i18n.language)}`),
+                `${day(date)} · ${format(barSum)} Token`,
+                ...[...values].map(([name, n]) => `${name}: ${format(n)}`),
               ].join("\n")}
             >
               <span
@@ -386,14 +386,14 @@ function ModelBreakdown({
             const title = costLabel
               ? t("usage.models.tooltipWithCost", {
                   name,
-                  input: (value - output).toLocaleString(i18n.language),
-                  output: output.toLocaleString(i18n.language),
+                  input: format(value - output),
+                  output: format(output),
                   cost: costLabel,
                 })
               : t("usage.models.tooltip", {
                   name,
-                  input: (value - output).toLocaleString(i18n.language),
-                  output: output.toLocaleString(i18n.language),
+                  input: format(value - output),
+                  output: format(output),
                 });
             return (
               <div key={name} title={title}>
@@ -644,7 +644,7 @@ export function UsagePanel({
           {
             label: t("usage.metrics.totalTokens"),
             value: format(sum),
-            title: sum.toLocaleString(i18n.language),
+            title: `${format(sum)} Token`,
           },
           { label: t("usage.metrics.activeDays"), value: days.size },
           { label: t("usage.metrics.peakHour"), value: peakLabel },
@@ -654,7 +654,7 @@ export function UsagePanel({
           {
             label: t("usage.metrics.totalTokens"),
             value: format(sum),
-            title: sum.toLocaleString(i18n.language),
+            title: `${format(sum)} Token`,
           },
           {
             label: t("usage.metrics.officialCost"),
@@ -669,7 +669,7 @@ export function UsagePanel({
           {
             label: t("usage.metrics.output"),
             value: format(output),
-            title: output.toLocaleString(i18n.language),
+            title: `${format(output)} Token`
           },
           { label: t("usage.metrics.records"), value: totalDetails.toLocaleString(i18n.language) },
         ];
@@ -697,12 +697,12 @@ export function UsagePanel({
             const baseTitle = costStr
               ? t("usage.ranking.tooltipWithCost", {
                   name: displayName,
-                  tokens: n.toLocaleString(i18n.language),
+                  tokens: format(n),
                   cost: costStr,
                 })
               : t("usage.ranking.tooltip", {
                   name: displayName,
-                  tokens: n.toLocaleString(i18n.language),
+                  tokens: format(n),
                 });
             const rankTitle = compact
               ? baseTitle
@@ -1084,7 +1084,7 @@ export function UsagePanel({
                 return (
                   <i
                     key={key}
-                    title={`${key} · ${n.toLocaleString(i18n.language)} Token`}
+                    title={`${key} · ${format(n)} Token`}
                     style={cellStyle}
                   />
                 );
@@ -1116,7 +1116,7 @@ export function UsagePanel({
                     const tooltip = values
                       .map((value, j) =>
                         value
-                          ? `${j === 4 ? t("usage.ranking.other") : label(by, top[j])}: ${value.toLocaleString(i18n.language)}`
+                          ? `${j === 4 ? t("usage.ranking.other") : label(by, top[j])}: ${format(value)}`
                           : ""
                       )
                       .filter(Boolean);
@@ -1124,7 +1124,7 @@ export function UsagePanel({
                       <div
                         key={i}
                         title={[
-                          `${hourly ? date.toLocaleString(i18n.language) : bucket(date)} · ${n.toLocaleString(i18n.language)} Token`,
+                          `${hourly ? date.toLocaleString(i18n.language) : bucket(date)} · ${format(n)} Token`,
                           ...tooltip,
                         ].join("\n")}
                       >
