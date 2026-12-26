@@ -195,6 +195,7 @@ import { McpOAuthManager } from "./core/mcp-oauth-manager.js";
 import { UserHooksRunner } from "./core/user-hooks.js";
 import { AfterTurnPipeline } from "./core/after-turn-pipeline.js";
 import { ImGatewayManager } from "./gateways/gateway-manager.js";
+import { FeishuDiscoveredChatStore } from "./gateways/feishu-discovered-chats.js";
 import type { AttachmentRootCandidates } from "./gateways/attachment-resolver.js";
 import { TelegramGatewayAdapter } from "./gateways/telegram-adapter.js";
 import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
@@ -1294,6 +1295,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     },
   });
   const imGatewayManager = new ImGatewayManager(db, outboundSecretGuard);
+  const feishuDiscoveredChatStore = new FeishuDiscoveredChatStore(db);
   const getChannelUploadLocation = (channel: ChannelRecord) => {
     if (channel.type === "group") {
       collabEngine.ensureGroupScaffold(channel.id);
@@ -1338,9 +1340,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     imReconfigureActive++;
     try {
       const gen = ++imConfigGeneration;
+      const prefs = settingsStore.getSettings().imGateways;
+      try {
+        feishuDiscoveredChatStore.retainApps(prefs?.feishuApps ?? []);
+      } catch {
+        console.warn("[FeishuGatewayAdapter] Failed to clean up discovered chats");
+      }
       await imGatewayManager.stopAll().catch(() => {});
       if (gen !== imConfigGeneration) return;
-    const prefs = settingsStore.getSettings().imGateways;
     if (prefs?.telegram.enabled && prefs.telegram.botToken) {
       imGatewayManager.registerAdapter(
         new TelegramGatewayAdapter({
@@ -1372,12 +1379,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       );
     }
     for (const app of prefs?.feishuApps ?? []) {
-      if (!app.enabled || !app.appId || !app.appSecret) continue;
+      const appId = app.appId;
+      if (!app.enabled || !appId || !app.appSecret) continue;
       imGatewayManager.registerAdapter(
         new FeishuGatewayAdapter({
           accountId: app.id,
-          appId: app.appId,
+          appId,
           appSecret: app.appSecret,
+          discoveredChats: {
+            load: () => feishuDiscoveredChatStore.list(app.id, appId),
+            save: (chat) => {
+              if (gen === imConfigGeneration) feishuDiscoveredChatStore.save(app.id, appId, chat);
+            },
+          },
           acceptsInboundAttachment: (chatId) => gen === imConfigGeneration && Boolean(imGatewayManager.getMapping("feishu", chatId, app.id)),
           getLocale: () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint()),
           redactQuestionText: (text) => outboundSecretGuard.redact(text),

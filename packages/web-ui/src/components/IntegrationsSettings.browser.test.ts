@@ -367,3 +367,169 @@ it("preserves cross-view edits, enforces validation, guards Feishu chat races, a
   expect(narrowResult.contentOverflow).toBe(false);
   expect(narrowResult.cardOverflow).toBe(false);
 }, 120_000);
+
+it("discovers a chat automatically while preserving an API error and cancels waiting on stop, timeout, or exit", async context => {
+  if (!chrome) return context.skip("Chromium not found; set CHROME_BIN to run the integrations browser test.");
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const fixture = `
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { flushSync } from "react-dom";
+    import i18n from "i18next";
+    import "./src/test-setup.ts";
+    import { api } from "./src/api.ts";
+    import { IntegrationsSettings } from "./src/components/IntegrationsSettings.tsx";
+    import { FEISHU_DISCOVERY_INTERVAL_MS as interval, FEISHU_DISCOVERY_TIMEOUT_MS as timeout } from "./src/components/FeishuChatDiscovery.tsx";
+
+    const nativeTimeout = window.setTimeout.bind(window);
+    const nativeClear = window.clearTimeout.bind(window);
+    const scheduled = new Map();
+    let nextId = 0;
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay !== interval && delay !== timeout) return nativeTimeout(callback, delay, ...args);
+      scheduled.set(--nextId, { delay, run: () => callback(...args) });
+      return nextId;
+    };
+    window.clearTimeout = (id) => {
+      if (id < 0) scheduled.delete(id);
+      else nativeClear(id);
+    };
+    const tick = () => new Promise(resolve => nativeTimeout(resolve, 25));
+    const fire = async delay => {
+      const entry = [...scheduled].find(([, timer]) => timer.delay === delay);
+      if (!entry) throw new Error("No discovery timer for " + delay);
+      const [id, timer] = entry;
+      scheduled.delete(id);
+      timer.run();
+      await tick();
+    };
+    const click = el => flushSync(() => el.click());
+    const box = () => document.querySelector(".im-feishu-discover-box");
+    const controls = () => box().querySelector(".im-feishu-discover-controls");
+    const status = () => box().querySelector('[role="status"]')?.textContent;
+    const error = () => box().querySelector(".im-error-banner")?.textContent;
+    const chatSelect = () => controls().querySelectorAll(".ins-compact-select")[1];
+    const tr = (key, options) => i18n.t("integrations." + key, { ns: "settings", ...options });
+    const refreshLabel = () => ({ refresh: tr("refreshFeishuChats") });
+    const refreshChats = () => click(controls().querySelector(".btn"));
+
+    const account = { id: "fs_a", name: "App A", enabled: true, appId: "cli_a", hasAppSecret: true };
+    let preferences = { telegram: { enabled: false }, feishuApps: [account] };
+    let selectedId = account.id;
+    const permissionError = "Feishu listChats error: permission denied";
+    const chat = { chatId: "oc_from_message", kind: "p2p" };
+    let running = false;
+    let fullCalls = 0;
+    let localCalls = 0;
+    let onPoll = async () => ({ chats: [] });
+    api.getImGatewaysStatus = async () => ({
+      platforms: [{ platform: "feishu", accounts: [{ accountId: selectedId, running }] }],
+    });
+    api.listImMappings = async () => ({ mappings: [] });
+    api.listFeishuChats = async (accountId, options) => {
+      if (accountId !== selectedId) throw new Error("Unexpected account " + accountId);
+      if (options?.discoveredOnly) {
+        localCalls++;
+        return onPoll(options.signal);
+      }
+      fullCalls++;
+      return { chats: [], error: permissionError };
+    };
+
+    (async () => {
+      await i18n.changeLanguage("en-US");
+      const root = createRoot(document.querySelector("#app"));
+      const render = () => root.render(React.createElement(IntegrationsSettings, {
+        preferences, bots: [], channels: [], initialPlatform: "feishu",
+        onSave: async patch => {
+          const saved = patch.feishuApps.upsert.at(-1);
+          selectedId = saved.id;
+          preferences = { ...preferences, feishuApps: [...preferences.feishuApps, {
+            id: saved.id, appId: saved.appId, enabled: saved.enabled, hasAppSecret: Boolean(saved.appSecret),
+          }] };
+          render();
+        },
+        onToast: () => {},
+      }));
+      flushSync(render);
+      await tick();
+      const offlineIsIdle = !status() && fullCalls === 0 && localCalls === 0;
+      click(document.querySelector(".im-detail-hero-actions button"));
+      const setInput = (selector, value) => {
+        const input = [...document.querySelectorAll(selector)].at(-1);
+        flushSync(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      };
+      setInput('input[id^="im-fs-appid-"]', "cli_b");
+      setInput('input[id^="im-fs-secret-"]', "test-secret");
+      click(document.querySelector(".im-save-actions .btn.primary"));
+      await tick();
+      const newlySavedSelected = selectedId !== account.id &&
+        controls().querySelector(".ins-compact-select").textContent.includes("cli_b") &&
+        !status() && localCalls === 0;
+      running = true;
+      await fire(interval);
+      const startedOnRunning = status() === tr("feishuWaiting") && fullCalls === 1;
+      await fire(interval);
+      const emptyKeepsWaiting = status() === tr("feishuWaiting") && error() === permissionError && localCalls === 1;
+
+      click(box().querySelector(".im-feishu-discover-wait .btn"));
+      const stopped = status() === tr("feishuWaitStopped", refreshLabel()) && scheduled.size === 0;
+
+      let pending;
+      let inFlight;
+      onPoll = signal => new Promise(resolve => { pending = resolve; inFlight = signal; });
+      refreshChats();
+      await tick();
+      await fire(interval);
+      const serialized = localCalls === 2 && [...scheduled.values()].every(timer => timer.delay !== interval);
+      await fire(timeout);
+      pending({ chats: [chat] });
+      await tick();
+      const timedOut = status() === tr("feishuWaitTimedOut", refreshLabel()) &&
+        inFlight.aborted && !chatSelect() && error() === permissionError && scheduled.size === 0;
+
+      onPoll = async () => ({ chats: [chat] });
+      refreshChats();
+      await tick();
+      await fire(interval);
+      const discovered = Boolean(chatSelect()) && !status() && error() === permissionError && scheduled.size === 0;
+      click(chatSelect());
+      click([...document.querySelectorAll('[role="option"]')].find(el => el.textContent.includes(chat.chatId)));
+      const filledChatId = document.querySelector('input[id^="im-mapping-external-feishu-"]').value;
+
+      click(document.querySelector(".bot-detail-back-btn"));
+      click(document.querySelector('.im-platform-card[data-platform="feishu"]'));
+      await tick();
+      onPoll = signal => new Promise(resolve => { pending = resolve; inFlight = signal; });
+      await fire(interval);
+      click(document.querySelector(".bot-detail-back-btn"));
+      pending({ chats: [chat] });
+      await tick();
+      const exitCancelled = inFlight.aborted && scheduled.size === 0 && !box();
+      document.querySelector("body > pre").textContent = JSON.stringify({
+        offlineIsIdle, newlySavedSelected, startedOnRunning, emptyKeepsWaiting, stopped, serialized, timedOut, discovered,
+        filledChatId, exitCancelled, fullCalls, localCalls,
+      });
+    })().catch(error => {
+      document.querySelector("body > pre").textContent = JSON.stringify({ fixtureError: error.message });
+    });
+  `;
+  const result = await runChromeFixture(root, fixture, "1000,850", context.skip);
+  expect(result).toEqual({
+    offlineIsIdle: true,
+    newlySavedSelected: true,
+    startedOnRunning: true,
+    emptyKeepsWaiting: true,
+    stopped: true,
+    serialized: true,
+    timedOut: true,
+    discovered: true,
+    filledChatId: "oc_from_message",
+    exitCancelled: true,
+    fullCalls: 4,
+    localCalls: 4,
+  });
+}, 60_000);

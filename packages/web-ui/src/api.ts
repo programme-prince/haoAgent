@@ -1481,14 +1481,16 @@ export const api = {
     }),
 
   // ── Alma P5: IM Gateways ──
-  getImGatewaysStatus: () =>
-    request<{ platforms: ImGatewayPlatformStatus[] }>("/api/v1/im-gateways/status"),
-  listFeishuChats: (accountId?: string) =>
-    request<{ chats: FeishuChatSummary[]; error?: string }>(
-      accountId
-        ? `/api/v1/im-gateways/feishu/chats?accountId=${encodeURIComponent(accountId)}`
-        : "/api/v1/im-gateways/feishu/chats"
-    ),
+  getImGatewaysStatus: (signal?: AbortSignal) =>
+    request<{ platforms: ImGatewayPlatformStatus[] }>("/api/v1/im-gateways/status", { signal }),
+  listFeishuChats: (accountId?: string, options?: { signal?: AbortSignal; discoveredOnly?: boolean }) => {
+    const query = new URLSearchParams();
+    if (accountId) query.set("accountId", accountId);
+    if (options?.discoveredOnly) query.set("discoveredOnly", "1");
+    return request<{ chats: FeishuChatSummary[]; error?: string }>(
+      `/api/v1/im-gateways/feishu/chats${query.size ? `?${query}` : ""}`, { signal: options?.signal }
+    );
+  },
   listImMappings: (channelId?: string) =>
     request<{ mappings: ImChannelMappingRecord[] }>(
       channelId

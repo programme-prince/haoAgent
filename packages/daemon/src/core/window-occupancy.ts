@@ -5,7 +5,18 @@ import type { WindowInventory } from "@haoagent/shared";
 import { containsDirectory } from "./git-workspace.js";
 
 type Target = { channelId: string; cwd: string };
-const unknown = "无法确认所有桌面窗口状态";
+
+// User-facing veto reasons (surfaced in recovery blockers). Exported so tests
+// assert behavior instead of duplicating copy, and so the UI can map stable keys.
+export const WINDOW_OCCUPANCY_REASON = {
+  unknownState: "无法确认所有桌面窗口状态",
+  workspaceChanged: "窗口工作区已变化",
+  unsavedEdits: "窗口有未保存编辑",
+  activeTerminal: "窗口有活动终端",
+  standaloneWindow: "独立窗口占用工作区",
+  sharedByOtherSession: "其他会话窗口共享工作区",
+} as const;
+const unknown = WINDOW_OCCUPANCY_REASON.unknownState;
 
 // Only the Electron parent supplies inventories over child_process IPC.
 // WS ids can disqualify a report, never establish trust or clear dirty state.
@@ -56,14 +67,14 @@ export class WindowOccupancy {
           const root = realpathSync.native(s.cwd);
           const exact = containsDirectory(root, target) && containsDirectory(target, root);
           if (s.channelId === channelId && !s.terminal) {
-            if (!exact) reasons.add("窗口工作区已变化");
+            if (!exact) reasons.add(WINDOW_OCCUPANCY_REASON.workspaceChanged);
             else if (!w.channelId) owner = true;
           }
           if (!containsDirectory(root, target) && !containsDirectory(target, root)) continue;
-          if (s.dirty) reasons.add("窗口有未保存编辑");
-          if (s.terminal) reasons.add("窗口有活动终端");
-          if (w.channelId) reasons.add("独立窗口占用工作区");
-          if (s.channelId !== channelId) reasons.add("其他会话窗口共享工作区");
+          if (s.dirty) reasons.add(WINDOW_OCCUPANCY_REASON.unsavedEdits);
+          if (s.terminal) reasons.add(WINDOW_OCCUPANCY_REASON.activeTerminal);
+          if (w.channelId) reasons.add(WINDOW_OCCUPANCY_REASON.standaloneWindow);
+          if (s.channelId !== channelId) reasons.add(WINDOW_OCCUPANCY_REASON.sharedByOtherSession);
         }
       }
     } catch { return [unknown]; }
