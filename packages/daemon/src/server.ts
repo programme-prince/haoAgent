@@ -1572,7 +1572,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     needsYouHub,
   });
   const { projectRuns, checkpoints } = collabEngine;
-  const windowOccupancy = new WindowOccupancy();
+  const windowOccupancy = new WindowOccupancy(
+    () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint())
+  );
   const restartMarkerStore = new DesktopRestartMarkerStore(db);
   const desktopControl = options.desktopControl ?? new DesktopControlService({
     hasActiveWork: () => collabEngine.hasActiveWork(),

@@ -1,7 +1,7 @@
 {
   "description": "Baseline of non-comment, non-test lines containing Han characters across non-web-ui packages (daemon, runtime, memory, shared, desktop), excluding files in CROSS_PACKAGE_HAN_EXEMPT_FILES inside scripts/i18n-check.mjs. This count may only decrease.",
-  "total": 1499,
-  "fileCount": 92,
+  "total": 1493,
+  "fileCount": 91,
   "files": {
     "packages/daemon/src/backfill-usage.ts": 1,
     "packages/daemon/src/core/ai-account-custom-api.ts": 8,
@@ -52,7 +52,6 @@
     "packages/daemon/src/core/terminal-auth-store.ts": 12,
     "packages/daemon/src/core/tool-free.ts": 2,
     "packages/daemon/src/core/usage-history.ts": 2,
-    "packages/daemon/src/core/window-occupancy.ts": 6,
     "packages/daemon/src/core/workspace-fs.ts": 43,
     "packages/daemon/src/db/schema.ts": 1,
     "packages/daemon/src/gateways/feishu-adapter.ts": 37,
