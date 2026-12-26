@@ -2,6 +2,7 @@ import { dtCurrent } from "../desktop-locale.js";
 import fs from "node:fs";
 import type { BrowserCookieFileImportResult } from "@haoagent/shared";
 import { writeCookiesViaCdp, type CdpCookieInput } from "./cookie-writer-cdp.js";
+import { classifyBrowserImportStatus } from "./import-status.js";
 
 function normalizeSameSite(raw: unknown): "Strict" | "Lax" | "None" | undefined {
   if (typeof raw !== "string") return undefined;
@@ -120,25 +121,40 @@ export async function importCookieFileToPartition(
     if (parsed.cookies.length === 0) {
       return {
         ok: false,
+        status: "none",
         format: parsed.format,
         imported: 0,
+        created: 0,
+        updated: 0,
         skipped: parsed.skipped,
         failed: 0,
         error: dtCurrent("browserImport.noValidCookies"),
       };
     }
     const written = await writeCookiesViaCdp(partition, parsed.cookies);
+    const totalSkipped = written.skipped + parsed.skipped;
+    const status = classifyBrowserImportStatus({
+      imported: written.imported,
+      skipped: totalSkipped,
+      failed: written.failed,
+    });
     return {
-      ok: true,
+      ok: status === "success" || status === "partial",
+      status,
       format: parsed.format,
       imported: written.imported,
-      skipped: written.skipped + parsed.skipped,
+      created: written.created,
+      updated: written.updated,
+      skipped: totalSkipped,
       failed: written.failed,
     };
   } catch (err) {
     return {
       ok: false,
+      status: "failed",
       imported: 0,
+      created: 0,
+      updated: 0,
       skipped: 0,
       failed: 0,
       error: err instanceof Error ? err.message : String(err),

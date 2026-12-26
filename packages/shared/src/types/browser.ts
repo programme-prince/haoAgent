@@ -182,8 +182,12 @@ export interface BrowserImportRunRequest {
   cookieSites?: string[];
 }
 
+export type BrowserImportStatus = "success" | "partial" | "none" | "failed";
+
 export interface BrowserImportCategoryReport {
   imported: number;
+  created?: number;
+  updated?: number;
   skipped: number;
   failed: number;
   v20SkippedCount?: number;
@@ -193,6 +197,7 @@ export interface BrowserImportCategoryReport {
 
 export interface BrowserImportResult {
   ok: boolean;
+  status?: BrowserImportStatus;
   browserName: string;
   profileName: string;
   locked?: boolean;
@@ -205,9 +210,12 @@ export interface BrowserImportResult {
 
 export interface BrowserCookieFileImportResult {
   ok: boolean;
+  status?: BrowserImportStatus;
   cancelled?: boolean;
   format?: "json" | "storageState" | "netscape";
   imported: number;
+  created?: number;
+  updated?: number;
   skipped: number;
   failed: number;
   error?: string;

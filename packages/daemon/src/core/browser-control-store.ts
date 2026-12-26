@@ -9,6 +9,7 @@ import type {
 import type { DaemonEventBus } from "./event-bus.js";
 
 const DEFAULT_BROWSER_OP_TIMEOUT_MS = 30_000;
+const HUMAN_TAKEOVER_ABORT_MESSAGE = "用户已人工接管此浏览器标签页，请等待用户交还控制权";
 
 interface PendingBrowserOp {
   tabId?: string;
@@ -30,6 +31,7 @@ export class BrowserControlStore {
   syncTabs(channelId: string, incoming: BrowserTabDescriptor[]): BrowserTabDescriptor[] {
     const incomingIds = new Set<string>();
     const saved: BrowserTabDescriptor[] = [];
+    const newlyTakenOver: string[] = [];
 
     for (const raw of incoming) {
       if (!raw?.tabId) continue;
@@ -47,6 +49,9 @@ export class BrowserControlStore {
         channelId: raw.channelId || channelId,
         controlOwner,
       };
+      if (controlOwner === "human_takeover" && existing?.controlOwner !== "human_takeover") {
+        newlyTakenOver.push(normalized.tabId);
+      }
       this.tabsById.set(normalized.tabId, normalized);
       saved.push(normalized);
     }
@@ -57,6 +62,10 @@ export class BrowserControlStore {
         this.tabsById.delete(tabId);
         this.abortOpsForTab(tabId, "浏览器标签页已关闭，操作已中止");
       }
+    }
+
+    for (const tabId of newlyTakenOver) {
+      this.abortOpsForTab(tabId, HUMAN_TAKEOVER_ABORT_MESSAGE, "human_takeover");
     }
 
     this.bus.emit(channelId, "browser-tabs", {
@@ -92,17 +101,22 @@ export class BrowserControlStore {
       updatedBy,
     });
     if (controlOwner === "human_takeover") {
-      this.abortOpsForTab(tabId, "用户已人工接管此浏览器标签页，请等待用户交还控制权");
+      this.abortOpsForTab(tabId, HUMAN_TAKEOVER_ABORT_MESSAGE, "human_takeover");
     }
     return updated;
   }
 
-  private abortOpsForTab(tabId: string, error: string): void {
+  private abortOpsForTab(tabId: string, error: string, code = "tab_aborted"): void {
+    const tab = this.tabsById.get(tabId);
+    const defaultTabId = tab ? this.listTabs(tab.channelId)[0]?.tabId : undefined;
     for (const [opId, pending] of this.pendingOps.entries()) {
-      if (pending.tabId === tabId) {
+      const matchesExplicit = pending.tabId === tabId;
+      const matchesImplicitDefault =
+        !pending.tabId && tab && defaultTabId === tabId && pending.channelId === tab.channelId;
+      if (matchesExplicit || matchesImplicitDefault) {
         clearTimeout(pending.timer);
         this.pendingOps.delete(opId);
-        pending.resolve({ ok: false, code: "tab_aborted", error });
+        pending.resolve({ ok: false, code, error });
       }
     }
   }
@@ -133,17 +147,14 @@ export class BrowserControlStore {
           error: "禁止跨会话操作其他会话的浏览器标签页",
         });
       }
-      if (tab && tab.controlOwner === "human_takeover" && params.payload.action !== "snapshot") {
+      if (tab && tab.controlOwner === "human_takeover") {
         return Promise.resolve({
           ok: false,
           code: "human_takeover",
           error: "用户正在人工接管此浏览器标签页，已暂停 AI 操作，请等待用户恢复",
         });
       }
-    } else if (
-      params.payload.action !== "open_tab" &&
-      params.payload.action !== "snapshot"
-    ) {
+    } else if (params.payload.action !== "open_tab") {
       const defaultTab = this.listTabs(params.channelId)[0];
       if (defaultTab && defaultTab.controlOwner === "human_takeover") {
         return Promise.resolve({

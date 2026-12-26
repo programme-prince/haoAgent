@@ -22386,6 +22386,64 @@ textarea.input {
   color: var(--color-error);
 }
 
+.browser-import-summary {
+  padding: var(--space-md) var(--space-lg);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  font-size: 12px;
+}
+
+.browser-import-summary-title {
+  font-weight: 600;
+  color: var(--color-primary);
+  margin-bottom: var(--space-2xs);
+}
+
+.browser-import-summary-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.browser-import-summary-label {
+  color: var(--color-muted);
+  flex-shrink: 0;
+}
+
+.browser-import-summary-value {
+  color: var(--color-secondary);
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.browser-import-summary-value.is-warn {
+  color: var(--color-warning);
+}
+
+.browser-import-result-head {
+  font-weight: 600;
+}
+
+.browser-import-result-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
+  font-size: 11px;
+  color: var(--color-primary);
+}
+
+.browser-import-result-note {
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
 .browser-import-v20-hint {
   font-size: 12px;
   color: var(--color-primary);

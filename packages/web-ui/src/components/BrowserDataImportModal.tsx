@@ -5,6 +5,7 @@ import type {
   BrowserImportProfile,
   BrowserImportResult,
   BrowserImportSourceId,
+  BrowserImportStatus,
   DesktopBrowserBridge,
 } from "@haoagent/shared";
 import {
@@ -72,6 +73,77 @@ function BrowserBrandIcon({ id, size = 16 }: { id: BrowserImportSourceId; size?:
   return <IconGlobe size={size} />;
 }
 
+function resolveReportStatus(report: BrowserImportResult): BrowserImportStatus {
+  if (report.status) return report.status;
+  const imported =
+    (report.cookies?.imported ?? 0) +
+    (report.history?.imported ?? 0) +
+    (report.passwords?.imported ?? 0);
+  const failed =
+    (report.cookies?.failed ?? 0) +
+    (report.history?.failed ?? 0) +
+    (report.passwords?.failed ?? 0);
+  if (report.locked || (report.error && imported === 0) || (imported === 0 && failed > 0)) {
+    return "failed";
+  }
+  if (imported === 0) return "none";
+  const skipped =
+    (report.cookies?.skipped ?? 0) +
+    (report.cookies?.v20SkippedCount ?? 0) +
+    (report.history?.skipped ?? 0) +
+    (report.passwords?.skipped ?? 0) +
+    (report.passwords?.v20SkippedCount ?? 0);
+  if (skipped > 0 || failed > 0 || report.error) return "partial";
+  return "success";
+}
+
+function summarizeReportCounts(report: BrowserImportResult): {
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  cookiesWritten: number;
+} {
+  const cookieImported = report.cookies?.imported ?? 0;
+  const cookieCreated =
+    typeof report.cookies?.created === "number" ? report.cookies.created : cookieImported;
+  const cookieUpdated =
+    typeof report.cookies?.updated === "number" ? report.cookies.updated : 0;
+
+  const historyCreated =
+    typeof report.history?.created === "number"
+      ? report.history.created
+      : (report.history?.imported ?? 0);
+  const historyUpdated =
+    typeof report.history?.updated === "number" ? report.history.updated : 0;
+
+  const passwordCreated =
+    typeof report.passwords?.created === "number"
+      ? report.passwords.created
+      : (report.passwords?.imported ?? 0);
+  const passwordUpdated =
+    typeof report.passwords?.updated === "number" ? report.passwords.updated : 0;
+
+  const skipped =
+    (report.cookies?.skipped ?? 0) +
+    (report.cookies?.v20SkippedCount ?? 0) +
+    (report.history?.skipped ?? 0) +
+    (report.passwords?.skipped ?? 0) +
+    (report.passwords?.v20SkippedCount ?? 0);
+  const failed =
+    (report.cookies?.failed ?? 0) +
+    (report.history?.failed ?? 0) +
+    (report.passwords?.failed ?? 0);
+
+  return {
+    created: cookieCreated + historyCreated + passwordCreated,
+    updated: cookieUpdated + historyUpdated + passwordUpdated,
+    skipped,
+    failed,
+    cookiesWritten: cookieImported,
+  };
+}
+
 export function BrowserDataImportModal(props: {
   partition: string;
   profileLabel: string;
@@ -89,18 +161,19 @@ export function BrowserDataImportModal(props: {
   const [dropdownOpen, setDropdownOpen] = useState(false);
 
   const [catPasswords, setCatPasswords] = useState(false);
-  const [catCookies, setCatCookies] = useState(true);
-  const [catHistory, setCatHistory] = useState(true);
+  const [catCookies, setCatCookies] = useState(false);
+  const [catHistory, setCatHistory] = useState(false);
 
   const [sitePickerOpen, setSitePickerOpen] = useState(false);
   const [loadingSites, setLoadingSites] = useState(false);
   const [sites, setSites] = useState<BrowserImportCookieSite[]>([]);
   const [siteError, setSiteError] = useState("");
   const [siteQuery, setSiteQuery] = useState("");
-  const [selectedSites, setSelectedSites] = useState<Set<string> | null>(null);
+  const [selectedSites, setSelectedSites] = useState<Set<string>>(() => new Set());
 
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<BrowserImportResult | null>(null);
+  const siteScanReqIdRef = useRef(0);
   const [lastImport, setLastImport] = useState<LastBrowserImportRecord | null>(() =>
     loadLastBrowserImport(props.partition)
   );
@@ -146,23 +219,26 @@ export function BrowserDataImportModal(props: {
     [profiles, selectedKey]
   );
 
+  // Clear selected sites and categories whenever the source profile or target partition changes
   useEffect(() => {
-    setSelectedSites(null);
+    siteScanReqIdRef.current += 1;
+    setLoadingSites(false);
+    setSelectedSites(new Set());
     setSites([]);
+    setSiteQuery("");
     setSiteError("");
     setSitePickerOpen(false);
     setReport(null);
-    if (selectedProfile) {
-      if (!selectedProfile.available.cookies) setCatCookies(false);
-      if (!selectedProfile.available.passwords) setCatPasswords(false);
-      if (!selectedProfile.available.history) setCatHistory(false);
-    }
-  }, [selectedKey, selectedProfile]);
+    setCatCookies(false);
+    setCatPasswords(false);
+    setCatHistory(false);
+  }, [selectedKey, props.partition]);
 
   const openSitePicker = async () => {
     if (!selectedProfile || !bridge?.listImportCookieSites) return;
     setSitePickerOpen(true);
     if (sites.length > 0) return;
+    const reqId = ++siteScanReqIdRef.current;
     setLoadingSites(true);
     setSiteError("");
     try {
@@ -170,14 +246,18 @@ export function BrowserDataImportModal(props: {
         browserId: selectedProfile.browserId,
         profileDir: selectedProfile.profileDir,
       });
+      if (siteScanReqIdRef.current !== reqId) return;
       if (res.error) setSiteError(res.error);
       setSites(res.sites ?? []);
     } catch (err) {
+      if (siteScanReqIdRef.current !== reqId) return;
       setSiteError(err instanceof Error ? err.message : t("import.errors.scanSitesFailed"));
     } finally {
-      setLoadingSites(false);
+      if (siteScanReqIdRef.current === reqId) setLoadingSites(false);
     }
   };
+
+  const hasSiteFilter = siteQuery.trim().length > 0;
 
   const filteredSites = useMemo(() => {
     const q = siteQuery.trim().toLowerCase();
@@ -187,9 +267,33 @@ export function BrowserDataImportModal(props: {
 
   const toggleSite = (domain: string) => {
     setSelectedSites((prev) => {
-      const next = new Set(prev ?? sites.map((s) => s.domain));
+      const next = new Set(prev);
       if (next.has(domain)) next.delete(domain);
       else next.add(domain);
+      return next;
+    });
+  };
+
+  const selectVisibleSites = () => {
+    if (!hasSiteFilter) {
+      setSelectedSites(new Set(sites.map((s) => s.domain)));
+      return;
+    }
+    setSelectedSites((prev) => {
+      const next = new Set(prev);
+      for (const s of filteredSites) next.add(s.domain);
+      return next;
+    });
+  };
+
+  const clearVisibleSites = () => {
+    if (!hasSiteFilter) {
+      setSelectedSites(new Set());
+      return;
+    }
+    setSelectedSites((prev) => {
+      const next = new Set(prev);
+      for (const s of filteredSites) next.delete(s.domain);
       return next;
     });
   };
@@ -203,9 +307,29 @@ export function BrowserDataImportModal(props: {
     try {
       const res = await bridge.importCookieFile(props.partition);
       if (res.cancelled) return;
-      if (res.ok) {
-        const format = res.format || "file";
-        props.onToast(t("import.cookieFile.toastSuccess", { format: res.format, imported: res.imported }));
+      const format = res.format || "file";
+      const fileStatus: BrowserImportStatus = res.status ?? (
+        res.ok
+          ? res.imported === 0
+            ? "none"
+            : res.skipped > 0 || res.failed > 0
+              ? "partial"
+              : "success"
+          : res.imported === 0 && !res.error && res.failed === 0
+            ? "none"
+            : "failed"
+      );
+      if (fileStatus === "success" || fileStatus === "partial") {
+        props.onToast(
+          fileStatus === "partial"
+            ? t("import.cookieFile.toastPartial", {
+                format,
+                imported: res.imported,
+                skipped: res.skipped,
+                failed: res.failed,
+              })
+            : t("import.cookieFile.toastSuccess", { format, imported: res.imported })
+        );
         recordImport({
           sourceKind: "cookie-file",
           sourceFormat: format,
@@ -214,21 +338,65 @@ export function BrowserDataImportModal(props: {
         });
         setReport({
           ok: true,
+          status: fileStatus,
           browserName: t("import.cookieFile.browserName"),
           profileName: format,
-          cookies: { imported: res.imported, skipped: res.skipped, failed: res.failed },
+          cookies: {
+            imported: res.imported,
+            created: res.created,
+            updated: res.updated,
+            skipped: res.skipped,
+            failed: res.failed,
+          },
           messages: [
-            res.skipped > 0
-              ? t("import.cookieFile.reportSuccessWithSkipped", { format: res.format, imported: res.imported, skipped: res.skipped })
-              : t("import.cookieFile.reportSuccess", { format: res.format, imported: res.imported }),
+            fileStatus === "partial"
+              ? t("import.cookieFile.reportPartial", {
+                  format,
+                  imported: res.imported,
+                  skipped: res.skipped,
+                  failed: res.failed,
+                })
+              : t("import.cookieFile.reportSuccess", { format, imported: res.imported }),
+          ],
+        });
+      } else if (fileStatus === "none") {
+        props.onToast(t("import.cookieFile.toastNone", { skipped: res.skipped }));
+        setReport({
+          ok: false,
+          status: "none",
+          browserName: t("import.cookieFile.browserName"),
+          profileName: format,
+          cookies: {
+            imported: 0,
+            created: 0,
+            updated: 0,
+            skipped: res.skipped,
+            failed: res.failed,
+          },
+          error: res.error,
+          messages: [
+            res.error ||
+              t("import.cookieFile.reportNone", {
+                format,
+                skipped: res.skipped,
+                failed: res.failed,
+              }),
           ],
         });
       } else {
         props.onToast(res.error || t("import.errors.cookieFileFailed"));
         setReport({
           ok: false,
+          status: "failed",
           browserName: t("import.cookieFile.browserName"),
-          profileName: "file",
+          profileName: format,
+          cookies: {
+            imported: res.imported,
+            created: res.created,
+            updated: res.updated,
+            skipped: res.skipped,
+            failed: res.failed,
+          },
           error: res.error,
           messages: [res.error || t("import.errors.cookieFileFailed")],
         });
@@ -249,18 +417,33 @@ export function BrowserDataImportModal(props: {
       if (res.cancelled) return;
       if (res.ok) {
         const count = res.imported > 0 ? Math.floor(res.imported) >>> 0 : 0;
-        props.onToast(t("import.passwordCsv.toastSuccess", { count }));
-        recordImport({
-          sourceKind: "password-csv",
-          importedAt: Date.now(),
-          autofillImported: count,
-        });
+        const csvStatus: BrowserImportStatus =
+          count > 0 ? (res.skipped > 0 ? "partial" : "success") : "none";
+        if (csvStatus === "success") {
+          props.onToast(t("import.passwordCsv.toastSuccess", { count }));
+        } else if (csvStatus === "partial") {
+          props.onToast(t("import.result.toastPartial"));
+        } else {
+          props.onToast(t("import.result.toastNone"));
+        }
+        if (count > 0) {
+          recordImport({
+            sourceKind: "password-csv",
+            importedAt: Date.now(),
+            autofillImported: count,
+          });
+        }
         setReport({
-          ok: true,
+          ok: count > 0,
+          status: csvStatus,
           browserName: t("import.passwordCsv.browserName"),
           profileName: "csv",
           passwords: { imported: count, skipped: res.skipped, failed: 0 },
-          messages: [t("import.passwordCsv.reportSuccess", { count })],
+          messages: [
+            count > 0
+              ? t("import.passwordCsv.reportSuccess", { count })
+              : t("import.result.toastNone"),
+          ],
         });
       } else {
         props.onToast(res.error || t("import.errors.passwordCsvFailed"));
@@ -274,6 +457,7 @@ export function BrowserDataImportModal(props: {
   const effectiveCookies = catCookies && Boolean(selectedProfile?.available.cookies);
   const effectiveHistory = catHistory && Boolean(selectedProfile?.available.history);
   const hasAnySelectedCategory = effectivePasswords || effectiveCookies || effectiveHistory;
+  const cookiesMissingSites = effectiveCookies && selectedSites.size === 0;
 
   const handleRunImport = async () => {
     if (!selectedProfile || !bridge?.runBrowserImport) return;
@@ -281,10 +465,15 @@ export function BrowserDataImportModal(props: {
       props.onToast(t("import.errors.selectCategory"));
       return;
     }
+    if (cookiesMissingSites) {
+      props.onToast(t("import.scope.selectRequired"));
+      return;
+    }
     setRunning(true);
     setReport(null);
     try {
-      const cookieSites = selectedSites ? Array.from(selectedSites) : undefined;
+      // Never fall back to undefined ("all sites"): always pass the explicit selected site set.
+      const cookieSites = Array.from(selectedSites);
       const res = await bridge.runBrowserImport({
         browserId: selectedProfile.browserId,
         profileDir: selectedProfile.profileDir,
@@ -297,6 +486,7 @@ export function BrowserDataImportModal(props: {
         cookieSites,
       });
       setReport(res);
+      const status = resolveReportStatus(res);
       if (!res.locked) {
         const totalImported =
           (res.cookies?.imported ?? 0) +
@@ -325,8 +515,14 @@ export function BrowserDataImportModal(props: {
       if (res.history && res.history.imported > 0) {
         props.onHistoryImported();
       }
-      if (res.ok) {
+      if (status === "success") {
         props.onToast(t("import.completedToast"));
+      } else if (status === "partial") {
+        props.onToast(t("import.result.toastPartial"));
+      } else if (status === "none") {
+        props.onToast(t("import.result.toastNone"));
+      } else {
+        props.onToast(res.error || t("import.errors.importFailed"));
       }
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : t("import.errors.importFailed"));
@@ -339,11 +535,35 @@ export function BrowserDataImportModal(props: {
     (report?.cookies?.v20SkippedCount ?? 0) > 0 || (report?.passwords?.v20SkippedCount ?? 0) > 0
   );
 
-  const cookieScopeLabel = selectedSites
-    ? selectedSites.size === 0
+  const reportStatus = report ? resolveReportStatus(report) : null;
+  const reportCounts = report ? summarizeReportCounts(report) : null;
+
+  const cookieScopeLabel =
+    selectedSites.size === 0
       ? t("import.scope.none")
-      : t("import.scope.selected", { count: selectedSites.size })
-    : t("import.scope.all");
+      : t("import.scope.selected", { count: selectedSites.size });
+
+  const willImportLabels: string[] = [];
+  const willSkipLabels: string[] = [];
+  if (effectivePasswords) willImportLabels.push(t("import.categories.passwords.title"));
+  else willSkipLabels.push(t("import.categories.passwords.title"));
+  if (effectiveCookies) {
+    willImportLabels.push(
+      selectedSites.size > 0
+        ? t("import.summary.cookiesWithCount", { count: selectedSites.size })
+        : t("import.categories.cookies.title")
+    );
+  } else {
+    willSkipLabels.push(t("import.categories.cookies.title"));
+  }
+  if (effectiveHistory) willImportLabels.push(t("import.categories.history.title"));
+  else willSkipLabels.push(t("import.categories.history.title"));
+
+  const selectedSiteList = Array.from(selectedSites);
+  const selectedSitesPreview =
+    selectedSiteList.length > 5
+      ? `${selectedSiteList.slice(0, 5).join(", ")} ${t("import.summary.sitesMore", { count: selectedSiteList.length - 5 })}`
+      : selectedSiteList.join(", ");
 
   return (
     <div
@@ -389,11 +609,11 @@ export function BrowserDataImportModal(props: {
                   onChange={(e) => setSiteQuery(e.target.value)}
                 />
               </div>
-              <button type="button" className="btn sm" onClick={() => setSelectedSites(null)}>
-                {t("import.sites.selectAll")}
+              <button type="button" className="btn sm" onClick={selectVisibleSites}>
+                {hasSiteFilter ? t("import.sites.selectFiltered") : t("import.sites.selectAll")}
               </button>
-              <button type="button" className="btn sm" onClick={() => setSelectedSites(new Set())}>
-                {t("import.sites.clear")}
+              <button type="button" className="btn sm" onClick={clearVisibleSites}>
+                {hasSiteFilter ? t("import.sites.clearFiltered") : t("import.sites.clear")}
               </button>
             </div>
             {loadingSites ? (
@@ -405,7 +625,7 @@ export function BrowserDataImportModal(props: {
             ) : (
               <div className="browser-import-sites-list">
                 {filteredSites.map((site) => {
-                  const checked = selectedSites === null || selectedSites.has(site.domain);
+                  const checked = selectedSites.has(site.domain);
                   return (
                     <label key={site.domain} className="browser-import-site-row">
                       <input
@@ -614,19 +834,75 @@ export function BrowserDataImportModal(props: {
                 </div>
               </div>
 
-              {report && (report.messages.length > 0 || report.error || hasV20Warning) && (
+              {selectedProfile && (
+                <div className="browser-import-summary">
+                  <div className="browser-import-summary-title">{t("import.summary.title")}</div>
+                  <div className="browser-import-summary-row">
+                    <span className="browser-import-summary-label">{t("import.summary.source")}</span>
+                    <span className="browser-import-summary-value">
+                      {selectedProfile.browserName} {selectedProfile.displayName}
+                    </span>
+                  </div>
+                  <div className="browser-import-summary-row">
+                    <span className="browser-import-summary-label">{t("import.summary.target")}</span>
+                    <span className="browser-import-summary-value">{props.profileLabel}</span>
+                  </div>
+                  <div className="browser-import-summary-row">
+                    <span className="browser-import-summary-label">{t("import.summary.willImport")}</span>
+                    <span className="browser-import-summary-value">
+                      {willImportLabels.length > 0 ? willImportLabels.join(" · ") : t("import.summary.none")}
+                    </span>
+                  </div>
+                  <div className="browser-import-summary-row">
+                    <span className="browser-import-summary-label">{t("import.summary.willSkip")}</span>
+                    <span className="browser-import-summary-value">
+                      {willSkipLabels.length > 0 ? willSkipLabels.join(" · ") : t("import.summary.none")}
+                    </span>
+                  </div>
+                  {effectiveCookies && (
+                    <div className="browser-import-summary-row">
+                      <span className="browser-import-summary-label">{t("import.summary.selectedSites")}</span>
+                      <span className={`browser-import-summary-value${cookiesMissingSites ? " is-warn" : ""}`}>
+                        {cookiesMissingSites ? t("import.scope.selectRequired") : selectedSitesPreview}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {report && reportStatus && reportCounts && (
                 <div
                   className={`browser-import-notice ${
-                    report.locked || (!report.ok && !hasV20Warning)
+                    reportStatus === "failed"
                       ? "is-error"
-                      : hasV20Warning
-                        ? "is-warning"
-                        : "is-success"
+                      : reportStatus === "success"
+                        ? "is-success"
+                        : "is-warning"
                   }`}
                 >
-                  {(report.messages.length > 0 ? report.messages : [report.error || t("import.errors.incomplete")]).map((msg, idx) => (
+                  <div className="browser-import-result-head">
+                    {reportStatus === "success"
+                      ? t("import.result.statusSuccess")
+                      : reportStatus === "partial"
+                        ? t("import.result.statusPartial")
+                        : reportStatus === "none"
+                          ? t("import.result.statusNone")
+                          : t("import.result.statusFailed")}
+                  </div>
+                  <div className="browser-import-result-metrics mono">
+                    <span>{t("import.result.created")}: {reportCounts.created}</span>
+                    <span>{t("import.result.updated")}: {reportCounts.updated}</span>
+                    <span>{t("import.result.skipped")}: {reportCounts.skipped}</span>
+                    <span>{t("import.result.failed")}: {reportCounts.failed}</span>
+                  </div>
+                  {(report.messages.length > 0 ? report.messages : report.error ? [report.error] : []).map((msg, idx) => (
                     <div key={idx}>{msg}</div>
                   ))}
+                  {reportCounts.cookiesWritten > 0 && (
+                    <div className="browser-import-result-note">
+                      {t("import.result.loginNotVerified")}
+                    </div>
+                  )}
                   {hasV20Warning && (
                     <div className="browser-import-v20-hint">
                       {t("import.v20Hint")}
@@ -647,12 +923,14 @@ export function BrowserDataImportModal(props: {
               </button>
               <div className="browser-import-footer-right">
                 <button type="button" className="btn" disabled={running} onClick={props.onClose}>
-                  {report?.ok ? t("import.footer.done") : t("import.footer.cancel")}
+                  {reportStatus === "success" || reportStatus === "partial"
+                    ? t("import.footer.done")
+                    : t("import.footer.cancel")}
                 </button>
                 <button
                   type="button"
                   className="btn primary"
-                  disabled={running || !selectedProfile || !hasAnySelectedCategory}
+                  disabled={running || !selectedProfile || !hasAnySelectedCategory || cookiesMissingSites}
                   onClick={() => void handleRunImport()}
                 >
                   {running ? t("import.footer.importing") : t("import.footer.import")}

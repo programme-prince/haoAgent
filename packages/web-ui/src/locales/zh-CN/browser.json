@@ -181,7 +181,7 @@
     "detecting": "正在探测本地浏览器…",
     "noProfiles": "未检测到本地 Chrome / Edge / Brave / Firefox 配置，仍可通过左下角「Cookie 文件...」导入。",
     "completedToast": "浏览器数据导入完成",
-    "v20Hint": "提示：Chrome 127+ / Edge 新写入的 Cookie 使用应用绑定加密（v20）。可使用 Cookie-Editor 扩展导出 JSON 后点击左下角「Cookie 文件...」导入。",
+    "v20Hint": "受保护的凭据（v20 应用绑定加密）无法迁移，请保留原浏览器中的登录状态，不要关闭浏览器保护或使用扩展导出明文 Cookie。",
     "errors": {
       "detectFailed": "探测本地浏览器失败",
       "scanSitesFailed": "扫描 Cookie 站点失败",
@@ -193,12 +193,44 @@
       "importFailed": "导入失败",
       "incomplete": "导入未完成"
     },
+    "result": {
+      "statusSuccess": "导入成功",
+      "statusPartial": "部分导入成功",
+      "statusNone": "无写入（条目已跳过或被过滤）",
+      "statusFailed": "导入失败",
+      "toastPartial": "部分数据已导入，请查看跳过或失败明细",
+      "toastNone": "未写入任何数据（相关条目已跳过或被过滤）",
+      "created": "新写入",
+      "updated": "已存在/更新",
+      "skipped": "跳过",
+      "failed": "失败",
+      "loginNotVerified": "未验证网站登录"
+    },
+    "summary": {
+      "title": "导入前确认",
+      "source": "来源",
+      "target": "目标分区",
+      "willImport": "将导入",
+      "willSkip": "将跳过",
+      "selectedSites": "所选站点",
+      "sitesMore": "等另外 {{count}} 个",
+      "none": "无",
+      "cookiesWithCount": "Cookie（{{count}} 个站点）",
+      "sitesMore_one": "等另外 {{count}} 个",
+      "sitesMore_other": "等另外 {{count}} 个",
+      "cookiesWithCount_one": "Cookie（{{count}} 个站点）",
+      "cookiesWithCount_other": "Cookie（{{count}} 个站点）"
+    },
     "cookieFile": {
       "toastSuccess": "已从 {{format}} 文件导入 {{imported}} 条 Cookie",
+      "toastPartial": "已从 {{format}} 文件部分导入 {{imported}} 条 Cookie，跳过 {{skipped}} 条，失败 {{failed}} 条",
+      "toastNone": "未写入任何 Cookie（已跳过或被过滤 {{skipped}} 条）",
       "sourceLabel": "Cookie 文件（{{format}}）",
       "browserName": "Cookie 文件",
       "reportSuccess": "已成功从 {{format}} 文件导入 {{imported}} 条 Cookie",
-      "reportSuccessWithSkipped": "已成功从 {{format}} 文件导入 {{imported}} 条 Cookie，跳过 {{skipped}} 条"
+      "reportSuccessWithSkipped": "已成功从 {{format}} 文件导入 {{imported}} 条 Cookie，跳过 {{skipped}} 条",
+      "reportPartial": "已从 {{format}} 文件写入 {{imported}} 条 Cookie，跳过 {{skipped}} 条，失败 {{failed}} 条",
+      "reportNone": "未从 {{format}} 文件写入任何 Cookie（跳过/过滤 {{skipped}} 条，失败 {{failed}} 条）"
     },
     "passwordCsv": {
       "toastSuccess": "已从 CSV 安全导入 {{count}} 条密码",
@@ -212,6 +244,7 @@
     },
     "scope": {
       "none": "未选择站点",
+      "selectRequired": "请先选择至少一个 Cookie 站点",
       "selected": "已选 {{count}} 个站点",
       "all": "所有网站",
       "selected_one": "已选 {{count}} 个站点",
@@ -220,7 +253,9 @@
     "sites": {
       "filterPlaceholder": "筛选域名（如 github.com）…",
       "selectAll": "全选",
+      "selectFiltered": "选择筛选结果",
       "clear": "清空",
+      "clearFiltered": "取消筛选结果",
       "scanning": "正在扫描 Cookie 站点…",
       "empty": "未找到匹配的 Cookie 站点",
       "done": "完成选择"
@@ -247,7 +282,7 @@
       "cookies": {
         "title": "Cookie",
         "sub": "保持网站登录状态",
-        "platformUnsupported": "当前系统暂不支持直接解密 Chromium Cookie，请使用左下角「Cookie 文件…」导入"
+        "platformUnsupported": "当前系统无法直接读取受保护的 Chromium Cookie，建议保留原浏览器中的登录状态，不要关闭浏览器保护。"
       },
       "history": {
         "title": "浏览记录",

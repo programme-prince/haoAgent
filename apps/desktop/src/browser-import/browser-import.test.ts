@@ -1,10 +1,14 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { chromiumTimeToUnixMs, decryptChromiumValue } from "./chromium-decrypt.js";
-import { parseCookieFileContent } from "./cookie-file-importer.js";
-import { shouldSkipDeviceBoundCookie } from "./cookie-writer-cdp.js";
+import { importCookieFileToPartition, parseCookieFileContent } from "./cookie-file-importer.js";
+import { classifyCookieWriteReadback, shouldSkipDeviceBoundCookie } from "./cookie-writer-cdp.js";
 import { toRegistrableDomain } from "./cookie-sites-scanner.js";
 import { sanitizeHistoryUrl } from "./history-importer.js";
+import { classifyBrowserImportStatus } from "./import-status.js";
 import { isSafeProfileDirName } from "./profile-detector.js";
 
 function encryptV10(plaintext: Buffer, key: Buffer): Buffer {
@@ -86,5 +90,77 @@ describe("browser-import helpers", () => {
     expect(shouldSkipDeviceBoundCookie("SIDCC", ".example.com")).toBe(false);
     expect(toRegistrableDomain(".sub.github.com")).toBe("github.com");
     expect(toRegistrableDomain("docs.example.com.cn")).toBe("example.com.cn");
+  });
+
+  it("classifies zero-write, partial, full, and failed import outcomes", () => {
+    expect(classifyBrowserImportStatus({ imported: 0, skipped: 3, failed: 0 })).toBe("none");
+    expect(classifyBrowserImportStatus({ imported: 0, skipped: 0, failed: 0 })).toBe("none");
+    expect(classifyBrowserImportStatus({ imported: 0, skipped: 1, failed: 2 })).toBe("failed");
+    expect(classifyBrowserImportStatus({ imported: 0, skipped: 0, failed: 0, hasError: true })).toBe("failed");
+    expect(classifyBrowserImportStatus({ imported: 5, skipped: 0, failed: 0, locked: true })).toBe("failed");
+    expect(classifyBrowserImportStatus({ imported: 2, skipped: 1, failed: 0 })).toBe("partial");
+    expect(classifyBrowserImportStatus({ imported: 2, skipped: 0, failed: 1 })).toBe("partial");
+    expect(classifyBrowserImportStatus({ imported: 2, skipped: 0, failed: 0, hasError: true })).toBe("partial");
+    expect(classifyBrowserImportStatus({ imported: 2, skipped: 0, failed: 0 })).toBe("success");
+  });
+
+  it("verifies cookie readback values and flags in memory without counting stale cookies", () => {
+    const before = [
+      { name: "stale", value: "old", domain: ".example.com", path: "/", httpOnly: true, secure: true },
+      { name: "keep", value: "same", domain: ".example.com", path: "/", httpOnly: false, secure: true },
+    ];
+    const candidates = [
+      { name: "stale", value: "new", domain: ".example.com", path: "/", httpOnly: true, secure: true },
+      { name: "keep", value: "same", domain: ".example.com", path: "/", httpOnly: false, secure: true },
+      { name: "fresh", value: "v1", domain: ".example.com", path: "/", httpOnly: true, secure: true },
+    ];
+    const after = [
+      // stale stayed "old" -> MUST NOT count as imported
+      { name: "stale", value: "old", domain: ".example.com", path: "/", httpOnly: true, secure: true },
+      // keep still matches -> counted as updated/existing
+      { name: "keep", value: "same", domain: ".example.com", path: "/", httpOnly: false, secure: true },
+      // fresh was newly persisted -> counted as created
+      { name: "fresh", value: "v1", domain: ".example.com", path: "/", httpOnly: true, secure: true },
+    ];
+    const res = classifyCookieWriteReadback(candidates, before, after);
+    expect(res.created).toBe(1);
+    expect(res.updated).toBe(1);
+    expect(res.failed).toBe(1);
+    expect(res.missing.map((c) => c.name)).toEqual(["stale"]);
+  });
+
+  it("matches cookie domains case-insensitively and deduplicates repeated candidate keys", () => {
+    const candidates = [
+      { name: "tok", value: "v1", domain: "Example.COM", path: "/", httpOnly: true, secure: true },
+      { name: "tok", value: "v2", domain: "example.com", path: "/", httpOnly: true, secure: true },
+    ];
+    const after = [
+      { name: "tok", value: "v2", domain: "example.com", path: "/", httpOnly: true, secure: true },
+    ];
+    const res = classifyCookieWriteReadback(candidates, [], after);
+    expect(res.created).toBe(1);
+    expect(res.updated).toBe(0);
+    expect(res.failed).toBe(0);
+    expect(res.missing).toEqual([]);
+  });
+
+  it("returns ok=false and status='none' when a cookie file has only filtered records", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-cookie-test-"));
+    const filePath = path.join(tmpDir, "cookies.json");
+    try {
+      fs.writeFileSync(
+        filePath,
+        JSON.stringify([{ name: "SIDCC", value: "synthetic", domain: ".google.com", secure: true }]),
+        "utf8"
+      );
+      const res = await importCookieFileToPartition(filePath, "persist:haoagent-browser-default");
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe("none");
+      expect(res.imported).toBe(0);
+      expect(res.skipped).toBe(1);
+      expect(res.failed).toBe(0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

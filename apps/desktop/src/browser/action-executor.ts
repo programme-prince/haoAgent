@@ -458,8 +458,14 @@ export async function fillCredentialsViaCdp(
 
 export async function executeBrowserAgentOp(
   guest: WebContents,
-  op: BrowserAgentOpPayload
+  op: BrowserAgentOpPayload,
+  options?: { isTakenOver?: boolean | (() => boolean) }
 ): Promise<BrowserAgentOpResult> {
+  const takenOver =
+    typeof options?.isTakenOver === "function" ? options.isTakenOver() : Boolean(options?.isTakenOver);
+  if (takenOver) {
+    return { ok: false, code: "human_takeover", error: dtCurrent("browser.humanTakeover") };
+  }
   if (guest.isDestroyed()) {
     return { ok: false, code: "tab_closed", error: dtCurrent("browser.viewClosed") };
   }

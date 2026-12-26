@@ -89,21 +89,38 @@ export async function importCookiesFromProfile(params: {
   profileDir: string;
   partition: string;
   cookieSites?: string[];
-}): Promise<{ imported: number; skipped: number; failed: number; v20SkippedCount: number; locked?: boolean; error?: string }> {
+}): Promise<{
+  imported: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  v20SkippedCount: number;
+  locked?: boolean;
+  error?: string;
+}> {
   const resolved = resolveProfilePath(params.browserId, params.profileDir);
   if (!resolved) {
-    return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0, error: dtCurrent("browserImport.profileNotFound") };
+    return {
+      imported: 0,
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      failed: 0,
+      v20SkippedCount: 0,
+      error: dtCurrent("browserImport.profileNotFound"),
+    };
   }
   const dbPath = findCookiesDbPath(resolved.profilePath, resolved.kind);
   if (!dbPath) {
-    return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0 };
+    return { imported: 0, created: 0, updated: 0, skipped: 0, failed: 0, v20SkippedCount: 0 };
   }
 
   const siteFilter = Array.isArray(params.cookieSites)
     ? new Set(params.cookieSites.map((s) => s.toLowerCase()))
     : null;
   if (siteFilter && siteFilter.size === 0) {
-    return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0 };
+    return { imported: 0, created: 0, updated: 0, skipped: 0, failed: 0, v20SkippedCount: 0 };
   }
 
   try {
@@ -141,6 +158,8 @@ export async function importCookiesFromProfile(params: {
     if (!masterKey) {
       return {
         imported: 0,
+        created: 0,
+        updated: 0,
         skipped: 0,
         failed: 0,
         v20SkippedCount: 0,
@@ -206,16 +225,29 @@ export async function importCookiesFromProfile(params: {
     const written = await writeCookiesViaCdp(params.partition, extracted.cookies);
     return {
       imported: written.imported,
+      created: written.created,
+      updated: written.updated,
       skipped: written.skipped + extracted.skipped,
       failed: written.failed,
       v20SkippedCount: extracted.v20SkippedCount,
     };
   } catch (err) {
     if (err instanceof BrowserDbLockedError) {
-      return { imported: 0, skipped: 0, failed: 0, v20SkippedCount: 0, locked: true, error: err.message };
+      return {
+        imported: 0,
+        created: 0,
+        updated: 0,
+        skipped: 0,
+        failed: 0,
+        v20SkippedCount: 0,
+        locked: true,
+        error: err.message,
+      };
     }
     return {
       imported: 0,
+      created: 0,
+      updated: 0,
       skipped: 0,
       failed: 0,
       v20SkippedCount: 0,
