@@ -677,6 +677,29 @@
     "loading": "正在读取用量…",
     "loadError": "暂时无法读取用量",
     "empty": "此时段暂无 Token 用量记录",
+    "milestones": {
+      "title": "Token 纪念勋章",
+      "count": "{{unlocked}}/{{total}} 已点亮",
+      "nextHint": "距下一颗 {{target}} 还差 {{remaining}}",
+      "allDone": "已达成全部里程碑 · 累计 {{total}}",
+      "expand": "展开勋章墙",
+      "collapse": "收起勋章墙",
+      "progressAria": "下一颗 Token 纪念勋章进度 {{pct}}%"
+    },
+    "filter": {
+      "botAria": "按 Bot 筛选",
+      "modelAria": "按模型筛选",
+      "allBots": "全部 Bot",
+      "allModels": "全部模型",
+      "modelSearchPlaceholder": "搜索模型…",
+      "botChip": "Bot：{{name}}",
+      "modelChip": "模型：{{name}}",
+      "removeBotAria": "移除 Bot 筛选：{{name}}",
+      "removeModelAria": "移除模型筛选：{{name}}",
+      "clear": "清除筛选",
+      "activeAria": "当前筛选条件",
+      "empty": "当前筛选条件下暂无匹配的用量记录"
+    },
     "cost": {
       "tooltip": "按官方标价折算：{{primary}}（{{secondary}}）{{unpricedNote}}\n点击切换 ¥ / $",
       "unpricedNote": "\n部分模型暂无官方单价，未计入",
@@ -706,7 +729,9 @@
       "bot": "Bot",
       "other": "其他",
       "tooltipWithCost": "{{name}} · {{tokens}} Token · 费用 {{cost}}",
-      "tooltip": "{{name}} · {{tokens}} Token"
+      "tooltip": "{{name}} · {{tokens}} Token",
+      "filterHint": "点击按此项筛选",
+      "clearHint": "再次点击清除此筛选"
     },
     "trend": {
       "title": "Token 趋势 · 按{{unit}}",
@@ -733,6 +758,9 @@
     },
     "details": {
       "title": "用量明细",
+      "count": "共 {{count}} 条",
+      "count_one": "共 {{count}} 条",
+      "count_other": "共 {{count}} 条",
       "prevPage": "上一页",
       "nextPage": "下一页",
       "columns": {
