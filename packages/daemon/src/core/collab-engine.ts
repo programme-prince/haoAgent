@@ -165,6 +165,11 @@ import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
 import type { BotRegistry } from "./bot-registry.js";
 import type { DaemonEventBus } from "./event-bus.js";
+import {
+  formatDesktopControlResult,
+  formatDesktopControlStatus,
+  type DesktopControlService,
+} from "./desktop-control.js";
 import type { WorkItemStore } from "./item-store.js";
 import type { OfferHub } from "./offer-hub.js";
 import type { SettingsStore } from "./settings-store.js";
@@ -636,12 +641,17 @@ export class CollabEngine implements HubBackendBridge {
   private readonly antigravityUsage: AntigravityTranscriptUsageResolver;
   private readonly activeTurnTimers = new Map<string, Set<ActiveTurnTimerState>>();
   private sshGateway?: SshGateway;
+  private desktopControl?: DesktopControlService;
 
   readonly sideChats: SideChats;
   readonly groupCompactor: GroupContextCompactor;
 
   setSshGateway(ssh: SshGateway): void {
     this.sshGateway = ssh;
+  }
+
+  setDesktopControl(service: DesktopControlService): void {
+    this.desktopControl = service;
   }
 
   constructor(
@@ -9249,6 +9259,50 @@ export class CollabEngine implements HubBackendBridge {
       sent: true,
       message_id: msg.id,
       attachment,
+    };
+  }
+
+  async controlDesktop(
+    _ctx: HubCallerContext,
+    params: {
+      action: "reload_ui" | "restart_app" | "status";
+      delayMs?: number;
+      force?: boolean;
+      deferUntilIdle?: boolean;
+    }
+  ): Promise<Record<string, unknown>> {
+    const locale = this.currentAgentLanguage();
+    if (!this.desktopControl) {
+      return {
+        ok: false,
+        action: params.action,
+        errorCode: "desktop_not_managed",
+        message: formatMessage("desktopControl.unavailable", locale),
+      };
+    }
+    if (params.action === "status") {
+      const status = this.desktopControl.getStatus();
+      return {
+        ok: true,
+        action: "status",
+        status,
+        message: formatDesktopControlStatus(status, locale),
+      };
+    }
+    const ipcAction = params.action === "reload_ui" ? "reload-ui" : "restart";
+    const force = params.force === true;
+    const result = await this.desktopControl.request(ipcAction, {
+      delayMs: params.delayMs,
+      force,
+      source: "tool",
+      deferUntilIdle: ipcAction === "restart" ? !force && params.deferUntilIdle !== false : false,
+    });
+    const message = formatDesktopControlResult(result, locale);
+    return {
+      ...result,
+      action: params.action,
+      message,
+      ...(result.ok ? {} : { error: message }),
     };
   }
 

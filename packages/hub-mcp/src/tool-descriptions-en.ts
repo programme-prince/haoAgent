@@ -437,6 +437,16 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
       caption: "Short caption accompanying the message",
     },
   },
+  control_desktop: {
+    description:
+      "Remotely control the host haoAgent desktop app: status checks whether the IPC control channel is connected and whether a restart is scheduled or waiting for idle; reload_ui reloads the renderer without cache (does not interrupt active turns or terminals); restart_app restarts the desktop app and daemon (defaults to force=false and defer_until_idle=true so it waits for the current turn, other active/queued tasks, and open terminals to become idle before restarting, avoiding self-lock; pass defer_until_idle=false to refuse immediately when busy; only pass force=true when explicitly asked to interrupt running work).",
+    properties: {
+      action: "Action to perform: reload_ui (refresh UI only), restart_app (restart desktop app), or status (inspect connectivity)",
+      delay_ms: "Optional (restart_app only): delay in milliseconds before restarting once idle (or immediately when forced), range 0-30000, default 5000 so the final reply can be delivered first",
+      force: "Optional (restart_app only): force restart even when tasks are active or terminals are open (default false; interrupts running tasks and may kill non-preserved terminals)",
+      defer_until_idle: "Optional (restart_app only, when force=false): wait until all active/queued tasks and terminals are idle before restarting (default true to avoid self-locking the caller turn)",
+    },
+  },
   list_items: {
     description: "List work items (Items) to track current commitments and progress; returns open items only by default.",
   },

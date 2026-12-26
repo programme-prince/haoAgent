@@ -43,6 +43,16 @@ export const DESKTOP_STRINGS = {
     "dialog.addProjectTitle": "添加项目",
     "dialog.pickSshKeyTitle": "选择 SSH 私钥文件",
 
+    // Remote desktop control
+    "control.windowUnavailable": "桌面主窗口当前不可用，无法刷新界面。",
+    "control.invalidRequest": "无效的桌面端控制请求。",
+    "control.failed": "桌面端控制操作失败。",
+    "control.busyActiveWork": "仍有任务正在运行或排队",
+    "control.busyUnknownWork": "暂时无法确认后台任务状态",
+    "control.busyTerminals": "仍有 {{count}} 个终端正在运行",
+    "control.busyTerminalsRemote": "其中 {{count}} 个为 SSH 远程终端",
+    "control.busySeparator": "；",
+
     // Session windows
     "window.stateChanged": "会话状态已变化，请重试",
     "window.closeRemoteTerminalFirst": "请先关闭此会话的 SSH 终端，再打开独立窗口",
@@ -202,6 +212,16 @@ export const DESKTOP_STRINGS = {
     "dialog.chooseProjectFailed": "Unable to choose project directory",
     "dialog.addProjectTitle": "Add project",
     "dialog.pickSshKeyTitle": "Select SSH private key file",
+
+    // Remote desktop control
+    "control.windowUnavailable": "Desktop main window is currently unavailable and cannot be reloaded.",
+    "control.invalidRequest": "Invalid desktop control request.",
+    "control.failed": "Desktop control action failed.",
+    "control.busyActiveWork": "tasks are still running or queued",
+    "control.busyUnknownWork": "unable to verify background task status",
+    "control.busyTerminals": "{{count}} terminal(s) still running",
+    "control.busyTerminalsRemote": "{{count}} SSH remote terminal(s)",
+    "control.busySeparator": "; ",
 
     // Session windows
     "window.stateChanged": "Session state changed. Please try again.",
