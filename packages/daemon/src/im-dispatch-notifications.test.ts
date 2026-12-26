@@ -5,6 +5,7 @@ import { setImmediate as flushImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_FEISHU_ACCOUNT_ID, type ProjectRecord, type RuntimeEvent } from "@haoagent/shared";
 import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
+import { TelegramGatewayAdapter } from "./gateways/telegram-adapter.js";
 import type { ImPlatform } from "./gateways/types.js";
 import { openDaemonDatabase } from "./db/schema.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
@@ -72,12 +73,12 @@ describe("IM dispatch notifications", () => {
     };
   }
 
-  function bind(platform: ImPlatform, botId: string, channelId: string) {
+  function bind(platform: ImPlatform, botId: string, channelId: string, stopAdapter = async () => {}) {
     const accountId = platform === "feishu" ? DEFAULT_FEISHU_ACCOUNT_ID : undefined;
     const sendMessage = vi.fn(async (_externalId: string, _text: string) => ({ messageId: platform }));
     daemon.imGatewayManager.registerAdapter({
       platform, accountId, mode: "bidirectional", sendMessage,
-      async start() {}, async stop() {}, isRunning: () => true, getLastError: () => undefined,
+      async start() {}, stop: stopAdapter, isRunning: () => true, getLastError: () => undefined,
       async editMessage() {}, async sendApprovalCard() {},
     });
     daemon.imGatewayManager.bindChannel(platform, `${platform}-chat`, botId, channelId, accountId);
@@ -124,7 +125,7 @@ describe("IM dispatch notifications", () => {
     expect(detail).toMatch(/^检查通过/);
     expect(detail).toMatch(/…$/);
     expect(detail).not.toContain("ghp_");
-    expect(telegram.mock.calls[1]).toEqual(["telegram-chat", feishu.mock.calls[1][1]]);
+    expect(telegram.mock.calls[1].slice(0, 2)).toEqual(["telegram-chat", feishu.mock.calls[1][1]]);
   });
 
   it("localizes inline failures, sanitizes diagnostics, and sends ordinary replies independently", async () => {
@@ -227,6 +228,7 @@ describe("IM dispatch notifications", () => {
       const timedOut = expect(dispatch).rejects.toThrow("超时");
       await vi.advanceTimersByTimeAsync(10_000);
       await timedOut;
+      await vi.advanceTimersByTimeAsync(1);
     } finally {
       vi.useRealTimers();
       releaseWorker();
@@ -234,6 +236,7 @@ describe("IM dispatch notifications", () => {
     await vi.waitFor(() => expect(
       daemon.collabEngine.listMessages(group.id).some((message) => message.content === "Late result")
     ).toBe(true));
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
     expect(send.mock.calls.map(([, text]) => text)).toEqual([
       "Assigned to Reviewer · Review changes",
       "Task timed out · Reviewer · Review changes",
@@ -285,15 +288,97 @@ describe("IM dispatch notifications", () => {
 
     daemon = await start();
     await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
-    expect(send.mock.calls[2]).toEqual([
+    expect(send.mock.calls[2].slice(0, 2)).toEqual([
       "feishu-chat", "任务已取消 · Reviewer · Interrupted task\n\n服务重启时任务中断。",
     ]);
     await stop();
     daemon = await start();
-    await flushImmediate();
-    await daemon.imGatewayManager.sendDispatchNotification({
+    daemon.imGatewayManager.enqueueDispatchResult({
       id: String(dispatch_id), botId: "worker", channelId: group.id, title: task.title, status: "completed",
     }, "Reviewer", "zh-CN");
+    await vi.waitFor(() => {
+      const db = openDaemonDatabase(dbPath);
+      try {
+        expect(db.prepare("SELECT COUNT(*) AS count FROM im_dispatch_outbox").get()?.count).toBe(0);
+      } finally {
+        db.close();
+      }
+    });
     expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it("replays a result settled after the gateways stop, once per binding and after adapter startup", async () => {
+    const { master, group, ctx, task } = seedGroup();
+    daemon.settingsStore.updateSettings({ imGateways: {
+      telegram: { enabled: true, botToken: "test-token" },
+      feishuApps: { upsert: [{
+        id: DEFAULT_FEISHU_ACCOUNT_ID, enabled: true, appId: "cli_0123456789abcdef", appSecret: "test-app-secret",
+      }] },
+    } });
+    let releaseWorker!: () => void;
+    const workerDone = new Promise<void>((resolve) => { releaseWorker = resolve; });
+    let workerStarted = false;
+    mockRuntime(async function* () {
+      workerStarted = true;
+      await workerDone;
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "Result during shutdown" };
+    });
+    let waitForDispatch: Promise<unknown>;
+    const telegram = bind("telegram", master.id, group.id, async () => {
+      expect(daemon.imGatewayManager.listAdapters()).toHaveLength(0);
+      releaseWorker();
+      await waitForDispatch;
+    });
+    const feishu = bind("feishu", master.id, group.id);
+    const dispatch = daemon.collabEngine.sendToBot(ctx, { ...task, waitReply: true });
+    waitForDispatch = dispatch;
+    try {
+      await vi.waitFor(() => expect(workerStarted).toBe(true));
+      await vi.waitFor(() => expect(feishu).toHaveBeenCalledTimes(1));
+    } finally {
+      await stop();
+    }
+    const { dispatch_id } = await dispatch;
+    expect(telegram).toHaveBeenCalledTimes(1);
+    expect(feishu).toHaveBeenCalledTimes(1);
+    const db = openDaemonDatabase(dbPath);
+    try {
+      const rows = db.prepare("SELECT body, attempts FROM im_dispatch_outbox WHERE dispatch_id = ?").all(String(dispatch_id));
+      expect(rows).toHaveLength(2);
+      expect(rows.every(({ body, attempts }) => String(body).includes("Result during shutdown") && attempts === 0)).toBe(true);
+      expect(db.prepare("SELECT terminal_json FROM bot_dispatches WHERE id = ?").get(String(dispatch_id))?.terminal_json)
+        .toContain('"status":"completed"');
+    } finally {
+      db.close();
+    }
+
+    let releaseGateway!: () => void;
+    const gatewayReady = new Promise<void>((resolve) => { releaseGateway = resolve; });
+    const startTelegram = vi.spyOn(TelegramGatewayAdapter.prototype, "start").mockResolvedValue();
+    const startFeishu = vi.spyOn(FeishuGatewayAdapter.prototype, "start").mockReturnValue(gatewayReady);
+    const sendTelegram = vi.spyOn(TelegramGatewayAdapter.prototype, "sendMessage").mockResolvedValue({ messageId: "tg-out" });
+    const sendFeishu = vi.spyOn(FeishuGatewayAdapter.prototype, "sendMessage").mockResolvedValue({ messageId: "fs-out" });
+    daemon = await start();
+    try {
+      await vi.waitFor(() => expect(startFeishu).toHaveBeenCalledTimes(1));
+      expect(startTelegram).toHaveBeenCalledTimes(1);
+      expect(sendTelegram).not.toHaveBeenCalled();
+      expect(sendFeishu).not.toHaveBeenCalled();
+    } finally {
+      releaseGateway();
+    }
+    await vi.waitFor(() => {
+      expect(sendTelegram).toHaveBeenCalledTimes(1);
+      expect(sendFeishu).toHaveBeenCalledTimes(1);
+    });
+    const expectedText = "任务完成 · Reviewer · Review changes\n\nResult during shutdown";
+    expect(sendTelegram.mock.calls[0].slice(0, 2)).toEqual(["telegram-chat", expectedText]);
+    expect(sendFeishu).toHaveBeenCalledWith("feishu-chat", expectedText, expect.objectContaining({ idempotencyKey: expect.any(String) }));
+    await stop();
+    daemon = await start();
+    await vi.waitFor(() => expect(startFeishu).toHaveBeenCalledTimes(2));
+    await flushImmediate();
+    expect(sendTelegram).toHaveBeenCalledTimes(1);
+    expect(sendFeishu).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   DEFAULT_FEISHU_ACCOUNT_ID,
   NO_REPLY_TOKEN,
@@ -8,7 +9,7 @@ import {
   type ImGatewayPlatformStatus,
   type ResolvedUiLocale,
 } from "@haoagent/shared";
-import type { DispatchNotification } from "../core/dispatch-notification.js";
+import type { DispatchNotification, DispatchResultNotification, DispatchStartedNotification } from "../core/dispatch-notification.js";
 import { extractMarkedGroupResultSummary } from "../core/group-execution-helpers.js";
 import type { OutboundSecretGuard } from "../core/outbound-secret-guard.js";
 import type {
@@ -37,6 +38,31 @@ interface ImChannelMappingRow {
   created_at: string;
 }
 
+interface DispatchOutboxRow {
+  dedupe_key: string;
+  mapping_id: string;
+  channel_id: string;
+  dispatch_id: string;
+  body: string;
+  attempts: number;
+}
+
+interface SentMessage {
+  platform: ImPlatform;
+  accountId?: string;
+  externalId: string;
+  messageId: string;
+  kind: string;
+  refId: string;
+}
+
+const DISPATCH_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 120_000];
+const DISPATCH_SHUTDOWN_GRACE_MS = 1_000;
+
+function sentMessageKey(params: Omit<SentMessage, "messageId">, accountId: string): string {
+  return `${params.kind}:${params.refId}:${params.platform}:${accountId}:${params.externalId}`;
+}
+
 function rowToMapping(row: ImChannelMappingRow): ImChannelMapping {
   return {
     id: row.id,
@@ -59,6 +85,10 @@ export class ImGatewayManager {
   private readonly adapters = new Map<string, ImGatewayAdapter>();
   private readonly sentReplyIds = new Set<string>();
   private readonly dispatchSends = new Map<string, Promise<number>>();
+  private readonly dispatchResultAbort = new AbortController();
+  private dispatchResultsPaused = true;
+  private dispatchResultTimer?: NodeJS.Timeout;
+  private dispatchResultFlush?: Promise<void>;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -138,6 +168,7 @@ export class ImGatewayManager {
   }
 
   async stopAll(): Promise<void> {
+    this.pauseDispatchResults();
     const list = Array.from(this.adapters.values());
     this.adapters.clear();
     for (const adapter of list) {
@@ -349,38 +380,26 @@ export class ImGatewayManager {
     }
   }
 
-  recordSentMessage(params: {
-    platform: ImPlatform;
-    accountId?: string;
-    externalId: string;
-    messageId: string;
-    kind: string;
-    refId: string;
-  }): void {
+  recordSentMessage(params: SentMessage): void {
     if (!params.messageId) return;
-    const accountId =
-      params.platform === "feishu" ? params.accountId?.trim() || DEFAULT_FEISHU_ACCOUNT_ID : params.accountId?.trim() || "";
-    const refKey = `${params.kind}:${params.refId}:${params.platform}:${accountId}:${params.externalId}`;
     try {
-      this.db
-        .prepare(
-          `INSERT INTO im_sent_messages (ref_key, platform, account_id, external_id, message_id, kind, ref_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (ref_key) DO UPDATE SET message_id = excluded.message_id, created_at = excluded.created_at`
-        )
-        .run(
-          refKey,
-          params.platform,
-          accountId,
-          params.externalId,
-          params.messageId,
-          params.kind,
-          params.refId,
-          new Date().toISOString()
-        );
+      this.writeSentMessage(params);
     } catch {
       // Ignore optional tracking write errors.
     }
+  }
+
+  private writeSentMessage(params: SentMessage): void {
+    const accountId =
+      params.platform === "feishu" ? params.accountId?.trim() || DEFAULT_FEISHU_ACCOUNT_ID : params.accountId?.trim() || "";
+    this.db.prepare(
+      `INSERT INTO im_sent_messages (ref_key, platform, account_id, external_id, message_id, kind, ref_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (ref_key) DO UPDATE SET message_id = excluded.message_id, created_at = excluded.created_at`
+    ).run(
+      sentMessageKey(params, accountId), params.platform, accountId, params.externalId,
+      params.messageId, params.kind, params.refId, new Date().toISOString()
+    );
   }
 
   listSentMessagesForRef(kind: string, refId: string): Array<{
@@ -413,9 +432,7 @@ export class ImGatewayManager {
     return this.secretGuard ? this.secretGuard.redact(text) : text;
   }
 
-  async sendDispatchNotification(event: DispatchNotification, botName: string, locale: ResolvedUiLocale): Promise<void> {
-    if (!this.listMappingsForChannel(event.channelId).length) return;
-
+  private formatDispatchNotification(event: DispatchNotification, botName: string, locale: ResolvedUiLocale): string {
     // Redact the original text before shortening it so a limit cannot split a credential.
     const title = truncate(this.sanitize(event.title).replace(/\s+/g, " ").trim(), 120)
       || formatMessage("imDispatch.untitled", locale);
@@ -429,19 +446,151 @@ export class ImGatewayManager {
     const detail = event.interrupted
       ? formatMessage("imDispatch.interrupted", locale)
       : summary === NO_REPLY_TOKEN ? "" : truncate(summary, 1200);
-    const text = detail ? `${heading}\n\n${detail}` : heading;
-    const dedupeKey = `dispatch:${event.id}:${started ? "started" : "result"}`;
+    return detail ? `${heading}\n\n${detail}` : heading;
+  }
+
+  async sendDispatchStarted(event: DispatchStartedNotification, botName: string, locale: ResolvedUiLocale): Promise<void> {
+    if (this.dispatchResultsPaused || !this.listMappingsForChannel(event.channelId).length) return;
+    const text = this.formatDispatchNotification(event, botName, locale);
     // A fast task can finish while its assignment is still being sent.
-    const previous = this.dispatchSends.get(event.id);
-    const sending = (previous ?? Promise.resolve(0))
-      .catch(() => 0)
-      .then(() => this.sendToChannel(event.channelId, text, dedupeKey, { persistDedupe: true }));
+    const sending = this.sendToChannel(event.channelId, text, `dispatch:${event.id}:started`, { persistDedupe: true });
     this.dispatchSends.set(event.id, sending);
     try {
       await sending;
     } finally {
       if (this.dispatchSends.get(event.id) === sending) this.dispatchSends.delete(event.id);
     }
+  }
+
+  /** Called synchronously inside the collaboration settlement transaction. */
+  enqueueDispatchResult(event: DispatchResultNotification, botName: string, locale: ResolvedUiLocale): void {
+    if (!this.db.prepare("SELECT 1 FROM im_channel_mappings WHERE channel_id = ?").get(event.channelId)) return;
+    const inserted = this.db.prepare(
+      `INSERT INTO im_dispatch_outbox (dedupe_key, mapping_id, channel_id, dispatch_id, body, next_attempt_at_ms)
+       SELECT ?, id, channel_id, ?, ?, ? FROM im_channel_mappings WHERE channel_id = ?
+       ON CONFLICT (dedupe_key, mapping_id) DO NOTHING`
+    ).run(
+      `dispatch:${event.id}:result`, event.id, this.formatDispatchNotification(event, botName, locale),
+      Date.now(), event.channelId
+    );
+    // The timer cannot run until the synchronous transaction has committed.
+    if (inserted.changes) this.scheduleDispatchResults(0);
+  }
+
+  resumeDispatchResults(): void {
+    if (this.dispatchResultAbort.signal.aborted) return;
+    this.dispatchResultsPaused = false;
+    this.scheduleDispatchResults(0);
+  }
+
+  pauseDispatchResults(): void {
+    this.dispatchResultsPaused = true;
+    clearTimeout(this.dispatchResultTimer);
+    this.dispatchResultTimer = undefined;
+  }
+
+  async closeDispatchResults(): Promise<void> {
+    if (this.dispatchResultAbort.signal.aborted) return;
+    this.pauseDispatchResults();
+    // Give already-issued requests a short chance to persist their receipts.
+    const timeout = new AbortController();
+    try {
+      if (this.dispatchResultFlush) {
+        await Promise.race([this.dispatchResultFlush, delay(DISPATCH_SHUTDOWN_GRACE_MS, undefined, { signal: timeout.signal })]);
+      }
+    } finally {
+      this.dispatchResultAbort.abort();
+      timeout.abort();
+    }
+  }
+
+  private scheduleDispatchResults(waitMs: number): void {
+    if (this.dispatchResultsPaused || this.dispatchResultFlush) return;
+    clearTimeout(this.dispatchResultTimer);
+    this.dispatchResultTimer = setTimeout(() => {
+      this.dispatchResultTimer = undefined;
+      this.dispatchResultFlush = this.flushDispatchResults()
+        .then(() => {
+          this.dispatchResultFlush = undefined;
+          if (this.dispatchResultsPaused) return;
+          const next = this.db.prepare("SELECT MIN(next_attempt_at_ms) AS due FROM im_dispatch_outbox").get()?.due;
+          if (typeof next === "number") this.scheduleDispatchResults(Math.max(0, next - Date.now()));
+        })
+        .catch(() => {
+          this.dispatchResultFlush = undefined;
+          console.warn("[ImGatewayManager] Could not process the dispatch notification outbox.");
+          this.scheduleDispatchResults(DISPATCH_RETRY_DELAYS_MS[0]);
+        });
+    }, waitMs);
+    this.dispatchResultTimer.unref();
+  }
+
+  private async flushDispatchResults(): Promise<void> {
+    const rows = this.db.prepare(
+      `SELECT * FROM im_dispatch_outbox WHERE next_attempt_at_ms <= ?
+       ORDER BY next_attempt_at_ms, rowid LIMIT 16`
+    ).all(Date.now()) as unknown as DispatchOutboxRow[];
+    // A failing adapter must not block delivery to a different binding.
+    const results = await Promise.allSettled(rows.map((row) => this.deliverDispatchResult(row)));
+    if (results.some((result) => result.status === "rejected")) throw new Error("Dispatch outbox write failed");
+  }
+
+  private async deliverDispatchResult(row: DispatchOutboxRow): Promise<void> {
+    const assignment = this.dispatchSends.get(row.dispatch_id);
+    if (assignment) await assignment.catch(() => {});
+    if (this.dispatchResultsPaused) return;
+
+    const mapping = this.db.prepare("SELECT * FROM im_channel_mappings WHERE id = ? AND channel_id = ?")
+      .get(row.mapping_id, row.channel_id) as unknown as ImChannelMappingRow | undefined;
+    const remove = () => this.db.prepare("DELETE FROM im_dispatch_outbox WHERE dedupe_key = ? AND mapping_id = ?")
+      .run(row.dedupe_key, row.mapping_id);
+    if (!mapping) {
+      remove();
+      return;
+    }
+    const accountId = mapping.account_id || (mapping.platform === "feishu" ? DEFAULT_FEISHU_ACCOUNT_ID : "");
+    const receipt = {
+      platform: mapping.platform, externalId: mapping.external_id, accountId, kind: "dispatch", refId: row.dedupe_key,
+    };
+    const alreadySent = this.db.prepare(
+      `SELECT 1 FROM im_sent_messages WHERE kind = ? AND ref_id = ? AND platform = ? AND account_id = ? AND external_id = ?`
+    ).get(receipt.kind, receipt.refId, receipt.platform, receipt.accountId, receipt.externalId);
+    if (alreadySent) {
+      remove();
+      return;
+    }
+
+    const adapter = this.resolveAdapterForRecord(mapping.platform, mapping.account_id);
+    let messageId: string | undefined;
+    try {
+      if (adapter) {
+        const text = this.sanitize(row.body);
+        const idempotencyKey = mapping.platform === "feishu"
+          ? crypto.createHash("sha256").update(sentMessageKey(receipt, accountId)).digest("base64url")
+          : undefined;
+        const sent = await adapter.sendMessage(mapping.external_id, text, {
+          signal: this.dispatchResultAbort.signal, idempotencyKey,
+        });
+        messageId = sent?.messageId;
+      }
+    } catch {
+      // The adapter tracks the provider error. Only the retry state is persisted here.
+    }
+    if (this.dispatchResultAbort.signal.aborted) return;
+    if (messageId) {
+      this.writeSentMessage({ ...receipt, messageId });
+      remove();
+      return;
+    }
+    const retryDelay = DISPATCH_RETRY_DELAYS_MS[row.attempts];
+    this.db.prepare(
+      `UPDATE im_dispatch_outbox SET attempts = attempts + 1, next_attempt_at_ms = ?, body = ?
+       WHERE dedupe_key = ? AND mapping_id = ?`
+    ).run(
+      retryDelay === undefined ? null : Date.now() + retryDelay,
+      retryDelay === undefined ? "" : row.body,
+      row.dedupe_key, row.mapping_id
+    );
   }
 
   async sendToChannel(

@@ -20,6 +20,7 @@ import type {
   ImGatewayAdapter,
   ImInboundAttachment,
   ImInboundMessageEvent,
+  ImSendMessageOptions,
 } from "./types.js";
 
 export interface FeishuWsClientLike {
@@ -981,8 +982,12 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     return this.tenantToken;
   }
 
-  private async sendRawMessage(chatId: string, msgType: string, content: string): Promise<{ messageId: string }> {
+  private async sendRawMessage(
+    chatId: string, msgType: string, content: string, options?: ImSendMessageOptions
+  ): Promise<{ messageId: string }> {
     const token = await this.getTenantAccessToken();
+    const timeout = AbortSignal.timeout(15_000);
+    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     let res: Response;
     try {
       res = await this.fetchImpl(`${this.apiBaseUrl}/open-apis/im/v1/messages?receive_id_type=chat_id`, {
@@ -991,11 +996,12 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
           "content-type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        signal: AbortSignal.timeout(15_000),
+        signal,
         body: JSON.stringify({
           receive_id: chatId,
           msg_type: msgType,
           content,
+          ...(options?.idempotencyKey ? { uuid: options.idempotencyKey } : {}),
         }),
       });
     } catch (err) {
@@ -1018,8 +1024,8 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     return { messageId: data.data?.message_id ?? "" };
   }
 
-  async sendMessage(chatId: string, text: string): Promise<{ messageId: string }> {
-    return this.sendRawMessage(chatId, "text", JSON.stringify({ text }));
+  async sendMessage(chatId: string, text: string, options?: ImSendMessageOptions): Promise<{ messageId: string }> {
+    return this.sendRawMessage(chatId, "text", JSON.stringify({ text }), options);
   }
 
   async editMessage(_chatId: string, messageId: string, text: string): Promise<void> {

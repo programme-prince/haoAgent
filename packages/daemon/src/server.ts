@@ -1296,14 +1296,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     };
   };
   let imConfigGeneration = 0;
+  let imGatewaysClosing = false;
   let initialImGatewaySetup: Promise<void> | undefined;
   const reconfigureImGateways = async (): Promise<void> => {
+    if (imGatewaysClosing) return;
     const gen = ++imConfigGeneration;
     await imGatewayManager.stopAll().catch(() => {});
     if (gen !== imConfigGeneration) return;
     const prefs = settingsStore.getSettings().imGateways;
-    if (!prefs) return;
-    if (prefs.telegram.enabled && prefs.telegram.botToken) {
+    if (prefs?.telegram.enabled && prefs.telegram.botToken) {
       imGatewayManager.registerAdapter(
         new TelegramGatewayAdapter({
           botToken: prefs.telegram.botToken,
@@ -1333,7 +1334,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         })
       );
     }
-    for (const app of prefs.feishuApps) {
+    for (const app of prefs?.feishuApps ?? []) {
       if (!app.enabled || !app.appId || !app.appSecret) continue;
       imGatewayManager.registerAdapter(
         new FeishuGatewayAdapter({
@@ -1385,6 +1386,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     }
     if (gen === imConfigGeneration) {
       await imGatewayManager.startAll().catch(() => {});
+      if (gen === imConfigGeneration && prefs?.notifyOnDispatch !== false) imGatewayManager.resumeDispatchResults();
     }
   };
   const stallInFlight = new Set<string>();
@@ -1437,13 +1439,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     rearviewLedger,
     userHooksRunner,
     mcpOAuthManager,
-    onDispatchNotification: async (event) => {
+    onDispatchStarted: async (event) => {
       const settings = settingsStore.getSettings();
       if (settings.imGateways?.notifyOnDispatch === false) return;
       if (initialImGatewaySetup) await initialImGatewaySetup;
       const botName = botRegistry.getBot(event.botId)?.name || event.botId;
       const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
-      await imGatewayManager.sendDispatchNotification(event, botName, locale);
+      await imGatewayManager.sendDispatchStarted(event, botName, locale);
+    },
+    enqueueDispatchResult: (event) => {
+      const settings = settingsStore.getSettings();
+      if (settings.imGateways?.notifyOnDispatch === false) return;
+      const botName = botRegistry.getBot(event.botId)?.name || event.botId;
+      const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+      imGatewayManager.enqueueDispatchResult(event, botName, locale);
     },
     listProjects,
   });
@@ -5412,6 +5421,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
   if (dbPath !== ":memory:") {
     initialImGatewaySetup = reconfigureImGateways().catch(() => {});
+  } else {
+    imGatewayManager.resumeDispatchResults();
   }
   collabEngine.recoverCollaboration();
   automationEngine.recoverInterruptedRuns();
@@ -5476,6 +5487,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore,
     notificationService,
     async close() {
+      imGatewaysClosing = true;
+      imConfigGeneration++;
+      imGatewayManager.pauseDispatchResults();
       clearInterval(checkpointCleanup);
       clearInterval(swarmStallTimer);
       clearTimeout(autoArchiveInitialTimer);
@@ -5488,7 +5502,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       chromeRelayHub.detach();
       for (const socket of chromeRelaySockets.clients) socket.terminate();
       await new Promise<void>(resolve => chromeRelaySockets.close(() => resolve()));
-      imConfigGeneration++;
       await imGatewayManager.stopAll().catch(() => {});
       ssh.dispose();
       for (const socket of sshSockets.clients) socket.terminate();
@@ -5511,6 +5524,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         server.closeAllConnections?.();
       });
       await agentHistory.close();
+      await imGatewayManager.closeDispatchResults();
       if (dbPath !== ":memory:") {
         try {
           db.exec("PRAGMA wal_checkpoint(TRUNCATE)");

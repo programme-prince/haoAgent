@@ -7,3 +7,9 @@ export interface DispatchNotification {
   detail?: string;
   interrupted?: boolean;
 }
+
+export type DispatchResultNotification = DispatchNotification & {
+  status: Exclude<DispatchNotification["status"], "started">;
+};
+
+export type DispatchStartedNotification = DispatchNotification & { status: "started" };
