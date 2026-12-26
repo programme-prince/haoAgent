@@ -149,7 +149,19 @@ export function isLinkedHistorySession(channel: Pick<ChannelRecord, "session">):
 }
 
 function normalizeWorkspacePath(value?: string): string {
-  return (value ?? "").trim().replace(/[\\/]+$/, "").toLowerCase();
+  const trimmed = (value ?? "").trim();
+  // The workspace can be on a different OS than the UI.
+  const isWindowsPath = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/])/i.test(trimmed);
+  const normalized = isWindowsPath ? trimmed.replaceAll("\\", "/").toLowerCase() : trimmed;
+  return normalized.replace(/([^/])\/+$/, "$1");
+}
+
+export function normalizeStoredProjectWorktreeKey(key: string): string {
+  const marker = ":wt:";
+  const markerIndex = key.indexOf(marker);
+  if (markerIndex === -1) return key;
+  const workspaceStart = markerIndex + marker.length;
+  return key.slice(0, workspaceStart) + normalizeWorkspacePath(key.slice(workspaceStart));
 }
 
 function workspaceBasename(value?: string): string {
