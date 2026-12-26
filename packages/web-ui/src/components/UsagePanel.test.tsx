@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { BotConfig, TokenMilestonesResponse } from "@haoagent/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -150,6 +153,43 @@ describe("UsagePanel subcomponents", () => {
     );
     expect(expandedHtml).toContain('aria-expanded="true"');
     expect(expandedHtml).toContain("token-wall-grid");
+    expect(expandedHtml).toContain("--wall-index:0");
+    expect(expandedHtml).toContain("--wall-index:1");
+    expect(expandedHtml).toContain("--wall-aura-secondary:");
+    expect(expandedHtml).toContain("token-wall-medal-art");
+    // Sheen overlay is rendered only for unlocked medals (2 unlocked in sampleMilestones).
+    expect(expandedHtml.match(/class="token-wall-sheen"/g)).toHaveLength(2);
+    expect(expandedHtml).toContain("is-current");
+    expect(expandedHtml).toContain("is-next");
+    expect(expandedHtml).toContain("is-locked");
+  });
+
+  it("defines badge wall entrance, ambient, interaction, and reduced-motion CSS rules", () => {
+    const cssPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "token-badges.css");
+    const css = fs.readFileSync(cssPath, "utf8");
+    for (const keyframe of [
+      "token-wall-container-enter",
+      "token-wall-card-enter",
+      "token-wall-medal-pop",
+      "token-wall-check-pop",
+      "token-wall-sheen-sweep",
+      "token-wall-sheen-hover",
+      "token-wall-aura-breathe",
+      "token-wall-current-aura-breathe",
+      "token-wall-current-rim",
+      "token-wall-halo-spin",
+      "token-wall-charge-breathe",
+      "token-wall-charge-ripple",
+    ]) {
+      expect(css, keyframe).toContain(`@keyframes ${keyframe}`);
+    }
+    const reducedBlock = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(reducedBlock).toContain(".token-wall");
+    expect(reducedBlock).toContain(".token-wall-card");
+    expect(reducedBlock).toContain(".token-wall-sheen::before");
+    expect(reducedBlock).toContain(".token-wall-card.is-current .token-wall-medal::before");
+    expect(reducedBlock).toContain(".token-wall-card.is-next .token-wall-medal::before");
+    expect(reducedBlock).toContain("animation: none;");
   });
 
   it("renders dismissible active filter chips and clear action only when filters are active", () => {

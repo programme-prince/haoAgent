@@ -114,7 +114,7 @@ export function TokenBadgeWall({
       </div>
 
       <div className="token-wall-grid">
-        {milestones.map((def) => {
+        {milestones.map((def, index) => {
           const status = data.milestones.find((m) => m.id === def.id);
           const unlocked = Boolean(status?.unlocked);
           const isNext = !unlocked && nextLocked?.id === def.id;
@@ -141,8 +141,10 @@ export function TokenBadgeWall({
               style={
                 {
                   "--wall-aura": palette.auraPrimary,
+                  "--wall-aura-secondary": palette.auraSecondary,
                   "--wall-pill-bg": palette.accentPillBg,
                   "--wall-pill-text": palette.accentPillText,
+                  "--wall-index": index,
                 } as React.CSSProperties
               }
               onClick={() => onOpenBadge(def.id)}
@@ -165,8 +167,10 @@ export function TokenBadgeWall({
                   tierId={def.id}
                   size={68}
                   stars={stars}
+                  className="token-wall-medal-art"
                   customLabel={showLiveBadge ? formatLiveMedallionLabel(data.totalTokens) : undefined}
                 />
+                {unlocked && <span className="token-wall-sheen" aria-hidden="true" />}
                 {unlocked && (
                   <span className="token-wall-check" aria-hidden="true">
                     <IconCheck size={10} />
