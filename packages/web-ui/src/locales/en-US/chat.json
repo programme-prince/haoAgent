@@ -301,13 +301,17 @@
     "notWritten": "Not written yet",
     "notExecuted": "Not executed yet",
     "proposed": "Proposed: ",
+    "proposedBy": "Proposed by {{botName}}",
     "willUpdateSameName": "Will update existing config",
+    "envKeys": "Environment variables: {{keys}}",
+    "headerKeys": "Headers: {{keys}}",
     "editFeedbackDraft": "Edit feedback draft",
     "selectedToast": "Selected: {{option}}",
     "mcpConfiguredToast": "MCP configured (takes effect in new sessions or after reset)",
     "executedToast": "Executed proposal: {{title}}",
     "confirmConfigure": "Confirm & configure",
     "confirmExecute": "Confirm & execute",
+    "confirmDecision": "Confirm selection",
     "rejectedToast": "Proposal rejected",
     "reject": "Reject"
   },
@@ -455,8 +459,20 @@
   "approvals": {
     "regionAria": "Pending confirmations",
     "requestConfirm": "requests confirmation: {{summary}}",
+    "requestHeading": "{{botName}} requests confirmation",
+    "submitOption": "Submit selection",
     "allow": "Allow",
     "deny": "Deny"
+  },
+  "prompts": {
+    "queueAria": "Pending questions and confirmations",
+    "position": "{{current}} of {{total}}",
+    "previous": "Previous prompt",
+    "next": "Next prompt",
+    "openSession": "Open source session",
+    "submitting": "Submitting…",
+    "actionFailed": "Could not submit the response.",
+    "expired": "This request has already been handled or expired."
   },
   "mention": {
     "menuAria": "Select member to mention",

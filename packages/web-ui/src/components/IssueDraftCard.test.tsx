@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { BotConfig, OfferRecord } from "@haoagent/shared";
+import type { OfferRecord } from "@haoagent/shared";
 import { IssueDraftCard } from "./IssueDraftCard.js";
 
 function makeOffer(id: string, title: string, body: string): OfferRecord {
@@ -22,24 +22,17 @@ function makeOffer(id: string, title: string, body: string): OfferRecord {
 
 describe("IssueDraftCard", () => {
   it("renders bottom AskUserQuestion-styled card with inline fields and GitHub action", () => {
-    const botMap = new Map<string, BotConfig>([
-      ["bot1", { id: "bot1", name: "浩总管" } as BotConfig],
-    ]);
     const html = renderToStaticMarkup(
       <IssueDraftCard
-        offers={[
-          makeOffer("ofr_1", "群聊绑定项目建议", "### 复现步骤\n1. 新建群聊"),
-          makeOffer("ofr_2", "另一个建议", "### 说明\n细节"),
-        ]}
-        botMap={botMap}
+        offer={makeOffer("ofr_1", "群聊绑定项目建议", "### 复现步骤\n1. 新建群聊")}
+        botName="浩总管"
         onResolved={() => {}}
         onOpenFullEditor={() => {}}
       />
     );
 
-    expect(html).toContain("user-question-form issue-draft-card");
+    expect(html).toContain("user-question-form");
     expect(html).toContain("浩总管 起草了产品反馈 Issue");
-    expect(html).toContain("1 / 2");
     expect(html).toContain("群聊绑定项目建议");
     expect(html).toContain("复现步骤");
     expect(html).toContain("https://github.com/programme-prince/haoAgent/issues/new?");

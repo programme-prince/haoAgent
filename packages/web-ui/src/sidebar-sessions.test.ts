@@ -6,6 +6,7 @@ import {
   formatSubsessionToggleTitle,
   isBotPrimarySession,
   isLinkedHistorySession,
+  normalizeStoredProjectWorktreeKey,
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
   resolveProjectSessionGrouping,
@@ -222,7 +223,7 @@ describe("sidebar-sessions helpers", () => {
     const mainSessionA = makeChannel({
       id: "ch_main_a",
       memberBotIds: ["maomao"],
-      workspaceRoot: root,
+      workspaceRoot: "d:/desktop/Agent/haoAgent/",
     });
     const mainSessionB = makeChannel({
       id: "ch_main_b",
@@ -263,6 +264,49 @@ describe("sidebar-sessions helpers", () => {
         ids: ["ch_wt_b"],
       },
     ]);
+  });
+
+  it.each([
+    {
+      kind: "drive-letter",
+      root: "D:\\Desktop\\Agent\\haoAgent",
+      backslashPath: "D:\\Desktop\\Agent\\haoAgent\\.haoagent\\worktrees\\haohao-ci-daemon-locale",
+      forwardSlashPath: "d:/desktop/Agent/haoAgent/.haoagent/worktrees/HAOHAO-ci-daemon-locale/",
+    },
+    {
+      kind: "UNC",
+      root: "\\\\server\\share\\haoAgent",
+      backslashPath: "\\\\server\\share\\haoAgent\\worktrees\\haohao-ci-daemon-locale\\",
+      forwardSlashPath: "//SERVER/share/haoAgent/worktrees/haohao-ci-daemon-locale",
+    },
+  ])("groups equivalent $kind paths into one worktree", ({ root, backslashPath, forwardSlashPath }) => {
+    const worktreeBranch = "haohao/ci-daemon-locale";
+    const rows = [
+      makeChannel({ id: "ch_wt_backslash", workspaceRoot: backslashPath, worktreeBranch }),
+      makeChannel({ id: "ch_wt_forward_slash", workspaceRoot: forwardSlashPath, worktreeBranch }),
+    ];
+
+    const model = buildProjectSidebarModel({ project: { root }, allSessions: rows, visibleRows: rows });
+
+    expect(model.hasWorktrees).toBe(true);
+    expect(model.groups).toHaveLength(1);
+    expect(model.groups[0]).toMatchObject({ label: worktreeBranch, isWorktree: true, rows });
+
+    const legacyKey = `project:wt:${backslashPath.replace(/[\\/]+$/, "").toLowerCase()}`;
+    expect(normalizeStoredProjectWorktreeKey(legacyKey)).toBe(`project:${model.groups[0].key}`);
+  });
+
+  it("preserves case and literal backslashes in POSIX workspace paths", () => {
+    const root = "/srv/project";
+    const rows = [
+      makeChannel({ id: "ch_wt_uppercase", workspaceRoot: `${root}/worktrees/Feature` }),
+      makeChannel({ id: "ch_wt_lowercase", workspaceRoot: `${root}/worktrees/feature/` }),
+      makeChannel({ id: "ch_wt_backslash", workspaceRoot: `${root}/worktrees\\feature` }),
+    ];
+
+    const model = buildProjectSidebarModel({ project: { root }, allSessions: rows, visibleRows: rows });
+
+    expect(model.groups.map((group) => group.rows)).toEqual(rows.map((row) => [row]));
   });
 
   it("identifies sessions restored from external agent history so they can hide Bot avatars", () => {

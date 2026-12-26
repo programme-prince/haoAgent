@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { BrowserChatCapturePayload } from "./BrowserPreviewPane.js";
+import { PromptCard } from "./PromptCard.js";
 import { MAX_MIB, MAX_SECONDS, recordPreview, type CaptureFrame, type PreviewGuest } from "./preview-recording.js";
 import "./preview-recording.css";
 
@@ -84,26 +85,19 @@ export function PreviewRecorder(props: {
         </svg>
       </button>
       {(phase === "confirm" || phase === "review") && (
-        <dialog className="preview-recording-dialog" ref={dialog} onCancel={discard}
+        <dialog className="prompt-modal preview-recording-dialog" ref={dialog} onCancel={discard}
           aria-label={clip ? t("previewRecorder.reviewTitle") : t("previewRecorder.recordAria")}>
-          <strong>{clip ? t("previewRecorder.reviewHeading", { size: (clip.file.size / 1024 / 1024).toFixed(2) }) : t("previewRecorder.recordAria")}</strong>
-          {clip ? (
-            <>
-              <video src={clipUrl} controls muted playsInline />
-              <p>{clip.channelId && props.onAttach
-                ? t("previewRecorder.reviewCanAttach")
-                : t("previewRecorder.reviewLocalOnly")}</p>
-            </>
-          ) : (
-            <p>{t("previewRecorder.confirmHint", { seconds: MAX_SECONDS, mib: MAX_MIB })}</p>
-          )}
-          <div className="preview-recording-actions">
-            <button type="button" className="btn" onClick={discard}>{clip ? t("previewRecorder.discard") : t("previewRecorder.cancel")}</button>
-            {clip ? (
+          <PromptCard
+            label={clip ? t("previewRecorder.reviewTitle") : t("previewRecorder.recordAria")}
+            heading={clip ? t("previewRecorder.reviewHeading", { size: (clip.file.size / 1024 / 1024).toFixed(2) }) : t("previewRecorder.recordAria")}
+            secondaryAction={(
+              <button type="button" className="btn ghost xs" onClick={discard}>{clip ? t("previewRecorder.discard") : t("previewRecorder.cancel")}</button>
+            )}
+            actions={clip ? (
               <>
-                <a className="btn" href={clipUrl} download={clip.file.name}>{t("previewRecorder.saveLocal")}</a>
+                <a className="btn xs" href={clipUrl} download={clip.file.name}>{t("previewRecorder.saveLocal")}</a>
                 {clip.channelId && props.onAttach && (
-                  <button type="button" className="btn primary" onClick={() => {
+                  <button type="button" className="btn primary xs" onClick={() => {
                     if (!clip.channelId || clip.channelId !== props.channelId) return;
                     props.onAttach?.({ recording: { file: clip.file, channelId: clip.channelId } });
                     discard();
@@ -111,9 +105,20 @@ export function PreviewRecorder(props: {
                 )}
               </>
             ) : (
-              <button type="button" className="btn primary" disabled={props.disabled} onClick={start}>{t("previewRecorder.startRecording")}</button>
+              <button type="button" className="btn primary xs" disabled={props.disabled} onClick={start}>{t("previewRecorder.startRecording")}</button>
             )}
-          </div>
+          >
+            {clip ? (
+              <>
+                <video src={clipUrl} controls muted playsInline />
+                <p className="question-detail">{clip.channelId && props.onAttach
+                  ? t("previewRecorder.reviewCanAttach")
+                  : t("previewRecorder.reviewLocalOnly")}</p>
+              </>
+            ) : (
+              <p className="question-detail">{t("previewRecorder.confirmHint", { seconds: MAX_SECONDS, mib: MAX_MIB })}</p>
+            )}
+          </PromptCard>
         </dialog>
       )}
     </>

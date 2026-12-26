@@ -49,6 +49,7 @@ describe("haoAgent workbench architecture upgrade", () => {
       watchMemoryFiles: false,
       startAutomationScheduler: false,
     });
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
   });
 
   afterEach(async () => {
@@ -66,6 +67,27 @@ describe("haoAgent workbench architecture upgrade", () => {
     const response = await callHubTool(daemon.baseUrl, token, "propose_action", draft);
     expect(response.isError).toBeFalsy();
     expect(daemon.offerHub.listOffers({ channelId, status: "pending" })).toMatchObject([draft]);
+  });
+
+  it("returns every pending offer to the composer beyond the default listing limit", async () => {
+    const bot = daemon.botRegistry.createBot(CreateBotInputSchema.parse({
+      id: "offer_queue_bot", name: "Offer queue", role: "Test", persona: "Test", runtimeType: "mock",
+    }));
+    const channelId = `ch_dm_${bot.id}`;
+    const proposals = Array.from({ length: 55 }, (_, index) => daemon.offerHub.createOffer({
+      kind: "create_bot", botId: bot.id, channelId, title: `Proposal ${index}`,
+    }));
+    daemon.offerHub.resolveOffer(proposals[0].id, { status: "rejected" });
+
+    const list = async (query: string) => {
+      const response = await fetch(`${daemon.baseUrl}/api/v1/offers?${query}`);
+      expect(response.status).toBe(200);
+      return (await response.json()).offers as { id: string }[];
+    };
+    expect(await list("status=pending")).toHaveLength(50);
+    const offers = await list("status=pending&allPending=1");
+    expect(offers).toHaveLength(54);
+    expect(offers.map(offer => offer.id).sort()).toEqual(proposals.slice(1).map(offer => offer.id).sort());
   });
 
   it("syncs bot skills/ to .claude/skills and .agents/skills and cleans dangling links", () => {

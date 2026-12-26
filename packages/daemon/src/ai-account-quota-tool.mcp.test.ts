@@ -62,6 +62,7 @@ describe("list_agent_quotas MCP tool", () => {
       aiAccountEnv: {},
     });
     daemonsToClose.push(daemon);
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
 
     // Seed a claude-sdk managed account with quota via the store API.
     const homeDir = path.join(temp, "home");
@@ -126,6 +127,7 @@ describe("list_agent_quotas MCP tool", () => {
       aiAccountEnv: {},
     });
     daemonsToClose.push(daemon);
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
 
     const bot = daemon.botRegistry.createBot({
       id: "quota_bot2",
@@ -180,6 +182,7 @@ describe("list_agent_quotas MCP tool", () => {
       aiAccountEnv: {},
     });
     daemonsToClose.push(daemon);
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
 
     const bot = daemon.botRegistry.createBot({
       id: "quota_bot3",
@@ -260,6 +263,7 @@ describe("list_agent_quotas MCP tool", () => {
       aiAccountEnv: {},
     });
     daemonsToClose.push(daemon);
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
 
     const bot = daemon.botRegistry.createBot({
       id: "quota_bot4",

@@ -56,6 +56,7 @@ describe("Dual-scope SQLite Memory HTTP API & Hub MCP v2 tools", () => {
       startAutomationScheduler: false,
       watchMemoryFiles: false,
     });
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
   });
 
   afterEach(async () => {
