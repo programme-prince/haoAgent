@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolve } from "node:path";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { WindowInventory } from "@haoagent/shared";
-import { WindowOccupancy } from "./core/window-occupancy.js";
+import { WINDOW_OCCUPANCY_REASON, WindowOccupancy } from "./core/window-occupancy.js";
 
 const target = { channelId: "a", cwd: process.cwd() };
 const row = { ...target, dirty: false };
@@ -39,22 +41,41 @@ describe("window occupancy", () => {
     expect(guard.reasons(target)).toHaveLength(1);
   });
 
-  it("covers overlapping workspaces, hidden dirty tabs and PTYs", () => {
-    const guard = new WindowOccupancy();
-    guard.connect({}, main.id);
-    guard.connect({}, child.id);
-    guard.receive(report(1, main, { ...child, workspaces: [
-      { ...child.workspaces[0], cwd: resolve(".."), dirty: true },
-      { ...row, terminal: true },
-    ] }));
-    expect(guard.reasons(target)).toEqual(expect.arrayContaining([
-      "独立窗口占用工作区", "窗口有活动终端", "窗口有未保存编辑", "其他会话窗口共享工作区",
-    ]));
-    guard.receive(report(2, main, { ...child, workspaces: [{ ...child.workspaces[0], cwd: resolve("../shared") }] }));
-    expect(guard.reasons(target)).toEqual([]);
-    guard.receive(report(3, { ...main, workspaces: [{ ...row, dirty: true }] }, child));
-    expect(guard.reasons(target)).toContain("窗口有未保存编辑");
-    expect(guard.reasons({ ...target, cwd: resolve("..") })).toContain("窗口工作区已变化");
+  it("covers overlapping workspaces, hidden dirty tabs and PTYs", async () => {
+    // Build a fixed repo-like directory tree so containment assertions never
+    // depend on where vitest happens to run or which sibling directories exist.
+    const root = await mkdtemp(join(tmpdir(), "hao-occupancy-"));
+    const workspace = join(root, "workspace");
+    const childDir = join(workspace, "packages", "child");
+    const siblingDir = join(workspace, "packages", "sibling");
+    const sharedDir = join(workspace, "shared");
+    await mkdir(childDir, { recursive: true });
+    await mkdir(siblingDir, { recursive: true });
+    await mkdir(sharedDir, { recursive: true });
+    try {
+      const target = { channelId: "a", cwd: childDir };
+      const row = { ...target, dirty: false };
+      const main = { id: "main", channelId: "", ready: true, workspaces: [row] };
+      const child = { id: "child", channelId: "b", ready: true, workspaces: [{ ...row, channelId: "b" }] };
+      const guard = new WindowOccupancy();
+      guard.connect({}, main.id);
+      guard.connect({}, child.id);
+      guard.receive(report(1, main, { ...child, workspaces: [
+        { ...child.workspaces[0], cwd: workspace, dirty: true },
+        { ...row, terminal: true },
+      ] }));
+      expect(guard.reasons(target)).toEqual(expect.arrayContaining([
+        WINDOW_OCCUPANCY_REASON.standaloneWindow, WINDOW_OCCUPANCY_REASON.activeTerminal,
+        WINDOW_OCCUPANCY_REASON.unsavedEdits, WINDOW_OCCUPANCY_REASON.sharedByOtherSession,
+      ]));
+      guard.receive(report(2, main, { ...child, workspaces: [{ ...child.workspaces[0], cwd: sharedDir }] }));
+      expect(guard.reasons(target)).toEqual([]);
+      guard.receive(report(3, { ...main, workspaces: [{ ...row, dirty: true }] }, child));
+      expect(guard.reasons(target)).toContain(WINDOW_OCCUPANCY_REASON.unsavedEdits);
+      expect(guard.reasons({ ...target, cwd: workspace })).toContain(WINDOW_OCCUPANCY_REASON.workspaceChanged);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("blocks an old client even after its connection disappears", () => {
