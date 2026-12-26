@@ -10,7 +10,7 @@ export function getActiveDesktopLocale(): ResolvedUiLocale {
   return activeLocale;
 }
 
-const DESKTOP_STRINGS = {
+export const DESKTOP_STRINGS = {
   "zh-CN": {
     "menu.toggleMaximize": "最大化 / 还原",
     "menu.edit.cut": "剪切",
@@ -119,6 +119,12 @@ const DESKTOP_STRINGS = {
     "browser.jsError": "JS 执行异常",
     "browser.unsupportedAction": "不支持的浏览器操作：{{action}}",
     "browser.dialogBlocked": "页面弹出了 {{type}} 对话框：{{message}}",
+    "browser.pickExtensionDirTitle": "选择已解压扩展目录",
+    "browser.loadExtensionFailed": "加载扩展失败",
+    "browser.relaunchAdminWindowsOnly": "仅 Windows 支持以管理员身份重启",
+    "browser.passwordVaultInvalidOrigin": "请输入有效的 http:// 或 https:// 站点地址",
+    "browser.passwordVaultEmptyPassword": "密码不能为空",
+    "browser.passwordVaultSaveFailed": "保存密码失败",
     "browser.cdpTimeout": "CDP 命令超时: {{method}} ({{ms}}ms)",
     "browser.loginRequired": "当前页面需要登录，请在内置浏览器标签中手动登录，或点击导入浏览器 Cookie。",
     "browser.redirectedToLogin": "当前页面已跳转至登录页，请在内置浏览器中完成登录后重试。",
@@ -268,6 +274,12 @@ const DESKTOP_STRINGS = {
     "browser.jsError": "JavaScript execution error",
     "browser.unsupportedAction": "Unsupported browser action: {{action}}",
     "browser.dialogBlocked": "Page opened a {{type}} dialog: {{message}}",
+    "browser.pickExtensionDirTitle": "Select unpacked extension directory",
+    "browser.loadExtensionFailed": "Failed to load extension",
+    "browser.relaunchAdminWindowsOnly": "Relaunching as administrator is only supported on Windows",
+    "browser.passwordVaultInvalidOrigin": "Enter a valid http:// or https:// site address",
+    "browser.passwordVaultEmptyPassword": "Password cannot be empty",
+    "browser.passwordVaultSaveFailed": "Failed to save password",
     "browser.cdpTimeout": "CDP command timed out: {{method}} ({{ms}}ms)",
     "browser.loginRequired": "This page requires sign-in. Sign in manually in the built-in browser tab or import browser cookies.",
     "browser.redirectedToLogin": "Redirected to a sign-in page. Sign in inside the built-in browser and retry.",

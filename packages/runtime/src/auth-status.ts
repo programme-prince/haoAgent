@@ -9,8 +9,55 @@ import type { RuntimeAuthStatus } from "@haoagent/shared";
 export interface RuntimeAuthProbeResult {
   authStatus: RuntimeAuthStatus;
   authLabel?: string;
+  /** Structured locale key for the label (rendered by web-ui before `authLabel`). */
+  authLabelCode?: string;
   authDetail?: string;
+  /** Structured locale key + params for the detail (rendered by web-ui before `authDetail`). */
+  authDetailCode?: string;
+  authDetailParams?: Record<string, string | number>;
+  /** Optional structured suffix locale key appended to `authDetail` (e.g. built-in free models). */
+  authDetailSuffixCode?: string;
 }
+
+/** Stable locale keys shared with the web-ui `errors.json` locale files (`runtime.auth.*`). */
+export const AuthLabelCodes = {
+  signedIn: "runtime.auth.signedIn",
+  signedInWith: "runtime.auth.signedInWith",
+  signedOut: "runtime.auth.signedOut",
+  customApi: "runtime.auth.customApi",
+  apiKey: "runtime.auth.apiKey",
+  credentialsConfigured: "runtime.auth.credentialsConfigured",
+  free: "runtime.auth.free",
+} as const;
+
+export const AuthDetailCodes = {
+  officialSignedInWith: "runtime.auth.detail.officialSignedInWith",
+  officialSignedIn: "runtime.auth.detail.officialSignedIn",
+  officialLocalCreds: "runtime.auth.detail.officialLocalCreds",
+  officialLocalAuthJson: "runtime.auth.detail.officialLocalAuthJson",
+  signedOut: "runtime.auth.detail.signedOut",
+  anthropicApiKey: "runtime.auth.detail.anthropicApiKey",
+  authTokenApiKey: "runtime.auth.detail.authTokenApiKey",
+  apiKeyToken: "runtime.auth.detail.apiKeyToken",
+  thirdParty: "runtime.auth.detail.thirdParty",
+  customProvider: "runtime.auth.detail.customProvider",
+  customProviderWithHost: "runtime.auth.detail.customProviderWithHost",
+  openaiApiKey: "runtime.auth.detail.openaiApiKey",
+  openaiApiKeyWithSuffix: "runtime.auth.detail.openaiApiKeyWithSuffix",
+  openaiApiKeyAuthJson: "runtime.auth.detail.openaiApiKeyAuthJson",
+  envOpenaiApiKey: "runtime.auth.detail.envOpenaiApiKey",
+  signedInOpenCodeWith: "runtime.auth.detail.signedInOpenCodeWith",
+  signedInOpenCodeWithProviders: "runtime.auth.detail.signedInOpenCodeWithProviders",
+  signedInOpenCodeWithProvidersMore: "runtime.auth.detail.signedInOpenCodeWithProvidersMore",
+  providersConfigured: "runtime.auth.detail.providersConfigured",
+  providersConfiguredMore: "runtime.auth.detail.providersConfiguredMore",
+  configuredPreview: "runtime.auth.detail.configuredPreview",
+  configuredPreviewMore: "runtime.auth.detail.configuredPreviewMore",
+  envApiKey: "runtime.auth.detail.envApiKey",
+  noCredentials: "runtime.auth.detail.noCredentials",
+  openCodeFreeOnly: "runtime.auth.detail.openCodeFreeOnly",
+  withBuiltInFreeModels: "runtime.auth.detail.withBuiltInFreeModels",
+} as const;
 
 const ANSI_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;
 
@@ -72,6 +119,28 @@ function readClaudeSettingsEnv(configDir: string): Record<string, string> {
   return result;
 }
 
+/** Reusable configured-via-custom-endpoint result (legacy strings kept for old clients). */
+function thirdPartyConfigured(customHost: string | null): RuntimeAuthProbeResult {
+  return {
+    authStatus: "configured",
+    authLabel: "自定义接口",
+    authLabelCode: AuthLabelCodes.customApi,
+    authDetail: `第三方接口（${customHost}），非官方账号`,
+    authDetailCode: AuthDetailCodes.thirdParty,
+    authDetailParams: { host: customHost ?? "" },
+  };
+}
+
+function apiKeyTokenConfigured(): RuntimeAuthProbeResult {
+  return {
+    authStatus: "configured",
+    authLabel: "API Key",
+    authLabelCode: AuthLabelCodes.apiKey,
+    authDetail: "已配置 API Key / Token",
+    authDetailCode: AuthDetailCodes.apiKeyToken,
+  };
+}
+
 export function parseClaudeAuthStatusOutput(raw: string): RuntimeAuthProbeResult | null {
   const cleaned = stripAnsi(raw).trim();
   if (!cleaned) return null;
@@ -87,25 +156,56 @@ export function parseClaudeAuthStatusOutput(raw: string): RuntimeAuthProbeResult
         return {
           authStatus: "configured",
           authLabel: "API Key",
+          authLabelCode: AuthLabelCodes.apiKey,
           authDetail: "已配置 Anthropic API Key",
+          authDetailCode: AuthDetailCodes.anthropicApiKey,
         };
       }
       const tag = parsed.email || parsed.authMethod || parsed.apiProvider;
-      return {
-        authStatus: "authenticated",
-        authLabel: "已登录",
-        authDetail: tag ? `官方账号已登录（${tag}）` : "官方账号已登录",
-      };
+      return tag
+        ? {
+            authStatus: "authenticated",
+            authLabel: "已登录",
+            authLabelCode: AuthLabelCodes.signedIn,
+            authDetail: `官方账号已登录（${tag}）`,
+            authDetailCode: AuthDetailCodes.officialSignedInWith,
+            authDetailParams: { account: tag },
+          }
+        : {
+            authStatus: "authenticated",
+            authLabel: "已登录",
+            authLabelCode: AuthLabelCodes.signedIn,
+            authDetail: "官方账号已登录",
+            authDetailCode: AuthDetailCodes.officialSignedIn,
+          };
     }
     if (parsed.loggedIn === false) {
-      return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
+      return {
+        authStatus: "unauthenticated",
+        authLabel: "未登录",
+        authLabelCode: AuthLabelCodes.signedOut,
+        authDetail: "尚未登录",
+        authDetailCode: AuthDetailCodes.signedOut,
+      };
     }
   } catch {
     if (/logged\s+in/i.test(cleaned) && !/not\s+logged\s+in/i.test(cleaned)) {
-      return { authStatus: "authenticated", authLabel: "已登录", authDetail: "官方账号已登录" };
+      return {
+        authStatus: "authenticated",
+        authLabel: "已登录",
+        authLabelCode: AuthLabelCodes.signedIn,
+        authDetail: "官方账号已登录",
+        authDetailCode: AuthDetailCodes.officialSignedIn,
+      };
     }
     if (/not\s+logged\s+in|logged\s+out/i.test(cleaned)) {
-      return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
+      return {
+        authStatus: "unauthenticated",
+        authLabel: "未登录",
+        authLabelCode: AuthLabelCodes.signedOut,
+        authDetail: "尚未登录",
+        authDetailCode: AuthDetailCodes.signedOut,
+      };
     }
   }
   return null;
@@ -127,11 +227,7 @@ export async function probeClaudeAuthStatus(
   const hasLocalOAuthCreds = credKeys.length > 0;
 
   if (hasCustomBaseUrl && (effectiveApiKey || effectiveAuthToken)) {
-    return {
-      authStatus: "configured",
-      authLabel: "自定义接口",
-      authDetail: `第三方接口（${customHost}），非官方账号`,
-    };
+    return thirdPartyConfigured(customHost);
   }
 
   try {
@@ -143,11 +239,7 @@ export async function probeClaudeAuthStatus(
     const parsed = parseClaudeAuthStatusOutput(rawOut);
     if (parsed?.authStatus === "authenticated") {
       if (hasCustomBaseUrl) {
-        return {
-          authStatus: "configured",
-          authLabel: "自定义接口",
-          authDetail: `第三方接口（${customHost}），非官方账号`,
-        };
+        return thirdPartyConfigured(customHost);
       }
       // `claude auth status` reports `loggedIn: true, authMethod: "oauth_token"` even when
       // only `ANTHROPIC_AUTH_TOKEN` is injected via settings.json/env without a local OAuth login.
@@ -162,28 +254,22 @@ export async function probeClaudeAuthStatus(
         return {
           authStatus: "configured",
           authLabel: "API Key",
+          authLabelCode: AuthLabelCodes.apiKey,
           authDetail: "已配置认证 Token / API Key（非官方 OAuth 登录）",
+          authDetailCode: AuthDetailCodes.authTokenApiKey,
         };
       }
       return parsed;
     }
     if (parsed?.authStatus === "configured") {
       if (hasCustomBaseUrl) {
-        return {
-          authStatus: "configured",
-          authLabel: "自定义接口",
-          authDetail: `第三方接口（${customHost}），非官方账号`,
-        };
+        return thirdPartyConfigured(customHost);
       }
       return parsed;
     }
     if (parsed?.authStatus === "unauthenticated") {
       if (effectiveApiKey || effectiveAuthToken) {
-        return {
-          authStatus: "configured",
-          authLabel: "API Key",
-          authDetail: "已配置 API Key / Token",
-        };
+        return apiKeyTokenConfigured();
       }
       return parsed;
     }
@@ -192,24 +278,18 @@ export async function probeClaudeAuthStatus(
   }
 
   if (effectiveApiKey || effectiveAuthToken) {
-    return {
-      authStatus: "configured",
-      authLabel: "API Key",
-      authDetail: "已配置 API Key / Token",
-    };
+    return apiKeyTokenConfigured();
   }
   if (hasCustomBaseUrl && hasLocalOAuthCreds) {
-    return {
-      authStatus: "configured",
-      authLabel: "自定义接口",
-      authDetail: `第三方接口（${customHost}），非官方账号`,
-    };
+    return thirdPartyConfigured(customHost);
   }
   if (hasLocalOAuthCreds) {
     return {
       authStatus: "authenticated",
       authLabel: "已登录",
+      authLabelCode: AuthLabelCodes.signedIn,
       authDetail: "已检测到官方本地登录凭证",
+      authDetailCode: AuthDetailCodes.officialLocalCreds,
     };
   }
   return { authStatus: "unknown" };
@@ -260,9 +340,16 @@ export async function probeCodexAuthStatus(
         return {
           authStatus: "configured",
           authLabel: "自定义接口",
+          authLabelCode: AuthLabelCodes.customApi,
           authDetail: host
             ? `自定义供应商（${customInfo.provider} · ${host}）`
             : `自定义供应商（${customInfo.provider}）`,
+          authDetailCode: host
+            ? AuthDetailCodes.customProviderWithHost
+            : AuthDetailCodes.customProvider,
+          authDetailParams: host
+            ? { provider: customInfo.provider, host }
+            : { provider: customInfo.provider },
         };
       }
     }
@@ -282,13 +369,21 @@ export async function probeCodexAuthStatus(
         return {
           authStatus: "configured",
           authLabel: "API Key",
+          authLabelCode: AuthLabelCodes.apiKey,
           authDetail: firstLine || "已配置 OpenAI API Key",
+          ...(firstLine
+            ? {}
+            : { authDetailCode: AuthDetailCodes.openaiApiKey }),
         };
       }
       return {
         authStatus: "authenticated",
         authLabel: "已登录",
+        authLabelCode: AuthLabelCodes.signedIn,
         authDetail: firstLine || "官方账号已登录",
+        ...(firstLine
+          ? {}
+          : { authDetailCode: AuthDetailCodes.officialSignedIn }),
       };
     }
   } catch {
@@ -300,14 +395,18 @@ export async function probeCodexAuthStatus(
     return {
       authStatus: "authenticated",
       authLabel: "已登录",
+      authLabelCode: AuthLabelCodes.signedIn,
       authDetail: "已检测到官方本地凭证（auth.json）",
+      authDetailCode: AuthDetailCodes.officialLocalAuthJson,
     };
   }
   if (authKeys.includes("OPENAI_API_KEY")) {
     return {
       authStatus: "configured",
       authLabel: "API Key",
+      authLabelCode: AuthLabelCodes.apiKey,
       authDetail: "已配置 API Key（auth.json）",
+      authDetailCode: AuthDetailCodes.openaiApiKeyAuthJson,
     };
   }
 
@@ -315,11 +414,19 @@ export async function probeCodexAuthStatus(
     return {
       authStatus: "configured",
       authLabel: "API Key",
+      authLabelCode: AuthLabelCodes.apiKey,
       authDetail: "已配置环境变量 OPENAI_API_KEY",
+      authDetailCode: AuthDetailCodes.envOpenaiApiKey,
     };
   }
 
-  return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
+  return {
+    authStatus: "unauthenticated",
+    authLabel: "未登录",
+    authLabelCode: AuthLabelCodes.signedOut,
+    authDetail: "尚未登录",
+    authDetailCode: AuthDetailCodes.signedOut,
+  };
 }
 
 export interface OpenCodeLocalAuthSnapshot {
@@ -677,25 +784,44 @@ export async function probeOpenCodeAuthStatus(
       return {
         authStatus: "authenticated",
         authLabel: "已登录",
+        authLabelCode: AuthLabelCodes.signedIn,
         authDetail: `已登录 OpenCode 官方账号（${email}）`,
+        authDetailCode: AuthDetailCodes.signedInOpenCodeWith,
+        authDetailParams: { account: email },
       };
     }
     const preview = providers.slice(0, 3).join("、");
-    const suffix = providers.length > 3 ? ` 等 ${providers.length} 项` : "";
+    const hasMore = providers.length > 3;
+    const suffix = hasMore ? ` 等 ${providers.length} 项` : "";
     return {
       authStatus: "authenticated",
       authLabel: "已登录",
+      authLabelCode: AuthLabelCodes.signedIn,
       authDetail: `已登录 OpenCode 官方账号（凭证：${preview}${suffix}）`,
+      authDetailCode: hasMore
+        ? AuthDetailCodes.signedInOpenCodeWithProvidersMore
+        : AuthDetailCodes.signedInOpenCodeWithProviders,
+      authDetailParams: hasMore
+        ? { preview, count: providers.length }
+        : { preview },
     };
   }
 
   if (providers.length > 0) {
     const preview = providers.slice(0, 3).join("、");
-    const suffix = providers.length > 3 ? ` 等 ${providers.length} 项` : "";
+    const hasMore = providers.length > 3;
+    const suffix = hasMore ? ` 等 ${providers.length} 项` : "";
     return {
       authStatus: "configured",
       authLabel: "已配置凭证",
+      authLabelCode: AuthLabelCodes.credentialsConfigured,
       authDetail: `已配置供应商凭证：${preview}${suffix}`,
+      authDetailCode: hasMore
+        ? AuthDetailCodes.providersConfiguredMore
+        : AuthDetailCodes.providersConfigured,
+      authDetailParams: hasMore
+        ? { preview, count: providers.length }
+        : { preview },
     };
   }
 
@@ -703,7 +829,9 @@ export async function probeOpenCodeAuthStatus(
     return {
       authStatus: "unauthenticated",
       authLabel: "未登录",
+      authLabelCode: AuthLabelCodes.signedOut,
       authDetail: "尚未配置供应商凭证",
+      authDetailCode: AuthDetailCodes.noCredentials,
     };
   }
   return { authStatus: "unknown" };
@@ -741,10 +869,22 @@ export async function probeAntigravityAuthStatus(
       return { authStatus: "unknown" };
     }
     if (/logged\s+in|authenticated|signed\s+in/i.test(text) && !/not\s+(logged|signed)\s+in/i.test(text)) {
-      return { authStatus: "authenticated", authLabel: "已登录", authDetail: "官方账号已登录" };
+      return {
+        authStatus: "authenticated",
+        authLabel: "已登录",
+        authLabelCode: AuthLabelCodes.signedIn,
+        authDetail: "官方账号已登录",
+        authDetailCode: AuthDetailCodes.officialSignedIn,
+      };
     }
     if (/not\s+(logged|signed)\s+in|unauthenticated/i.test(text)) {
-      return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
+      return {
+        authStatus: "unauthenticated",
+        authLabel: "未登录",
+        authLabelCode: AuthLabelCodes.signedOut,
+        authDetail: "尚未登录",
+        authDetailCode: AuthDetailCodes.signedOut,
+      };
     }
   } catch (error) {
     const err = error as { stdout?: string; stderr?: string; message?: string };
@@ -763,17 +903,27 @@ export function probePiAuthStatus(
   const keys = readJsonObjectKeys(path.join(resolveAgentHome("pi", { env, home: homeDir }), "auth.json"));
   if (keys.length > 0) {
     const preview = keys.slice(0, 3).join("、");
+    const hasMore = keys.length > 3;
     return {
       authStatus: "configured",
       authLabel: "已配置凭证",
-      authDetail: `已配置供应商凭证：${preview}${keys.length > 3 ? ` 等 ${keys.length} 项` : ""}`,
+      authLabelCode: AuthLabelCodes.credentialsConfigured,
+      authDetail: `已配置供应商凭证：${preview}${hasMore ? ` 等 ${keys.length} 项` : ""}`,
+      authDetailCode: hasMore
+        ? AuthDetailCodes.providersConfiguredMore
+        : AuthDetailCodes.providersConfigured,
+      authDetailParams: hasMore
+        ? { preview, count: keys.length }
+        : { preview },
     };
   }
   if (env.ANTHROPIC_API_KEY?.trim() || env.OPENAI_API_KEY?.trim() || env.GEMINI_API_KEY?.trim()) {
     return {
       authStatus: "configured",
       authLabel: "API Key",
+      authLabelCode: AuthLabelCodes.apiKey,
       authDetail: "已检测到环境变量 API Key",
+      authDetailCode: AuthDetailCodes.envApiKey,
     };
   }
   return { authStatus: "unknown" };

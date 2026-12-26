@@ -1027,11 +1027,21 @@ export class DshAdapter implements AgentRuntimeAdapter {
   ): Promise<RuntimeHealthInfo> {
     const probe = await ensureDshModels(bin, env);
     const models = probe.models.length > 0 ? probe.models : getCachedDshModels(bin);
-    const hint =
-      probe.models.length === 0 && probe.message
-        ? `DSH 在线，但模型目录不可用：${probe.message} 可在 DSH 官方桌面端完成登录后点击「重新探测」。`
-        : base.hint;
-    return { ...base, models, ...(hint ? { hint } : {}) };
+    const catalogUnavailable = probe.models.length === 0 && Boolean(probe.message);
+    const hint = catalogUnavailable
+      ? `DSH 在线，但模型目录不可用：${probe.message} 可在 DSH 官方桌面端完成登录后点击「重新探测」。`
+      : base.hint;
+    return {
+      ...base,
+      models,
+      ...(hint ? { hint } : {}),
+      ...(catalogUnavailable
+        ? {
+            hintCode: "runtime.hint.dshCatalogUnavailable",
+            hintParams: { detail: probe.message ?? "" },
+          }
+        : {}),
+    };
   }
 
   async createSession(options: StartSessionOptions): Promise<RuntimeSession> {

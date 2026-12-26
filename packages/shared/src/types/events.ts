@@ -194,7 +194,14 @@ export interface RuntimeHealthInfo {
   loginPreferTerminal?: boolean;
   authStatus?: RuntimeAuthStatus;
   authLabel?: string;
+  /** Structured locale key for `authLabel`; the UI renders this before the legacy string. */
+  authLabelCode?: string;
   authDetail?: string;
+  /** Structured locale key for `authDetail`, with optional substitutions. */
+  authDetailCode?: string;
+  authDetailParams?: Record<string, string | number>;
+  /** Optional structured suffix locale key appended to `authDetail` (e.g. built-in free models). */
+  authDetailSuffixCode?: string;
   binaryPath?: string;
   hint?: string;
   hintCode?: string;

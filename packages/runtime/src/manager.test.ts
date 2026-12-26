@@ -754,8 +754,9 @@ describe("RuntimeManager registered CLI adapters", () => {
       versionStillBehind: false,
       requiresProxyHint: "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
     });
-    expect(lockHint).toContain("已有更新任务正在进行");
-    expect(lockHint).not.toContain("VPN");
+    expect(lockHint?.hint).toContain("已有更新任务正在进行");
+    expect(lockHint?.hint).not.toContain("VPN");
+    expect(lockHint?.code).toBe("runtime.install.lockBusy");
 
     const proxyHint = selectInstallFailureHint({
       ok: false,
@@ -763,7 +764,8 @@ describe("RuntimeManager registered CLI adapters", () => {
       versionStillBehind: false,
       requiresProxyHint: "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
     });
-    expect(proxyHint).toContain("VPN");
+    expect(proxyHint?.hint).toContain("VPN");
+    expect(proxyHint?.code).toBe("runtime.install.requiresProxy");
   });
 
   it("uses short TTL for unavailable results, guards healthy cache against transient timeouts, and limits concurrency", async () => {

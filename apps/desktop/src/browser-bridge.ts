@@ -527,7 +527,7 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     async (event, partitionRaw: unknown) => {
       verifySender(event);
       const pick = await dialog.showOpenDialog(win, {
-        title: "选择已解压扩展目录",
+        title: dtCurrent("browser.pickExtensionDirTitle"),
         properties: ["openDirectory"],
       });
       if (pick.canceled || !pick.filePaths[0]) {
@@ -547,7 +547,7 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
           },
         };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : "加载扩展失败" };
+        return { ok: false, error: err instanceof Error ? err.message : dtCurrent("browser.loadExtensionFailed") };
       }
     }
   );

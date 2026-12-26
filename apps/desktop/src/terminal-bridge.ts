@@ -328,7 +328,7 @@ export function registerTerminalBridge(
   });
   contents.ipc.handle("haoagent:terminal-relaunch-admin", async (event) => {
     if (!trusted(event) || process.platform !== "win32") {
-      return { ok: false, error: "仅 Windows 支持以管理员身份重启" };
+      return { ok: false, error: dtCurrent("browser.relaunchAdminWindowsOnly") };
     }
     const exePath = process.execPath.replace(/'/g, "''");
     return new Promise<{ ok: boolean; error?: string }>((resolve) => {

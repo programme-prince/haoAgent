@@ -229,6 +229,7 @@ export class PtyFallbackAdapter implements AgentRuntimeAdapter {
       hint: this.transportFactory
         ? undefined
         : "PTY 兜底会话需通过桌面端交互终端桥接运行（普通无头 HTTP 模式不直接暴露本地 Shell）",
+      hintCode: this.transportFactory ? undefined : "runtime.hint.ptyDesktopRequired",
       models: [],
     };
   }

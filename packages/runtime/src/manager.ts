@@ -81,12 +81,18 @@ export function selectInstallFailureHint(params: {
   output: string;
   versionStillBehind: boolean;
   requiresProxyHint?: string;
-}): string | undefined {
+}): { code: string; hint: string } | undefined {
   if (!params.ok && isUpdateAlreadyInProgressOutput(params.output)) {
-    return "检测到 CLI 自身已有更新任务正在进行（或上次更新异常中断留下了锁）。请稍候片刻重试，或在任务管理器中确认没有残留的更新进程。";
+    return {
+      code: "runtime.install.lockBusy",
+      hint: "检测到 CLI 自身已有更新任务正在进行（或上次更新异常中断留下了锁）。请稍候片刻重试，或在任务管理器中确认没有残留的更新进程。",
+    };
   }
   if ((!params.ok || params.versionStillBehind) && params.requiresProxyHint) {
-    return params.requiresProxyHint;
+    return {
+      code: "runtime.install.requiresProxy",
+      hint: params.requiresProxyHint,
+    };
   }
   return undefined;
 }
@@ -107,18 +113,31 @@ export function resolveManifestPlatform(
 }
 
 const LOGIN_SPECS: Partial<
-  Record<RuntimeType, { defaultBin: string; args: string[]; title: string; preferTerminal?: boolean }>
+  Record<RuntimeType, { defaultBin: string; args: string[]; title: string; titleCode: string; preferTerminal?: boolean }>
 > = {
-  "claude-sdk": { defaultBin: "claude", args: ["auth", "login"], title: "Claude Code 登录" },
-  "codex-app": { defaultBin: "codex", args: ["login"], title: "OpenAI Codex 登录" },
-  antigravity: { defaultBin: "agy", args: ["login"], title: "Antigravity CLI 登录" },
+  "claude-sdk": {
+    defaultBin: "claude", args: ["auth", "login"], title: "Claude Code 登录",
+    titleCode: "runtime.login.titleClaude",
+  },
+  "codex-app": {
+    defaultBin: "codex", args: ["login"], title: "OpenAI Codex 登录",
+    titleCode: "runtime.login.titleCodex",
+  },
+  antigravity: {
+    defaultBin: "agy", args: ["login"], title: "Antigravity CLI 登录",
+    titleCode: "runtime.login.titleAntigravity",
+  },
   opencode: {
     defaultBin: "opencode",
     args: ["auth", "login"],
     title: "OpenCode 凭证配置",
+    titleCode: "runtime.login.titleOpenCode",
     preferTerminal: true,
   },
-  pi: { defaultBin: "pi", args: [], title: "Pi CLI 凭证配置", preferTerminal: true },
+  pi: {
+    defaultBin: "pi", args: [], title: "Pi CLI 凭证配置",
+    titleCode: "runtime.login.titlePi", preferTerminal: true,
+  },
 };
 
 const HEALTH_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -189,6 +208,9 @@ export interface RuntimeInstallResult {
   packageName: string;
   command: string;
   output: string;
+  /** Structured locale key for the actionable failure hint appended to `output`. */
+  failureHintCode?: string;
+  failureHintParams?: Record<string, string | number>;
   runtime: RuntimeHealthInfo;
 }
 
@@ -210,6 +232,8 @@ export interface RuntimeLoginResult {
   message: string;
   messageCode?: string;
   messageParams?: Record<string, string | number>;
+  /** Structured locale key for the runtime's login title (e.g. `runtime.login.titleClaude`). */
+  titleCode?: string;
   mode?: RuntimeLoginMode;
   accountId?: string;
   sessionId?: string;
@@ -225,6 +249,8 @@ interface ActiveLoginSession {
   accountId?: string;
   mode: RuntimeLoginMode;
   title: string;
+  /** Structured locale key for `title` (e.g. `runtime.login.titleClaude`). */
+  titleCode?: string;
   command: string;
   child: ChildProcess;
   status: RuntimeLoginStatus;
@@ -1119,11 +1145,14 @@ export class RuntimeManager {
       } else if (nativeClaude) {
         plan = { command: `${quoteForShell(beforePath)} update`, file: beforePath, args: ["update"] };
       } else if (!prefix && (beforePath || before.available || binaryOverride?.trim())) {
+        const targetBin = beforePath || before.binaryPath || binaryOverride?.trim() || npm.bin;
         return {
           ok: false,
           packageName,
           command: "",
-          output: `无法确认 CLI 路径 ${beforePath || before.binaryPath || binaryOverride?.trim() || npm.bin} 所属的 npm 全局目录。请使用原安装方式更新，或在设置中指定由 npm 安装的 CLI 路径后重试。`,
+          output: `无法确认 CLI 路径 ${targetBin} 所属的 npm 全局目录。请使用原安装方式更新，或在设置中指定由 npm 安装的 CLI 路径后重试。`,
+          failureHintCode: "runtime.install.npmPrefixUnknown",
+          failureHintParams: { bin: targetBin },
           runtime: before,
         };
       } else {
@@ -1177,6 +1206,9 @@ export class RuntimeManager {
       const sourceLabel = usesNpm ? "npm 最新版" : "官方最新版";
       diagnostics.push(`当前检测到的 CLI 仍为 ${runtime.version}（${afterPath || runtime.binaryPath || npm?.bin || type}），${sourceLabel}为 ${runtime.latestVersion}。`);
     }
+    // The last actionable diagnostic is surfaced with a structured code so the UI can
+    // localize it instead of matching the legacy Chinese text (output stays as fallback).
+    let lastDiagnosticCode: string | undefined;
     const failureHint = selectInstallFailureHint({
       ok: result.ok,
       output: result.output,
@@ -1184,13 +1216,17 @@ export class RuntimeManager {
       requiresProxyHint: script?.requiresProxyHint,
     });
     if (failureHint) {
-      diagnostics.push(failureHint);
+      diagnostics.push(failureHint.hint);
+      lastDiagnosticCode = failureHint.code;
     }
     return {
       ok: result.ok && runtime.available && !pathChanged && !pathUnverified && !versionStillBehind,
       packageName,
       command: plan.command,
       output: diagnostics.join("\n\n"),
+      // Structured code lets the UI localize the final diagnostic line instead of
+      // matching the legacy Chinese hint text.
+      ...(lastDiagnosticCode ? { failureHintCode: lastDiagnosticCode } : {}),
       runtime,
     };
   }
@@ -1228,6 +1264,7 @@ export class RuntimeManager {
       accountId: session.accountId,
       sessionId: session.id,
       status: session.status,
+      titleCode: session.titleCode,
       loginUrl: session.loginUrl,
       messageCode,
       ...(messageParams ? { messageParams } : {}),
@@ -1328,6 +1365,7 @@ export class RuntimeManager {
           mode: "terminal",
           accountId: options?.accountId,
           status: "waiting",
+          titleCode: spec.titleCode,
           command: copyableCmd,
           message: `已启动「${spec.title}」终端窗口，请在弹出的终端或浏览器中完成授权，完成后点击下方「已完成登录，刷新状态」。`,
           messageCode: "runtime.login.terminalLaunched",
@@ -1384,6 +1422,7 @@ export class RuntimeManager {
       accountId: options?.accountId,
       mode,
       title: spec.title,
+      titleCode: spec.titleCode,
       command: fullCmd,
       child,
       status: "waiting",
