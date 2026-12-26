@@ -1,15 +1,6 @@
 {
-  "description": "Baseline of non-comment, non-test lines containing Han characters in packages/web-ui/src/**/*.{ts,tsx}. This count may only decrease.",
-  "total": 21,
-  "fileCount": 8,
-  "files": {
-    "chat-appearance.ts": 2,
-    "components/Inspector.tsx": 2,
-    "components/LanguageSettings.tsx": 1,
-    "components/MemoryPanel.tsx": 5,
-    "components/SettingsPage.tsx": 3,
-    "composer-completion.ts": 3,
-    "i18n/format.ts": 4,
-    "terminal-cheatsheet.ts": 1
-  }
+  "description": "Baseline of non-comment, non-test lines containing Han characters in packages/web-ui/src/**/*.{ts,tsx}, excluding files listed in HAN_SCAN_EXEMPT_FILES inside scripts/i18n-check.mjs (audited logic/regex/native-name exemptions). This count may only decrease.",
+  "total": 0,
+  "fileCount": 0,
+  "files": {}
 }

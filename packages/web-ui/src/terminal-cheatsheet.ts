@@ -358,7 +358,7 @@ export const cheatEntries: CheatEntry[] = [
   { id: "git-status", category: "git", title: "cheatsheet.entries.git-status.title", common: "git status -sb", tags: ["status"] },
   { id: "git-diff", category: "git", title: "cheatsheet.entries.git-diff.title", common: "git diff", tags: ["diff"] },
   { id: "git-add", category: "git", title: "cheatsheet.entries.git-add.title", common: "git add -A", tags: ["add", "stage"] },
-  { id: "git-commit", category: "git", title: "cheatsheet.entries.git-commit.title", common: "git commit -m \"说明\"", tags: ["commit"] },
+  { id: "git-commit", category: "git", title: "cheatsheet.entries.git-commit.title", common: "git commit -m \"message\"", tags: ["commit"] },
   { id: "git-log", category: "git", title: "cheatsheet.entries.git-log.title", common: "git log --oneline --graph -20", tags: ["log"] },
   { id: "git-branch", category: "git", title: "cheatsheet.entries.git-branch.title", common: "git branch -vv", tags: ["branch"] },
   { id: "git-switch", category: "git", title: "cheatsheet.entries.git-switch.title", common: "git switch -c feature/name", tags: ["switch", "checkout"] },

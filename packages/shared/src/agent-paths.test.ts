@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  expandHomePath,
   pathDedupeKey,
   resolveAgentHome,
   resolveAgentSkillDirs,
@@ -71,5 +72,15 @@ describe("agent-paths", () => {
     const ids = resolveAgentSkillDirs({ platform: "linux", home: "/home/u", env: {} }).map((d) => d.id);
     expect(ids).toContain("antigravity-cli");
     expect(ids).toContain("antigravity");
+  });
+
+  it("expands ~ and ~/ prefixes against the given home directory", () => {
+    expect(expandHomePath("~", "/home/u", "linux")).toBe("/home/u");
+    expect(expandHomePath("~/code", "/home/u", "linux")).toBe("/home/u/code");
+    expect(expandHomePath("~\\projects", "C:\\Users\\u", "win32")).toBe("C:\\Users\\u\\projects");
+    // Absolute and relative paths pass through untouched; ~user stays ambiguous.
+    expect(expandHomePath("/srv/app", "/home/u", "linux")).toBe("/srv/app");
+    expect(expandHomePath("D:\\repos", "C:\\Users\\u", "win32")).toBe("D:\\repos");
+    expect(expandHomePath("~other/x", "/home/u", "linux")).toBe("~other/x");
   });
 });

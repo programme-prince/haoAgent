@@ -171,3 +171,16 @@ export function pathDedupeKey(filePath: string, platform: NodeJS.Platform = proc
   const normalized = platform === "win32" ? path.win32.normalize(filePath) : path.posix.normalize(filePath);
   return platform === "win32" ? normalized.toLowerCase() : normalized;
 }
+
+/**
+ * Expands a leading `~/` (or bare `~`) against the given home directory, mirroring the
+ * remote `~/` handling in `workspace-fs.ts` and the local expansion in `ssh-auth.ts`.
+ * Paths without a tilde prefix are returned unchanged. `~user` forms are not expanded.
+ */
+export function expandHomePath(filePath: string, home: string = os.homedir(), platform: NodeJS.Platform = process.platform): string {
+  const trimmed = filePath.trim();
+  if (trimmed === "~") return home;
+  if (!/^~[\\/]/.test(trimmed)) return filePath;
+  const rest = trimmed.slice(2);
+  return rest ? joinWith(platform, home, rest) : home;
+}

@@ -59,6 +59,7 @@ import {
   isTurnAggregatedUsageRuntime,
   normalizeMcpServerPayload,
   normalizeRuntimeApprovalPolicy,
+  expandHomePath,
   resolveReasoningEffortForModel,
   RUNTIME_SHORT_LABELS,
   sideChatEngine,
@@ -949,7 +950,7 @@ export class CollabEngine implements HubBackendBridge {
   ): ChannelRecord | null {
     const parent = parentSessionId ? this.getChannel(parentSessionId) : null;
     const root = binding?.workspaceRoot || parent?.workspaceRoot || this.botRegistry.getBot(botId)?.workspaceRoot ||
-      this.settingsStore?.getSettings().defaultWorkspaceRoot || (this.dataDir ? getBotWorkspaceDir(botId, this.dataDir) : "");
+      expandHomePath(this.settingsStore?.getSettings().defaultWorkspaceRoot || "") || (this.dataDir ? getBotWorkspaceDir(botId, this.dataDir) : "");
     const candidates = this.listChannels().filter(
       (channel) =>
         channel.projectId === (binding?.projectId ?? parent?.projectId) &&
@@ -1046,7 +1047,7 @@ export class CollabEngine implements HubBackendBridge {
     if (projectId && !project) throw new CodedError("agentHistory.projectRemoved", undefined, 404);
     const projectHostId = project?.host_id ?? parent?.hostId ?? null;
     const workspaceRoot = internalOptions?.workspaceRoot ?? (parent?.workspaceRoot || String(project?.root ?? "") ||
-      bot.workspaceRoot || this.settingsStore?.getSettings().defaultWorkspaceRoot || "");
+      bot.workspaceRoot || expandHomePath(this.settingsStore?.getSettings().defaultWorkspaceRoot || "") || "");
     if (projectHostId) {
       if (!validRemoteCwd(workspaceRoot)) throw new CodedError("collab.remoteProjectCwdInvalid", undefined, 400);
     } else if (projectId && !fs.statSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory()) {
@@ -2357,7 +2358,7 @@ export class CollabEngine implements HubBackendBridge {
           channel.workspaceRoot ||
           (channel.session && !channel.session.primary && this.dataDir
             ? getBotDir(bot.id, this.dataDir)
-            : bot.workspaceRoot || appSettings?.defaultWorkspaceRoot || fallbackWorkspace);
+            : bot.workspaceRoot || expandHomePath(appSettings?.defaultWorkspaceRoot || "") || fallbackWorkspace);
         this.assertWorkspaceAvailable(cwd);
         if (cwd === fallbackWorkspace && this.dataDir) {
           fs.mkdirSync(cwd, { recursive: true });
@@ -3345,7 +3346,7 @@ export class CollabEngine implements HubBackendBridge {
         automation.workspaceRoot?.trim() ||
         sourceChannel?.workspaceRoot ||
         bot.workspaceRoot ||
-        this.settingsStore?.getSettings().defaultWorkspaceRoot ||
+        expandHomePath(this.settingsStore?.getSettings().defaultWorkspaceRoot || "") ||
         "";
       targetChannel = this.createAutomationSession({
         bot,
@@ -3725,7 +3726,7 @@ export class CollabEngine implements HubBackendBridge {
         (params.channel.session && !params.channel.session.primary && this.dataDir
           ? getBotDir(bot.id, this.dataDir)
           : bot.workspaceRoot ||
-            appSettings?.defaultWorkspaceRoot ||
+            expandHomePath(appSettings?.defaultWorkspaceRoot || "") ||
             fallbackWorkspace);
       this.assertWorkspaceAvailable(cwd);
       if (cwd === fallbackWorkspace && this.dataDir) {
@@ -7756,7 +7757,7 @@ export class CollabEngine implements HubBackendBridge {
         project ||
         callerChannel.workspaceRoot ||
         bot.workspaceRoot ||
-        appSettings?.defaultWorkspaceRoot ||
+        expandHomePath(appSettings?.defaultWorkspaceRoot || "") ||
         (this.dataDir ? getBotWorkspaceDir(bot.id, this.dataDir) : "");
       targetChannel = this.createBotSession(
         ctx.botId,
@@ -8659,7 +8660,7 @@ export class CollabEngine implements HubBackendBridge {
     const fallback = this.dataDir ? getBotWorkspaceDir(botId, this.dataDir) : process.cwd();
     const resolvedBot = bot ?? this.botRegistry.getBot(botId);
     const appSettings = this.settingsStore?.getSettings();
-    const cwd = channel.workspaceRoot || resolvedBot?.workspaceRoot || appSettings?.defaultWorkspaceRoot || fallback;
+    const cwd = channel.workspaceRoot || resolvedBot?.workspaceRoot || expandHomePath(appSettings?.defaultWorkspaceRoot || "") || fallback;
     if (
       !channel.projectId &&
       channel.session?.parentSessionId &&
@@ -8716,7 +8717,7 @@ export class CollabEngine implements HubBackendBridge {
           channel.workspaceRoot ||
           (channel.session && !channel.session.primary && this.dataDir
             ? baseRoot
-            : bot.workspaceRoot || appSettings?.defaultWorkspaceRoot || workspaceRoot);
+            : bot.workspaceRoot || expandHomePath(appSettings?.defaultWorkspaceRoot || "") || workspaceRoot);
 
     const directWorkspaceRoot = this.resolveChannelPreviewWorkspaceRoot(channel, bot);
     const allowedRoots = [sessionWorkspace, directWorkspaceRoot, channel.workspaceRoot, workspaceRoot, baseRoot];

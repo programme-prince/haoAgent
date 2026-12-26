@@ -27,6 +27,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm design:check
       - run: pnpm i18n:check
+      - run: pnpm home-paths:check
       - run: pnpm test
         if: matrix.os == 'ubuntu-latest'
       - run: pnpm test -- --exclude "**/*.browser.test.ts"

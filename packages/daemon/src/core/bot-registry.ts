@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  expandHomePath,
   getBotDir,
   getBotWorkspaceDir,
   getDefaultTeamTemplates,
@@ -598,7 +599,9 @@ export class BotRegistry {
       allowCrossBotSearch: row.allow_cross_bot_search === 1,
       runtimeType: row.runtime_type,
       runtimeConfig,
-      workspaceRoot: row.workspace_root,
+      // `~/` entries resolve against the daemon host's home directory (remote execution
+      // re-resolves against the SSH host via remote shell env probing).
+      workspaceRoot: expandHomePath(row.workspace_root),
       approvalPolicy: row.approval_policy,
       sessionApprovalPolicy: row.session_approval_policy ?? null,
       extraMcpServers,
