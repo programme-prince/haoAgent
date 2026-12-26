@@ -380,7 +380,7 @@
     "dispatchedByMasterBranch": "由主 Bot 派发 · 分支 {{branch}}",
     "syncedToGroup": "已将最新结果同步回群聊「{{name}}」",
     "alreadySyncedToGroup": "该结果已同步回群聊「{{name}}」",
-    "syncedToGroupMasterBusy": "已将最新结果同步回群聊「{{name}}」（主控 Bot 正忙，未重复唤醒）",
+    "syncedToGroupMasterBusy": "已将最新结果同步回群聊「{{name}}」（主控 Bot 正忙，未唤醒）",
     "syncDisabledBusy": "任务进行中，完成后可同步",
     "syncFailed": "同步失败",
     "syncing": "同步中…",

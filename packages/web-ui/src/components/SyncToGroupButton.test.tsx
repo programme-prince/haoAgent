@@ -49,7 +49,7 @@ describe("SyncToGroupButton", () => {
       "该结果已同步回群聊「核心群」"
     );
     expect(resolveSyncToGroupToast({ alreadySynced: false, masterBusy: true }, "核心群", tcZh)).toBe(
-      "已将最新结果同步回群聊「核心群」（主控 Bot 正忙，未重复唤醒）"
+      "已将最新结果同步回群聊「核心群」（主控 Bot 正忙，未唤醒）"
     );
 
     await i18n.changeLanguage("en-US");

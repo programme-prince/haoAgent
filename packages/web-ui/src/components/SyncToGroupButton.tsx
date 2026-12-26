@@ -44,7 +44,6 @@ export function SyncToGroupButton({
         type="button"
         className="btn xs"
         disabled={disabled}
-        title={title}
         onClick={onSync}
       >
         {label}
