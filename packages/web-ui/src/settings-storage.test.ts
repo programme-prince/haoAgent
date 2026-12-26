@@ -57,6 +57,8 @@ describe("checkWorkspacePath", () => {
 
   it("未提供平台时按路径形态推断", () => {
     expect(checkWorkspacePath("D:\\Projects").ok).toBe(true);
+    expect(checkWorkspacePath("~\\Projects").ok).toBe(true);
+    expect(checkWorkspacePath("~/Projects").ok).toBe(true);
     expect(checkWorkspacePath("/home/me").ok).toBe(true);
     expect(checkWorkspacePath("relative").ok).toBe(false);
   });

@@ -46,6 +46,7 @@ import {
   CodedError,
   CommentWorkItemInputSchema,
   CreateAutomationInputSchema,
+  expandHomePath,
   formatMessage,
   CreateBotInputSchema,
   CreateBotSessionInputSchema,
@@ -1590,7 +1591,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     const id = channel.memberBotIds[0];
     if (!id) return channel.workspaceRoot || getGroupWorkspaceDir(channel.id, dataDir);
     const fallback = getBotWorkspaceDir(id, dataDir);
-    const cwd = channel.workspaceRoot || botRegistry.getBot(id)?.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || fallback;
+    const cwd = channel.workspaceRoot || botRegistry.getBot(id)?.workspaceRoot || expandHomePath(settingsStore.getSettings().defaultWorkspaceRoot) || fallback;
     // Only legacy dispatched subsessions recover the project named by their task; normal DMs keep their bound cwd.
     if (!channel.projectId && channel.session?.parentSessionId && [fallback, getBotDir(id, dataDir)].some(root => !path.relative(root, cwd))) {
       const first = db.prepare(`SELECT content FROM messages WHERE channel_id = ? AND sender_type = 'user' ORDER BY id LIMIT 1`)
@@ -2881,7 +2882,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         } else {
           const bot = botRegistry.getBot(id);
           if (!bot) throw new Error("Bot 不存在");
-          directory = bot.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(id, dataDir);
+          directory = bot.workspaceRoot || expandHomePath(settingsStore.getSettings().defaultWorkspaceRoot) || getBotWorkspaceDir(id, dataDir);
         }
         if (remoteGitTarget) {
           if (!ssh.authorized(req)) {
@@ -3097,7 +3098,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           ? localDirectory(projMeta?.root)
           : undefined;
         const base = source ? previewRoot(source) : projectRoot || bot.workspaceRoot ||
-          settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(botId, dataDir);
+          expandHomePath(settingsStore.getSettings().defaultWorkspaceRoot) || getBotWorkspaceDir(botId, dataDir);
         const initializeWith = input.worktree && "branch" in input.worktree ? input.worktree.initializeWith : undefined;
         if (initializeWith && !projectId) throw new Error("只有项目 Worktree 可以选择初始化动作");
         const action = initializeWith && projectId ? projectRuns.action(projectId, initializeWith) : undefined;
@@ -3150,7 +3151,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const migrateFiles = body.migrateFiles === true;
         const resetActiveSession = body.resetActiveSession === true;
 
-        const defaultGlobalWs = settingsStore.getSettings().defaultWorkspaceRoot;
+        const defaultGlobalWs = expandHomePath(settingsStore.getSettings().defaultWorkspaceRoot);
         const fallbackBotWs = getBotWorkspaceDir(botId, dataDir);
         const oldEffectiveWs = existing.workspaceRoot || defaultGlobalWs || fallbackBotWs;
         const newEffectiveWs = nextWorkspaceRoot || defaultGlobalWs || fallbackBotWs;

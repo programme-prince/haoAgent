@@ -11,7 +11,7 @@ import {
 import { api } from "./api.js";
 import { i18n } from "./i18n/index.js";
 import { tr } from "./i18n/tr.js";
-import { localizeAuthDetail, localizeDaemonError } from "./i18n/daemon-compat.js";
+import { localizeCodedText, localizeDaemonError, localizeRuntimeAuthDetail } from "./i18n/daemon-compat.js";
 
 // Only these interactive adapters launch processes over the SSH transport.
 const remoteTypes = ["codex-app", "claude-sdk", "pi"] as const satisfies readonly InteractiveRuntimeType[];
@@ -32,8 +32,12 @@ export function remoteChoices(runtimes: RuntimeHealthInfo[]) {
 export function remoteRuntimeIssue(runtime?: RuntimeHealthInfo) {
   if (!runtime || !remoteTypes.some(type => type === runtime.type)) return tr("chat:remoteCli.unsupportedRuntime");
   if (runtime.authStatus === "unauthenticated")
-    return localizeAuthDetail(runtime.authDetail) || tr("chat:remoteCli.unauthenticated");
-  if (!runtime.available) return localizeDaemonError(runtime.hint) || tr("chat:remoteCli.notInstalled");
+    return localizeRuntimeAuthDetail(runtime) || tr("chat:remoteCli.unauthenticated");
+  if (!runtime.available) {
+    return (runtime.hintCode
+      ? localizeCodedText(runtime.hintCode, runtime.hintParams, runtime.hint)
+      : localizeDaemonError(runtime.hint)) || tr("chat:remoteCli.notInstalled");
+  }
   return "";
 }
 

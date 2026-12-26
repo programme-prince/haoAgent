@@ -53,6 +53,12 @@ const BUILTIN_BOT_ID_TO_KEY: Record<string, BuiltinBotKey> = {
   bot_backend: "backend",
 };
 
+const BUILTIN_KEY_TO_BOT_ID: Record<BuiltinBotKey, string> = {
+  master: "bot_master",
+  frontend: "bot_frontend",
+  backend: "bot_backend",
+};
+
 const BUILTIN_CHANNEL_ID_TO_KEY: Record<string, BuiltinChannelKey> = {
   ch_grp_default: "default_group",
   ch_dm_bot_master: "home_dm:master",
@@ -552,6 +558,11 @@ export class BotRegistry {
       this.db
         .prepare("UPDATE bots SET builtin_key = NULL, builtin_hash = NULL WHERE id = ?")
         .run(botId);
+      if (!patch.name) {
+        this.db
+          .prepare("UPDATE channels SET builtin_key = NULL, builtin_hash = NULL WHERE id = ?")
+          .run(`ch_dm_${botId}`);
+      }
     }
     if (patch.name) {
       this.db
@@ -692,6 +703,16 @@ export class BotRegistry {
       }
     }
 
+    const isHomeDmOwnerCustomized = (key: BuiltinChannelKey): boolean => {
+      if (!key.startsWith("home_dm:")) return false;
+      const botKey = key.slice("home_dm:".length) as BuiltinBotKey;
+      const ownerId = BUILTIN_KEY_TO_BOT_ID[botKey];
+      const owner = this.db
+        .prepare("SELECT builtin_key FROM bots WHERE id = ?")
+        .get(ownerId) as { builtin_key: string | null } | undefined;
+      return Boolean(owner && owner.builtin_key === null);
+    };
+
     const untaggedChannels = this.db
       .prepare(
         "SELECT id, name FROM channels WHERE builtin_key IS NULL AND id IN ('ch_grp_default', 'ch_dm_bot_master', 'ch_dm_bot_frontend', 'ch_dm_bot_backend')"
@@ -700,6 +721,7 @@ export class BotRegistry {
     for (const row of untaggedChannels) {
       const key = BUILTIN_CHANNEL_ID_TO_KEY[row.id];
       if (!key) continue;
+      if (isHomeDmOwnerCustomized(key)) continue;
       const hash = computeBuiltinChannelHash(row.name);
       if (isKnownBuiltinChannelHash(key, hash)) {
         this.db
@@ -769,6 +791,12 @@ export class BotRegistry {
         continue;
       }
       const key: BuiltinChannelKey = row.builtin_key;
+      if (isHomeDmOwnerCustomized(key)) {
+        this.db
+          .prepare("UPDATE channels SET builtin_key = NULL, builtin_hash = NULL WHERE id = ?")
+          .run(row.id);
+        continue;
+      }
       const currentHash = computeBuiltinChannelHash(row.name);
       if (!row.builtin_hash || currentHash !== row.builtin_hash || !isKnownBuiltinChannelHash(key, currentHash)) {
         this.db

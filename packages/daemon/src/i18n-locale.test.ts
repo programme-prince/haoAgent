@@ -156,8 +156,12 @@ describe("daemon i18n locale support", () => {
     expect(daemon.collabEngine.getChannel("ch_dm_bot_frontend")?.name).toBe("我的定制前端");
     expect(daemon.botRegistry.getBot("bot_backend")?.name).toBe("后端专家 Bot");
     expect(daemon.botRegistry.getBot("bot_backend")?.persona).toBe("My custom backend SOUL");
+    expect(daemon.collabEngine.getChannel("ch_dm_bot_backend")?.name).toBe("后端专家 Bot");
 
-    // User renames default group -> switching back to zh-CN preserves group rename but migrates untouched master
+    // Editing only role also detaches the bot and its home DM from builtin locale migration.
+    daemon.botRegistry.updateBot("bot_master", { role: "My custom orchestrator role" });
+
+    // User renames default group -> switching back to zh-CN preserves group rename and customized master + home DM
     daemon.collabEngine.updateChannel("ch_grp_default", { name: "Core Engineering Room" });
     const backRes = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
       method: "PATCH",
@@ -165,7 +169,8 @@ describe("daemon i18n locale support", () => {
       body: JSON.stringify({ uiLocale: "zh-CN" }),
     });
     expect(backRes.status).toBe(200);
-    expect(daemon.botRegistry.getBot("bot_master")?.name).toBe("浩总管 (主 Bot)");
+    expect(daemon.botRegistry.getBot("bot_master")?.name).toBe("Hao Master (Main Bot)");
+    expect(daemon.collabEngine.getChannel("ch_dm_bot_master")?.name).toBe("Hao Master (Main Bot)");
     expect(daemon.collabEngine.getChannel("ch_grp_default")?.name).toBe("Core Engineering Room");
   });
 
@@ -195,6 +200,33 @@ describe("daemon i18n locale support", () => {
     expect(daemon.botRegistry.getBot("bot_master")?.name).toBe("Hao Master (Main Bot)");
     expect(daemon.botRegistry.getBot("bot_frontend")?.name).toBe("Frontend Specialist Bot");
     expect(daemon.botRegistry.getBot("bot_backend")?.name).toBe("老用户后端");
+    expect(daemon.collabEngine.getChannel("ch_dm_bot_backend")?.name).toBe("后端专家 Bot");
     expect(daemon.collabEngine.getChannel("ch_grp_default")?.name).toBe("Multi-Bot Collaboration");
+  });
+
+  it("expands tilde defaultWorkspaceRoot in daemon previewRoot and workspace routes", async () => {
+    const prevHome = process.env.HOME;
+    const prevUserProfile = process.env.USERPROFILE;
+    const fakeHome = path.join(tmpDir, "fake-home");
+    const targetDir = path.join(fakeHome, "my-ws");
+    fs.mkdirSync(targetDir, { recursive: true });
+    process.env.HOME = fakeHome;
+    process.env.USERPROFILE = fakeHome;
+    try {
+      daemon.botRegistry.seedDefaultsIfEmpty("en-US");
+      daemon.settingsStore.updateSettings({ defaultWorkspaceRoot: "~/my-ws" });
+      const res = await fetch(`${daemon.baseUrl}/api/v1/bots/bot_master/workspace`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceRoot: "~/my-ws", migrateFiles: false, resetActiveSession: false }),
+      });
+      expect(res.status).toBe(200);
+      expect(daemon.botRegistry.getBot("bot_master")?.workspaceRoot).toBe(targetDir);
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = prevUserProfile;
+    }
   });
 });

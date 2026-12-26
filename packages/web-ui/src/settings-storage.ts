@@ -30,7 +30,7 @@ export function checkWorkspacePath(raw: string, platform?: string): WorkspacePat
 
   const isWindows = platform
     ? platform === "win32"
-    : WINDOWS_DRIVE.test(value) || value.startsWith("\\\\");
+    : WINDOWS_DRIVE.test(value) || value.startsWith("\\\\") || value.startsWith("~\\");
 
   if (isWindows) {
     if (value === "~" || /^~[\\/]/.test(value)) {
