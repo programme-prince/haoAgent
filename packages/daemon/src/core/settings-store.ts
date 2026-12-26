@@ -35,6 +35,7 @@ import {
   normalizeNotificationPreferences,
   normalizeSubsessionRouting,
   normalizeTerminalPreferences,
+  normalizeAgentLanguagePref,
   normalizeUiLocalePref,
   type AppSettings,
   type ApprovalPolicy,
@@ -158,6 +159,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   imGateways: cloneDefaultImGatewayPreferences(),
   swarm: cloneDefaultSwarmPreferences(),
   uiLocale: "system",
+  agentLanguage: "auto",
 };
 
 /** Fresh clones of every nested default, so callers can never mutate the shared constants. */
@@ -209,6 +211,7 @@ export class SettingsStore {
         imGateways: normalizeImGatewayPreferences(parsed.imGateways),
         swarm: normalizeSwarmPreferences(parsed.swarm),
         uiLocale: normalizeUiLocalePref(parsed.uiLocale),
+        agentLanguage: normalizeAgentLanguagePref(parsed.agentLanguage),
       };
     } catch {
       return defaultSettings();
@@ -273,6 +276,10 @@ export class SettingsStore {
         patch.uiLocale !== undefined
           ? normalizeUiLocalePref(patch.uiLocale)
           : (current.uiLocale ?? "system"),
+      agentLanguage:
+        patch.agentLanguage !== undefined
+          ? normalizeAgentLanguagePref(patch.agentLanguage)
+          : (current.agentLanguage ?? "auto"),
     };
     const now = new Date().toISOString();
     this.db

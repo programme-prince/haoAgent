@@ -84,11 +84,22 @@ export const UiLocalePrefSchema = z.enum(UI_LOCALE_PREF_VALUES);
 export type UiLocalePref = z.infer<typeof UiLocalePrefSchema>;
 export type ResolvedUiLocale = "zh-CN" | "en-US";
 
+export const AGENT_LANGUAGE_PREF_VALUES = ["auto", "zh-CN", "en-US"] as const;
+export const AgentLanguagePrefSchema = z.enum(AGENT_LANGUAGE_PREF_VALUES);
+export type AgentLanguagePref = z.infer<typeof AgentLanguagePrefSchema>;
+
 export function normalizeUiLocalePref(value: unknown): UiLocalePref {
   if (value === "zh-CN" || value === "en-US" || value === "system") {
     return value;
   }
   return "system";
+}
+
+export function normalizeAgentLanguagePref(value: unknown): AgentLanguagePref {
+  if (value === "zh-CN" || value === "en-US" || value === "auto") {
+    return value;
+  }
+  return "auto";
 }
 
 export function resolveUiLocale(pref: UiLocalePref | undefined, fallbackLang?: string): ResolvedUiLocale {
@@ -97,6 +108,15 @@ export function resolveUiLocale(pref: UiLocalePref | undefined, fallbackLang?: s
   if (candidate.startsWith("zh")) return "zh-CN";
   if (candidate.length > 0) return "en-US";
   return "zh-CN";
+}
+
+export function resolveAgentLanguage(
+  agentPref: AgentLanguagePref | undefined,
+  uiLocalePref: UiLocalePref | undefined,
+  fallbackLang?: string
+): ResolvedUiLocale {
+  if (agentPref === "zh-CN" || agentPref === "en-US") return agentPref;
+  return resolveUiLocale(uiLocalePref, fallbackLang);
 }
 
 export interface AppSettings {
@@ -116,6 +136,7 @@ export interface AppSettings {
   imGateways?: ImGatewayPreferences;
   swarm?: SwarmPreferences;
   uiLocale?: UiLocalePref;
+  agentLanguage?: AgentLanguagePref;
 }
 
 export const UpdateAppSettingsInputSchema = z.object({
@@ -135,6 +156,7 @@ export const UpdateAppSettingsInputSchema = z.object({
   imGateways: ImGatewayPreferencesPatchSchema.optional(),
   swarm: SwarmPreferencesPatchSchema.optional(),
   uiLocale: UiLocalePrefSchema.optional(),
+  agentLanguage: AgentLanguagePrefSchema.optional(),
 });
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;
 
