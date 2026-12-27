@@ -1,0 +1,375 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { openDaemonDatabase } from "../db/schema.js";
+import { startDaemonServer } from "../server.js";
+import {
+  buildProjectAttributor,
+  ExternalUsageService,
+  loadExcludedSessionIdsBySource,
+  persistExternalSourceRecords,
+  queryExternalUsageDetails,
+  queryExternalUsageRows,
+} from "./external-usage-service.js";
+import { ModelPricingService } from "./model-pricing.js";
+import { getTokenMilestones } from "./usage-milestones.js";
+
+const tmpDirs: string[] = [];
+
+function makeTmpDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tmpDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("ExternalUsageService & project attribution", () => {
+  it("matches exact project root, longest parent prefix for worktrees, cwd basename, and verbatim remote paths", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      db.prepare("INSERT INTO projects (id, name, root) VALUES (?, ?, ?)").run(
+        "p1",
+        "haoAgent",
+        "D:\\Desktop\\Agent\\haoAgent"
+      );
+      db.prepare("INSERT INTO projects (id, name, root) VALUES (?, ?, ?)").run(
+        "p2",
+        "InnerPkg",
+        "D:\\Desktop\\Agent\\haoAgent\\packages\\daemon"
+      );
+      const attr = buildProjectAttributor(db);
+
+      expect(attr("D:\\Desktop\\Agent\\haoAgent")).toEqual({
+        key: "d:/desktop/agent/haoagent",
+        name: "haoAgent",
+      });
+      // Worktree / subdirectory inside project
+      expect(attr("d:/desktop/agent/haoagent/.haoagent/worktrees/feat")).toEqual({
+        key: "d:/desktop/agent/haoagent",
+        name: "haoAgent",
+      });
+      // Longest prefix wins
+      expect(attr("D:\\Desktop\\Agent\\haoAgent\\packages\\daemon\\src")).toEqual({
+        key: "d:/desktop/agent/haoagent/packages/daemon",
+        name: "InnerPkg",
+      });
+      // Unmatched local cwd -> Orca-style basename
+      expect(attr("/Users/dev/standalone-app")).toEqual({
+        key: "/users/dev/standalone-app",
+        name: "standalone-app",
+      });
+      // Remote encoded path -> verbatim display
+      expect(attr("ssh://dev@server/opt/repo")).toEqual({
+        key: "ssh://dev@server/opt/repo",
+        name: "ssh://dev@server/opt/repo",
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("runs single-flight scans across claude/codex/opencode/dsh and excludes runtime_sessions", async () => {
+    const tmp = makeTmpDir("hao-ext-svc-");
+    const claudeHome = path.join(tmp, "claude");
+    const codexHome = path.join(tmp, "codex");
+    const xdgData = path.join(tmp, "xdg");
+    const dshHome = path.join(tmp, "dsh");
+    const dataDir = path.join(tmp, "data");
+
+    const claudeProj = path.join(claudeHome, "projects", "p");
+    fs.mkdirSync(claudeProj, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeProj, "ext-1.jsonl"),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "ext-1",
+        cwd: "/work/alpha",
+        timestamp: "2026-12-01T10:00:00Z",
+        message: { id: "m1", model: "claude-sonnet-4-5", usage: { input_tokens: 100, output_tokens: 50 } },
+      }) + "\n"
+    );
+    fs.writeFileSync(
+      path.join(claudeProj, "owned-1.jsonl"),
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "owned-1",
+        cwd: "/work/alpha",
+        timestamp: "2026-12-01T10:01:00Z",
+        message: { id: "m2", model: "claude-sonnet-4-5", usage: { input_tokens: 999, output_tokens: 999 } },
+      }) + "\n"
+    );
+
+    const dshSess = path.join(dshHome, "sessions", "proj", "dsh-ext-1");
+    fs.mkdirSync(dshSess, { recursive: true });
+    fs.writeFileSync(
+      path.join(dshSess, "session.jsonl"),
+      JSON.stringify({
+        seq: 1,
+        type: "assistant/message",
+        time: Date.parse("2026-12-01T12:00:00Z"),
+        data: {
+          turn: 1,
+          step: 1,
+          message: { source: { provider: "deepseek-official", model: "deepseek-flash" } },
+          usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 300 },
+        },
+      }) + "\n"
+    );
+
+    const db = openDaemonDatabase(":memory:");
+    try {
+      db.prepare("INSERT INTO bots (id, name, role, persona_path, memory_path, runtime_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "b1", "Bot", "", "", "", "claude-sdk", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
+      );
+      db.prepare("INSERT INTO channels (id, name, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
+        "ch1", "Chan", "dm", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
+      );
+      db.prepare(
+        "INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+      ).run("rs1", "b1", "ch1", "claude-sdk", "owned-1", "/work/alpha", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+
+      const service = new ExternalUsageService({
+        db,
+        dataDir,
+        env: {
+          CLAUDE_CONFIG_DIR: claudeHome,
+          CODEX_HOME: codexHome,
+          XDG_DATA_HOME: xdgData,
+          DSH_HOME: dshHome,
+        },
+        dshOptions: { dshHome },
+      });
+
+      // Concurrent calls share the same single-flight Promise
+      const p1 = service.scanNow();
+      const p2 = service.scanNow();
+      expect(p1).toBe(p2);
+      const status = await p1;
+      expect(status.scanning).toBe(false);
+      expect(status.sources.claude.records).toBe(1);
+      expect(status.sources.dsh.records).toBe(1);
+
+      const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+      const attr = buildProjectAttributor(db);
+      const rows = queryExternalUsageRows({ db, from: "", to: "9999", pricingService: pricing, attribute: attr });
+      expect(rows).toHaveLength(2);
+      expect(rows.find((r) => r.source === "dsh")).toMatchObject({
+        input: 1300,
+        output: 200,
+        cached: 300,
+        meta: "fold",
+      });
+
+      const details = queryExternalUsageDetails({
+        db,
+        from: "",
+        to: "9999",
+        pricingService: pricing,
+        attribute: attr,
+      });
+      expect(details.total).toBe(2);
+
+      // Milestones must NEVER include external usage rows
+      const milestones = getTokenMilestones(db);
+      expect(milestones.totalTokens).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("scopes excluded session IDs by source across runtime_sessions and external_agent_session_links", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      db.prepare("INSERT INTO bots (id, name, role, persona_path, memory_path, runtime_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "b1", "Bot", "", "", "", "claude-sdk", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
+      );
+      db.prepare("INSERT INTO channels (id, name, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
+        "ch1", "Chan", "dm", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
+      );
+      db.prepare(
+        "INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+      ).run("rs1", "b1", "ch1", "claude-sdk", "shared-id", "/work", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+      db.prepare(
+        "INSERT INTO external_agent_session_links (external_session_id, channel_id, provider_session_id, runtime_type, storage_home, canonical_cwd, linked_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      ).run("ext-link-1", "ch1", "codex-linked-1", "codex-app", "/codex", "/work", "2026-12-01T00:00:00Z");
+
+      const bySource = loadExcludedSessionIdsBySource(db);
+      expect(bySource.get("claude")?.has("shared-id")).toBe(true);
+      expect(bySource.get("codex")?.has("shared-id")).toBe(false);
+      expect(bySource.get("codex")?.has("codex-linked-1")).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("applies over200k tiered pricing to single Claude requests in usage_external", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+      pricing.loadCatalogEntries({
+        "anthropic/claude-sonnet-4-5": {
+          input: 3,
+          output: 15,
+          over200k: { input: 6, output: 22.5 },
+        },
+      });
+      persistExternalSourceRecords(db, "claude", [
+        {
+          source: "claude",
+          sessionId: "c1",
+          cwd: "/work",
+          projectKey: "/work",
+          model: "claude-sonnet-4-5",
+          input: 250_000,
+          output: 1_000,
+          cached: 0,
+          cacheWrite: 0,
+          reportedCostUsd: null,
+          at: "2026-12-01T10:00:00Z",
+          day: null,
+          eventKey: "req-250k",
+        },
+      ]);
+      const attr = buildProjectAttributor(db);
+      const rows = queryExternalUsageRows({ db, from: "", to: "9999", pricingService: pricing, attribute: attr });
+      const details = queryExternalUsageDetails({ db, from: "", to: "9999", pricingService: pricing, attribute: attr });
+      // (250k * 6 + 1k * 22.5) / 1M = 1.5225 (NOT base tier 0.765)
+      expect(rows[0].costUsd).toBeCloseTo(1.5225, 6);
+      expect(details.details[0].costUsd).toBeCloseTo(1.5225, 6);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("/api/v1/usage scope & facets integration", () => {
+  it("supports scope=all|internal|external, source/project filters, and excludes external rows from milestones", async () => {
+    const tmp = makeTmpDir("hao-usage-api-");
+    const daemon = await startDaemonServer({
+      dataDir: tmp,
+      dbPath: path.join(tmp, "haoagent.db"),
+      port: 0,
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      startAutomationScheduler: false,
+      warmupRuntimes: false,
+    });
+    try {
+      const bot = daemon.botRegistry.createBot({
+        id: "alpha",
+        name: "Alpha",
+        role: "",
+        persona: "",
+        avatar: "",
+        runtimeType: "mock",
+        runtimeConfig: {},
+        workspaceRoot: tmp,
+        isMaster: false,
+        extraMcpServers: [],
+        approvalPolicy: "ask-all",
+      });
+      const ch = daemon.collabEngine.createChannel({
+        name: "Test",
+        type: "dm",
+        memberBotIds: [bot.id],
+        workspaceRoot: "D:\\work\\shared-proj",
+      });
+      const db = openDaemonDatabase(path.join(tmp, "haoagent.db"));
+      try {
+        db.prepare("INSERT INTO projects (id, name, root) VALUES (?, ?, ?)").run(
+          "proj-1",
+          "SharedProj",
+          "D:\\work\\shared-proj"
+        );
+        db.prepare(`INSERT INTO token_usage
+          (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, aggregated, at)
+          VALUES ('m1', 'e1', ?, ?, 'claude-sdk', 'claude-sonnet-4-5', 200, 100, 50, 0, NULL, 0, '2026-12-01T10:00:00Z')`
+        ).run(ch.id, bot.id);
+
+        persistExternalSourceRecords(db, "dsh", [
+          {
+            source: "dsh",
+            sessionId: "dsh:daily",
+            cwd: "",
+            projectKey: "",
+            model: "deepseek-official/deepseek-flash",
+            input: 5000,
+            output: 1000,
+            cached: 4000,
+            cacheWrite: 0,
+            reportedCostUsd: null,
+            at: "2026-12-01T12:00:00.000Z",
+            day: "2026-12-01",
+            eventKey: "2026-12-01:deepseek-official::deepseek-flash",
+            meta: "fold",
+          },
+        ]);
+        persistExternalSourceRecords(db, "claude", [
+          {
+            source: "claude",
+            sessionId: "ext-claude-1",
+            cwd: "D:\\work\\shared-proj",
+            projectKey: "d:/work/shared-proj",
+            model: "unpriced-custom-model-xyz",
+            input: 400,
+            output: 100,
+            cached: 0,
+            cacheWrite: 0,
+            reportedCostUsd: null,
+            at: "2026-12-01T11:00:00Z",
+            day: null,
+            eventKey: "r1",
+          },
+        ]);
+      } finally {
+        db.close();
+      }
+
+      // scope=internal returns only internal token_usage
+      const internal = await (await fetch(`${daemon.baseUrl}/api/v1/usage?scope=internal&page=0`)).json();
+      expect(internal.total).toBe(1);
+      expect(internal.rows).toHaveLength(1);
+      expect(internal.rows[0].source).toBe("haoagent");
+
+      // scope=external returns only usage_external rows
+      const external = await (await fetch(`${daemon.baseUrl}/api/v1/usage?scope=external&page=0`)).json();
+      expect(external.total).toBe(2);
+      expect(external.facets.sources).toEqual(["dsh", "claude"]);
+      const unpriced = external.details.find((d: { model: string }) => d.model === "unpriced-custom-model-xyz");
+      expect(unpriced.costUsd).toBeNull();
+      expect(unpriced.costSource).toBe("unknown");
+
+      // scope=all combines both and attributes both internal and external to SharedProj
+      const all = await (await fetch(`${daemon.baseUrl}/api/v1/usage?scope=all&page=0`)).json();
+      expect(all.total).toBe(3);
+      expect(all.facets.sources).toEqual(["dsh", "claude", "haoagent"]);
+      expect(all.facets.projects).toEqual([{ key: "d:/work/shared-proj", name: "SharedProj" }]);
+
+      // project filter returns both internal and external rows for SharedProj
+      const proj = await (
+        await fetch(`${daemon.baseUrl}/api/v1/usage?scope=all&project=${encodeURIComponent("d:/work/shared-proj")}&page=0`)
+      ).json();
+      expect(proj.total).toBe(2);
+
+      // source filter returns only dsh
+      const dshOnly = await (await fetch(`${daemon.baseUrl}/api/v1/usage?scope=all&source=dsh&page=0`)).json();
+      expect(dshOnly.total).toBe(1);
+      expect(dshOnly.rows[0].meta).toBe("fold");
+
+      // invalid scope returns 400
+      expect((await fetch(`${daemon.baseUrl}/api/v1/usage?scope=bogus`)).status).toBe(400);
+
+      // milestones only count internal haoAgent tokens (200 + 100 = 300)
+      const milestones = await (await fetch(`${daemon.baseUrl}/api/v1/usage/milestones`)).json();
+      expect(milestones.totalTokens).toBe(300);
+    } finally {
+      await daemon.close();
+    }
+  });
+});

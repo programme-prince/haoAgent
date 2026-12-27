@@ -27,7 +27,7 @@ export function tokenUsage(
   if (input === undefined || rawOutput === undefined) return;
   // OpenCode reports reasoning tokens separately from output; codex and Claude already fold them in.
   const output = rawOutput + (source === "opencode" ? count(u.reasoning) ?? 0 : 0);
-  const cached = deepSeekCacheHit ?? count(u.cachedInputTokens ?? u.cacheReadInputTokens ?? u.cache_read_input_tokens ?? u.cacheRead
+  const cached = deepSeekCacheHit ?? count(u.cachedInputTokens ?? u.cached_input_tokens ?? u.cacheReadInputTokens ?? u.cache_read_input_tokens ?? u.cacheRead
     ?? u.cachedReadTokens ?? u.cacheReadTokens ?? cache?.read) ?? null;
   const rawWrite = count(u.cacheCreationInputTokens ?? u.cache_creation_input_tokens ?? u.cacheWrite
     ?? u.cachedWriteTokens ?? u.cacheWriteTokens ?? cache?.write);

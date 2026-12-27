@@ -165,6 +165,7 @@
     "translationUnavailable": "翻译服务暂不可用或请求受限",
     "invalidTimeRange": "时间范围无效",
     "invalidPage": "页码无效",
+    "invalidUsageScope": "用量统计范围无效",
     "dispatchPrimaryRequired": "请选择派发任务的主会话",
     "dispatchCredentialRequired": "需要当前主会话的凭据",
     "remoteProjectDesktopOnly": "请通过本机桌面主窗口添加远程项目",

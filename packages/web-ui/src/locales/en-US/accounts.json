@@ -684,18 +684,57 @@
       "allDone": "All milestones unlocked · {{total}} total",
       "expand": "Expand badges",
       "collapse": "Collapse badges",
-      "progressAria": "Progress to next token badge: {{pct}}%"
+      "progressAria": "Progress to next token badge: {{pct}}%",
+      "internalOnlyNote": "haoAgent sessions only"
+    },
+    "scope": {
+      "aria": "Usage scope",
+      "all": "All sources",
+      "internal": "haoAgent",
+      "external": "External CLIs"
+    },
+    "sources": {
+      "haoagent": "haoAgent",
+      "claude": "Claude Code",
+      "codex": "Codex",
+      "opencode": "OpenCode",
+      "dsh": "DeepSeek Harness",
+      "antigravity": "Antigravity"
+    },
+    "external": {
+      "rescan": "Rescan",
+      "scanning": "Scanning local CLI session usage…",
+      "scanNow": "Scan now",
+      "lastScanned": "Last scanned: {{time}}",
+      "scanError": "Some sources failed to scan: {{error}}",
+      "scanDone": "Scan complete: {{count}} external records indexed",
+      "scanDone_one": "Scan complete: {{count}} external record indexed",
+      "scanDone_other": "Scan complete: {{count}} external records indexed",
+      "empty": "No external CLI usage records found yet",
+      "dshDailyMeta": "Daily aggregate · {{origin}}",
+      "originFold": "log fold",
+      "originLedger": "ledger",
+      "unattributed": "No project"
     },
     "filter": {
       "botAria": "Filter by Bot",
       "modelAria": "Filter by model",
+      "sourceAria": "Filter by source",
+      "projectAria": "Filter by project",
       "allBots": "All Bots",
       "allModels": "All models",
+      "allSources": "All sources",
+      "allProjects": "All projects",
       "modelSearchPlaceholder": "Search models…",
+      "projectSearchPlaceholder": "Search projects…",
       "botChip": "Bot: {{name}}",
       "modelChip": "Model: {{name}}",
+      "sourceChip": "Source: {{name}}",
+      "projectChip": "Project: {{name}}",
       "removeBotAria": "Remove Bot filter: {{name}}",
       "removeModelAria": "Remove model filter: {{name}}",
+      "removeSourceAria": "Remove source filter: {{name}}",
+      "removeProjectAria": "Remove project filter: {{name}}",
       "clear": "Clear filters",
       "activeAria": "Active filters",
       "empty": "No usage records match the current filters"
@@ -727,6 +766,7 @@
     "ranking": {
       "model": "Model",
       "bot": "Bot",
+      "project": "Project",
       "other": "Other",
       "tooltipWithCost": "{{name}} · {{tokens}} tokens · Cost {{cost}}",
       "tooltip": "{{name}} · {{tokens}} tokens",
@@ -741,6 +781,7 @@
       "unitDay": "day",
       "byBot": "By Bot",
       "byModel": "By model",
+      "byProject": "By project",
       "dailyAria": "Daily token usage per model over the last {{days}} days",
       "heatAria": "Daily token usage over the last {{days}} days"
     },
@@ -774,7 +815,7 @@
         "cost": "Cost"
       }
     },
-    "footnote": "Counts only records reported by engines. Input includes cache reads; costs are estimated from official model pricing (click an amount to toggle ¥ / $).",
+    "footnote": "Input includes cache reads; costs are estimated from official model pricing (unpriced models show —; click an amount to toggle ¥ / $). External CLI scans skip sessions managed inside haoAgent; token badges count haoAgent usage only.",
     "compactFoot": {
       "models": "Last {{days}}d trend · {{period}} share",
       "overview": "Avg {{avg}} tokens per active day",
