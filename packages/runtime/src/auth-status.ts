@@ -386,21 +386,32 @@ export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomPr
   const lines = tomlContent.split(/\r?\n/);
 
   let provider: string | undefined;
+  let topLevelOpenAiBaseUrl: string | undefined;
   for (const line of lines) {
     if (/^\s*\[/.test(line)) break;
     if (/^\s*(?:#|$)/.test(line)) continue;
-    const parsed = parseTomlStringValue(line, "model_provider");
-    if (parsed !== undefined) {
-      provider = parsed;
-      break;
+    if (provider === undefined) {
+      const parsed = parseTomlStringValue(line, "model_provider");
+      if (parsed !== undefined) {
+        provider = parsed;
+        continue;
+      }
+    }
+    if (topLevelOpenAiBaseUrl === undefined) {
+      const parsedOpenAiBase = parseTomlStringValue(line, "openai_base_url");
+      if (parsedOpenAiBase !== undefined) {
+        topLevelOpenAiBaseUrl = parsedOpenAiBase;
+      }
     }
   }
   if (!provider || provider === "openai") return null;
 
   const escaped = provider.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const headerRe = new RegExp(
-    `^\\s*\\[\\s*model_providers\\s*\\.\\s*(?:"${escaped}"|'${escaped}'|${escaped})\\s*\\]\\s*(?:#.*)?$`
-  );
+  const isBareKey = /^[A-Za-z0-9_-]+$/.test(provider);
+  const keyPattern = isBareKey
+    ? `(?:"${escaped}"|'${escaped}'|${escaped})`
+    : `(?:"${escaped}"|'${escaped}')`;
+  const headerRe = new RegExp(`^\\s*\\[\\s*model_providers\\s*\\.\\s*${keyPattern}\\s*\\]\\s*(?:#.*)?$`);
 
   let sectionStart = -1;
   for (let i = 0; i < lines.length; i++) {
@@ -413,6 +424,7 @@ export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomPr
 
   let baseUrl: string | undefined;
   let envKey: string | undefined;
+  let experimentalBearerToken: string | undefined;
   let requiresOpenAiAuth: boolean | undefined;
 
   for (let i = sectionStart; i < lines.length; i++) {
@@ -429,6 +441,11 @@ export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomPr
       envKey = parsedEnvKey;
       continue;
     }
+    const parsedBearer = parseTomlStringValue(line, "experimental_bearer_token");
+    if (parsedBearer !== undefined) {
+      experimentalBearerToken = parsedBearer;
+      continue;
+    }
     const parsedReqAuth = parseTomlBoolValue(line, "requires_openai_auth");
     if (parsedReqAuth !== undefined) {
       requiresOpenAiAuth = parsedReqAuth;
@@ -437,13 +454,19 @@ export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomPr
 
   // Codex desktop writes a `[model_providers.custom]` wrapper with `requires_openai_auth = true`
   // and no endpoint/key override; that still authenticates via official OpenAI OAuth.
-  if (requiresOpenAiAuth === true && !baseUrl && !envKey) {
+  if (
+    requiresOpenAiAuth === true &&
+    !baseUrl &&
+    !envKey &&
+    !experimentalBearerToken &&
+    !topLevelOpenAiBaseUrl
+  ) {
     return null;
   }
 
   return {
     provider,
-    baseUrl,
+    baseUrl: baseUrl ?? (requiresOpenAiAuth === true ? topLevelOpenAiBaseUrl : undefined),
   };
 }
 
@@ -520,8 +543,11 @@ export async function probeCodexAuthStatus(
 
   const authFilePath = path.join(codexDir, "auth.json");
   const rawAuth = readJsonObject(authFilePath);
-  const authKeys = readJsonObjectKeys(authFilePath);
-  if (authKeys.includes("tokens")) {
+  const rawTokens = rawAuth?.tokens;
+  const hasTokens =
+    Boolean(rawTokens && typeof rawTokens === "object" && !Array.isArray(rawTokens)) &&
+    Object.keys(rawTokens as Record<string, unknown>).length > 0;
+  if (hasTokens) {
     const identity = extractCodexAuthIdentity(rawAuth);
     const accountTag = [identity.email, identity.planLabel].filter(Boolean).join(" · ");
     if (accountTag) {
@@ -542,7 +568,7 @@ export async function probeCodexAuthStatus(
       authDetailCode: AuthDetailCodes.officialLocalAuthJson,
     };
   }
-  if (authKeys.includes("OPENAI_API_KEY")) {
+  if (typeof rawAuth?.OPENAI_API_KEY === "string" && rawAuth.OPENAI_API_KEY.trim()) {
     return {
       authStatus: "configured",
       authLabel: "API Key",

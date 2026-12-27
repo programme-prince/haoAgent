@@ -390,6 +390,49 @@ wire_api = "responses"
 `)
     ).toEqual({ provider: "custom", baseUrl: undefined });
 
+    // Top-level openai_base_url, experimental_bearer_token, or invalid uppercase TRUE keep custom classification
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "custom"
+openai_base_url = "https://proxy.example.com/v1"
+[model_providers.custom]
+requires_openai_auth = true
+`)
+    ).toEqual({ provider: "custom", baseUrl: "https://proxy.example.com/v1" });
+
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "custom"
+[model_providers.custom]
+requires_openai_auth = true
+experimental_bearer_token = "sk-relay-token"
+`)
+    ).toEqual({ provider: "custom", baseUrl: undefined });
+
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "custom"
+[model_providers.custom]
+requires_openai_auth = TRUE
+`)
+    ).toEqual({ provider: "custom", baseUrl: undefined });
+
+    // Dotted provider id must not match a nested unquoted subtable
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "a.b"
+[model_providers.a.b]
+base_url = "https://nested.example.com/v1"
+`)
+    ).toBeNull();
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "a.b"
+[model_providers."a.b"]
+base_url = "https://quoted.example.com/v1"
+`)
+    ).toEqual({ provider: "a.b", baseUrl: "https://quoted.example.com/v1" });
+
     // Only top-level model_provider and exact [model_providers.<provider>] table apply
     expect(
       parseCodexCustomProviderInfo(`
@@ -459,6 +502,14 @@ requires_openai_auth = true
       authDetailCode: "runtime.auth.detail.customProviderWithHost",
       authDetailParams: { provider: "haoagent_custom", host: "relay.example.com" },
     });
+
+    // Empty tokens object or blank OPENAI_API_KEY in auth.json must not report signed-in / configured
+    const emptyAuthHome = makeTempHome();
+    const emptyAuthDir = path.join(emptyAuthHome, ".codex");
+    fs.mkdirSync(emptyAuthDir, { recursive: true });
+    fs.writeFileSync(path.join(emptyAuthDir, "auth.json"), JSON.stringify({ tokens: {}, OPENAI_API_KEY: "   " }));
+    const emptyAuthRes = await probeCodexAuthStatus("__nonexistent_codex_bin__", {}, emptyAuthHome);
+    expect(emptyAuthRes.authStatus).toBe("unauthenticated");
   });
 
   it("distinguishes Codex official tokens from API key in auth.json", async () => {

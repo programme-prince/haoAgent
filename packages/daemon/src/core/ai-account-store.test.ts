@@ -226,6 +226,11 @@ describe("AiAccountStore", () => {
       detail: "自定义供应商（haoagent_custom · relay.example.com）",
     });
 
+    // Creating with explicit selectAfterSave: false must keep system default active
+    expect(store.getActiveAccount("codex-app")).toBeNull();
+    expect(store.getLaunchEnvForRuntime("codex-app")).toBeUndefined();
+    expect(store.getCachedQuota("codex-app")).toEqual(quotaSnapshot);
+
     // Switch system default (official) -> custom-api -> system default
     await store.selectAccount("codex-app", customAcc.id);
     expect(store.getActiveAccount("codex-app")?.id).toBe(customAcc.id);
@@ -245,6 +250,7 @@ describe("AiAccountStore", () => {
       email: "official@example.com",
       planLabel: "Plus",
       authMethod: "chatgpt-oauth",
+      quota: quotaSnapshot,
     });
     expect(codexCustomGroup.accounts[0]).toMatchObject({
       id: customAcc.id,

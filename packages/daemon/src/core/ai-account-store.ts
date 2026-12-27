@@ -2040,7 +2040,10 @@ export class AiAccountStore {
     this.refreshEnvIsolatedAccount(entry);
     if (isNewAccount) this.state.accounts[provider].push(entry);
 
-    if (input.selectAfterSave || (isNewAccount && !this.state.activeAccountIds[provider])) {
+    if (
+      input.selectAfterSave === true ||
+      (input.selectAfterSave === undefined && isNewAccount && !this.state.activeAccountIds[provider])
+    ) {
       this.state.activeAccountIds[provider] = entry.id;
       entry.lastUsedAt = nowIso;
     }
