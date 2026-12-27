@@ -13,6 +13,7 @@ import {
   cloneDefaultAfterTurnPreferences,
   cloneDefaultImGatewayPreferences,
   cloneDefaultSwarmPreferences,
+  cloneDefaultStartupAnimationPreferences,
   cloneDefaultKeyboardShortcuts,
   cloneDefaultTerminalPreferences,
   mergeBrowserPreferences,
@@ -22,6 +23,7 @@ import {
   mergeAfterTurnPreferences,
   mergeImGatewayPreferences,
   mergeSwarmPreferences,
+  mergeStartupAnimationPreferences,
   mergeKeyboardShortcuts,
   mergeTerminalPreferences,
   normalizeBrowserPreferences,
@@ -31,6 +33,7 @@ import {
   normalizeAfterTurnPreferences,
   normalizeImGatewayPreferences,
   normalizeSwarmPreferences,
+  normalizeStartupAnimationPreferences,
   normalizeKeyboardShortcuts,
   normalizeNotificationPreferences,
   normalizeSubsessionRouting,
@@ -158,6 +161,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   afterTurn: cloneDefaultAfterTurnPreferences(),
   imGateways: cloneDefaultImGatewayPreferences(),
   swarm: cloneDefaultSwarmPreferences(),
+  startupAnimation: cloneDefaultStartupAnimationPreferences(),
   uiLocale: "system",
   agentLanguage: "auto",
 };
@@ -178,6 +182,7 @@ function defaultSettings(): AppSettings {
     afterTurn: cloneDefaultAfterTurnPreferences(),
     imGateways: cloneDefaultImGatewayPreferences(),
     swarm: cloneDefaultSwarmPreferences(),
+    startupAnimation: cloneDefaultStartupAnimationPreferences(),
   };
 }
 
@@ -210,6 +215,7 @@ export class SettingsStore {
         afterTurn: normalizeAfterTurnPreferences(parsed.afterTurn),
         imGateways: normalizeImGatewayPreferences(parsed.imGateways),
         swarm: normalizeSwarmPreferences(parsed.swarm),
+        startupAnimation: normalizeStartupAnimationPreferences(parsed.startupAnimation),
         uiLocale: normalizeUiLocalePref(parsed.uiLocale),
         agentLanguage: normalizeAgentLanguagePref(parsed.agentLanguage),
       };
@@ -272,6 +278,12 @@ export class SettingsStore {
       swarm: patch.swarm
         ? mergeSwarmPreferences(current.swarm ?? cloneDefaultSwarmPreferences(), patch.swarm)
         : (current.swarm ?? cloneDefaultSwarmPreferences()),
+      startupAnimation: patch.startupAnimation
+        ? mergeStartupAnimationPreferences(
+            current.startupAnimation ?? cloneDefaultStartupAnimationPreferences(),
+            patch.startupAnimation
+          )
+        : (current.startupAnimation ?? cloneDefaultStartupAnimationPreferences()),
       uiLocale:
         patch.uiLocale !== undefined
           ? normalizeUiLocalePref(patch.uiLocale)

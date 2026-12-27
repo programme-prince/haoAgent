@@ -158,6 +158,9 @@ import {
 } from "./browser-link-routing.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { GroupDigestEntry } from "./components/GroupDigestPanel.js";
+import { readStartupPrefs, syncStartupPrefsFromServer } from "./startup/prefs.js";
+import { StartupScreen } from "./startup/StartupScreen.js";
+import { createInitialBootTelemetry, type BootProgressWsEvent } from "./startup/useBootProgress.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
 import { clearAskSession } from "./components/ask-session.js";
@@ -457,7 +460,17 @@ function isAppForeground(): boolean {
   return document.hasFocus() && document.visibilityState === "visible";
 }
 
-export function App() {
+export interface AppBootCallbacks {
+  onCoreReady?: (info: { version?: string }) => void;
+  onRuntimesReady?: () => void;
+  onBootProgress?: (event: BootProgressWsEvent) => void;
+  onWsConnected?: () => void;
+}
+
+export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}) {
+  const bootCallbacksRef = useRef(bootCallbacks);
+  bootCallbacksRef.current = bootCallbacks;
+  const [startupPreviewOpen, setStartupPreviewOpen] = useState(false);
   const { t } = useTranslation("common");
   const { t: tc } = useTranslation("chat");
   const locale = useLocale();
@@ -2384,6 +2397,7 @@ export function App() {
       const rRes = await api.getRuntimesHealth(forceRefresh);
       if (reqSeq !== refreshRuntimesSeqRef.current) return true;
       setRuntimes(rRes.runtimes);
+      bootCallbacksRef.current?.onRuntimesReady?.();
       return true;
     } catch {
       return false;
@@ -2422,6 +2436,8 @@ export function App() {
       setProjects(cRes.projects ?? []);
       setArchivedChannels(aRes.channels);
       setSystemInfo(sRes);
+      syncStartupPrefsFromServer(sRes.settings.startupAnimation);
+      bootCallbacksRef.current?.onCoreReady?.({ version: sRes.version });
       setMcpServers(mRes.servers);
       setDaemonError("");
 
@@ -2677,6 +2693,8 @@ export function App() {
         window.dispatchEvent(new CustomEvent("haoagent:group-digest-updated", { detail: ev }));
       } else if (ev.type === "runtimes.updated") {
         void refreshRuntimes(false);
+      } else if (ev.type === "boot.progress") {
+        bootCallbacksRef.current?.onBootProgress?.(ev);
       } else if (
         ev.type === "notification.created" ||
         ev.type === "notification.updated" ||
@@ -2851,6 +2869,7 @@ export function App() {
       setWsState(nextState);
       if (nextState.phase === "connected") {
         setWsDetailExpanded(false);
+        bootCallbacksRef.current?.onWsConnected?.();
         const recovered = prevPhase === "reconnecting" || prevPhase === "disconnected";
         if (recovered) {
           setWsReconnectedNotice(true);
@@ -6748,6 +6767,7 @@ export function App() {
               onOpenBadge={openTokenBadge}
               onBotDeleted={cleanupDeletedBotTabs}
               onToast={showToastMsg}
+              onPreviewStartup={() => setStartupPreviewOpen(true)}
             />
           ) : workspaceView === "tasks" ? (
             <TasksHubView
@@ -9082,6 +9102,18 @@ export function App() {
         <SshPassphraseDialog key={remote.prompt.requestId} request={remote.prompt}
           host={remote.hosts.find(h => h.id === remote.prompt?.hostId)} />}
       {toast && <div className="toast">{toast}</div>}
+      {startupPreviewOpen && (
+        <StartupScreen
+          prefs={readStartupPrefs()}
+          appVersion={systemInfo?.version}
+          daemonReady
+          coreLoaded
+          telemetry={createInitialBootTelemetry()}
+          isDesktop={Boolean(window.__HAOAGENT_BOOT__)}
+          previewMode
+          onFinish={() => setStartupPreviewOpen(false)}
+        />
+      )}
     </div>
     </LinkRoutingProvider>
   );

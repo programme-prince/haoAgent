@@ -1091,19 +1091,40 @@ export class RuntimeManager {
       forceRefresh?: boolean;
       allowStale?: boolean;
       onRevalidated?: () => void;
+      prioritizeTypes?: readonly RuntimeType[];
+      onItemStarted?: (type: RuntimeType) => void;
+      onItemChecked?: (info: RuntimeHealthInfo, elapsedMs: number) => void;
     }
   ): Promise<RuntimeHealthInfo[]> {
     const revalidations: Array<Promise<unknown>> = [];
+    const registeredTypes = Array.from(this.adapters.keys());
+    const prioritized =
+      options?.prioritizeTypes && options.prioritizeTypes.length > 0
+        ? Array.from(new Set(options.prioritizeTypes.filter((t) => this.adapters.has(t))))
+        : [];
+    const prioritizedSet = new Set(prioritized);
+    const orderedTypes =
+      prioritized.length > 0
+        ? [
+            ...prioritized,
+            ...registeredTypes.filter((t) => !prioritizedSet.has(t)),
+          ]
+        : registeredTypes;
     const results = await mapWithConcurrency(
-      Array.from(this.adapters.keys()),
+      orderedTypes,
       HEALTH_CHECK_CONCURRENCY,
-      (type) =>
-        this.checkHealthWithUpdates(type, binaryOverrides?.[type], {
+      async (type) => {
+        const startedAt = Date.now();
+        options?.onItemStarted?.(type);
+        const info = await this.checkHealthWithUpdates(type, binaryOverrides?.[type], {
           checkUpdates: options?.checkUpdates,
           forceRefresh: options?.forceRefresh,
           allowStale: options?.allowStale,
           revalidations,
-        })
+        });
+        options?.onItemChecked?.(info, Math.max(0, Date.now() - startedAt));
+        return info;
+      }
     );
     if (revalidations.length > 0 && options?.onRevalidated) {
       const onRevalidated = options.onRevalidated;

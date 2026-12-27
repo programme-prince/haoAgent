@@ -20,6 +20,12 @@ export const DESKTOP_STRINGS = {
     "badge.unreadCount": "{{count}} 条未读通知",
     "window.sessionTitle": "独立会话 · haoAgent",
 
+    // Desktop boot diagnostics
+    "boot.daemonMissingBuild": "未找到后台服务构建产物，请先运行 pnpm build 后重试。",
+    "boot.daemonExited": "后台核心服务启动期间异常退出（{{detail}}）。",
+    "boot.daemonTimeout": "后台核心服务启动超时，请检查端口占用或杀毒软件拦截后重试。",
+    "boot.daemonSpawnFailed": "无法拉起后台核心服务进程（{{detail}}）。",
+
     // Desktop app dialogs & lifecycle
     "dialog.op.restart": "重启",
     "dialog.op.close": "关闭",
@@ -189,6 +195,12 @@ export const DESKTOP_STRINGS = {
     "menu.edit.selectAll": "Select All",
     "badge.unreadCount": "{{count}} unread notification(s)",
     "window.sessionTitle": "Detached session · haoAgent",
+
+    // Desktop boot diagnostics
+    "boot.daemonMissingBuild": "Daemon build output was not found. Run pnpm build and try again.",
+    "boot.daemonExited": "Daemon exited unexpectedly during startup ({{detail}}).",
+    "boot.daemonTimeout": "Daemon startup timed out. Check port conflicts or antivirus software and try again.",
+    "boot.daemonSpawnFailed": "Failed to launch the daemon process ({{detail}}).",
 
     // Desktop app dialogs & lifecycle
     "dialog.op.restart": "restart",

@@ -271,6 +271,45 @@
           "normal": "标准"
         }
       },
+      "startup": {
+        "sectionTitle": "启动动画",
+        "badgeOn": "已开启 · 工坊脉冲",
+        "badgeOff": "已关闭",
+        "enableTitle": "启用启动动画",
+        "enableDesc": "启动时提前亮屏并同步拉起核心服务与探测本地 Agent，关闭后直接进入主界面。",
+        "frequencyLabel": "触发时机",
+        "frequencyDesc": "控制启动动画在哪些场景下播放。",
+        "frequencies": {
+          "cold-start": "仅冷启动 / 重启时",
+          "every-load": "每次刷新页面",
+          "daily": "每天首次启动"
+        },
+        "themeLabel": "动画底色",
+        "themeDesc": "选择启动画面的底板配色。",
+        "themes": {
+          "light": "暖白",
+          "dark": "深黑",
+          "system": "跟随系统"
+        },
+        "lightWorkbenchNote": "当前工作台为浅色，进入主界面时会有明暗切换。",
+        "speedLabel": "播放速度",
+        "speedDesc": "调整最小展示时长，核心服务和探活就绪后会自动揭幕。",
+        "speeds": {
+          "fast": "极速",
+          "normal": "标准",
+          "cinematic": "沉浸"
+        },
+        "waitRuntimesLabel": "等待 Agent 探活完成",
+        "waitRuntimesDesc": "开启后会在动画期间等本机 Agent 探活结束再进入（最长等待 8 秒）；关闭则核心数据就绪后立即进入。",
+        "allowSkipLabel": "允许按 Esc 跳过",
+        "allowSkipDesc": "开启后可随时按 Esc 或点击右上角按钮提前结束动画。",
+        "soundLabel": "启动微音效",
+        "soundDesc": "使用本地 WebAudio 合成轻柔泛音，无网络依赖（默认关闭）。",
+        "previewLabel": "预览效果",
+        "previewDesc": "使用模拟的 6 引擎探活流完整演示一次「工坊脉冲」，不影响真实服务状态。",
+        "previewButton": "预览启动动画",
+        "saveFailed": "保存启动动画设置失败"
+      },
       "thought": {
         "sectionTitle": "思考自动翻译",
         "enableTitle": "自动翻译思考过程",
@@ -343,5 +382,49 @@
     "reviewed": "审查结果已记录",
     "actionFailed": "操作失败",
     "reportNotFound": "未找到报告文件"
+  },
+  "startup": {
+    "dialogLabel": "haoAgent 启动画面",
+    "brandLabel": "HAOAGENT // WORKBENCH",
+    "previewBadge": "预览模式",
+    "skip": "跳过",
+    "closePreview": "关闭预览",
+    "skipWaiting": "正在连接核心服务，就绪后立即进入…",
+    "runtimeMatrixLabel": "本地 Agent 引擎探活状态",
+    "stage": {
+      "daemon": "正在唤醒核心服务…",
+      "workspace": "正在载入工作区与智能体…",
+      "runtimes": "正在探活本地 Agent 引擎…",
+      "ready": "一切就绪",
+      "slow": "核心服务启动耗时较长，仍在等待…",
+      "error": "核心服务未能正常启动"
+    },
+    "telemetry": {
+      "connectingDaemon": "daemon.init // 正在建立本地核心服务连接",
+      "loadingWorkspace": "workspace.sync // 正在水合会话与工作区数据",
+      "probing": "runtime.probe // 已完成 {{completed}}/{{total}}（{{available}} 可用）",
+      "ready_one": "boot.complete // {{count}} 个 Agent 引擎已就绪",
+      "ready_other": "boot.complete // {{count}} 个 Agent 引擎已就绪"
+    },
+    "slow": {
+      "cardLabel": "启动较慢",
+      "title": "核心服务仍在启动中",
+      "description": "首次运行迁移数据库或系统安全扫描可能耗时较长。你可以继续等待，服务就绪后会自动进入主界面。"
+    },
+    "error": {
+      "cardLabel": "启动异常诊断",
+      "title": "核心服务启动失败",
+      "missing_build": "未找到后台服务构建产物，请先运行 pnpm build 后重试。",
+      "exited": "后台核心服务启动期间异常退出，请检查日志后重试。",
+      "timeout": "后台核心服务启动超时，请检查端口占用或安全软件拦截后重试。",
+      "spawn_failed": "无法拉起后台核心服务进程，请检查运行环境后重试。",
+      "generic": "后台核心服务暂时不可用，请尝试重试连接。"
+    },
+    "actions": {
+      "keepWaiting": "继续等待",
+      "enterAnyway": "仍要进入界面",
+      "retry": "重试连接",
+      "retrying": "正在重试…"
+    }
   }
 }

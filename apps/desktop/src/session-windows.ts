@@ -20,6 +20,7 @@ type Host = {
 let sequence = 0;
 export function registerSessionWindows(main: BrowserWindow, entry: string, options: {
   daemon?: ChildProcess | null;
+  getDaemon?: () => ChildProcess | null | undefined;
   baseUrl: string;
   sshDesktop?: () => SshDesktopAccess | undefined;
   icon?: string;
@@ -32,6 +33,8 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
   const primary: Host = { win: main, id: "", channelId: "", seen: 0 };
   const pendingReturns = new Map<string, Extract<WindowEvent, { action: "restore" }>>();
   const probes = new Map<string, Set<string>>();
+  const resolveDaemon = () => (options.getDaemon ? options.getDaemon() : options.daemon) ?? null;
+  let boundDaemon: ChildProcess | null = null;
   const owner = (channel: string) => children.get(channel) ?? primary;
   const send = (host: Host, event: WindowEvent) => {
     if (!host.win.isDestroyed() && host.win.webContents.getURL() === entry)
@@ -43,7 +46,8 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
     win.focus();
   };
   const publish = (probe?: string) => {
-    if (!options.daemon?.connected) return;
+    const daemon = resolveDaemon();
+    if (!daemon?.connected) return;
     const inventory: WindowInventory = {
       type: "desktop_windows", sequence: ++sequence, probe,
       windows: Array.from(hosts.values(), h => ({
@@ -51,7 +55,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
         ready: !pendingReturns.size && !!h.rows && Date.now() - h.seen < 5000 && !h.win.isDestroyed() && !h.win.webContents.isCrashed(),
       })),
     };
-    options.daemon.send(inventory, () => {});
+    daemon.send(inventory, () => {});
   };
   const onProbe = (msg: { type?: string; probe?: string }) => {
     if (msg?.type !== "probe_windows" || !msg.probe) return;
@@ -60,7 +64,15 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
     setTimeout(() => probes.delete(probe), 2500).unref();
     for (const host of hosts.values()) send(host, { action: "collect", probe });
   };
-  options.daemon?.on("message", onProbe);
+  const rebindDaemon = () => {
+    const next = resolveDaemon();
+    if (next === boundDaemon) return;
+    boundDaemon?.off("message", onProbe);
+    boundDaemon = next;
+    boundDaemon?.on("message", onProbe);
+    if (boundDaemon?.connected) publish();
+  };
+  rebindDaemon();
   const changed = () => {
     probes.clear();
     publish();
@@ -155,7 +167,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
         width: 1200, height: 820, minWidth: 850, minHeight: 590, show: false, icon: options.icon,
         autoHideMenuBar: true, title: dtCurrent("window.sessionTitle"),
         webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
-          additionalArguments: ["--hao-session-host"], contextIsolation: true, nodeIntegration: false,
+          additionalArguments: ["--hao-session-host", "--hao-child-window"], contextIsolation: true, nodeIntegration: false,
           backgroundThrottling: false, webviewTag: true },
       });
       const next: Host = { win: child, id: "", channelId: data.channelId, handoff: data, seen: 0 };
@@ -221,10 +233,11 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
   const timer = setInterval(() => publish(), 2000);
   main.once("closed", () => {
     clearInterval(timer);
-    options.daemon?.off("message", onProbe);
+    boundDaemon?.off("message", onProbe);
+    boundDaemon = null;
     request.onBeforeRequest(null);
     for (const h of children.values()) h.win.destroy();
   });
-  return { terminals, hasChildren: () => children.size > 0,
+  return { terminals, rebindDaemon, hasChildren: () => children.size > 0,
     recallAll: () => { for (const h of children.values()) h.win.close(); } };
 }

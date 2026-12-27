@@ -7,6 +7,38 @@
     <meta name="theme-color" content="#161616" media="(prefers-color-scheme: dark)" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>haoAgent</title>
+    <style>
+      html[data-hao-boot-pending="light"], html[data-hao-boot-pending="light"] body { background: #faf9f5; overflow: hidden; }
+      html[data-hao-boot-pending="dark"], html[data-hao-boot-pending="dark"] body { background: #141413; overflow: hidden; }
+    </style>
+    <script>
+      (function () {
+        try {
+          var w = window;
+          var b = w.__HAOAGENT_BOOT__;
+          if ((b && b.isChildWindow) || (w.__HAOAGENT_WINDOW__ && w.__HAOAGENT_WINDOW__.channelId)) return;
+          var mode = null;
+          if (b) {
+            if (b.plan === "play") mode = b.windowBackground === "#141413" ? "dark" : "light";
+          } else {
+            var raw = localStorage.getItem("haoagent:startupAnimation");
+            var p = raw ? JSON.parse(raw) : {};
+            if (p.enabled === false) return;
+            var freq = p.frequency || "cold-start";
+            var now = new Date();
+            var day = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+            if (freq === "cold-start" && sessionStorage.getItem("haoagent:bootShownSession") === "1") return;
+            if (freq === "daily" && localStorage.getItem("haoagent:bootShownDay") === day) return;
+            var theme = p.theme || "light";
+            mode = theme === "dark" || (theme === "system" && w.matchMedia && w.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+          }
+          if (mode) {
+            document.documentElement.setAttribute("data-hao-boot-pending", mode);
+            setTimeout(function () { document.documentElement.removeAttribute("data-hao-boot-pending"); }, 6000);
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

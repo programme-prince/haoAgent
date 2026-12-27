@@ -1,0 +1,440 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  DEFAULT_STARTUP_ANIMATION_PREFERENCES,
+  INTERACTIVE_RUNTIME_TYPES,
+  normalizeStartupAnimationPreferences,
+  type BootStatusResponse,
+  type DesktopBootStagePayload,
+} from "@haoagent/shared";
+import {
+  STARTUP_DAILY_SHOWN_KEY,
+  STARTUP_PREFS_STORAGE_KEY,
+  STARTUP_SESSION_SHOWN_KEY,
+  _resetStartupPrefsCacheForTest,
+  getLocalDayKey,
+  readStartupPrefs,
+  shouldPlayStartupAnimation,
+  syncStartupPrefsFromServer,
+  writeStartupPrefs,
+} from "./prefs.js";
+import {
+  STARTUP_BROWSER_ERROR_TIMEOUT_MS,
+  STARTUP_MAX_TIMEOUT_MS,
+  computeBootProgressPercent,
+  createInitialBootTelemetry,
+  evaluateBootGate,
+  mergeBootProgressEvent,
+  mergeBootSnapshot,
+  shouldMountAppOnBoot,
+  subscribeDesktopBootStage,
+} from "./useBootProgress.js";
+
+function createMemoryStorage(initial?: Record<string, string>): Storage {
+  const map = new Map<string, string>(Object.entries(initial ?? {}));
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    key(index: number) {
+      return [...map.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+  };
+}
+
+describe("startup animation preferences", () => {
+  afterEach(() => {
+    _resetStartupPrefsCacheForTest();
+    vi.unstubAllGlobals();
+  });
+
+  it("falls back to safe defaults (enabled, light theme, cold-start) and sanitizes invalid enums", () => {
+    expect(normalizeStartupAnimationPreferences(undefined)).toEqual(
+      DEFAULT_STARTUP_ANIMATION_PREFERENCES
+    );
+    expect(DEFAULT_STARTUP_ANIMATION_PREFERENCES.enabled).toBe(true);
+    expect(DEFAULT_STARTUP_ANIMATION_PREFERENCES.theme).toBe("light");
+    expect(DEFAULT_STARTUP_ANIMATION_PREFERENCES.frequency).toBe("cold-start");
+
+    const cleaned = normalizeStartupAnimationPreferences({
+      enabled: "yes",
+      frequency: "invalid",
+      style: "unknown",
+      theme: "neon",
+      speed: "warp",
+      waitForRuntimes: false,
+      allowSkip: "nope",
+      sound: true,
+    });
+    expect(cleaned).toEqual({
+      enabled: true,
+      frequency: "cold-start",
+      style: "atelier",
+      theme: "light",
+      speed: "normal",
+      waitForRuntimes: false,
+      allowSkip: true,
+      sound: true,
+    });
+  });
+
+  it("backfills local cache and desktop mirror from authoritative server settings", () => {
+    const ls = createMemoryStorage();
+    const syncPrefs = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("window", {
+      localStorage: ls,
+      addEventListener: vi.fn(),
+      __HAOAGENT_BOOT__: { syncPrefs },
+    });
+
+    writeStartupPrefs({ speed: "fast", sound: true });
+    expect(readStartupPrefs().speed).toBe("fast");
+    expect(JSON.parse(ls.getItem(STARTUP_PREFS_STORAGE_KEY)!).sound).toBe(true);
+
+    const serverPrefs = {
+      ...DEFAULT_STARTUP_ANIMATION_PREFERENCES,
+      speed: "cinematic" as const,
+      sound: false,
+      theme: "dark" as const,
+    };
+    syncStartupPrefsFromServer(serverPrefs);
+
+    expect(readStartupPrefs()).toEqual(serverPrefs);
+    expect(JSON.parse(ls.getItem(STARTUP_PREFS_STORAGE_KEY)!)).toEqual(serverPrefs);
+    expect(syncPrefs).toHaveBeenLastCalledWith(serverPrefs);
+    const callCountAfterChange = syncPrefs.mock.calls.length;
+
+    // Repeated authoritative sync with identical prefs must not trigger redundant IPC/disk writes.
+    syncStartupPrefsFromServer(serverPrefs);
+    expect(syncPrefs).toHaveBeenCalledTimes(callCountAfterChange);
+  });
+
+  it("mounts App instead of stranding on a blank screen when startup screen is skipped and daemon errors", () => {
+    expect(
+      shouldMountAppOnBoot({
+        isDesktop: true,
+        shouldPlay: false,
+        daemonReady: false,
+        daemonError: true,
+        forceEnter: false,
+      })
+    ).toBe(true);
+    expect(
+      shouldMountAppOnBoot({
+        isDesktop: true,
+        shouldPlay: false,
+        daemonReady: false,
+        daemonError: false,
+        forceEnter: false,
+      })
+    ).toBe(false);
+    expect(
+      shouldMountAppOnBoot({
+        isDesktop: true,
+        shouldPlay: true,
+        daemonReady: false,
+        daemonError: true,
+        forceEnter: false,
+      })
+    ).toBe(false);
+    expect(
+      shouldMountAppOnBoot({
+        isDesktop: true,
+        shouldPlay: true,
+        daemonReady: false,
+        daemonError: true,
+        forceEnter: true,
+      })
+    ).toBe(true);
+  });
+});
+
+describe("shouldPlayStartupAnimation main vs child window matrix", () => {
+  it("plays on desktop main window even when __HAOAGENT_WINDOW__ is present with empty channelId", () => {
+    expect(
+      shouldPlayStartupAnimation({
+        boot: {
+          isChildWindow: false,
+          plan: "play",
+          initialPrefs: DEFAULT_STARTUP_ANIMATION_PREFERENCES,
+        },
+        sessionWindow: { channelId: "" },
+      })
+    ).toBe(true);
+  });
+
+  it("never plays on detached child window (isChildWindow or non-empty channelId)", () => {
+    expect(
+      shouldPlayStartupAnimation({
+        boot: {
+          isChildWindow: true,
+          plan: "play",
+          initialPrefs: DEFAULT_STARTUP_ANIMATION_PREFERENCES,
+        },
+        sessionWindow: { channelId: "" },
+      })
+    ).toBe(false);
+
+    expect(
+      shouldPlayStartupAnimation({
+        boot: {
+          isChildWindow: false,
+          plan: "play",
+          initialPrefs: DEFAULT_STARTUP_ANIMATION_PREFERENCES,
+        },
+        sessionWindow: { channelId: "ch_detached_1" },
+      })
+    ).toBe(false);
+  });
+
+  it("never plays when disabled or when desktop main process returns plan=skip", () => {
+    expect(
+      shouldPlayStartupAnimation({
+        boot: {
+          isChildWindow: false,
+          plan: "play",
+          initialPrefs: { ...DEFAULT_STARTUP_ANIMATION_PREFERENCES, enabled: false },
+        },
+      })
+    ).toBe(false);
+
+    expect(
+      shouldPlayStartupAnimation({
+        boot: {
+          isChildWindow: false,
+          plan: "skip",
+          initialPrefs: DEFAULT_STARTUP_ANIMATION_PREFERENCES,
+        },
+      })
+    ).toBe(false);
+  });
+
+  it("handles browser cold-start, daily, and every-load frequencies", () => {
+    const today = new Date(2026, 11, 27, 10, 0, 0);
+    const tomorrow = new Date(2026, 11, 28, 10, 0, 0);
+    const emptySs = createMemoryStorage();
+    const shownSs = createMemoryStorage({ [STARTUP_SESSION_SHOWN_KEY]: "1" });
+    const todayLs = createMemoryStorage({ [STARTUP_DAILY_SHOWN_KEY]: getLocalDayKey(today) });
+
+    expect(
+      shouldPlayStartupAnimation({
+        boot: undefined,
+        sessionWindow: undefined,
+        prefs: { ...DEFAULT_STARTUP_ANIMATION_PREFERENCES, frequency: "cold-start" },
+        sessionStorageRef: emptySs,
+      })
+    ).toBe(true);
+    expect(
+      shouldPlayStartupAnimation({
+        boot: undefined,
+        sessionWindow: undefined,
+        prefs: { ...DEFAULT_STARTUP_ANIMATION_PREFERENCES, frequency: "cold-start" },
+        sessionStorageRef: shownSs,
+      })
+    ).toBe(false);
+
+    expect(
+      shouldPlayStartupAnimation({
+        boot: undefined,
+        sessionWindow: undefined,
+        prefs: { ...DEFAULT_STARTUP_ANIMATION_PREFERENCES, frequency: "daily" },
+        localStorageRef: todayLs,
+        now: today,
+      })
+    ).toBe(false);
+    expect(
+      shouldPlayStartupAnimation({
+        boot: undefined,
+        sessionWindow: undefined,
+        prefs: { ...DEFAULT_STARTUP_ANIMATION_PREFERENCES, frequency: "daily" },
+        localStorageRef: todayLs,
+        now: tomorrow,
+      })
+    ).toBe(true);
+
+    expect(
+      shouldPlayStartupAnimation({
+        boot: undefined,
+        sessionWindow: undefined,
+        prefs: { ...DEFAULT_STARTUP_ANIMATION_PREFERENCES, frequency: "every-load" },
+        sessionStorageRef: shownSs,
+        localStorageRef: todayLs,
+        now: today,
+      })
+    ).toBe(true);
+  });
+});
+
+describe("boot telemetry monotonic merge and progress", () => {
+  it("keeps snapshot status when stale WS events arrive later", () => {
+    const initial = createInitialBootTelemetry();
+    expect(initial.runtimes).toHaveLength(INTERACTIVE_RUNTIME_TYPES.length);
+
+    const snapshot: BootStatusResponse = {
+      startedAt: 1000,
+      daemonReady: true,
+      runtimesWarmupStatus: "done",
+      runtimes: INTERACTIVE_RUNTIME_TYPES.map((type, idx) => ({
+        type,
+        status: idx < 3 ? "available" : "unavailable",
+        version: idx < 3 ? `1.${idx}.0` : undefined,
+      })),
+      summary: { total: INTERACTIVE_RUNTIME_TYPES.length, completed: INTERACTIVE_RUNTIME_TYPES.length, available: 3 },
+    };
+
+    const afterSnap = mergeBootSnapshot(initial, snapshot);
+    expect(afterSnap.runtimesWarmupStatus).toBe("done");
+    expect(afterSnap.summary.available).toBe(3);
+
+    const staleEvent = mergeBootProgressEvent(afterSnap, {
+      type: "boot.progress",
+      runtimesWarmupStatus: "running",
+      runtime: { type: INTERACTIVE_RUNTIME_TYPES[0]!, status: "checking" },
+      summary: { total: INTERACTIVE_RUNTIME_TYPES.length, completed: 0, available: 0 },
+    });
+    expect(staleEvent.runtimesWarmupStatus).toBe("done");
+    expect(staleEvent.runtimes[0]?.status).toBe("available");
+    expect(staleEvent.runtimes[0]?.version).toBe("1.0.0");
+    expect(staleEvent.summary.completed).toBe(INTERACTIVE_RUNTIME_TYPES.length);
+  });
+
+  it("computes progress weights accurately with and without waitForRuntimes", () => {
+    expect(
+      computeBootProgressPercent({
+        daemonReady: true,
+        coreLoaded: true,
+        waitForRuntimes: true,
+        summary: { total: 6, completed: 3, available: 2 },
+      })
+    ).toBe(78);
+
+    expect(
+      computeBootProgressPercent({
+        daemonReady: true,
+        coreLoaded: true,
+        waitForRuntimes: false,
+        summary: { total: 6, completed: 0, available: 0 },
+      })
+    ).toBe(100);
+  });
+});
+
+describe("three-gate boot evaluator", () => {
+  const base = {
+    elapsedMs: 500,
+    minDurationMs: 1500,
+    daemonReady: true,
+    coreLoaded: true,
+    waitForRuntimes: true,
+    runtimesWarmupDone: true,
+    skipRequested: false,
+    hasDaemonError: false,
+    slowWaitDismissed: false,
+    forceEnter: false,
+    isDesktop: true,
+  };
+
+  it("waits for minDurationMs even when everything is already ready", () => {
+    expect(evaluateBootGate(base)).toBe("playing");
+    expect(evaluateBootGate({ ...base, elapsedMs: 1500 })).toBe("reveal");
+  });
+
+  it("waits for runtimes warmup when waitForRuntimes is enabled until 8s cap", () => {
+    expect(
+      evaluateBootGate({ ...base, elapsedMs: 2000, runtimesWarmupDone: false })
+    ).toBe("playing");
+    expect(
+      evaluateBootGate({ ...base, elapsedMs: 2000, runtimesWarmupDone: false, waitForRuntimes: false })
+    ).toBe("reveal");
+    expect(
+      evaluateBootGate({ ...base, elapsedMs: STARTUP_MAX_TIMEOUT_MS, runtimesWarmupDone: false })
+    ).toBe("reveal");
+  });
+
+  it("shows slow_wait without error at 8s on desktop when daemon is still starting", () => {
+    expect(
+      evaluateBootGate({ ...base, elapsedMs: STARTUP_MAX_TIMEOUT_MS, daemonReady: false, coreLoaded: false })
+    ).toBe("slow_wait");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_MAX_TIMEOUT_MS + 1000,
+        daemonReady: false,
+        coreLoaded: false,
+        slowWaitDismissed: true,
+      })
+    ).toBe("playing");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_BROWSER_ERROR_TIMEOUT_MS,
+        daemonReady: false,
+        coreLoaded: false,
+        isDesktop: false,
+      })
+    ).toBe("error");
+  });
+
+  it("shows error when daemon_error is active and auto-recovers when daemonReady flips true", () => {
+    expect(
+      evaluateBootGate({ ...base, daemonReady: false, hasDaemonError: true })
+    ).toBe("error");
+    expect(
+      evaluateBootGate({ ...base, elapsedMs: 1600, daemonReady: true, hasDaemonError: true })
+    ).toBe("reveal");
+  });
+
+  it("handles skip requests cleanly", () => {
+    expect(
+      evaluateBootGate({ ...base, skipRequested: true, coreLoaded: false })
+    ).toBe("skip_waiting");
+    expect(
+      evaluateBootGate({ ...base, skipRequested: true, daemonReady: true, coreLoaded: true })
+    ).toBe("reveal_fast");
+  });
+});
+
+describe("subscribeDesktopBootStage ordering", () => {
+  it("subscribes before getDaemonStage and ignores stale snapshot if live event arrived first", async () => {
+    let listener: ((payload: DesktopBootStagePayload) => void) | null = null;
+    let resolveSnapshot!: (payload: DesktopBootStagePayload) => void;
+    const events: DesktopBootStagePayload[] = [];
+    const boot = {
+      onDaemonStage(cb: (payload: DesktopBootStagePayload) => void) {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      },
+      getDaemonStage() {
+        return new Promise<DesktopBootStagePayload>((resolve) => {
+          resolveSnapshot = resolve;
+        });
+      },
+    };
+
+    const unsub = subscribeDesktopBootStage(boot, (p) => events.push(p));
+    expect(listener).not.toBeNull();
+
+    // Live daemon_ready arrives before getDaemonStage() resolves.
+    listener!({ stage: "daemon_ready", port: 18790, elapsedMs: 420 });
+    resolveSnapshot({ stage: "daemon_spawning", startedAt: 1 });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(events).toEqual([{ stage: "daemon_ready", port: 18790, elapsedMs: 420 }]);
+    unsub();
+    expect(listener).toBeNull();
+  });
+});
