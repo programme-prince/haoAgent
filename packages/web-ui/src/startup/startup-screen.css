@@ -190,9 +190,9 @@
 
 /* Orbit arena: 6 authentic runtime Logo pucks orbiting the central haoAgent mark */
 .hao-startup-orbit-arena {
-  --orbit-r: clamp(68px, min(18vw, 14vh), 108px);
+  --orbit-r: clamp(78px, min(18vw, 15vh), 108px);
   --scatter-r: calc(var(--orbit-r) * 1.38);
-  --badge-size: clamp(34px, 6vw, 46px);
+  --badge-size: clamp(34px, min(5.2vw, 6.2vh), 46px);
   --orbit-entry-item-ms: 500ms;
   --orbit-scatter-item-ms: 440ms;
 
@@ -209,6 +209,14 @@
 .hao-startup-layer.is-error .hao-startup-orbit-arena {
   opacity: 0.42;
   transform: scale(0.92);
+}
+
+.hao-startup-layer.is-error .hao-orbit-wheel,
+.hao-startup-layer.is-error .hao-orbit-upright,
+.hao-startup-layer.is-error .hao-orbit-badge-halo,
+.hao-startup-layer.is-error .hao-startup-orbit-outer,
+.hao-startup-layer.is-error .hao-startup-ambient {
+  animation-play-state: paused;
 }
 
 .hao-startup-emblem {
@@ -411,15 +419,6 @@
   animation: haoOrbitScatter var(--orbit-scatter-item-ms) cubic-bezier(0.22, 1.24, 0.36, 1) var(--scatter-delay) forwards;
 }
 
-.hao-orbit-slot.is-muted .hao-orbit-arm {
-  animation-fill-mode: forwards;
-}
-
-.hao-startup-orbit-arena.is-phase-scattering .hao-orbit-slot.is-muted .hao-orbit-arm,
-.hao-startup-orbit-arena.is-phase-activated .hao-orbit-slot.is-muted .hao-orbit-arm {
-  animation-name: haoOrbitScatterMuted;
-}
-
 .hao-orbit-unrotate {
   transform: rotate(calc(-1 * var(--slot-angle)));
 }
@@ -530,6 +529,12 @@
   border-color: var(--startup-ok);
   opacity: 0.9;
   animation: haoOrbitActivateHalo var(--orbit-scatter-item-ms) cubic-bezier(0.22, 1, 0.36, 1) var(--scatter-delay) forwards;
+}
+
+.hao-startup-orbit-arena:not(.is-reduced).is-phase-scattering .hao-orbit-slot.is-muted .hao-orbit-badge,
+.hao-startup-orbit-arena:not(.is-reduced).is-phase-activated .hao-orbit-slot.is-muted .hao-orbit-badge {
+  opacity: 0.28;
+  transform: scale(0.86);
 }
 
 .hao-startup-heading {
@@ -744,17 +749,6 @@
   }
 }
 
-@keyframes haoOrbitScatterMuted {
-  0% {
-    opacity: 1;
-    transform: rotate(0deg) translateY(calc(-1 * var(--orbit-r))) scale(1);
-  }
-  100% {
-    opacity: 0.22;
-    transform: rotate(0deg) translateY(calc(-1 * var(--scatter-r))) scale(0.88);
-  }
-}
-
 @keyframes haoOrbitProbePulse {
   0%, 100% {
     opacity: 0.35;
@@ -845,6 +839,18 @@
   .hao-startup-orbit-arena.is-reduced .hao-orbit-arm {
     opacity: 1;
     transform: rotate(0deg) translateY(calc(-1 * var(--orbit-r))) scale(1);
+  }
+
+  .hao-startup-orbit-arena.is-reduced .hao-orbit-slot.is-muted .hao-orbit-badge {
+    opacity: 0.28;
+    transform: none;
+  }
+
+  .hao-orbit-wheel,
+  .hao-orbit-slot,
+  .hao-orbit-arm,
+  .hao-orbit-upright {
+    will-change: auto;
   }
 
   .hao-startup-logo-stroke-mask {

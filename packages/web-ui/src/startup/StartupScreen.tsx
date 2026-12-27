@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   INTERACTIVE_RUNTIME_TYPES,
-  type BootRuntimeProgressItem,
   type DaemonBootErrorCode,
   type DesktopBootStagePayload,
   type StartupAnimationPreferences,
@@ -37,15 +36,6 @@ const LOGO_GLYPH_PATH =
 // Single-line guide path following handwritten `h` stroke order for the reveal mask.
 const LOGO_MASK_GUIDE_PATH =
   "M12.1 4.4 L6.0 19.6 L10.3 13.8 Q14.8 9.2 18.6 10.0 Q19.7 11.4 18.7 14.3 L17.9 17.5 Q18.4 19.5 21.1 18.6 L23.5 17.1";
-
-const PREVIEW_MOCK_VERSIONS: Partial<Record<BootRuntimeProgressItem["type"], string>> = {
-  "codex-app": "0.42",
-  "claude-sdk": "1.0",
-  opencode: "2.1",
-  antigravity: "1.4",
-  dsh: "0.9",
-  pi: "0.3",
-};
 
 function getOrCreateStartupPortalRoot(): HTMLElement | null {
   if (typeof document === "undefined") return null;
@@ -242,7 +232,6 @@ export function StartupScreen({
                 ? {
                     ...item,
                     status: isLast ? ("unavailable" as const) : ("available" as const),
-                    version: isLast ? undefined : PREVIEW_MOCK_VERSIONS[type],
                   }
                 : item
             );
@@ -463,7 +452,9 @@ export function StartupScreen({
         },
         t("startup.error.generic")
       )
-    : null;
+    : decision === "error"
+      ? { body: t("startup.error.generic") }
+      : null;
 
   if (!portalRoot) return null;
 
@@ -568,11 +559,7 @@ export function StartupScreen({
 
           <span className="hao-orbit-guide-ring" aria-hidden="true" />
 
-          <div
-            className="hao-orbit-wheel"
-            role="list"
-            aria-label={t("startup.runtimeMatrixLabel")}
-          >
+          <div className="hao-orbit-wheel" aria-hidden="true">
             {effectiveTelemetry.runtimes.map((item, idx) => {
               const angleDeg = getOrbitSlotAngleDeg(idx, effectiveTelemetry.runtimes.length);
               const visualState = mapBootRuntimeVisualState(item.status);
@@ -588,7 +575,6 @@ export function StartupScreen({
                   key={item.type}
                   className={`hao-orbit-slot is-${visualState}`}
                   style={slotStyle}
-                  role="listitem"
                   data-runtime={item.type}
                   data-status={item.status}
                   data-visual-state={visualState}

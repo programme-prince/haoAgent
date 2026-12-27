@@ -390,7 +390,6 @@
     "skip": "跳过",
     "closePreview": "关闭预览",
     "skipWaiting": "正在连接核心服务，就绪后立即进入…",
-    "runtimeMatrixLabel": "本地 Agent 引擎探活状态",
     "stage": {
       "daemon": "正在唤醒核心服务…",
       "workspace": "正在载入工作区与智能体…",

@@ -390,7 +390,6 @@
     "skip": "Skip",
     "closePreview": "Close preview",
     "skipWaiting": "Connecting to core services; entering as soon as ready…",
-    "runtimeMatrixLabel": "Local agent probe status",
     "stage": {
       "daemon": "Starting core services…",
       "workspace": "Loading workspace and agents…",
