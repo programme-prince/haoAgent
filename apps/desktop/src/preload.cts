@@ -145,6 +145,45 @@ contextBridge.exposeInMainWorld(
   }
 );
 
+// Expose synchronous boot context on trusted main frames (packaged file:// or local dev http://).
+if (
+  process.isMainFrame &&
+  (location.protocol === "file:" ||
+    location.hostname === "127.0.0.1" ||
+    location.hostname === "localhost")
+) {
+  const bootInit = ipcRenderer.sendSync("haoagent:boot-init") as
+    | import("@haoagent/shared").DesktopBootInitPayload
+    | null;
+  if (bootInit) {
+    const isChildWindow = process.argv.includes("--hao-child-window");
+    contextBridge.exposeInMainWorld("__HAOAGENT_BOOT__", {
+      ...bootInit,
+      isChildWindow,
+      getDaemonStage: () => ipcRenderer.invoke("haoagent:boot-get-stage"),
+      onDaemonStage: (cb: (payload: import("@haoagent/shared").DesktopBootStagePayload) => void) => {
+        const handler = (
+          _event: Electron.IpcRendererEvent,
+          payload: import("@haoagent/shared").DesktopBootStagePayload
+        ) => cb(payload);
+        ipcRenderer.on("haoagent:boot-stage", handler);
+        return () => {
+          ipcRenderer.removeListener("haoagent:boot-stage", handler);
+        };
+      },
+      retryDaemon: () => ipcRenderer.invoke("haoagent:boot-retry-daemon"),
+      syncPrefs: (prefs: import("@haoagent/shared").StartupAnimationPreferences) =>
+        ipcRenderer.invoke("haoagent:boot-sync-prefs", prefs),
+      markShown: () => ipcRenderer.send("haoagent:boot-mark-shown"),
+      setTitleBarOverlay: (style: {
+        mode: "match" | "restore";
+        backgroundColor?: string;
+        symbolColor?: string;
+      }) => ipcRenderer.invoke("haoagent:boot-set-titlebar-overlay", style),
+    } satisfies import("@haoagent/shared").DesktopBootContext);
+  }
+}
+
 // Only the packaged/local desktop document gets a Shell bridge. A custom web
 // URL may point at a remote server and must not inherit local terminal access.
 if (process.isMainFrame && location.protocol === "file:") {

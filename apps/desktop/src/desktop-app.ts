@@ -5,8 +5,20 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, shell } from "electron";
-import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, formatMessage, getDataDir, isDesktopControlRequest, type SshDesktopAccess } from "@haoagent/shared";
+import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, safeStorage, shell } from "electron";
+import {
+  DEFAULT_DAEMON_HOST,
+  DEFAULT_DAEMON_PORT,
+  cloneDefaultStartupAnimationPreferences,
+  formatMessage,
+  getDataDir,
+  isDesktopControlRequest,
+  normalizeStartupAnimationPreferences,
+  type DesktopBootInitPayload,
+  type DesktopBootStagePayload,
+  type SshDesktopAccess,
+  type StartupAnimationPreferences,
+} from "@haoagent/shared";
 import { configureAboutPanel, getDesktopLocale, getEditContextMenuLabels, registerApplicationMenu } from "./application-menu.js";
 import {
   createDesktopControlHandler,
@@ -31,6 +43,15 @@ const APP_ICON = app.isPackaged
 const LEGACY_DEV_APP_USER_MODEL_ID = "com.haoagent.desktop.dev";
 const APP_USER_MODEL_ID = app.isPackaged ? "com.haoagent.desktop" : "com.haoagent.desktop.development";
 
+const DEFAULT_WINDOW_BG = "#f8f8f6";
+const DEFAULT_TITLEBAR_COLOR = "#f4f3ef";
+const DEFAULT_TITLEBAR_SYMBOL = "#14262b";
+const TITLEBAR_HEIGHT = 44;
+const DAEMON_START_DEADLINE_MS = 30_000;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const DEV_LOAD_RETRY_MS = 500;
+const DEV_LOAD_MAX_RETRIES = 20;
+
 let daemonProc: ChildProcess | null = null;
 const sshAccess = new WeakMap<ChildProcess, SshDesktopAccess>();
 let mainWindow: BrowserWindow | null = null;
@@ -40,6 +61,127 @@ let checkingClose = false;
 let closeApproved = false;
 let remoteRestartInProgress = false;
 let daemonShutdownPromise: Promise<void> | null = null;
+
+// Process-level singleton boot tracker so macOS activate / Ctrl+R stay consistent.
+const bootNonce = crypto.randomUUID();
+let bootShownInProcess = false;
+let startupStateLoaded = false;
+let startupPrefs: StartupAnimationPreferences = cloneDefaultStartupAnimationPreferences();
+let startupState: { lastShownDay?: string } = {};
+let bootStage: DesktopBootStagePayload = { stage: "daemon_spawning", startedAt: Date.now() };
+let daemonRetryPromise: Promise<DesktopBootStagePayload> | null = null;
+
+function getLocalDayKey(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getStartupPrefsPath(): string {
+  return path.join(app.getPath("userData"), "startup-prefs.json");
+}
+
+function getStartupStatePath(): string {
+  return path.join(app.getPath("userData"), "startup-state.json");
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  const serialized = JSON.stringify(data, null, 2);
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  } catch (err) {
+    console.warn(`[haoAgent Desktop] Failed to create dir for ${filePath}:`, err);
+    return;
+  }
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, serialized, "utf8");
+    let renamed = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        fs.renameSync(tmpPath, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== "EPERM" && code !== "EBUSY") throw err;
+      }
+    }
+    if (!renamed) {
+      fs.writeFileSync(filePath, serialized, "utf8");
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    }
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    console.warn(`[haoAgent Desktop] Failed to write ${path.basename(filePath)}:`, err);
+  }
+}
+
+function ensureStartupStateLoaded(): void {
+  if (startupStateLoaded) return;
+  startupStateLoaded = true;
+  try {
+    const raw = fs.readFileSync(getStartupPrefsPath(), "utf8");
+    startupPrefs = normalizeStartupAnimationPreferences(JSON.parse(raw));
+  } catch {
+    startupPrefs = cloneDefaultStartupAnimationPreferences();
+  }
+  try {
+    const raw = fs.readFileSync(getStartupStatePath(), "utf8");
+    const parsed = JSON.parse(raw) as { lastShownDay?: unknown };
+    startupState =
+      typeof parsed?.lastShownDay === "string" ? { lastShownDay: parsed.lastShownDay } : {};
+  } catch {
+    startupState = {};
+  }
+}
+
+function computeBootPlan(): "play" | "skip" {
+  ensureStartupStateLoaded();
+  if (!startupPrefs.enabled) return "skip";
+  if (startupPrefs.frequency === "every-load") return "play";
+  if (startupPrefs.frequency === "daily") {
+    return startupState.lastShownDay === getLocalDayKey() ? "skip" : "play";
+  }
+  return bootShownInProcess ? "skip" : "play";
+}
+
+function resolveStartupBackdrop(prefs: StartupAnimationPreferences): {
+  theme: "light" | "dark";
+  backgroundColor: string;
+  symbolColor: string;
+} {
+  const dark =
+    prefs.theme === "dark" || (prefs.theme === "system" && nativeTheme.shouldUseDarkColors);
+  return dark
+    ? { theme: "dark", backgroundColor: "#141413", symbolColor: "#faf9f5" }
+    : { theme: "light", backgroundColor: "#faf9f5", symbolColor: "#161616" };
+}
+
+function setBootStage(next: DesktopBootStagePayload): void {
+  bootStage = next;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send("haoagent:boot-stage", next);
+    } catch {
+      // ignore closed webContents
+    }
+  }
+}
+
+function restoreTitleBarOverlay(win: BrowserWindow): void {
+  if (process.platform !== "win32" || win.isDestroyed()) return;
+  try {
+    win.setTitleBarOverlay({
+      color: DEFAULT_TITLEBAR_COLOR,
+      symbolColor: DEFAULT_TITLEBAR_SYMBOL,
+      height: TITLEBAR_HEIGHT,
+    });
+  } catch {
+    // ignore unsupported overlay error
+  }
+}
 
 async function fetchDaemonHealth(timeoutMs = 1500): Promise<{ activeWork?: boolean } | null> {
   try {
@@ -307,31 +449,60 @@ function ensureDesktopPrivacyKey(): { keyBase64: string; mode: "safeStorage" } |
 }
 
 async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
-  if (await isDaemonHealthy()) return { ready: Promise.resolve() };
+  const startedAt = Date.now();
+  setBootStage({ stage: "daemon_spawning", startedAt });
+
+  if (await isDaemonHealthy()) {
+    setBootStage({
+      stage: "daemon_ready",
+      port: DAEMON_PORT,
+      elapsedMs: Math.max(0, Date.now() - startedAt),
+    });
+    return { ready: Promise.resolve() };
+  }
 
   const daemonEntry = app.isPackaged ? path.join(process.resourcesPath, "daemon", "dist", "index.js")
     : path.resolve(__dirname, "../../../packages/daemon/dist/index.js");
   if (!fs.existsSync(daemonEntry)) {
     console.warn(`[haoAgent Desktop] Daemon build not found at ${daemonEntry}; run pnpm build first.`);
+    setBootStage({
+      stage: "daemon_error",
+      code: "missing_build",
+      message: dtCurrent("boot.daemonMissingBuild"),
+    });
     return { ready: Promise.resolve() };
   }
 
   const desktopKey = ensureDesktopPrivacyKey();
-  const proc = spawn(process.execPath, [daemonEntry], {
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: "1",
-      HAOAGENT_RUN_DAEMON: "1",
-      HAOAGENT_HOST: DAEMON_HOST,
-      HAOAGENT_PORT: String(DAEMON_PORT),
-      ...(app.isPackaged && !process.env.HAOAGENT_BUNDLED_NODE_DIR
-        ? { HAOAGENT_BUNDLED_NODE_DIR: path.join(process.resourcesPath, "node-runtime") }
-        : {}),
-      ...(desktopKey ? { HAOAGENT_EXPECT_IPC_PRIVACY_KEY: "1" } : {}),
-    },
-    stdio: ["inherit", "inherit", "inherit", "ipc"],
-  });
+  let proc: ChildProcess;
+  try {
+    proc = spawn(process.execPath, [daemonEntry], {
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: "1",
+        HAOAGENT_RUN_DAEMON: "1",
+        HAOAGENT_HOST: DAEMON_HOST,
+        HAOAGENT_PORT: String(DAEMON_PORT),
+        ...(app.isPackaged && !process.env.HAOAGENT_BUNDLED_NODE_DIR
+          ? { HAOAGENT_BUNDLED_NODE_DIR: path.join(process.resourcesPath, "node-runtime") }
+          : {}),
+        ...(desktopKey ? { HAOAGENT_EXPECT_IPC_PRIVACY_KEY: "1" } : {}),
+      },
+      stdio: ["inherit", "inherit", "inherit", "ipc"],
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.name || "Error" : "spawn_error";
+    setBootStage({
+      stage: "daemon_error",
+      code: "spawn_failed",
+      detail,
+      message: dtCurrent("boot.daemonSpawnFailed", { detail }),
+    });
+    return { ready: Promise.resolve() };
+  }
+
   daemonProc = proc;
+  sessionWindows?.rebindDaemon();
   const onControlMessage = (msg: unknown) => {
     if (!isDesktopControlRequest(msg)) return;
     void desktopControl.handleRequest(msg).then((response) => {
@@ -358,16 +529,68 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
   }
   proc.once("exit", () => {
     proc.off("message", onControlMessage);
-    if (daemonProc === proc) daemonProc = null;
+    if (daemonProc === proc) {
+      daemonProc = null;
+      sessionWindows?.rebindDaemon();
+    }
   });
 
-  // Wait for either the daemon's immediate IPC ready signal or a fast 50ms health poll.
+  // Wait for daemon IPC ready, HTTP health poll, premature exit, spawn error, or fixed 30s deadline.
   const ready = new Promise<void>((resolve) => {
     let settled = false;
-    const done = () => {
+    const deadlineTimer = setTimeout(() => {
+      if (settled || daemonProc !== proc) return;
+      settled = true;
+      proc.off("exit", onEarlyExit);
+      proc.off("error", onSpawnError);
+      setBootStage({
+        stage: "daemon_error",
+        code: "timeout",
+        message: dtCurrent("boot.daemonTimeout"),
+      });
+      resolve();
+    }, DAEMON_START_DEADLINE_MS);
+    deadlineTimer.unref?.();
+
+    const finishReady = () => {
       if (settled) return;
       settled = true;
-      proc.off("exit", done);
+      clearTimeout(deadlineTimer);
+      proc.off("exit", onEarlyExit);
+      proc.off("error", onSpawnError);
+      setBootStage({
+        stage: "daemon_ready",
+        port: DAEMON_PORT,
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+      });
+      resolve();
+    };
+    const onEarlyExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      proc.off("error", onSpawnError);
+      const detail = signal ? `signal=${signal}` : `code=${code ?? "unknown"}`;
+      setBootStage({
+        stage: "daemon_error",
+        code: "exited",
+        detail,
+        message: dtCurrent("boot.daemonExited", { detail }),
+      });
+      resolve();
+    };
+    const onSpawnError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      proc.off("exit", onEarlyExit);
+      const detail = err.name || "spawn_error";
+      setBootStage({
+        stage: "daemon_error",
+        code: "spawn_failed",
+        detail,
+        message: dtCurrent("boot.daemonSpawnFailed", { detail }),
+      });
       resolve();
     };
     const onMessage = (msg: unknown) => {
@@ -381,22 +604,37 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
           /^[0-9a-f]{64}$/.test(sshDesktop.control) && /^[0-9a-f]{64}$/.test(sshDesktop.pty)) {
         sshAccess.set(proc, sshDesktop);
       }
-      done();
+      finishReady();
     };
     proc.on("message", onMessage);
-    proc.once("exit", done);
+    proc.once("exit", onEarlyExit);
+    proc.once("error", onSpawnError);
     void (async () => {
-      for (let i = 0; i < 120 && !settled; i++) {
+      while (!settled && Date.now() - startedAt < DAEMON_START_DEADLINE_MS) {
         if (await isDaemonHealthy()) {
-          if (!settled) setTimeout(done, 300).unref();
+          if (!settled) setTimeout(finishReady, 300).unref();
           return;
         }
         await new Promise((r) => setTimeout(r, 50));
       }
-      done();
     })();
   });
   return { ready };
+}
+
+function retryDaemon(): Promise<DesktopBootStagePayload> {
+  if (daemonRetryPromise) return daemonRetryPromise;
+  daemonRetryPromise = (async () => {
+    if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null) {
+      await shutdownDaemonGracefully(4000);
+    }
+    const { ready } = await startDaemonIfNeeded();
+    await ready;
+    return bootStage;
+  })().finally(() => {
+    daemonRetryPromise = null;
+  });
+  return daemonRetryPromise;
 }
 
 function loadAppIcon(): Electron.NativeImage | undefined {
@@ -405,8 +643,14 @@ function loadAppIcon(): Electron.NativeImage | undefined {
   return img.isEmpty() ? undefined : img;
 }
 
-async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()): Promise<void> {
+async function createMainWindow(
+  daemonReady: Promise<void> = Promise.resolve(),
+  parallelBoot = false
+): Promise<void> {
+  ensureStartupStateLoaded();
   const winIcon = process.platform === "win32" ? loadAppIcon() : undefined;
+  const backdrop = parallelBoot ? resolveStartupBackdrop(startupPrefs) : null;
+  const windowBackground = backdrop ? backdrop.backgroundColor : DEFAULT_WINDOW_BG;
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -415,10 +659,14 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
     show: false,
     title: "haoAgent",
     ...(process.platform === "win32" && { icon: APP_ICON }),
-    backgroundColor: "#f8f8f6",
+    backgroundColor: windowBackground,
     ...(process.platform === "win32" && {
       titleBarStyle: "hidden",
-      titleBarOverlay: { color: "#f4f3ef", symbolColor: "#14262b", height: 44 },
+      titleBarOverlay: {
+        color: backdrop ? backdrop.backgroundColor : DEFAULT_TITLEBAR_COLOR,
+        symbolColor: backdrop ? backdrop.symbolColor : DEFAULT_TITLEBAR_SYMBOL,
+        height: TITLEBAR_HEIGHT,
+      },
     }),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -456,9 +704,6 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
     mainWindow?.focus();
   });
 
-  mainWindow.webContents.on("did-fail-load", (_ev, code, desc, url) => {
-    console.error(`[haoAgent Desktop] did-fail-load (${code}): ${desc} @ ${url}`);
-  });
   mainWindow.webContents.on("console-message", (_ev, level, message) => {
     if (level >= 2) console.error(`[haoAgent Renderer] ${message}`);
   });
@@ -488,6 +733,103 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
     fs.existsSync(builtIndex) ? pathToFileURL(builtIndex).href : "http://127.0.0.1:5173/"
   ));
   const win = mainWindow;
+  const isHttpEntry = entryUrl.protocol === "http:" || entryUrl.protocol === "https:";
+  let devLoadRetries = 0;
+  let devLoadRetryTimer: NodeJS.Timeout | undefined;
+  const clearDevLoadRetry = () => {
+    if (devLoadRetryTimer) {
+      clearTimeout(devLoadRetryTimer);
+      devLoadRetryTimer = undefined;
+    }
+  };
+  const isTrustedBootSender = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+    event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame &&
+    event.senderFrame.url === entryUrl.href;
+
+  win.webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      restoreTitleBarOverlay(win);
+    }
+  });
+  win.webContents.on("did-finish-load", () => {
+    devLoadRetries = 0;
+    clearDevLoadRetry();
+  });
+  win.webContents.on("did-fail-load", (_ev, code, desc, url, isMainFrame) => {
+    console.error(`[haoAgent Desktop] did-fail-load (${code}): ${desc} @ ${url}`);
+    if (!isMainFrame) return;
+    restoreTitleBarOverlay(win);
+    if (isHttpEntry && code !== -3 && devLoadRetries < DEV_LOAD_MAX_RETRIES && !win.isDestroyed()) {
+      devLoadRetries += 1;
+      clearDevLoadRetry();
+      devLoadRetryTimer = setTimeout(() => {
+        devLoadRetryTimer = undefined;
+        if (!win.isDestroyed()) {
+          void win.loadURL(entryUrl.href).catch(() => {});
+        }
+      }, DEV_LOAD_RETRY_MS);
+    }
+  });
+  win.webContents.ipc.on("haoagent:boot-init", (event) => {
+    if (!isTrustedBootSender(event)) {
+      event.returnValue = null;
+      return;
+    }
+    const payload: DesktopBootInitPayload = {
+      bootNonce,
+      plan: computeBootPlan(),
+      initialPrefs: { ...startupPrefs },
+      initialStage: bootStage,
+      windowBackground,
+    };
+    event.returnValue = payload;
+  });
+  win.webContents.ipc.handle("haoagent:boot-get-stage", (event) => {
+    if (!isTrustedBootSender(event)) throw new Error("Forbidden");
+    return bootStage;
+  });
+  win.webContents.ipc.handle("haoagent:boot-retry-daemon", (event) => {
+    if (!isTrustedBootSender(event)) throw new Error("Forbidden");
+    return retryDaemon();
+  });
+  win.webContents.ipc.handle("haoagent:boot-sync-prefs", (event, rawPrefs: unknown) => {
+    if (!isTrustedBootSender(event)) throw new Error("Forbidden");
+    startupPrefs = normalizeStartupAnimationPreferences(rawPrefs);
+    writeJsonAtomic(getStartupPrefsPath(), startupPrefs);
+  });
+  win.webContents.ipc.on("haoagent:boot-mark-shown", (event) => {
+    if (!isTrustedBootSender(event)) return;
+    bootShownInProcess = true;
+    startupState = { lastShownDay: getLocalDayKey() };
+    writeJsonAtomic(getStartupStatePath(), startupState);
+  });
+  win.webContents.ipc.handle("haoagent:boot-set-titlebar-overlay", (event, style: unknown) => {
+    if (!isTrustedBootSender(event)) throw new Error("Forbidden");
+    if (process.platform !== "win32" || win.isDestroyed() || !style || typeof style !== "object") return;
+    const { mode, backgroundColor, symbolColor } = style as {
+      mode?: string;
+      backgroundColor?: string;
+      symbolColor?: string;
+    };
+    if (mode === "restore") {
+      restoreTitleBarOverlay(win);
+      return;
+    }
+    if (
+      mode === "match" &&
+      typeof backgroundColor === "string" &&
+      HEX_COLOR_RE.test(backgroundColor) &&
+      typeof symbolColor === "string" &&
+      HEX_COLOR_RE.test(symbolColor)
+    ) {
+      win.setTitleBarOverlay({
+        color: backgroundColor,
+        symbolColor,
+        height: TITLEBAR_HEIGHT,
+      });
+    }
+  });
   win.webContents.on("will-navigate", (event, targetUrl) => {
     if (targetUrl === entryUrl.href) return;
     console.warn(`[haoAgent Desktop] Blocked unexpected main-frame navigation to ${targetUrl}`);
@@ -497,6 +839,7 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
     console.error(
       `[haoAgent Desktop] render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`
     );
+    restoreTitleBarOverlay(win);
     if (details.reason === "clean-exit" || win.isDestroyed()) return;
     void dialog
       .showMessageBox(win, {
@@ -536,7 +879,10 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
     event.preventDefault();
     void requestClose(win, "close");
   });
-  win.on("closed", () => { mainWindow = null; });
+  win.on("closed", () => {
+    clearDevLoadRetry();
+    mainWindow = null;
+  });
   win.webContents.on("context-menu", (_event, { isEditable, editFlags }) => {
     if (!isEditable) return;
     const labels = getEditContextMenuLabels();
@@ -556,7 +902,7 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
     ? path.join(process.resourcesPath, "app.asar.unpacked", "dist", "terminal-daemon.js") : undefined;
   sessionWindows = entryUrl.href === pathToFileURL(builtIndex).href
     ? registerSessionWindows(win, entryUrl.href, {
-        daemon: daemonProc, baseUrl: DAEMON_URL, icon: APP_ICON, terminalHost,
+        getDaemon: () => daemonProc, baseUrl: DAEMON_URL, icon: APP_ICON, terminalHost,
         sshDesktop: () => daemonProc?.connected ? sshAccess.get(daemonProc) : undefined,
         persistence: { stateDir: app.getPath("userData"), daemonPath: terminalDaemon },
       })
@@ -564,10 +910,18 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
   terminals = sessionWindows?.terminals;
   registerBrowserBridge(win, entryUrl.href);
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
-  // Overlap BrowserWindow/bridge setup with daemon boot, then load once daemon is ready so the UI boots cleanly.
-  await daemonReady;
-  if (!mainWindow.isDestroyed()) {
-    await mainWindow.loadURL(entryUrl.href);
+  if (parallelBoot) {
+    if (!mainWindow.isDestroyed()) {
+      await mainWindow.loadURL(entryUrl.href).catch(() => {
+        // http(s) dev entries retry via did-fail-load
+      });
+    }
+  } else {
+    // Overlap BrowserWindow/bridge setup with daemon boot, then load once daemon is ready so the UI boots cleanly.
+    await daemonReady;
+    if (!mainWindow.isDestroyed()) {
+      await mainWindow.loadURL(entryUrl.href);
+    }
   }
 }
 
@@ -611,8 +965,16 @@ app.whenReady().then(async () => {
     ensureDevStartMenuShortcut();
   }
   configureAboutPanel();
-  const { ready: daemonReady } = await startDaemonIfNeeded();
-  await createMainWindow(daemonReady);
+  ensureStartupStateLoaded();
+  const plan = computeBootPlan();
+  if (plan === "play") {
+    // Parallel boot: show window immediately while daemon probes/spawns in background.
+    void startDaemonIfNeeded();
+    await createMainWindow(undefined, true);
+  } else {
+    const { ready: daemonReady } = await startDaemonIfNeeded();
+    await createMainWindow(daemonReady, false);
+  }
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
