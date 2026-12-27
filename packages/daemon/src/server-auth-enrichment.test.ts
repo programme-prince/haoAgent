@@ -317,4 +317,69 @@ describe("enrichRuntimeHealthWithAccounts", () => {
     expect(codex.authLabelCode).toBe("runtime.auth.signedInWith");
     expect(codex.authLabelParams).toEqual({ account: "fallback@example.com" });
   });
+
+  it("prefers displayName for env-home active accounts and drops stale suffix/label params", () => {
+    const runtimes: RuntimeHealthInfo[] = [
+      {
+        type: "opencode",
+        available: true,
+        authStatus: "authenticated",
+        authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedIn",
+        authDetail: "已登录 OpenCode 官方账号（opencode@example.com）",
+        authDetailCode: "runtime.auth.detail.signedInOpenCodeWith",
+        authDetailParams: { account: "opencode@example.com" },
+        authDetailSuffixCode: "runtime.auth.detail.withBuiltInFreeModels",
+      },
+      {
+        type: "claude-sdk",
+        available: true,
+        authStatus: "authenticated",
+        authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedIn",
+        authLabelParams: { account: "stale@example.com" },
+        authDetail: "官方账号已登录",
+        authDetailCode: "runtime.auth.detail.officialSignedIn",
+      },
+    ];
+    const snapshot = makeSnapshot([
+      {
+        provider: "opencode",
+        displayName: "OpenCode",
+        subtitle: "",
+        isolationMode: "env-home",
+        activeAccountId: "oc-1",
+        accounts: [
+          {
+            id: "oc-1",
+            provider: "opencode",
+            displayName: "主力号",
+            email: "opencode@example.com",
+            providerAccountId: "sub-oc",
+            planLabel: null,
+            authState: "authenticated",
+            authMethod: "opencode-oauth",
+            paused: false,
+            cooldownUntil: null,
+            cooldownReason: null,
+            createdAt: "2026-12-21T00:00:00.000Z",
+            updatedAt: "2026-12-21T00:00:00.000Z",
+          },
+        ],
+        todayTokens: 0,
+        supportsDeviceLogin: false,
+        supportsTerminalLogin: true,
+      },
+    ]);
+
+    const [opencode, claude] = enrichRuntimeHealthWithAccounts(runtimes, snapshot);
+    expect(opencode.authLabelCode).toBe("runtime.auth.signedInWith");
+    expect(opencode.authLabelParams).toEqual({ account: "主力号" });
+    expect(opencode.authDetailCode).toBe("runtime.auth.detail.officialSignedInWith");
+    expect(opencode.authDetailParams).toEqual({ account: "主力号 · opencode@example.com" });
+    expect(opencode.authDetailSuffixCode).toBeUndefined();
+
+    expect(claude.authLabelCode).toBe("runtime.auth.signedIn");
+    expect(claude.authLabelParams).toBeUndefined();
+  });
 });

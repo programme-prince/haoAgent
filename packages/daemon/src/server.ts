@@ -362,6 +362,10 @@ export function enrichRuntimeHealthWithAccounts(
           authDetailParams: { account: detailAccount },
         };
       }
+      if (rt.authLabelParams !== undefined) {
+        const { authLabelParams: _dropLabelParams, ...baseRt } = rt;
+        return baseRt;
+      }
     }
 
     return rt;

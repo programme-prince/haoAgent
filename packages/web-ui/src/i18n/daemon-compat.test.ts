@@ -232,6 +232,24 @@ describe("daemon compat localization", () => {
         authLabelParams: { account: "a@b.com" },
       })
     ).toBe("Signed in (a@b.com)");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabel: "已登录（a@b.com）",
+        authLabelCode: "runtime.auth.signedInWith",
+      })
+    ).toBe("Signed in (a@b.com)");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedInWith",
+        authLabelParams: { account: "   " },
+      })
+    ).toBe("Signed in");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabelCode: "runtime.auth.signedInWith",
+      })
+    ).toBeNull();
     await i18n.changeLanguage("zh-CN");
     expect(
       localizeRuntimeAuthLabel({
