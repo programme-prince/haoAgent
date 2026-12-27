@@ -349,7 +349,7 @@ const ZSTD_SKIPPABLE_MASK = 0xFFFFFFF0;
 const ZSTD_SKIPPABLE_MAGIC = 0x184D2A50;
 
 /** DSH appends one zstd frame per write; Node's zstd API decodes a single frame, so slice frames first. */
-function zstdFrames(buffer: Buffer): Buffer[] {
+export function zstdFrames(buffer: Buffer): Buffer[] {
   const frames: Buffer[] = [];
   let offset = 0;
   while (offset + 4 <= buffer.length) {
