@@ -276,6 +276,9 @@ function createFolder() {
 
     if (event.type === "session" && !sessionId && typeof event.id === "string" && event.id.trim()) {
       sessionId = event.id.trim();
+      if (typeof event.seq === "number" && Number.isFinite(event.seq) && nextSeq !== null && event.seq >= nextSeq) {
+        nextSeq = event.seq + 1;
+      }
       return;
     }
 
@@ -505,6 +508,12 @@ export function parseDshLedgerDay(perProvider: unknown): DshDayEntry {
  * Merges DSH usage-ledger days and folded session-log days.
  * For each day, picks whichever source has larger total tokens (NEVER sums both).
  * When fold wins for a day, carries over the ledger's cost as a fallback.
+ *
+ * Known boundary: DSH `usage-ledger.json` does not store session IDs, so sessions
+ * excluded via `runtime_sessions` / `external_agent_session_links` are filtered only
+ * from the session-log fold. On days where a managed DSH session is also recorded in
+ * the ledger, the unfiltered ledger total can exceed the filtered fold total and win
+ * for that day (we never guess-subtract without per-session ledger data).
  */
 export function mergeDshLedgerAndFold(
   ledgerDoc: Record<string, unknown> | null,
@@ -570,12 +579,43 @@ export function mergeDshLedgerAndFold(
       continue;
     }
 
+    const residual: DshBucket = emptyDshBucket();
+    addBucket(residual, chosen.bucket, 1);
+    for (const [, cell] of modelEntries) {
+      addBucket(residual, cell.bucket, -1);
+    }
+    const hasResidual =
+      residual.calls > 0 ||
+      residual.inputTokens > 0 ||
+      residual.outputTokens > 0 ||
+      residual.cacheReadTokens > 0 ||
+      residual.cacheWriteTokens > 0;
+    const residualEntry: [string, DshModelCell] | null = hasResidual
+      ? [
+          "unknown",
+          {
+            provider: "",
+            model: "",
+            bucket: {
+              calls: Math.max(0, residual.calls),
+              inputTokens: Math.max(0, residual.inputTokens),
+              outputTokens: Math.max(0, residual.outputTokens),
+              cacheReadTokens: Math.max(0, residual.cacheReadTokens),
+              cacheWriteTokens: Math.max(0, residual.cacheWriteTokens),
+              reasoningTokens: Math.max(0, residual.reasoningTokens),
+              cost: Math.max(0, residual.cost),
+            },
+          },
+        ]
+      : null;
+    const emitEntries = residualEntry ? [...modelEntries, residualEntry] : modelEntries;
+
     // Carry ledger day cost onto matching fold models first, then attach any remaining cost
     // to the largest model row so day total cost is preserved without double-counting.
     let remainingLedgerCost = useFold ? posNum(fromLedger.bucket.cost) : 0;
     const assignedCosts = new Map<string, number>();
     if (useFold && remainingLedgerCost > 0) {
-      for (const [key] of modelEntries) {
+      for (const [key] of emitEntries) {
         const ledgerCell = fromLedger.models.get(key);
         const c = ledgerCell ? posNum(ledgerCell.bucket.cost) : 0;
         if (c > 0) {
@@ -585,7 +625,7 @@ export function mergeDshLedgerAndFold(
         }
       }
       if (remainingLedgerCost > 0) {
-        const largest = [...modelEntries].sort(
+        const largest = [...emitEntries].sort(
           (a, b) => dshBucketTotal(b[1].bucket) - dshBucketTotal(a[1].bucket)
         )[0];
         if (largest) {
@@ -594,7 +634,7 @@ export function mergeDshLedgerAndFold(
       }
     }
 
-    for (const [key, cell] of modelEntries) {
+    for (const [key, cell] of emitEntries) {
       const b = cell.bucket;
       if (dshBucketTotal(b) === 0 && b.calls === 0) continue;
       const cost = useFold ? assignedCosts.get(key) ?? 0 : posNum(b.cost);

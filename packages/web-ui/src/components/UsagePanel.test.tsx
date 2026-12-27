@@ -159,6 +159,7 @@ describe("UsagePanel subcomponents", () => {
     expect(collapsedHtml).toContain("usage-milestone-strip");
     expect(collapsedHtml).toContain('aria-expanded="false"');
     expect(collapsedHtml).toContain('role="progressbar"');
+    expect(collapsedHtml).toContain("仅统计 haoAgent 自有会话");
     expect(collapsedHtml).not.toContain("token-wall-grid");
 
     const expandedHtml = renderToStaticMarkup(

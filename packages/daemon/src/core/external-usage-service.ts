@@ -16,6 +16,7 @@ import {
   type ExternalScannerOptions,
   type ExternalSourceScanResult,
   type ExternalUsageRecord,
+  type ExternalUsageSource,
 } from "./external-usage-scanner.js";
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
@@ -89,14 +90,66 @@ export function buildProjectAttributor(db: DatabaseSync): (cwd: string, projectK
   };
 }
 
+function mapRuntimeToExternalSource(runtimeType: unknown): ExternalUsageSource | null {
+  const rt = typeof runtimeType === "string" ? runtimeType.trim().toLowerCase() : "";
+  if (rt === "claude-sdk" || rt === "claude") return "claude";
+  if (rt === "codex-app" || rt === "codex") return "codex";
+  if (rt === "opencode") return "opencode";
+  if (rt === "dsh") return "dsh";
+  if (rt === "antigravity") return "antigravity";
+  return null;
+}
+
+/**
+ * Loads session IDs already managed by haoAgent, grouped by external source, from both
+ * `runtime_sessions.external_session_id` and `external_agent_session_links.provider_session_id`.
+ * Scoping by source prevents ID collisions across different CLI tools.
+ */
+export function loadExcludedSessionIdsBySource(
+  db: DatabaseSync
+): Map<ExternalUsageSource, Set<string>> {
+  const bySource = new Map<ExternalUsageSource, Set<string>>();
+  const add = (runtimeType: unknown, sessionId: unknown) => {
+    const src = mapRuntimeToExternalSource(runtimeType);
+    const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!src || !sid) return;
+    let set = bySource.get(src);
+    if (!set) {
+      set = new Set<string>();
+      bySource.set(src, set);
+    }
+    set.add(sid);
+  };
+
+  const rows = db
+    .prepare(
+      "SELECT runtime_type, external_session_id FROM runtime_sessions WHERE external_session_id IS NOT NULL AND external_session_id != ''"
+    )
+    .all() as Array<{ runtime_type: string; external_session_id: string }>;
+  for (const row of rows) {
+    add(row.runtime_type, row.external_session_id);
+  }
+
+  try {
+    const linked = db
+      .prepare(
+        "SELECT runtime_type, provider_session_id FROM external_agent_session_links WHERE provider_session_id IS NOT NULL AND provider_session_id != ''"
+      )
+      .all() as Array<{ runtime_type: string; provider_session_id: string }>;
+    for (const row of linked) {
+      add(row.runtime_type, row.provider_session_id);
+    }
+  } catch {
+    // Minimal test schemas may omit external_agent_session_links.
+  }
+
+  return bySource;
+}
+
 export function loadExcludedSessionIds(db: DatabaseSync): Set<string> {
   const excluded = new Set<string>();
-  const rows = db
-    .prepare("SELECT external_session_id FROM runtime_sessions WHERE external_session_id IS NOT NULL AND external_session_id != ''")
-    .all() as Array<{ external_session_id: string }>;
-  for (const row of rows) {
-    const sid = row.external_session_id.trim();
-    if (sid) excluded.add(sid);
+  for (const ids of loadExcludedSessionIdsBySource(db).values()) {
+    for (const sid of ids) excluded.add(sid);
   }
   return excluded;
 }
@@ -258,7 +311,9 @@ export function queryExternalUsageRows(params: {
       cacheWrite,
       reportedCostUsd,
       records,
-      aggregated: records > 1 || r.source === "dsh" || r.source === "claude",
+      // Each Claude record in usage_external is a single API request (deduped by requestRef/msgId),
+      // so over200k tiered pricing must stay enabled when records === 1.
+      aggregated: records > 1 || r.source === "dsh",
     });
     const proj = attribute(r.cwd || "", r.projectKey || "");
     return {
@@ -284,7 +339,7 @@ export function queryExternalUsageRows(params: {
   });
 }
 
-interface RawExternalDetailRow {
+export interface RawExternalDetailRow {
   source: string;
   sessionId: string;
   cwd: string;
@@ -300,17 +355,16 @@ interface RawExternalDetailRow {
   meta: string | null;
 }
 
-export function queryExternalUsageDetails(params: {
+export function loadExternalUsageDetailRows(params: {
   db: DatabaseSync;
   from: string;
   to: string;
-  pricingService: ModelPricingService;
   attribute: (cwd: string, rawKey?: string) => { key: string; name: string };
   sourceFilter?: string;
   modelFilter?: string;
   projectFilter?: string;
-}): { total: number; details: UsageRow[] } {
-  const { db, from, to, pricingService, attribute, sourceFilter, modelFilter, projectFilter } = params;
+}): RawExternalDetailRow[] {
+  const { db, from, to, attribute, sourceFilter, modelFilter, projectFilter } = params;
   const clauses = ["at >= ?", "at < ?"];
   const args: Array<string | number> = [from, to];
   if (sourceFilter && sourceFilter !== "haoagent") {
@@ -327,52 +381,70 @@ export function queryExternalUsageDetails(params: {
                WHERE ${clauses.join(" AND ")}
                ORDER BY at DESC, id DESC`;
   const raw = db.prepare(sql).all(...args) as unknown as RawExternalDetailRow[];
-  const filtered = projectFilter
+  return projectFilter
     ? raw.filter((r) => attribute(r.cwd || "", r.projectKey || "").key === projectFilter)
     : raw;
+}
 
+export function priceExternalUsageDetailRow(
+  r: RawExternalDetailRow,
+  pricingService: ModelPricingService,
+  attribute: (cwd: string, rawKey?: string) => { key: string; name: string }
+): UsageRow {
+  const input = Number(r.input) || 0;
+  const output = Number(r.output) || 0;
+  const cached = r.cached === null || r.cached === undefined ? null : Number(r.cached);
+  const cacheWrite = r.cacheWrite === null || r.cacheWrite === undefined ? null : Number(r.cacheWrite);
+  const reportedCostUsd =
+    r.reportedCostUsd === null || r.reportedCostUsd === undefined ? null : Number(r.reportedCostUsd);
+  const resolved = pricingService.resolveUsageCost({
+    model: r.model,
+    runtime: r.source,
+    input,
+    output,
+    cached,
+    cacheWrite,
+    reportedCostUsd,
+    records: 1,
+    aggregated: r.source === "dsh",
+  });
+  const proj = attribute(r.cwd || "", r.projectKey || "");
+  return {
+    botId: "",
+    channelId: r.sessionId,
+    runtime: r.source,
+    source: r.source,
+    origin: "external" as const,
+    cwd: r.cwd || "",
+    projectKey: proj.key,
+    projectName: proj.name,
+    model: r.model,
+    at: r.at,
+    input,
+    output,
+    cached,
+    cacheWrite,
+    records: 1,
+    costUsd: resolved.costUsd,
+    costSource: resolved.source,
+    ...(r.meta ? { meta: r.meta } : {}),
+  };
+}
+
+export function queryExternalUsageDetails(params: {
+  db: DatabaseSync;
+  from: string;
+  to: string;
+  pricingService: ModelPricingService;
+  attribute: (cwd: string, rawKey?: string) => { key: string; name: string };
+  sourceFilter?: string;
+  modelFilter?: string;
+  projectFilter?: string;
+}): { total: number; details: UsageRow[] } {
+  const filtered = loadExternalUsageDetailRows(params);
   return {
     total: filtered.length,
-    details: filtered.map((r) => {
-      const input = Number(r.input) || 0;
-      const output = Number(r.output) || 0;
-      const cached = r.cached === null || r.cached === undefined ? null : Number(r.cached);
-      const cacheWrite = r.cacheWrite === null || r.cacheWrite === undefined ? null : Number(r.cacheWrite);
-      const reportedCostUsd =
-        r.reportedCostUsd === null || r.reportedCostUsd === undefined ? null : Number(r.reportedCostUsd);
-      const resolved = pricingService.resolveUsageCost({
-        model: r.model,
-        runtime: r.source,
-        input,
-        output,
-        cached,
-        cacheWrite,
-        reportedCostUsd,
-        records: 1,
-        aggregated: r.source === "dsh" || r.source === "claude",
-      });
-      const proj = attribute(r.cwd || "", r.projectKey || "");
-      return {
-        botId: "",
-        channelId: r.sessionId,
-        runtime: r.source,
-        source: r.source,
-        origin: "external" as const,
-        cwd: r.cwd || "",
-        projectKey: proj.key,
-        projectName: proj.name,
-        model: r.model,
-        at: r.at,
-        input,
-        output,
-        cached,
-        cacheWrite,
-        records: 1,
-        costUsd: resolved.costUsd,
-        costSource: resolved.source,
-        ...(r.meta ? { meta: r.meta } : {}),
-      };
-    }),
+    details: filtered.map((r) => priceExternalUsageDetailRow(r, params.pricingService, params.attribute)),
   };
 }
 
@@ -467,15 +539,18 @@ export class ExternalUsageService {
       error: null,
     };
 
-    const excludedSessionIds = loadExcludedSessionIds(this.db);
-    const commonOpts: ExternalScannerOptions = {
+    const excludedBySource = loadExcludedSessionIdsBySource(this.db);
+    const baseOpts: ExternalScannerOptions = {
       cacheDir: this.cacheDir,
       concurrency: this.concurrency,
-      excludedSessionIds,
       ...(this.env ? { env: this.env } : {}),
       ...(this.home ? { home: this.home } : {}),
       ...(this.platform ? { platform: this.platform } : {}),
     };
+    const optsFor = (source: ExternalUsageSource): ExternalScannerOptions => ({
+      ...baseOpts,
+      excludedSessionIds: excludedBySource.get(source) ?? new Set<string>(),
+    });
     const dshCachePath =
       this.dshOptions?.cachePath ??
       (this.cacheDir ? path.join(this.cacheDir, "dsh-fold.json") : undefined);
@@ -484,14 +559,14 @@ export class ExternalUsageService {
     let topError: string | null = null;
 
     const tasks: Array<{ name: string; run: () => Promise<ExternalSourceScanResult> }> = [
-      { name: "claude", run: () => scanClaudeUsage(commonOpts) },
-      { name: "codex", run: () => scanCodexUsage(commonOpts) },
-      { name: "opencode", run: () => scanOpenCodeUsage(commonOpts) },
+      { name: "claude", run: () => scanClaudeUsage(optsFor("claude")) },
+      { name: "codex", run: () => scanCodexUsage(optsFor("codex")) },
+      { name: "opencode", run: () => scanOpenCodeUsage(optsFor("opencode")) },
       {
         name: "dsh",
         run: () =>
           scanDshUsage({
-            ...commonOpts,
+            ...optsFor("dsh"),
             ...this.dshOptions,
             cachePath: dshCachePath,
           }),

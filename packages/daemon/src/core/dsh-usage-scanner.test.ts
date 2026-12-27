@@ -333,4 +333,48 @@ describe("dsh fold algorithm", () => {
     expect(second.stats.folded).toBe(0);
     expect(second.stats.totalTokens).toBe(500);
   });
+
+  it("preserves model-less residual tokens on mixed days so emitted records equal totalTokens", () => {
+    const t = Date.parse("2026-11-20T10:00:00+08:00");
+    const day = dshDayKeyOf(t)!;
+    const folded = foldDshSessionText(
+      [
+        JSON.stringify({
+          seq: 0,
+          type: "session",
+          id: "mixed-1",
+        }),
+        JSON.stringify({
+          seq: 1,
+          type: "assistant/message",
+          time: t,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { source: { provider: "deepseek-official", model: "deepseek-flash" } },
+            usage: { inputTokens: 400, outputTokens: 100 },
+          },
+        }),
+        // Missing route/model -> counted in day bucket, omitted from chosen.models
+        JSON.stringify({
+          seq: 2,
+          type: "assistant/message",
+          time: t + 1000,
+          data: {
+            turn: 2,
+            step: 1,
+            usage: { inputTokens: 200, outputTokens: 50 },
+          },
+        }),
+      ].join("\n")
+    ).days;
+
+    const merged = mergeDshLedgerAndFold(null, folded);
+    expect(merged.totalTokens).toBe(750);
+    expect(merged.totalCalls).toBe(2);
+    const emittedSum = merged.records.reduce((s, r) => s + r.input + r.output, 0);
+    expect(emittedSum).toBe(750);
+    const residual = merged.records.find((r) => r.eventKey === `${day}:unknown`);
+    expect(residual).toMatchObject({ input: 200, output: 50, meta: "fold" });
+  });
 });

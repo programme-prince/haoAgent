@@ -232,7 +232,8 @@ import {
   ExternalUsageService,
   buildChannelProjectMap,
   buildProjectAttributor,
-  queryExternalUsageDetails,
+  loadExternalUsageDetailRows,
+  priceExternalUsageDetailRow,
   queryExternalUsageRows,
 } from "./core/external-usage-service.js";
 import { openDaemonDatabase } from "./db/schema.js";
@@ -2400,49 +2401,60 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               });
             }
           } else {
-            let internalDetails: UsageResponseRow[] = [];
+            // Sort raw metadata first and slice the current page before pricing each row.
+            const combinedRefs: Array<
+              | { kind: "internal"; at: string; row: RawUsageRow }
+              | { kind: "external"; at: string; row: ReturnType<typeof loadExternalUsageDetailRows>[number] }
+            > = [];
             if (includeInternal && (!sourceFilter || sourceFilter === "haoagent")) {
               const allDetails = (botFilter
                 ? db.prepare(`SELECT rowid AS rowId, ${detailColumns}
                     ${range} AND bot_id = ? ORDER BY at DESC, rowid DESC`).all(from, to, botFilter)
                 : db.prepare(`SELECT rowid AS rowId, ${detailColumns}
                     ${range} ORDER BY at DESC, rowid DESC`).all(from, to)) as RawUsageRow[];
-              const matchingInternal = allDetails.filter((r) => {
+              for (const r of allDetails) {
                 if (projectFilter && channelProjects && channelProjects.resolveChannelProject(r.channelId).key !== projectFilter) {
-                  return false;
+                  continue;
                 }
-                if (!modelFilter) return true;
-                if (typeof r.rowId === "number" && resolvedRouted.has(r.rowId)) {
-                  const segs = resolvedRouted.get(r.rowId);
-                  return segs && segs.length > 0
-                    ? segs.some((s) => s.actualModel === modelFilter)
-                    : r.model === modelFilter;
+                if (modelFilter) {
+                  if (typeof r.rowId === "number" && resolvedRouted.has(r.rowId)) {
+                    const segs = resolvedRouted.get(r.rowId);
+                    const hit = segs && segs.length > 0
+                      ? segs.some((s) => s.actualModel === modelFilter)
+                      : r.model === modelFilter;
+                    if (!hit) continue;
+                  } else if (r.model !== modelFilter) {
+                    continue;
+                  }
                 }
-                return r.model === modelFilter;
-              });
-              internalDetails = matchingInternal.map((r) => {
-                const pre = typeof r.rowId === "number" && resolvedRouted.has(r.rowId)
-                  ? resolvedRouted.get(r.rowId)
-                  : undefined;
-                return formatDetailRow(r, pre);
-              });
+                combinedRefs.push({ kind: "internal", at: r.at, row: r });
+              }
             }
-            const extDetailRes = includeExternal && !botFilter && attributeProject
-              ? queryExternalUsageDetails({
-                  db,
-                  from,
-                  to,
-                  pricingService,
-                  attribute: attributeProject,
-                  sourceFilter: sourceFilter || undefined,
-                  modelFilter: modelFilter || undefined,
-                  projectFilter: projectFilter || undefined,
-                })
-              : { total: 0, details: [] };
-            const combined = [...internalDetails, ...(extDetailRes.details as UsageResponseRow[])]
-              .sort((a, b) => b.at.localeCompare(a.at));
-            total = combined.length;
-            details = combined.slice(page * 20, page * 20 + 20);
+            if (includeExternal && !botFilter && attributeProject) {
+              const extRows = loadExternalUsageDetailRows({
+                db,
+                from,
+                to,
+                attribute: attributeProject,
+                sourceFilter: sourceFilter || undefined,
+                modelFilter: modelFilter || undefined,
+                projectFilter: projectFilter || undefined,
+              });
+              for (const r of extRows) {
+                combinedRefs.push({ kind: "external", at: r.at, row: r });
+              }
+            }
+            combinedRefs.sort((a, b) => b.at.localeCompare(a.at));
+            total = combinedRefs.length;
+            details = combinedRefs.slice(page * 20, page * 20 + 20).map((entry) => {
+              if (entry.kind === "internal") {
+                const pre = typeof entry.row.rowId === "number" && resolvedRouted.has(entry.row.rowId)
+                  ? resolvedRouted.get(entry.row.rowId)
+                  : undefined;
+                return formatDetailRow(entry.row, pre);
+              }
+              return priceExternalUsageDetailRow(entry.row, pricingService, attributeProject!) as UsageResponseRow;
+            });
           }
         }
         return sendJson(res, 200, {

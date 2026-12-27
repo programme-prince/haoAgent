@@ -284,6 +284,24 @@ describe("OpenCode usage scanner", () => {
           tokens: { input: 999, output: 999 },
         })
       );
+      // Malformed null/zero timestamp rows must be skipped instead of mapped to 1970-01-01
+      db.prepare("INSERT INTO session_message VALUES (?, ?, 'assistant', ?, ?)").run(
+        "m-epoch-0",
+        "oc-v2",
+        0,
+        JSON.stringify({
+          model: { providerID: "openai", id: "gpt-5" },
+          tokens: { input: 123, output: 45 },
+        })
+      );
+      db.prepare("INSERT INTO session_message VALUES (?, ?, 'assistant', NULL, ?)").run(
+        "m-epoch-null",
+        "oc-v2",
+        JSON.stringify({
+          model: { providerID: "openai", id: "gpt-5" },
+          tokens: { input: 123, output: 45 },
+        })
+      );
     } finally {
       db.close();
     }

@@ -7,6 +7,7 @@ import { startDaemonServer } from "../server.js";
 import {
   buildProjectAttributor,
   ExternalUsageService,
+  loadExcludedSessionIdsBySource,
   persistExternalSourceRecords,
   queryExternalUsageDetails,
   queryExternalUsageRows,
@@ -177,6 +178,70 @@ describe("ExternalUsageService & project attribution", () => {
       // Milestones must NEVER include external usage rows
       const milestones = getTokenMilestones(db);
       expect(milestones.totalTokens).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("scopes excluded session IDs by source across runtime_sessions and external_agent_session_links", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      db.prepare("INSERT INTO bots (id, name, role, persona_path, memory_path, runtime_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "b1", "Bot", "", "", "", "claude-sdk", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
+      );
+      db.prepare("INSERT INTO channels (id, name, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
+        "ch1", "Chan", "dm", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
+      );
+      db.prepare(
+        "INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+      ).run("rs1", "b1", "ch1", "claude-sdk", "shared-id", "/work", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+      db.prepare(
+        "INSERT INTO external_agent_session_links (external_session_id, channel_id, provider_session_id, runtime_type, storage_home, canonical_cwd, linked_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      ).run("ext-link-1", "ch1", "codex-linked-1", "codex-app", "/codex", "/work", "2026-12-01T00:00:00Z");
+
+      const bySource = loadExcludedSessionIdsBySource(db);
+      expect(bySource.get("claude")?.has("shared-id")).toBe(true);
+      expect(bySource.get("codex")?.has("shared-id")).toBe(false);
+      expect(bySource.get("codex")?.has("codex-linked-1")).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("applies over200k tiered pricing to single Claude requests in usage_external", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+      pricing.loadCatalogEntries({
+        "anthropic/claude-sonnet-4-5": {
+          input: 3,
+          output: 15,
+          over200k: { input: 6, output: 22.5 },
+        },
+      });
+      persistExternalSourceRecords(db, "claude", [
+        {
+          source: "claude",
+          sessionId: "c1",
+          cwd: "/work",
+          projectKey: "/work",
+          model: "claude-sonnet-4-5",
+          input: 250_000,
+          output: 1_000,
+          cached: 0,
+          cacheWrite: 0,
+          reportedCostUsd: null,
+          at: "2026-12-01T10:00:00Z",
+          day: null,
+          eventKey: "req-250k",
+        },
+      ]);
+      const attr = buildProjectAttributor(db);
+      const rows = queryExternalUsageRows({ db, from: "", to: "9999", pricingService: pricing, attribute: attr });
+      const details = queryExternalUsageDetails({ db, from: "", to: "9999", pricingService: pricing, attribute: attr });
+      // (250k * 6 + 1k * 22.5) / 1M = 1.5225 (NOT base tier 0.765)
+      expect(rows[0].costUsd).toBeCloseTo(1.5225, 6);
+      expect(details.details[0].costUsd).toBeCloseTo(1.5225, 6);
     } finally {
       db.close();
     }

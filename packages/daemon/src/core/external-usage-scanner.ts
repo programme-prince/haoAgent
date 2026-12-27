@@ -633,7 +633,8 @@ export function parseOpenCodeUsageDb(dbPath: string): ExternalUsageRecord[] {
           } catch {
             continue;
           }
-          const at = validIso(Number(row.time_created));
+          const ts = row.time_created === null || row.time_created === undefined ? Number.NaN : Number(row.time_created);
+          const at = ts > 0 ? validIso(ts) : undefined;
           if (!at) continue;
           const u = tokenUsage("opencode", parsedTokens, formatOpenCodeModel(row.provider, row.model));
           if (!u) continue;
@@ -690,7 +691,8 @@ export function parseOpenCodeUsageDb(dbPath: string): ExternalUsageRecord[] {
           } catch {
             continue;
           }
-          const at = validIso(Number(row.time_created));
+          const ts = row.time_created === null || row.time_created === undefined ? Number.NaN : Number(row.time_created);
+          const at = ts > 0 ? validIso(ts) : undefined;
           if (!at) continue;
           const u = tokenUsage("opencode", parsedTokens, formatOpenCodeModel(row.provider, row.model));
           if (!u) continue;

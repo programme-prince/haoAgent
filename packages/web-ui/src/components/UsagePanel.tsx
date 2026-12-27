@@ -205,6 +205,9 @@ export function UsageMilestoneCard({
               })}
             </span>
             <small className="usage-milestone-hint">
+              {t("usage.milestones.internalOnlyNote")}
+            </small>
+            <small className="usage-milestone-hint">
               {nextLocked
                 ? t("usage.milestones.nextHint", {
                     target: getMilestoneTexts(nextLocked.id).shortValue,
@@ -656,8 +659,12 @@ export function UsagePanel({
     try {
       const next = await api.scanExternalUsage();
       setScanStatus(next);
-      const totalExt = Object.values(next.sources ?? {}).reduce((n, s) => n + (s.records > 0 ? s.records : 0), 0);
-      onToast?.(t("usage.external.scanDone", { count: totalExt }));
+      if (next.error) {
+        onToast?.(t("usage.external.scanError", { error: next.error }));
+      } else {
+        const totalExt = Object.values(next.sources ?? {}).reduce((n, s) => n + (s.records > 0 ? s.records : 0), 0);
+        onToast?.(t("usage.external.scanDone", { count: totalExt }));
+      }
       setRefresh((v) => v + 1);
     } catch {
       setError(t("usage.loadError"));
@@ -1362,7 +1369,10 @@ export function UsagePanel({
                     </button>
                   </div>
                 </div>
-                <div className="usage-chart" key={`${period}-${by}-${botFilter}-${modelFilter}-${refresh}`}>
+                <div
+                  className="usage-chart"
+                  key={`${period}-${scope}-${by}-${botFilter}-${modelFilter}-${sourceFilter}-${projectFilter}-${refresh}`}
+                >
                   {bars.map(({ date, values, sum: n }, i) => {
                     const axis = hourly
                       ? t("usage.axis.hour", { value: date.getHours() })
@@ -1409,8 +1419,8 @@ export function UsagePanel({
                 </div>
               </section>
 
-              <div className="usage-ranks">
-                {renderRank("botId")}
+              <div className={`usage-ranks${scope === "external" ? " usage-ranks-2" : ""}`}>
+                {scope !== "external" && renderRank("botId")}
                 {renderRank("model")}
                 {renderRank("projectKey")}
               </div>
