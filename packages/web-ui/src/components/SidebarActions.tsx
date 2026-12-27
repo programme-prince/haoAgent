@@ -70,7 +70,7 @@ export function BotActions(props: {
       { label: t("sidebar.hidePausedBots"), icon: <IconPause />, checked: props.hidePaused, run: props.togglePaused },
       { label: props.collapsed ? t("sidebar.expandAllSessions") : t("sidebar.collapseAllSessions"), icon: <IconBot />, run: props.toggleAll },
     ]} />
-    <button type="button" className="icon-btn" title={t("sidebar.createBot")} aria-label={t("sidebar.createBot")}
+    <button type="button" className="sec-add-btn" title={t("sidebar.createBot")} aria-label={t("sidebar.createBot")}
       onClick={props.addBot}><IconPlus /></button>
   </div>;
 }

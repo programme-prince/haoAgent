@@ -258,6 +258,14 @@ import {
   resolveRootSubsessionState,
   sliceVisibleBotSessions,
 } from "./sidebar-sessions.js";
+import {
+  filterSidebarBots,
+  filterSidebarGroupChats,
+  isSidebarSectionOpen,
+  resolveBotsEmptyKey,
+  resolveGroupChatsEmptyKey,
+  resolveSidebarRevealTarget,
+} from "./sidebar-sections.js";
 import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
 import { BrowserTabHost, type BrowserTabHostHandle } from "./components/BrowserTabHost.js";
 import { BrowserDataImportModal } from "./components/BrowserDataImportModal.js";
@@ -1220,6 +1228,12 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     setCollapsedBotIds((prev) => (prev[botId] ? { ...prev, [botId]: false } : prev));
   };
 
+  const revealChannelInSidebar = (channel: ChannelRecord | undefined) => {
+    const target = resolveSidebarRevealTarget(channel);
+    if (target === "groupChats") setGroupChatsOpen(true);
+    else if (target === "bots" && channel) expandBot(channel.memberBotIds[0]);
+  };
+
   useEffect(() => {
     if (child) return;
     try {
@@ -1567,9 +1581,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       showToastMsg(tc("toast.sessionMissingOrArchived"));
       return;
     }
-    if (target.type === "dm" && !target.projectId && target.memberBotIds[0]) {
-      expandBot(target.memberBotIds[0]);
-    }
+    revealChannelInSidebar(target);
     const parentId = target.session?.parentSessionId;
     if (parentId) {
       setSubsessionOverrides((prev) => {
@@ -1595,9 +1607,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       try {
         await api.restoreChannel(channelId);
         await refreshCore();
-        if (!archivedTarget.projectId && archivedTarget.memberBotIds[0]) {
-          expandBot(archivedTarget.memberBotIds[0]);
-        }
+        revealChannelInSidebar(archivedTarget);
         setHistoryContext([]);
         openChannelTab(channelId);
         setSearchTarget(messageId ? { channelId, id: messageId } : null);
@@ -4295,34 +4305,14 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const sessionGroups = useSessionGroups(showToastMsg);
   const groupProps = { model: sessionGroups, channels: channelMap, bots: botMap, projects };
   const q = searchQuery.trim().toLowerCase();
-  const showGroupChats = groupChatsOpen || Boolean(q);
-  const showBots = botsOpen || Boolean(q);
+  const showGroupChats = isSidebarSectionOpen(groupChatsOpen, q);
+  const showBots = isSidebarSectionOpen(botsOpen, q);
   const dmChannels = channels.filter((c) => c.type === "dm" && !c.projectId);
-  const filteredBots = bots.filter((b) => {
-    if (hidePaused && !b.enabled && !q) return false;
-    if (!q) return true;
-    if (b.name.toLowerCase().includes(q) || b.role.toLowerCase().includes(q)) return true;
-    return dmChannels.some(
-      (ch) =>
-        ch.id !== `ch_dm_${b.id}` &&
-        ch.memberBotIds[0] === b.id &&
-        ch.name.toLowerCase().includes(q)
-    );
-  });
-  if (sortBots) filteredBots.sort((a, b) => a.name.localeCompare(b.name));
+  const filteredBots = filterSidebarBots({ bots, dmChannels, query: q, hidePaused, sort: sortBots });
   const botsCollapsed = filteredBots.every(b => collapsedBotIds[b.id]);
-  const filteredGroups = channels
-    .filter((c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q)))
-    .sort((a, b) => {
-      if (q) return 0;
-      const ap = a.pinnedAt ? 1 : 0;
-      const bp = b.pinnedAt ? 1 : 0;
-      if (ap !== bp) return bp - ap;
-      if (a.pinnedAt && b.pinnedAt && a.pinnedAt !== b.pinnedAt) {
-        return b.pinnedAt.localeCompare(a.pinnedAt);
-      }
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
+  const filteredGroups = filterSidebarGroupChats(channels, q);
+  const groupChatsEmptyKey = resolveGroupChatsEmptyKey(filteredGroups.length, q);
+  const botsEmptyKey = resolveBotsEmptyKey({ visibleCount: filteredBots.length, botCount: bots.length, query: q });
   const filteredArchivedChannels = archivedChannels.filter((channel) => {
     if (!q) return true;
     const bot = botMap.get(channel.memberBotIds[0]);
@@ -5002,7 +4992,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const handleRestoreChannel = async (channel: ChannelRecord) => {
     try {
       await api.restoreChannel(channel.id);
-      if (!channel.projectId) expandBot(channel.memberBotIds[0]);
+      revealChannelInSidebar(channel);
       showToastMsg(tc("toast.restoredChannel", { name: channel.name }));
       await refreshCore();
     } catch (err) {
@@ -6041,13 +6031,13 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                   <IconChevronRight size={12} className={`disclosure-chevron ${showGroupChats ? "open" : ""}`} />
                   <span>{t("sidebar.groupChats")}</span>
                 </button>
-                <button type="button" className="icon-btn" title={t("sidebar.createGroup")} aria-label={t("sidebar.createGroup")}
+                <button type="button" className="sec-add-btn" title={t("sidebar.createGroup")} aria-label={t("sidebar.createGroup")}
                   onClick={() => setShowCreateGroup(true)}><IconPlus /></button>
               </div>
               <Collapsible open={showGroupChats} className="sec-collapsible">
                 <div id="sidebar-group-chats" className="sec-list">
-                  {filteredGroups.length === 0 ? (
-                    <div className="sidebar-quiet">{q ? t("sidebar.noMatchingGroupChats") : t("sidebar.noGroupChats")}</div>
+                  {groupChatsEmptyKey ? (
+                    <div className="sidebar-quiet">{t(groupChatsEmptyKey)}</div>
                   ) : (
                     filteredGroups.map((ch) => {
                       const isActive = activeChannelId === ch.id;
@@ -6136,10 +6126,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               </div>
               <Collapsible open={showBots} className="sec-collapsible">
                 <div id="sidebar-bots" className="sec-list">
-                  {filteredBots.length === 0 ? (
-                    <div className="sidebar-quiet">
-                      {!bots.length ? t("sidebar.noBots") : q ? t("sidebar.noMatchingBots") : t("sidebar.allBotsPaused")}
-                    </div>
+                  {botsEmptyKey ? (
+                    <div className="sidebar-quiet">{t(botsEmptyKey)}</div>
                   ) : (
                     filteredBots.map((bot) => {
                       const dmId = `ch_dm_${bot.id}`;
