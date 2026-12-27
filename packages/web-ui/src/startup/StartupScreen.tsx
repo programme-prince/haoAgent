@@ -3,43 +3,39 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   INTERACTIVE_RUNTIME_TYPES,
-  getRuntimeDisplayLabel,
-  type BootRuntimeProgressItem,
   type DaemonBootErrorCode,
   type DesktopBootStagePayload,
   type StartupAnimationPreferences,
 } from "@haoagent/shared";
 import { PromptCard } from "../components/PromptCard.js";
+import { RuntimeBrandIcon } from "../icons.js";
 import { clearBootPendingAttribute, getStartupBackdropColors, resolveStartupTheme } from "./prefs.js";
 import { playStartupChime } from "./sound.js";
 import {
   STARTUP_EXIT_DARK_MS,
   STARTUP_EXIT_LIGHT_MS,
+  STARTUP_ORBIT_TIMINGS,
   STARTUP_SKIP_EXIT_MS,
+  STARTUP_SLOW_SUBTITLE_MS,
   STARTUP_SPEED_DURATIONS,
   computeBootProgressPercent,
   createInitialBootTelemetry,
   evaluateBootGate,
+  evaluateOrbitPhase,
+  getOrbitEntryDurationMs,
+  getOrbitSlotAngleDeg,
+  mapBootRuntimeVisualState,
   type BootTelemetryState,
 } from "./useBootProgress.js";
 import "./startup-screen.css";
 
-const ORBIT_RADIUS = 60;
-const ORBIT_CIRCUMFERENCE = 2 * Math.PI * ORBIT_RADIUS;
+const ORBIT_RING_RADIUS = 46;
+const ORBIT_RING_CIRCUMFERENCE = 2 * Math.PI * ORBIT_RING_RADIUS;
 const LOGO_GLYPH_PATH =
   "M5 19.7 11 4.3l2.1.6-3.6 9.3c3-4.5 6.1-5.9 8.6-5.5 2.1.3 3.3 2 2.1 5.1l-1.3 3.3c-.4 1.1.1 1.5.9 1.4.9-.1 2-.7 3.3-1.9l.8 1.2c-1.5 1.7-3.5 2.9-5.5 3-2.2.1-3.1-1.2-2.2-3.6l1.5-4c.6-1.6.2-2.3-.8-2.3-2.7-.1-6.1 3.5-9.8 9.6z";
 // Single-line guide path following handwritten `h` stroke order for the reveal mask.
 const LOGO_MASK_GUIDE_PATH =
   "M12.1 4.4 L6.0 19.6 L10.3 13.8 Q14.8 9.2 18.6 10.0 Q19.7 11.4 18.7 14.3 L17.9 17.5 Q18.4 19.5 21.1 18.6 L23.5 17.1";
-
-const PREVIEW_MOCK_VERSIONS: Partial<Record<BootRuntimeProgressItem["type"], string>> = {
-  "codex-app": "0.42",
-  "claude-sdk": "1.0",
-  opencode: "2.1",
-  antigravity: "1.4",
-  dsh: "0.9",
-  pi: "0.3",
-};
 
 function getOrCreateStartupPortalRoot(): HTMLElement | null {
   if (typeof document === "undefined") return null;
@@ -116,18 +112,20 @@ export function StartupScreen({
   const resolvedTheme = resolveStartupTheme(prefs.theme);
   const backdrop = getStartupBackdropColors(resolvedTheme);
   const minDurationMs = STARTUP_SPEED_DURATIONS[prefs.speed] ?? STARTUP_SPEED_DURATIONS.normal;
+  const orbitTimings = STARTUP_ORBIT_TIMINGS[prefs.speed] ?? STARTUP_ORBIT_TIMINGS.normal;
+  const orbitEntryTotalMs = getOrbitEntryDurationMs(orbitTimings);
   const hasWinTitlebar =
     typeof window !== "undefined" && Boolean(window.__HAOAGENT_WINDOWS_TITLEBAR__);
 
   const [portalRoot] = useState<HTMLElement | null>(() => getOrCreateStartupPortalRoot());
   const [elapsedMs, setElapsedMs] = useState(0);
   const [skipRequested, setSkipRequested] = useState(false);
-  const [slowWaitDismissed, setSlowWaitDismissed] = useState(false);
   const [forceEnter, setForceEnter] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [maskActive, setMaskActive] = useState(() => !prefersReducedMotion);
   const [exitMode, setExitMode] = useState<null | "normal" | "fast">(null);
   const [maxProgress, setMaxProgress] = useState(0);
+  const [scatterStartedAtMs, setScatterStartedAtMs] = useState<number | null>(null);
   const [previewTelemetry, setPreviewTelemetry] = useState<BootTelemetryState>(() =>
     createInitialBootTelemetry()
   );
@@ -138,13 +136,13 @@ export function StartupScreen({
   const readyChimePlayedRef = useRef(false);
   const prevAttemptRef = useRef(attempt);
 
-  // Reset slow-wait elapsed timer when a manual retry begins.
+  // Reset elapsed timer and orbit phase when a manual retry begins.
   useEffect(() => {
     if (prevAttemptRef.current === attempt) return;
     prevAttemptRef.current = attempt;
     startedAtRef.current = Date.now();
     setElapsedMs(0);
-    setSlowWaitDismissed(false);
+    setScatterStartedAtMs(null);
   }, [attempt]);
 
   // Sync Windows titlebar overlay to match startup backdrop; restore on exit/unmount.
@@ -205,12 +203,14 @@ export function StartupScreen({
   }, []);
 
   // Simulated progressive 6-engine runtime flow for Settings preview mode.
+  // Checking pulses start while logos fly into the ring, then resolve around the formed circle.
   useEffect(() => {
     if (!previewMode) return;
     const timers: number[] = [];
-    const baseStep = Math.max(120, Math.round(minDurationMs / 7));
     setPreviewTelemetry(createInitialBootTelemetry());
     INTERACTIVE_RUNTIME_TYPES.forEach((type, idx) => {
+      const checkAt = orbitTimings.entryStartMs + idx * orbitTimings.entryStaggerMs + 80;
+      const resolveAt = orbitEntryTotalMs + Math.round((idx + 0.5) * 160);
       timers.push(
         window.setTimeout(() => {
           setPreviewTelemetry((prev) => {
@@ -221,7 +221,7 @@ export function StartupScreen({
             );
             return { ...prev, runtimesWarmupStatus: "running", runtimes };
           });
-        }, idx * Math.round(baseStep * 0.65) + 120)
+        }, checkAt)
       );
       timers.push(
         window.setTimeout(() => {
@@ -231,8 +231,7 @@ export function StartupScreen({
               item.type === type
                 ? {
                     ...item,
-                    status: idx === INTERACTIVE_RUNTIME_TYPES.length - 1 ? ("unavailable" as const) : ("available" as const),
-                    version: idx === INTERACTIVE_RUNTIME_TYPES.length - 1 ? undefined : PREVIEW_MOCK_VERSIONS[type],
+                    status: isLast ? ("unavailable" as const) : ("available" as const),
                   }
                 : item
             );
@@ -246,19 +245,51 @@ export function StartupScreen({
               summary: { total: runtimes.length, completed, available },
             };
           });
-        }, idx * baseStep + Math.round(baseStep * 1.1))
+        }, resolveAt)
       );
     });
     return () => {
       for (const timer of timers) window.clearTimeout(timer);
     };
-  }, [previewMode, minDurationMs]);
+  }, [previewMode, orbitTimings, orbitEntryTotalMs]);
 
   const effectiveTelemetry = previewMode ? previewTelemetry : telemetry;
   const effectiveDaemonReady = previewMode ? elapsedMs >= 260 : daemonReady;
   const effectiveCoreLoaded = previewMode ? elapsedMs >= 520 : coreLoaded;
   const effectiveWarmupDone = effectiveTelemetry.runtimesWarmupStatus === "done";
   const effectiveAppRuntimesLoaded = previewMode ? effectiveWarmupDone : appRuntimesLoaded;
+
+  const orbitReadyToScatter =
+    effectiveDaemonReady &&
+    effectiveCoreLoaded &&
+    (!prefs.waitForRuntimes || (effectiveWarmupDone && effectiveAppRuntimesLoaded));
+
+  // Latch scatter start time once the ring has formed, held briefly, and boot gates are ready.
+  useEffect(() => {
+    if (prefersReducedMotion || scatterStartedAtMs !== null) return;
+    if (!orbitReadyToScatter) return;
+    if (elapsedMs < orbitEntryTotalMs + orbitTimings.minHoldMs) return;
+    setScatterStartedAtMs(elapsedMs);
+  }, [
+    prefersReducedMotion,
+    scatterStartedAtMs,
+    orbitReadyToScatter,
+    elapsedMs,
+    orbitEntryTotalMs,
+    orbitTimings.minHoldMs,
+  ]);
+
+  const orbitPhase = useMemo(
+    () =>
+      evaluateOrbitPhase({
+        elapsedMs,
+        speed: prefs.speed,
+        readyToScatter: orbitReadyToScatter,
+        scatterStartedAtMs,
+        reducedMotion: prefersReducedMotion,
+      }),
+    [elapsedMs, prefs.speed, orbitReadyToScatter, scatterStartedAtMs, prefersReducedMotion]
+  );
 
   const rawProgress = computeBootProgressPercent({
     daemonReady: effectiveDaemonReady,
@@ -285,9 +316,9 @@ export function StartupScreen({
         waitForRuntimes: prefs.waitForRuntimes,
         runtimesWarmupDone: effectiveWarmupDone,
         appRuntimesLoaded: effectiveAppRuntimesLoaded,
+        orbitComplete: orbitPhase === "activated",
         skipRequested,
         hasDaemonError: !previewMode && Boolean(daemonError),
-        slowWaitDismissed,
         forceEnter,
         isDesktop,
       }),
@@ -299,10 +330,10 @@ export function StartupScreen({
       prefs.waitForRuntimes,
       effectiveWarmupDone,
       effectiveAppRuntimesLoaded,
+      orbitPhase,
       skipRequested,
       previewMode,
       daemonError,
-      slowWaitDismissed,
       forceEnter,
       isDesktop,
     ]
@@ -343,14 +374,14 @@ export function StartupScreen({
     };
   }, []);
 
-  const canSkip = prefs.allowSkip || previewMode || decision === "error" || decision === "slow_wait";
+  const canSkip = prefs.allowSkip || previewMode || decision === "error";
 
   const handleRequestSkip = () => {
     if (previewMode) {
       setForceEnter(true);
       return;
     }
-    if (decision === "error" || decision === "slow_wait") {
+    if (decision === "error") {
       setForceEnter(true);
       onForceEnter?.();
       return;
@@ -394,41 +425,22 @@ export function StartupScreen({
     }
   };
 
-  const slowPhase: "daemon" | "workspace" | "runtimes" = !effectiveDaemonReady
-    ? "daemon"
-    : !effectiveCoreLoaded
-      ? "workspace"
-      : "runtimes";
-
+  const isSlowElapsed = elapsedMs >= STARTUP_SLOW_SUBTITLE_MS;
   const subtitle = (() => {
     if (decision === "error") return t("startup.stage.error");
-    if (decision === "slow_wait") {
-      if (slowPhase === "workspace") return t("startup.stage.slowWorkspace");
-      if (slowPhase === "runtimes") return t("startup.stage.slowRuntimes");
-      return t("startup.stage.slow");
+    if (!effectiveDaemonReady) {
+      return isSlowElapsed ? t("startup.stage.slow") : t("startup.stage.daemon");
     }
-    if (!effectiveDaemonReady) return t("startup.stage.daemon");
-    if (!effectiveCoreLoaded) return t("startup.stage.workspace");
+    if (!effectiveCoreLoaded) {
+      return isSlowElapsed ? t("startup.stage.slowWorkspace") : t("startup.stage.workspace");
+    }
     if (prefs.waitForRuntimes && (!effectiveWarmupDone || !effectiveAppRuntimesLoaded)) {
-      return t("startup.stage.runtimes");
+      return isSlowElapsed ? t("startup.stage.slowRuntimes") : t("startup.stage.runtimes");
     }
     return t("startup.stage.ready");
   })();
 
-  const telemetryLine = (() => {
-    const { available, completed, total } = effectiveTelemetry.summary;
-    if (!effectiveDaemonReady) return t("startup.telemetry.connectingDaemon");
-    if (!effectiveCoreLoaded) return t("startup.telemetry.loadingWorkspace");
-    if (prefs.waitForRuntimes && !effectiveWarmupDone && completed < total) {
-      return t("startup.telemetry.probing", { completed, total, available });
-    }
-    if (prefs.waitForRuntimes && !effectiveAppRuntimesLoaded) {
-      return t("startup.telemetry.applyingRuntimes");
-    }
-    return t("startup.telemetry.ready", { count: available });
-  })();
-
-  const orbitOffset = ORBIT_CIRCUMFERENCE * (1 - progress / 100);
+  const orbitOffset = ORBIT_RING_CIRCUMFERENCE * (1 - progress / 100);
   const errorInfo = daemonError
     ? localizeDaemonBootError(
         daemonError,
@@ -440,15 +452,24 @@ export function StartupScreen({
         },
         t("startup.error.generic")
       )
-    : null;
+    : decision === "error"
+      ? { body: t("startup.error.generic") }
+      : null;
 
   if (!portalRoot) return null;
+
+  const isOrbitScattering = orbitPhase === "scattering" || orbitPhase === "activated";
+  const orbitArenaStyle = {
+    "--orbit-entry-item-ms": `${orbitTimings.entryItemMs}ms`,
+    "--orbit-scatter-item-ms": `${orbitTimings.scatterItemMs}ms`,
+  } as React.CSSProperties;
 
   const content = (
     <div
       className={[
         "hao-startup-layer",
         resolvedTheme === "dark" ? "theme-dark" : "theme-light",
+        decision === "error" ? "is-error" : "",
         exitMode ? "is-exiting" : "",
         exitMode === "fast" ? "is-exiting-fast" : "",
       ]
@@ -480,43 +501,100 @@ export function StartupScreen({
       </div>
 
       <div className="hao-startup-stage">
-        <div className="hao-startup-emblem" aria-hidden="true">
-          <svg className="hao-startup-orbit-svg" viewBox="0 0 144 144">
-            <circle className="hao-startup-orbit-outer" cx="72" cy="72" r="68" />
-            <circle className="hao-startup-orbit-track" cx="72" cy="72" r={ORBIT_RADIUS} />
-            <circle
-              className="hao-startup-orbit-progress"
-              cx="72"
-              cy="72"
-              r={ORBIT_RADIUS}
-              strokeDasharray={ORBIT_CIRCUMFERENCE}
-              strokeDashoffset={orbitOffset}
-            />
-          </svg>
-          {!prefersReducedMotion && <span className="hao-startup-pulse-ring" />}
-          <svg
-            className={`hao-startup-logo-svg ${prefersReducedMotion ? "is-static" : ""}`}
-            viewBox="0 0 28 24"
-          >
-            {maskActive && (
-              <defs>
-                <mask id={maskId}>
-                  <path
-                    className="hao-startup-logo-stroke-mask"
-                    d={LOGO_MASK_GUIDE_PATH}
-                    pathLength="1"
-                  />
-                </mask>
-              </defs>
+        <div
+          className={[
+            "hao-startup-orbit-arena",
+            `is-phase-${orbitPhase}`,
+            prefersReducedMotion ? "is-reduced" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          style={orbitArenaStyle}
+          data-orbit-phase={orbitPhase}
+        >
+          <div className="hao-startup-emblem" aria-hidden="true">
+            <svg className="hao-startup-orbit-svg" viewBox="0 0 112 112">
+              <circle className="hao-startup-orbit-outer" cx="56" cy="56" r="52" />
+              <circle className="hao-startup-orbit-track" cx="56" cy="56" r={ORBIT_RING_RADIUS} />
+              <circle
+                className="hao-startup-orbit-progress"
+                cx="56"
+                cy="56"
+                r={ORBIT_RING_RADIUS}
+                strokeDasharray={ORBIT_RING_CIRCUMFERENCE}
+                strokeDashoffset={orbitOffset}
+              />
+            </svg>
+            {!prefersReducedMotion && <span className="hao-startup-pulse-ring" />}
+            {!prefersReducedMotion && isOrbitScattering && (
+              <>
+                <span className="hao-orbit-shockwave" />
+                <span className="hao-orbit-shockwave is-delayed" />
+              </>
             )}
-            <path
-              className="hao-startup-logo-glyph"
-              d={LOGO_GLYPH_PATH}
-              mask={maskActive ? `url(#${maskId})` : undefined}
-            />
-            <circle className="hao-startup-logo-dot dot-1" cx="12.2" cy="4.3" r="1.7" />
-            <circle className="hao-startup-logo-dot dot-2" cx="23.2" cy="17" r="1.6" />
-          </svg>
+            <svg
+              className={`hao-startup-logo-svg ${prefersReducedMotion ? "is-static" : ""}`}
+              viewBox="0 0 28 24"
+            >
+              {maskActive && (
+                <defs>
+                  <mask id={maskId}>
+                    <path
+                      className="hao-startup-logo-stroke-mask"
+                      d={LOGO_MASK_GUIDE_PATH}
+                      pathLength="1"
+                    />
+                  </mask>
+                </defs>
+              )}
+              <path
+                className="hao-startup-logo-glyph"
+                d={LOGO_GLYPH_PATH}
+                mask={maskActive ? `url(#${maskId})` : undefined}
+              />
+              <circle className="hao-startup-logo-dot dot-1" cx="12.2" cy="4.3" r="1.7" />
+              <circle className="hao-startup-logo-dot dot-2" cx="23.2" cy="17" r="1.6" />
+            </svg>
+          </div>
+
+          <span className="hao-orbit-guide-ring" aria-hidden="true" />
+
+          <div className="hao-orbit-wheel" aria-hidden="true">
+            {effectiveTelemetry.runtimes.map((item, idx) => {
+              const angleDeg = getOrbitSlotAngleDeg(idx, effectiveTelemetry.runtimes.length);
+              const visualState = mapBootRuntimeVisualState(item.status);
+              const entryDelayMs = orbitTimings.entryStartMs + idx * orbitTimings.entryStaggerMs;
+              const scatterDelayMs = idx * orbitTimings.scatterStaggerMs;
+              const slotStyle = {
+                "--slot-angle": `${angleDeg}deg`,
+                "--entry-delay": `${entryDelayMs}ms`,
+                "--scatter-delay": `${scatterDelayMs}ms`,
+              } as React.CSSProperties;
+              return (
+                <div
+                  key={item.type}
+                  className={`hao-orbit-slot is-${visualState}`}
+                  style={slotStyle}
+                  data-runtime={item.type}
+                  data-status={item.status}
+                  data-visual-state={visualState}
+                >
+                  <div className="hao-orbit-arm">
+                    <div className="hao-orbit-unrotate">
+                      <div className="hao-orbit-upright">
+                        <div className="hao-orbit-badge">
+                          <span className="hao-orbit-badge-halo" aria-hidden="true" />
+                          <span className="hao-orbit-badge-icon" aria-hidden="true">
+                            <RuntimeBrandIcon type={item.type} size={22} />
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         <div className="hao-startup-heading">
@@ -524,77 +602,21 @@ export function StartupScreen({
           <p className="hao-startup-subtitle">{subtitle}</p>
         </div>
 
-        <div className="hao-startup-matrix" aria-label={t("startup.runtimeMatrixLabel")}>
-          {effectiveTelemetry.runtimes.map((item) => (
-            <span
-              key={item.type}
-              className={`hao-startup-pill is-${item.status}`}
-              data-runtime={item.type}
-              data-status={item.status}
-            >
-              <span className="hao-startup-pill-dot" aria-hidden="true" />
-              <span>{getRuntimeDisplayLabel(item.type)}</span>
-              {item.status === "available" && item.version && (
-                <span className="hao-startup-pill-version">{item.version}</span>
-              )}
-            </span>
-          ))}
-        </div>
-
         {decision === "skip_waiting" ? (
           <p className="hao-startup-skip-hint">{t("startup.skipWaiting")}</p>
-        ) : (
+        ) : decision !== "error" ? (
           <div className="hao-startup-progress-block">
-            <div className="hao-startup-progress-track" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+            <div
+              className="hao-startup-progress-track"
+              role="progressbar"
+              aria-valuenow={progress}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
               <div className="hao-startup-progress-fill" style={{ width: `${progress}%` }} />
             </div>
-            <p className="hao-startup-telemetry">{telemetryLine}</p>
           </div>
-        )}
-
-        {decision === "slow_wait" && (
-          <div className="hao-startup-prompt-wrap">
-            <PromptCard
-              label={t("startup.slow.cardLabel")}
-              heading={
-                slowPhase === "workspace"
-                  ? t("startup.slow.workspaceTitle")
-                  : slowPhase === "runtimes"
-                    ? t("startup.slow.runtimesTitle")
-                    : t("startup.slow.title")
-              }
-              secondaryAction={
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => {
-                    setForceEnter(true);
-                    onForceEnter?.();
-                  }}
-                >
-                  {t("startup.actions.enterAnyway")}
-                </button>
-              }
-              actions={
-                <button
-                  type="button"
-                  className="btn sm primary"
-                  onClick={() => setSlowWaitDismissed(true)}
-                >
-                  {t("startup.actions.keepWaiting")}
-                </button>
-              }
-            >
-              <p className="question-detail">
-                {slowPhase === "workspace"
-                  ? t("startup.slow.workspaceDescription")
-                  : slowPhase === "runtimes"
-                    ? t("startup.slow.runtimesDescription")
-                    : t("startup.slow.description")}
-              </p>
-            </PromptCard>
-          </div>
-        )}
+        ) : null}
 
         {decision === "error" && errorInfo && (
           <div className="hao-startup-prompt-wrap">

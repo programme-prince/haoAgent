@@ -390,7 +390,6 @@
     "skip": "跳过",
     "closePreview": "关闭预览",
     "skipWaiting": "正在连接核心服务，就绪后立即进入…",
-    "runtimeMatrixLabel": "本地 Agent 引擎探活状态",
     "stage": {
       "daemon": "正在唤醒核心服务…",
       "workspace": "正在载入工作区与智能体…",
@@ -400,23 +399,6 @@
       "slowWorkspace": "工作区数据加载耗时较长，仍在等待…",
       "slowRuntimes": "本地 Agent 引擎探活耗时较长，仍在等待…",
       "error": "核心服务未能正常启动"
-    },
-    "telemetry": {
-      "connectingDaemon": "daemon.init // 正在建立本地核心服务连接",
-      "loadingWorkspace": "workspace.sync // 正在水合会话与工作区数据",
-      "probing": "runtime.probe // 已完成 {{completed}}/{{total}}（{{available}} 可用）",
-      "applyingRuntimes": "runtime.sync // 正在同步状态栏运行时数据",
-      "ready_one": "boot.complete // {{count}} 个 Agent 引擎已就绪",
-      "ready_other": "boot.complete // {{count}} 个 Agent 引擎已就绪"
-    },
-    "slow": {
-      "cardLabel": "启动较慢",
-      "title": "核心服务仍在启动中",
-      "description": "首次运行迁移数据库或系统安全扫描可能耗时较长。你可以继续等待，服务就绪后会自动进入主界面。",
-      "workspaceTitle": "工作区仍在加载中",
-      "workspaceDescription": "本地数据同步耗时较长。你可以继续等待，就绪后会自动进入主界面，或点击「仍要进入界面」先行进入。",
-      "runtimesTitle": "Agent 引擎仍在探活中",
-      "runtimesDescription": "冷启动时检测本地 CLI 可能耗时较长。你可以继续等待，全部就绪后状态栏图标会随主界面同步呈现。"
     },
     "error": {
       "cardLabel": "启动异常诊断",
@@ -428,7 +410,6 @@
       "generic": "后台核心服务暂时不可用，请尝试重试连接。"
     },
     "actions": {
-      "keepWaiting": "继续等待",
       "enterAnyway": "仍要进入界面",
       "retry": "重试连接",
       "retrying": "正在重试…"
