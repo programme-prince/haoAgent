@@ -201,10 +201,11 @@ export function localizeCodedText(
 export function localizeRuntimeAuthLabel(rt: {
   authLabel?: string | null;
   authLabelCode?: string | null;
+  authLabelParams?: Record<string, string | number>;
 }): string | null {
   if (rt.authLabelCode) {
     const key = `errors:${rt.authLabelCode}`;
-    if (hasLocaleKey(key)) return tr(key);
+    if (hasLocaleKey(key)) return tr(key, rt.authLabelParams);
   }
   return localizeAuthLabel(rt.authLabel);
 }

@@ -57,7 +57,11 @@ describe("enrichRuntimeHealthWithAccounts", () => {
     const [agy] = enrichRuntimeHealthWithAccounts(runtimes, snapshot);
     expect(agy.authStatus).toBe("authenticated");
     expect(agy.authLabel).toBe("已登录（user@gmail.com）");
+    expect(agy.authLabelCode).toBe("runtime.auth.signedInWith");
+    expect(agy.authLabelParams).toEqual({ account: "user@gmail.com" });
     expect(agy.authDetail).toBe("官方账号已登录（user@gmail.com）");
+    expect(agy.authDetailCode).toBe("runtime.auth.detail.officialSignedInWith");
+    expect(agy.authDetailParams).toEqual({ account: "user@gmail.com" });
   });
 
   it("prefers custom displayName when matched account has one, and keeps email in authDetail", () => {
@@ -104,7 +108,64 @@ describe("enrichRuntimeHealthWithAccounts", () => {
 
     const [agy] = enrichRuntimeHealthWithAccounts(runtimes, snapshot);
     expect(agy.authLabel).toBe("已登录（工作号）");
+    expect(agy.authLabelCode).toBe("runtime.auth.signedInWith");
+    expect(agy.authLabelParams).toEqual({ account: "工作号" });
     expect(agy.authDetail).toBe("官方账号已登录（工作号 · work@gmail.com）");
+    expect(agy.authDetailCode).toBe("runtime.auth.detail.officialSignedInWith");
+    expect(agy.authDetailParams).toEqual({ account: "工作号 · work@gmail.com" });
+  });
+
+  it("emits generic signedIn/signedOut codes without stale params for Antigravity", () => {
+    const runtimes: RuntimeHealthInfo[] = [
+      {
+        type: "antigravity",
+        available: true,
+        authStatus: "unknown",
+        authLabelParams: { account: "stale@example.com" },
+        authDetailParams: { account: "stale@example.com" },
+        authDetailSuffixCode: "runtime.auth.detail.withBuiltInFreeModels",
+      },
+    ];
+    const [signedOut] = enrichRuntimeHealthWithAccounts(runtimes, null);
+    expect(signedOut.authStatus).toBe("unauthenticated");
+    expect(signedOut.authLabel).toBe("未登录");
+    expect(signedOut.authLabelCode).toBe("runtime.auth.signedOut");
+    expect(signedOut.authLabelParams).toBeUndefined();
+    expect(signedOut.authDetail).toBe("尚未登录");
+    expect(signedOut.authDetailCode).toBe("runtime.auth.detail.signedOut");
+    expect(signedOut.authDetailParams).toBeUndefined();
+    expect(signedOut.authDetailSuffixCode).toBeUndefined();
+
+    const emptyLiveSnapshot = makeSnapshot([
+      {
+        provider: "antigravity",
+        displayName: "Antigravity (Google / Gemini)",
+        subtitle: "",
+        isolationMode: "native-vault",
+        activeAccountId: null,
+        currentNativeAccount: {
+          email: null,
+          subject: null,
+          authMethod: "oauth-personal",
+          tierLabel: null,
+          expiresAt: null,
+          matchedAccountId: null,
+        },
+        accounts: [],
+        todayTokens: 0,
+        supportsDeviceLogin: false,
+        supportsTerminalLogin: true,
+      },
+    ]);
+    const [signedIn] = enrichRuntimeHealthWithAccounts(runtimes, emptyLiveSnapshot);
+    expect(signedIn.authStatus).toBe("authenticated");
+    expect(signedIn.authLabel).toBe("已登录");
+    expect(signedIn.authLabelCode).toBe("runtime.auth.signedIn");
+    expect(signedIn.authLabelParams).toBeUndefined();
+    expect(signedIn.authDetail).toBe("官方账号已登录");
+    expect(signedIn.authDetailCode).toBe("runtime.auth.detail.officialSignedIn");
+    expect(signedIn.authDetailParams).toBeUndefined();
+    expect(signedIn.authDetailSuffixCode).toBeUndefined();
   });
 
   it("enriches authenticated env-home runtimes without overriding configured custom API badges", () => {
@@ -114,14 +175,29 @@ describe("enrichRuntimeHealthWithAccounts", () => {
         available: true,
         authStatus: "authenticated",
         authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedIn",
         authDetail: "官方账号已登录",
+        authDetailCode: "runtime.auth.detail.officialSignedIn",
+      },
+      {
+        type: "opencode",
+        available: true,
+        authStatus: "authenticated",
+        authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedIn",
+        authDetail: "已登录 OpenCode 官方账号（opencode@example.com）",
+        authDetailCode: "runtime.auth.detail.signedInOpenCodeWith",
+        authDetailParams: { account: "opencode@example.com" },
       },
       {
         type: "claude-sdk",
         available: true,
         authStatus: "configured",
         authLabel: "自定义接口",
+        authLabelCode: "runtime.auth.customApi",
         authDetail: "第三方接口（127.0.0.1:3425），非官方账号",
+        authDetailCode: "runtime.auth.detail.thirdParty",
+        authDetailParams: { host: "127.0.0.1:3425" },
       },
     ];
     const snapshot = makeSnapshot([
@@ -143,11 +219,86 @@ describe("enrichRuntimeHealthWithAccounts", () => {
         supportsDeviceLogin: true,
         supportsTerminalLogin: true,
       },
+      {
+        provider: "opencode",
+        displayName: "OpenCode",
+        subtitle: "",
+        isolationMode: "env-home",
+        activeAccountId: null,
+        systemDefaultStatus: {
+          authState: "authenticated",
+          email: "opencode@example.com",
+          planLabel: null,
+          authMethod: "oauth",
+          detail: "已登录 OpenCode 官方账号（opencode@example.com）",
+        },
+        accounts: [],
+        todayTokens: 0,
+        supportsDeviceLogin: false,
+        supportsTerminalLogin: true,
+      },
     ]);
 
-    const [codex, claude] = enrichRuntimeHealthWithAccounts(runtimes, snapshot);
+    const [codex, opencode, claude] = enrichRuntimeHealthWithAccounts(runtimes, snapshot);
     expect(codex.authLabel).toBe("已登录（codex@example.com）");
+    expect(codex.authLabelCode).toBe("runtime.auth.signedInWith");
+    expect(codex.authLabelParams).toEqual({ account: "codex@example.com" });
+    expect(codex.authDetail).toBe("官方账号已登录（codex@example.com）");
+    expect(codex.authDetailCode).toBe("runtime.auth.detail.officialSignedInWith");
+    expect(codex.authDetailParams).toEqual({ account: "codex@example.com" });
+
+    expect(opencode.authLabel).toBe("已登录（opencode@example.com）");
+    expect(opencode.authLabelCode).toBe("runtime.auth.signedInWith");
+    expect(opencode.authLabelParams).toEqual({ account: "opencode@example.com" });
+    expect(opencode.authDetail).toBe("已登录 OpenCode 官方账号（opencode@example.com）");
+    expect(opencode.authDetailCode).toBe("runtime.auth.detail.signedInOpenCodeWith");
+    expect(opencode.authDetailParams).toEqual({ account: "opencode@example.com" });
+
     expect(claude.authLabel).toBe("自定义接口");
+    expect(claude.authLabelCode).toBe("runtime.auth.customApi");
+    expect(claude.authDetailCode).toBe("runtime.auth.detail.thirdParty");
+    expect(claude.authDetailParams).toEqual({ host: "127.0.0.1:3425" });
+  });
+
+  it("preserves Codex auth.json detail code and plan params when enriching label", () => {
+    const runtimes: RuntimeHealthInfo[] = [
+      {
+        type: "codex-app",
+        available: true,
+        authStatus: "authenticated",
+        authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedIn",
+        authDetail: "官方账号已登录（codex@example.com · Plus）",
+        authDetailCode: "runtime.auth.detail.officialSignedInWith",
+        authDetailParams: { account: "codex@example.com · Plus" },
+      },
+    ];
+    const snapshot = makeSnapshot([
+      {
+        provider: "codex-app",
+        displayName: "OpenAI Codex",
+        subtitle: "",
+        isolationMode: "env-home",
+        activeAccountId: null,
+        systemDefaultStatus: {
+          authState: "authenticated",
+          email: "codex@example.com",
+          planLabel: "Plus",
+          authMethod: "oauth",
+          detail: "官方账号已登录（codex@example.com · Plus）",
+        },
+        accounts: [],
+        todayTokens: 0,
+        supportsDeviceLogin: true,
+        supportsTerminalLogin: true,
+      },
+    ]);
+
+    const [codex] = enrichRuntimeHealthWithAccounts(runtimes, snapshot);
+    expect(codex.authLabelCode).toBe("runtime.auth.signedInWith");
+    expect(codex.authLabelParams).toEqual({ account: "codex@example.com" });
+    expect(codex.authDetailCode).toBe("runtime.auth.detail.officialSignedInWith");
+    expect(codex.authDetailParams).toEqual({ account: "codex@example.com · Plus" });
   });
 
   it("strips trailing punctuation when falling back to email inside authDetail", () => {
@@ -157,10 +308,13 @@ describe("enrichRuntimeHealthWithAccounts", () => {
         available: true,
         authStatus: "authenticated",
         authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedIn",
         authDetail: "官方账号已登录（fallback@example.com，Plus）",
       },
     ];
     const [codex] = enrichRuntimeHealthWithAccounts(runtimes, null);
     expect(codex.authLabel).toBe("已登录（fallback@example.com）");
+    expect(codex.authLabelCode).toBe("runtime.auth.signedInWith");
+    expect(codex.authLabelParams).toEqual({ account: "fallback@example.com" });
   });
 });
