@@ -300,22 +300,173 @@ export interface CodexCustomProviderInfo {
   baseUrl?: string;
 }
 
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  const parts = token.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const raw = Buffer.from(parts[1].replace(/[\r\n]/g, ""), "base64url").toString("utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatCodexPlanLabel(raw: string | null): string | null {
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (lower.includes("enterprise")) return "Enterprise";
+  if (lower.includes("team")) return "Team";
+  if (lower.includes("max")) return "Max";
+  if (lower.includes("pro")) return "Pro";
+  if (lower.includes("plus")) return "Plus";
+  if (lower.includes("free")) return "Free";
+  return raw;
+}
+
+function extractCodexAuthIdentity(rawAuth: Record<string, unknown> | null): {
+  email: string | null;
+  planLabel: string | null;
+} {
+  const tokens = rawAuth?.tokens;
+  if (!tokens || typeof tokens !== "object" || Array.isArray(tokens)) {
+    return { email: null, planLabel: null };
+  }
+  const tokenObj = tokens as Record<string, unknown>;
+  const idToken =
+    typeof tokenObj.id_token === "string" && tokenObj.id_token.trim()
+      ? tokenObj.id_token.trim()
+      : typeof tokenObj.idToken === "string" && tokenObj.idToken.trim()
+        ? tokenObj.idToken.trim()
+        : null;
+  const jwt = idToken ? decodeJwtPayload(idToken) : null;
+  if (!jwt) return { email: null, planLabel: null };
+
+  const authClaim =
+    jwt["https://api.openai.com/auth"] &&
+    typeof jwt["https://api.openai.com/auth"] === "object" &&
+    !Array.isArray(jwt["https://api.openai.com/auth"])
+      ? (jwt["https://api.openai.com/auth"] as Record<string, unknown>)
+      : null;
+  const profileClaim =
+    jwt["https://api.openai.com/profile"] &&
+    typeof jwt["https://api.openai.com/profile"] === "object" &&
+    !Array.isArray(jwt["https://api.openai.com/profile"])
+      ? (jwt["https://api.openai.com/profile"] as Record<string, unknown>)
+      : null;
+
+  const getStr = (obj: Record<string, unknown> | null, key: string): string | null => {
+    const val = obj?.[key];
+    return typeof val === "string" && val.trim() ? val.trim() : null;
+  };
+
+  const email = getStr(jwt, "email") ?? getStr(profileClaim, "email");
+  const workspaceName =
+    getStr(authClaim, "workspace_name") ?? getStr(profileClaim, "workspace_name");
+  const planLabel = workspaceName || formatCodexPlanLabel(getStr(authClaim, "chatgpt_plan_type"));
+  return { email, planLabel };
+}
+
+function parseTomlStringValue(line: string, key: string): string | undefined {
+  const m = new RegExp(`^\\s*${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)')\\s*(?:#.*)?$`).exec(line);
+  if (!m) return undefined;
+  const value = (m[1] ?? m[2]).trim();
+  return value || undefined;
+}
+
+function parseTomlBoolValue(line: string, key: string): boolean | undefined {
+  const m = new RegExp(`^\\s*${key}\\s*=\\s*(true|false)\\s*(?:#.*)?$`).exec(line);
+  if (!m) return undefined;
+  return m[1] === "true";
+}
+
 export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomProviderInfo | null {
-  const match = tomlContent.match(/^\s*model_provider\s*=\s*["']([^"']+)["']/m);
-  if (!match) return null;
-  const provider = match[1].trim();
+  const lines = tomlContent.split(/\r?\n/);
+
+  let provider: string | undefined;
+  let topLevelOpenAiBaseUrl: string | undefined;
+  for (const line of lines) {
+    if (/^\s*\[/.test(line)) break;
+    if (/^\s*(?:#|$)/.test(line)) continue;
+    if (provider === undefined) {
+      const parsed = parseTomlStringValue(line, "model_provider");
+      if (parsed !== undefined) {
+        provider = parsed;
+        continue;
+      }
+    }
+    if (topLevelOpenAiBaseUrl === undefined) {
+      const parsedOpenAiBase = parseTomlStringValue(line, "openai_base_url");
+      if (parsedOpenAiBase !== undefined) {
+        topLevelOpenAiBaseUrl = parsedOpenAiBase;
+      }
+    }
+  }
   if (!provider || provider === "openai") return null;
+
   const escaped = provider.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const sectionRe = new RegExp(`^\\s*\\[model_providers\\.${escaped}\\][^\\r\\n]*`, "m");
-  const sectionMatch = sectionRe.exec(tomlContent);
-  if (!sectionMatch) return null;
-  const afterHeader = tomlContent.slice(sectionMatch.index + sectionMatch[0].length);
-  const nextSectionIdx = afterHeader.search(/^\s*\[/m);
-  const sectionBody = nextSectionIdx >= 0 ? afterHeader.slice(0, nextSectionIdx) : afterHeader;
-  const baseUrlMatch = sectionBody.match(/^\s*base_url\s*=\s*["']([^"']+)["']/m);
+  const isBareKey = /^[A-Za-z0-9_-]+$/.test(provider);
+  const keyPattern = isBareKey
+    ? `(?:"${escaped}"|'${escaped}'|${escaped})`
+    : `(?:"${escaped}"|'${escaped}')`;
+  const headerRe = new RegExp(`^\\s*\\[\\s*model_providers\\s*\\.\\s*${keyPattern}\\s*\\]\\s*(?:#.*)?$`);
+
+  let sectionStart = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (headerRe.test(lines[i])) {
+      sectionStart = i + 1;
+      break;
+    }
+  }
+  if (sectionStart < 0) return null;
+
+  let baseUrl: string | undefined;
+  let envKey: string | undefined;
+  let experimentalBearerToken: string | undefined;
+  let requiresOpenAiAuth: boolean | undefined;
+
+  for (let i = sectionStart; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*\[/.test(line)) break;
+    if (/^\s*(?:#|$)/.test(line)) continue;
+    const parsedBaseUrl = parseTomlStringValue(line, "base_url");
+    if (parsedBaseUrl !== undefined) {
+      baseUrl = parsedBaseUrl;
+      continue;
+    }
+    const parsedEnvKey = parseTomlStringValue(line, "env_key");
+    if (parsedEnvKey !== undefined) {
+      envKey = parsedEnvKey;
+      continue;
+    }
+    const parsedBearer = parseTomlStringValue(line, "experimental_bearer_token");
+    if (parsedBearer !== undefined) {
+      experimentalBearerToken = parsedBearer;
+      continue;
+    }
+    const parsedReqAuth = parseTomlBoolValue(line, "requires_openai_auth");
+    if (parsedReqAuth !== undefined) {
+      requiresOpenAiAuth = parsedReqAuth;
+    }
+  }
+
+  // Codex desktop writes a `[model_providers.custom]` wrapper with `requires_openai_auth = true`
+  // and no endpoint/key override; that still authenticates via official OpenAI OAuth.
+  if (
+    requiresOpenAiAuth === true &&
+    !baseUrl &&
+    !envKey &&
+    !experimentalBearerToken &&
+    !topLevelOpenAiBaseUrl
+  ) {
+    return null;
+  }
+
   return {
     provider,
-    baseUrl: baseUrlMatch?.[1]?.trim() || undefined,
+    baseUrl: baseUrl ?? (requiresOpenAiAuth === true ? topLevelOpenAiBaseUrl : undefined),
   };
 }
 
@@ -390,8 +541,25 @@ export async function probeCodexAuthStatus(
     // `codex login status` exits non-zero when not logged in via official OAuth
   }
 
-  const authKeys = readJsonObjectKeys(path.join(codexDir, "auth.json"));
-  if (authKeys.includes("tokens")) {
+  const authFilePath = path.join(codexDir, "auth.json");
+  const rawAuth = readJsonObject(authFilePath);
+  const rawTokens = rawAuth?.tokens;
+  const hasTokens =
+    Boolean(rawTokens && typeof rawTokens === "object" && !Array.isArray(rawTokens)) &&
+    Object.keys(rawTokens as Record<string, unknown>).length > 0;
+  if (hasTokens) {
+    const identity = extractCodexAuthIdentity(rawAuth);
+    const accountTag = [identity.email, identity.planLabel].filter(Boolean).join(" · ");
+    if (accountTag) {
+      return {
+        authStatus: "authenticated",
+        authLabel: "已登录",
+        authLabelCode: AuthLabelCodes.signedIn,
+        authDetail: `官方账号已登录（${accountTag}）`,
+        authDetailCode: AuthDetailCodes.officialSignedInWith,
+        authDetailParams: { account: accountTag },
+      };
+    }
     return {
       authStatus: "authenticated",
       authLabel: "已登录",
@@ -400,7 +568,7 @@ export async function probeCodexAuthStatus(
       authDetailCode: AuthDetailCodes.officialLocalAuthJson,
     };
   }
-  if (authKeys.includes("OPENAI_API_KEY")) {
+  if (typeof rawAuth?.OPENAI_API_KEY === "string" && rawAuth.OPENAI_API_KEY.trim()) {
     return {
       authStatus: "configured",
       authLabel: "API Key",

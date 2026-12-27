@@ -1210,7 +1210,10 @@ export class AiAccountStore {
     if (provider === "antigravity") {
       return activeAcc?.quota ?? this.state.antigravityNativeQuota ?? null;
     }
-    return activeAcc?.quota ?? this.state.systemDefaultQuotas[provider] ?? null;
+    if (activeAcc) {
+      return activeAcc.quota ?? null;
+    }
+    return this.state.systemDefaultQuotas[provider] ?? null;
   }
 
   getAccountLabel(provider: AiAccountProvider, accountId: string | null): string {
@@ -2037,7 +2040,10 @@ export class AiAccountStore {
     this.refreshEnvIsolatedAccount(entry);
     if (isNewAccount) this.state.accounts[provider].push(entry);
 
-    if (input.selectAfterSave || (isNewAccount && !this.state.activeAccountIds[provider])) {
+    if (
+      input.selectAfterSave === true ||
+      (input.selectAfterSave === undefined && isNewAccount && !this.state.activeAccountIds[provider])
+    ) {
       this.state.activeAccountIds[provider] = entry.id;
       entry.lastUsedAt = nowIso;
     }

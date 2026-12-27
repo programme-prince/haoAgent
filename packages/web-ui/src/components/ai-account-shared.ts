@@ -220,7 +220,12 @@ export function providerHeaderStatusText(group: AiProviderAccountGroup): { text:
 export function getActiveQuota(group: AiProviderAccountGroup): AiAccountQuotaSnapshot | null {
   if (group.activeAccountId) {
     const active = group.accounts.find((a) => a.id === group.activeAccountId);
-    if (active?.quota) return active.quota;
+    if (active) {
+      if (group.isolationMode === "native-vault") {
+        return active.quota ?? group.currentNativeAccount?.quota ?? null;
+      }
+      return active.quota ?? null;
+    }
   }
   if (group.isolationMode === "native-vault") {
     return group.currentNativeAccount?.quota ?? null;
