@@ -831,6 +831,7 @@ export function App() {
   const checkingRefs = useRef(new Set<string>());
   const sendInputs = { channel: activeChannelId, workspaceDir, draft, refs: codeRefs.items,
     hostId: activeChannel?.hostId, runtime: activeChannel?.session?.runtimeType, model: activeChannel?.session?.model,
+    remoteExecutionMode: activeChannel?.session?.remoteExecutionMode,
     attachments: pendingAttachments[activeChannelId], reply: replyTargets[activeChannelId], group: groupReplyDrafts[activeChannelId] };
   const currentSendInputs = useRef(sendInputs);
   currentSendInputs.current = sendInputs;
@@ -3669,6 +3670,10 @@ export function App() {
     if ((!text && !codeRefs.items.length && attached.length === 0) || !activeChannelId) return;
     if (attached.some((a) => a.uploading)) {
       showToastMsg(tc("toast.attachmentUploadingWait"));
+      return;
+    }
+    if (activeChannel?.hostId && !activeChannelRemoteHost) {
+      showToastMsg(tc("toast.linkedRemoteHostNotFound"));
       return;
     }
     if (activeChannelRemoteHost) {

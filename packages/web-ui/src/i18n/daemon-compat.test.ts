@@ -112,11 +112,14 @@ describe("daemon compat localization", () => {
   it("localizes automatic authentication failures shown in the host state", async () => {
     const credential = "此远程主机需要交互认证，请在桌面端连接并完成认证";
     const fingerprint = "请在桌面端连接并核对远程主机指纹";
+    const limit = "最多同时连接 8 台远程主机";
     expect(localizeDaemonError(credential)).toBe(credential);
     expect(localizeDaemonError(fingerprint)).toBe(fingerprint);
+    expect(localizeDaemonError(limit)).toBe(limit);
     await i18n.changeLanguage("en-US");
     expect(localizeDaemonError(credential)).toContain("interactive authentication");
     expect(localizeDaemonError(fingerprint)).toContain("verify the remote host fingerprint");
+    expect(localizeDaemonError(limit)).toContain("at most 8 remote hosts");
   });
 
   it("localizes persisted MCP import descriptions in both directions", async () => {

@@ -60,6 +60,37 @@ describe("SSH connection lifecycle", () => {
     connection.dispose();
   });
 
+  it("wakes an automatic reconnection backoff once for on-demand requests", async () => {
+    const { connection, clients } = setup();
+    connection.connect(true);
+    await vi.advanceTimersByTimeAsync(0);
+    clients[0].emit("ready");
+    clients[0].emit("close");
+    expect(connection.state).toBe("reconnecting");
+    connection.retryAutomaticNow();
+    const first = connection.waitUntilConnected();
+    connection.retryAutomaticNow();
+    expect(connection.waitUntilConnected()).toBe(first);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clients).toHaveLength(2);
+    clients[1].emit("ready");
+    await expect(first).resolves.toMatchObject({ client: clients[1] });
+    connection.dispose();
+  });
+
+  it("does not wake a manual reconnection backoff during automatic requests", async () => {
+    const { connection, clients } = setup();
+    connection.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    clients[0].emit("ready");
+    clients[0].emit("close");
+    expect(connection.state).toBe("reconnecting");
+    connection.retryAutomaticNow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clients).toHaveLength(1);
+    connection.dispose();
+  });
+
   it("times out configuration resolution and discards its late result", async () => {
     const { connection, config, clients } = setup();
     const gate = Promise.withResolvers<{ host: typeof host }>();

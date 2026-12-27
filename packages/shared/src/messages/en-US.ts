@@ -26,6 +26,7 @@ export const EN_US_MESSAGES: Record<SharedMessageKey, string> = {
   "remote.interactiveAuthRequired": "This remote host requires interactive authentication. Connect in the desktop app to sign in.",
   "remote.hostKeyConfirmationRequired": "Connect in the desktop app to verify the remote host fingerprint.",
   "remote.connectTimeout": "Connection timed out. Check the host address and port.",
+  "remote.maxConnectedHosts": "You can connect to at most 8 remote hosts at the same time.",
   "method.notAllowed": "Method not allowed",
   "session.parentNotFound": "Parent session no longer exists",
   "channel.notFound": "Channel not found",

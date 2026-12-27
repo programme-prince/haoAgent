@@ -90,6 +90,7 @@
     "authFailed": "Authentication failed. Check the username, key, or password.",
     "interactiveAuthRequired": "This remote host requires interactive authentication. Connect in the desktop app to sign in.",
     "hostKeyConfirmationRequired": "Connect in the desktop app to verify the remote host fingerprint.",
+    "maxConnectedHosts": "You can connect to at most 8 remote hosts at the same time.",
     "sshFailed": "SSH connection failed. Check the host and authentication settings.",
     "disconnected": "Remote connection was disconnected.",
     "authCancelled": "Authentication cancelled"

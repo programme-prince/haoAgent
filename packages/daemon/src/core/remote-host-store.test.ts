@@ -118,7 +118,10 @@ describe("remote host automatic connection", () => {
     const connecting = store.list().filter(h => h.state === "connecting");
     expect(connecting).toHaveLength(8);
     const skipped = store.list().find(h => h.state === "disconnected")!;
-    await expect(store.ensureConnected(skipped.id)).rejects.toMatchObject({ kind: "config" });
+    await expect(store.ensureConnected(skipped.id)).rejects.toMatchObject({
+      kind: "config",
+      messageKey: "remote.maxConnectedHosts",
+    });
     const { id } = connecting[0];
     store.disconnect(id);
     await store.connectInBackground(id);

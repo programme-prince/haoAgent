@@ -5,7 +5,7 @@ import type {
 import type { SshHostKeys } from "./ssh-host-keys.js";
 import type { SshConfigResolver } from "./ssh-config-resolver.js";
 import { createAuthHandler, type SshCredentials } from "./ssh-auth.js";
-import { asSshError, cancelled, connectionTimeout, hostKeyConfirmationRequired, interactiveAuthRequired, SshError } from "./ssh-errors.js";
+import { asSshError, cancelled, connectionTimeout, hostKeyConfirmationRequired, interactiveAuthRequired, maxConnectedHosts, SshError } from "./ssh-errors.js";
 import { createSshProxyStream } from "./ssh-proxy.js";
 import type { Duplex } from "node:stream";
 
@@ -97,7 +97,9 @@ export class SshConnection {
   private stopAttempt() {
     ++this.generation;
     clearTimeout(this.retry);
+    this.retry = undefined;
     clearTimeout(this.stable);
+    this.stable = undefined;
     this.credentialAbortController?.abort();
     this.credentialAbortController = undefined;
     const client = this.client;
@@ -137,6 +139,11 @@ export class SshConnection {
     this.automatic = automatic;
     this.established = false;
     void this.attempt(false);
+  }
+
+  retryAutomaticNow(): void {
+    if (this.disposed || !this.automatic || this.status !== "reconnecting" || !this.retry) return;
+    void this.attempt(true);
   }
 
   private failed(error: unknown) {

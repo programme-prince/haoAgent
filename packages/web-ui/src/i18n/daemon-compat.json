@@ -199,6 +199,7 @@
     { "match": "认证失败，请检查用户名、密钥或密码", "key": "errors:remote.authFailed" },
     { "match": "此远程主机需要交互认证，请在桌面端连接并完成认证", "key": "errors:remote.interactiveAuthRequired" },
     { "match": "请在桌面端连接并核对远程主机指纹", "key": "errors:remote.hostKeyConfirmationRequired" },
+    { "match": "最多同时连接 8 台远程主机", "key": "errors:remote.maxConnectedHosts" },
     { "match": "SSH 连接失败，请检查主机和认证设置", "key": "errors:remote.sshFailed" },
     { "match": "远程连接已断开", "key": "errors:remote.disconnected" },
     { "match": "已取消认证", "key": "errors:remote.authCancelled" },

@@ -32,6 +32,11 @@ export function connectionTimeout(): SshError {
   return new SshError("network", formatMessage(key, "zh-CN"), key);
 }
 
+export function maxConnectedHosts(): SshError {
+  const key = "remote.maxConnectedHosts";
+  return new SshError("config", formatMessage(key, "zh-CN"), key);
+}
+
 export function asSshError(err: unknown): SshError {
   if (err instanceof SshError) return err;
   const { code, level, name } = (err ?? {}) as NodeJS.ErrnoException & { level?: string };

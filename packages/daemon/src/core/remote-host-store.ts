@@ -10,7 +10,7 @@ import { credentialValid, type SshCredentials } from "./ssh/ssh-auth.js";
 import { SshConfigResolver } from "./ssh/ssh-config-resolver.js";
 import { SshConnection, type SshConnectionCallbacks } from "./ssh/ssh-connection.js";
 import { SshHostKeys } from "./ssh/ssh-host-keys.js";
-import { cancelled, SshError } from "./ssh/ssh-errors.js";
+import { cancelled, maxConnectedHosts, SshError } from "./ssh/ssh-errors.js";
 import { execRemoteGit, execRemoteGitClone } from "./ssh/ssh-git.js";
 import {
   createSshProcessTransport,
@@ -273,7 +273,7 @@ export class RemoteHostStore {
   private availableConnection(host: RemoteHost) {
     const id = host.id;
     if (!this.connections.get(id)?.active && [...this.connections.values()].filter(c => c.active).length >= MAX_CONNECTED_HOSTS)
-      invalid("最多同时连接 8 台远程主机");
+      throw maxConnectedHosts();
     return this.getConnection(host);
   }
 
@@ -293,10 +293,11 @@ export class RemoteHostStore {
     this.release(id);
   }
 
-  async ensureConnected(id: string) {
+  async ensureConnected(id: string, options?: { background?: boolean }) {
     const current = this.connections.get(id);
     if (current?.state === "connected") return current.connectedClient();
     const connection = current?.active ? current : this.availableConnection(this.find(id));
+    if (!options?.background) connection.retryAutomaticNow();
     connection.connect(true);
     const transport = await connection.waitUntilConnected();
     if (transport.signal.aborted) throw cancelled();
@@ -306,7 +307,7 @@ export class RemoteHostStore {
 
   async connectInBackground(id: string): Promise<void> {
     if (this.manuallyDisconnected.has(id)) return;
-    await this.ensureConnected(id);
+    await this.ensureConnected(id, { background: true });
   }
 
   connectReferencedHosts(): void {
