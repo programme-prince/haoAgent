@@ -26,12 +26,11 @@ extraResources:
     to: web-ui
   - from: ${env.HAOAGENT_NODE_STAGE}/${arch}
     to: node-runtime
+  # electron-builder skips a source directory's top-level node_modules, so copy it again explicitly.
+  - from: ${env.HAOAGENT_NODE_STAGE}/${arch}/node_modules
+    to: node-runtime/node_modules
 win:
   icon: assets/haoagent.ico
-  extraResources:
-    # electron-builder skips a source directory's top-level node_modules.
-    - from: ${env.HAOAGENT_NODE_STAGE}/${arch}/node_modules
-      to: node-runtime/node_modules
   target:
     - nsis
 nsis:
