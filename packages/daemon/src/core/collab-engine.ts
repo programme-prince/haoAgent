@@ -39,6 +39,7 @@ import {
 } from "./workspace-fs.js";
 import { readRemoteLog, remoteContext, remoteMagpie } from "./ssh/remote-usage.js";
 import type { SshGateway } from "./ssh/ssh-gateway.js";
+import { SshError } from "./ssh/ssh-errors.js";
 import type { SshReverseHttpTunnel } from "./ssh/ssh-exec-transport.js";
 import type { ProcessTransport } from "@haoagent/runtime";
 import type { DatabaseSync } from "node:sqlite";
@@ -4120,7 +4121,7 @@ export class CollabEngine implements HubBackendBridge {
               runtimeType, sessionModel, rawEffort, remoteHealth
             );
             signal.throwIfAborted();
-            remoteTransport = this.sshGateway.createProcessTransport(hostId);
+            remoteTransport = await this.sshGateway.createProcessTransport(hostId);
             // Reverse-forward local daemon HTTP port so remote CLI agents can call Hub MCP over 127.0.0.1.
             try {
               const parsedHub = new URL(this.getHubMcpUrl());
@@ -5124,7 +5125,8 @@ export class CollabEngine implements HubBackendBridge {
     } catch (err) {
       closeSteerHandler();
       finalStatus = signal.aborted ? "cancelled" : "error";
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = err instanceof SshError ? err.localizedMessage(this.currentUiLocale())
+        : err instanceof Error ? err.message : String(err);
       if (!signal.aborted) {
         lastTurnError = lastTurnError ? `${lastTurnError}\n${msg}` : msg;
         const errLine = `⚠️ 执行失败: ${msg}`;

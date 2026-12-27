@@ -1,5 +1,6 @@
 import { ownsSession } from "../session-window.js";
 import { alertDialog } from "../app-dialog.js";
+import { localizeDaemonError } from "../i18n/daemon-compat.js";
 import { clipboardImageFile, fileLinks, httpLinks, parseDraggedFilePaths, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
 import { useLinkRouting } from "./LinkRoutingContext.js";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
@@ -701,12 +702,13 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcut
         reflow.cancel();
         clearQuietTimer();
         term.options.disableStdin = true;
-        const next = tracker.onExit(event.code, event.error);
+        const error = tab.hostId && event.error ? localizeDaemonError(event.error) : event.error;
+        const next = tracker.onExit(event.code, error);
         const snap = boundTerminalSnapshot(tab.hostId ? "" : readTerminalBufferTail(term, 400));
         update(id, {
           status: "exited",
           code: event.code,
-          error: event.error,
+          error,
           activity: next,
           controlOwner: "user",
           ...(snap.text ? { historySnapshot: snap.text, historyTruncated: snap.truncated } : {}),

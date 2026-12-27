@@ -78,16 +78,17 @@ describe("RemoteHistoryScanner", () => {
     expect(gateway.execCommand).toHaveBeenCalledTimes(5);
   });
 
-  it("reports host_offline when host state is disconnected", async () => {
+  it("reports host_offline when a scan cannot connect to a disconnected host", async () => {
     const gateway = makeGateway({
       getHostState: () => ({ state: "disconnected", error: "SSH disconnected" }),
+      execCommand: vi.fn().mockRejectedValue(new Error("SSH disconnected")),
     });
     const scanner = new RemoteHistoryScanner(gateway);
     const res = await scanner.scan("rh_off", "proj_1");
     expect(res.status).toBe("host_offline");
     expect(res.scan.remoteOffline).toBe(true);
     expect(res.sessions).toEqual([]);
-    expect(gateway.execCommand).not.toHaveBeenCalled();
+    expect(gateway.execCommand).toHaveBeenCalledOnce();
   });
 
   it("reports host_offline on SSH connectivity failures and error on non-offline command failures", async () => {

@@ -80,3 +80,56 @@ describe("remote host persistence", () => {
     for (const char of '"%&|<>^\r\n') expect(() => store.create({ ...input, proxyCommand: "cmd" + char })).toThrow();
   });
 });
+
+describe("remote host automatic connection", () => {
+  const agent = { ...input, authMethod: "agent", identityAgent: "none" };
+  const neverResolve = () => vi.spyOn(store.config, "resolve").mockImplementation(() => new Promise(() => {}));
+
+  it("starts only active project and session references, once per host, without connecting password hosts", () => {
+    const resolve = neverResolve();
+    const project = store.create(agent);
+    const session = store.create(agent);
+    const archived = store.create(agent);
+    const unreferenced = store.create(agent);
+    const password = store.create(input);
+    const addProject = db.prepare("INSERT INTO projects (id, name, root, host_id) VALUES (?, ?, ?, ?)");
+    addProject.run("project", "Project", "/project", project.id);
+    addProject.run("protected", "Protected", "/protected", password.id);
+    const addSession = db.prepare(
+      "INSERT INTO channels (id, type, name, host_id, archived, created_at, updated_at) VALUES (?, 'dm', ?, ?, ?, '', '')",
+    );
+    addSession.run("active", "Active", session.id, 0);
+    addSession.run("duplicate", "Duplicate", project.id, 0);
+    addSession.run("archived", "Archived", archived.id, 1);
+    store.connectReferencedHosts();
+    expect(resolve.mock.calls.map(([host]) => host.id).sort()).toEqual([project.id, session.id].sort());
+    expect(store.state(password.id)).toMatchObject({ state: "auth-failed", error: expect.stringContaining("交互认证") });
+    expect(store.state(archived.id).state).toBe("disconnected");
+    expect(store.state(unreferenced.id).state).toBe("disconnected");
+  });
+
+  it("shares the eight connection slots and defers a manually disconnected host until an operation requests it", async () => {
+    const resolve = neverResolve();
+    const hosts = Array.from({ length: 9 }, () => store.create(agent));
+    const addProject = db.prepare("INSERT INTO projects (id, name, root, host_id) VALUES (?, ?, ?, ?)");
+    for (const [i, host] of hosts.entries()) addProject.run(`p${i}`, `Project ${i}`, `/p${i}`, host.id);
+    store.connectReferencedHosts();
+    expect(resolve).toHaveBeenCalledTimes(8);
+    const connecting = store.list().filter(h => h.state === "connecting");
+    expect(connecting).toHaveLength(8);
+    const skipped = store.list().find(h => h.state === "disconnected")!;
+    await expect(store.ensureConnected(skipped.id)).rejects.toMatchObject({
+      kind: "config",
+      messageKey: "remote.maxConnectedHosts",
+    });
+    const { id } = connecting[0];
+    store.disconnect(id);
+    await store.connectInBackground(id);
+    expect(store.state(id).state).toBe("disconnected");
+    const pending = expect(store.ensureConnected(id)).rejects.toMatchObject({ kind: "cancelled" });
+    expect(store.state(id).state).toBe("connecting");
+    store.disconnect(id);
+    await pending;
+    expect(resolve).toHaveBeenCalledTimes(9);
+  });
+});

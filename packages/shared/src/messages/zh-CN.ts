@@ -22,6 +22,10 @@ export const ZH_CN_MESSAGES = {
   "artifact.defaultCaption": "📎 已交付文件：**{{name}}**",
   // API errors (keep keys in sync with en-US.ts and web-ui locales/*/errors.json)
   "workspace.outsideRoot": "文件位于当前工作区外",
+  "remote.interactiveAuthRequired": "此远程主机需要交互认证，请在桌面端连接并完成认证",
+  "remote.hostKeyConfirmationRequired": "请在桌面端连接并核对远程主机指纹",
+  "remote.connectTimeout": "连接超时，请检查主机地址和端口",
+  "remote.maxConnectedHosts": "最多同时连接 8 台远程主机",
   "method.notAllowed": "不支持该操作",
   "session.parentNotFound": "父会话已不存在",
   "channel.notFound": "频道不存在",

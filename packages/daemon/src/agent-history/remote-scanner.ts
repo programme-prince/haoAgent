@@ -238,17 +238,6 @@ export class RemoteHistoryScanner {
   }
 
   async scan(hostId: string, projectId?: string, options: { force?: boolean } = {}): Promise<RemoteScanResult> {
-    const hostInfo = this.gateway.getHostState?.(hostId);
-    if (hostInfo?.state && hostInfo.state !== "connected") {
-      return {
-        status: "host_offline",
-        sessions: [],
-        scan: { status: "idle", filesSeen: 0, sessionsSeen: 0, errors: 0, remoteOffline: true },
-        hostState: hostInfo.state,
-        hostError: hostInfo.error,
-      };
-    }
-
     let fpResult: RemoteShellExecResult;
     try {
       fpResult = await this.gateway.execCommand(hostId, "/", REMOTE_HISTORY_FINGERPRINT_SCRIPT, {
@@ -256,14 +245,17 @@ export class RemoteHistoryScanner {
         maxBuffer: 512 * 1024,
       });
     } catch (error) {
+      const host = this.gateway.getHostState?.(hostId);
+      const offline = isOfflineError(error) || Boolean(host?.state && host.state !== "connected");
       return {
-        status: isOfflineError(error) ? "host_offline" : "error",
+        status: offline ? "host_offline" : "error",
         sessions: [],
-        scan: { status: "partial", filesSeen: 0, sessionsSeen: 0, errors: 1, remoteOffline: isOfflineError(error) },
-        hostState: hostInfo?.state,
-        hostError: error instanceof Error ? error.message : String(error),
+        scan: { status: "partial", filesSeen: 0, sessionsSeen: 0, errors: 1, remoteOffline: offline },
+        hostState: host?.state,
+        hostError: host?.error ?? (error instanceof Error ? error.message : String(error)),
       };
     }
+    const hostInfo = this.gateway.getHostState?.(hostId);
 
     if (fpResult.exitCode !== 0 && !fpResult.stdout) {
       const errText = fpResult.stderr || `exit ${fpResult.exitCode}`;

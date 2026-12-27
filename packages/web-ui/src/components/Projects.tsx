@@ -67,6 +67,7 @@ export function ProjectSidebar(props: {
   onRemove: (project: ProjectRecord) => void; onSettings: (project: ProjectRecord) => void;
   onOpenRemoteTerminal?: (project: ProjectRecord) => void;
   onConnectRemoteHost?: (hostId: string) => void;
+  onOpenRemoteHost?: (hostId: string) => void;
   onSearch: (id: string) => void; onVisibility: (project: ProjectRecord) => void;
   onAgentHistory: (project: ProjectRecord) => void;
   onReorder?: (project: ProjectRecord, direction: ReorderDirection) => void;
@@ -528,6 +529,7 @@ export function ProjectSidebar(props: {
           onClick={() => {
             const nextShown = !shown;
             setExpanded(prev => ({ ...prev, [project.id]: nextShown }));
+            if (nextShown && project.hostId) props.onOpenRemoteHost?.(project.hostId);
             if (!nextShown) resetExpandedSessionLists(project.id);
           }}>
           <IconChevronRight size={12} className={`disclosure-chevron ${shown ? "open" : ""}`} />

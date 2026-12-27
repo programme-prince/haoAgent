@@ -5310,7 +5310,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
 
       if (pathname === "/api/v1/remote-hosts" || pathname.startsWith("/api/v1/remote-hosts/")) {
-        return await ssh.handleHttp(req, res, pathname, sendJson);
+        return await ssh.handleHttp(req, res, pathname, sendJson, resolveRequestLocale(req));
       }
 
       // ── Desktop Terminal Authorization & Control API (No Shell Execution!) ──
@@ -5978,6 +5978,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   collabEngine.recoverCollaboration();
   collabEngine.startDispatchWatchdog();
   automationEngine.recoverInterruptedRuns();
+  const remoteConnectTimer = setTimeout(() => {
+    try { ssh.connectReferencedHosts(); }
+    catch (error) { console.warn("[daemon] Could not load referenced SSH hosts:", error); }
+  }, 1_000).unref();
   pulls.start();
   prCiWatcher.start();
   let warmupTimer: NodeJS.Timeout | undefined;
@@ -6044,6 +6048,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     async close() {
       externalUsage.close();
       imGatewaysClosing = true;
+      clearTimeout(remoteConnectTimer);
       imConfigGeneration++;
       imGatewayManager.pauseDispatchResults();
       clearInterval(checkpointCleanup);
