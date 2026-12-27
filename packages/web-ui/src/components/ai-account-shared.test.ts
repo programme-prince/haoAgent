@@ -6,6 +6,7 @@ import {
   formatCompactTokens,
   formatRemainingPercent,
   formatResetTime,
+  getActiveQuota,
   pickStatusUsageItems,
   pickStatusUsageSummary,
   quotaBucketLabel,
@@ -632,5 +633,49 @@ describe("amount-type quota buckets and DSH profile labels", () => {
 
     // Respects visibleTypes filter.
     expect([...pickStatusUsageItems(snap, ["dsh"]).keys()]).toEqual(["dsh"]);
+  });
+
+  it("does not fall back to system default quota when an env-home managed custom-api account is active", () => {
+    const sysQuota = {
+      status: "ok" as const,
+      source: "api" as const,
+      updatedAt: iso(0),
+      buckets: [bucket({ id: "codex-5h", label: "5h 限额", usedPercent: 20 })],
+    };
+    const codexGroup = group({
+      provider: "codex-app",
+      activeAccountId: "acc_custom",
+      systemDefaultStatus: {
+        authState: "authenticated",
+        email: "official@example.com",
+        planLabel: "Plus",
+        authMethod: "chatgpt-oauth",
+        detail: "已登录（official@example.com）",
+        quota: sysQuota,
+      },
+      accounts: [
+        {
+          id: "acc_custom",
+          provider: "codex-app",
+          accountKind: "custom-api",
+          displayName: "第三方中转",
+          email: null,
+          providerAccountId: null,
+          planLabel: "自定义接口",
+          authState: "configured",
+          authMethod: "custom-api",
+          authDetail: "relay.example.com",
+          paused: false,
+          cooldownUntil: null,
+          cooldownReason: null,
+          quota: null,
+          lastUsedAt: null,
+          createdAt: iso(0),
+          updatedAt: iso(0),
+        },
+      ],
+    });
+    expect(getActiveQuota(codexGroup)).toBeNull();
+    expect(getActiveQuota({ ...codexGroup, activeAccountId: null })).toEqual(sysQuota);
   });
 });

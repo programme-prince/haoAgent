@@ -146,6 +146,119 @@ describe("AiAccountStore", () => {
     expect(store.getLaunchEnvForRuntime("codex-app")).toBeUndefined();
   });
 
+  it("recognizes Codex desktop requires_openai_auth wrapper as official and switches cleanly with custom-api", async () => {
+    const root = createTempDir();
+    const homeDir = path.join(root, "home");
+    const dataDir = path.join(root, "data");
+    const sysCodex = path.join(homeDir, ".codex");
+    fs.mkdirSync(sysCodex, { recursive: true });
+    fs.writeFileSync(
+      path.join(sysCodex, "config.toml"),
+      [
+        'model_provider = "custom"',
+        'model = "gpt-6.2-sol"',
+        "[model_providers.custom]",
+        'name = "OpenAI"',
+        "requires_openai_auth = true",
+        "supports_websockets = true",
+        'wire_api = "responses"',
+      ].join("\n"),
+      "utf8"
+    );
+    const idToken = makeJwt({
+      email: "official@example.com",
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "acct_official",
+        chatgpt_plan_type: "plus",
+      },
+    });
+    const sysAuthPath = path.join(sysCodex, "auth.json");
+    fs.writeFileSync(
+      sysAuthPath,
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        tokens: { id_token: idToken, account_id: "acct_official" },
+      }),
+      "utf8"
+    );
+
+    const parsedOfficial = parseCodexAuthFile(sysAuthPath);
+    expect(parsedOfficial).toMatchObject({
+      authState: "authenticated",
+      email: "official@example.com",
+      planLabel: "Plus",
+      authMethod: "chatgpt-oauth",
+    });
+
+    const quotaSnapshot = {
+      status: "ok" as const,
+      source: "api" as const,
+      updatedAt: new Date().toISOString(),
+      buckets: [{ id: "codex-5h", label: "5h 限额", window: "5h" as const, usedPercent: 18, remainingPercent: 82, resetsAt: null }],
+    };
+    const store = new AiAccountStore({
+      dataDir,
+      homeDir,
+      quotaFetcher: {
+        fetchCodex: async () => quotaSnapshot,
+        fetchClaude: async () => quotaSnapshot,
+        fetchAntigravity: async () => quotaSnapshot,
+        fetchDsh: async () => quotaSnapshot,
+      },
+    });
+    await store.refreshQuota("codex-app", { force: true });
+
+    const customAcc = await store.upsertCustomApiAccount("codex-app", {
+      displayName: "第三方中转",
+      baseUrl: "https://relay.example.com/v1",
+      apiKey: "sk-relay-secret-4321",
+      defaultModel: "gpt-5",
+      codexWireApi: "responses",
+      selectAfterSave: false,
+    });
+
+    // Direct parseCodexAuthFile on managed custom-api directory still reports custom provider
+    const parsedCustom = parseCodexAuthFile(path.join(customAcc.homeDir!, "auth.json"));
+    expect(parsedCustom).toMatchObject({
+      authState: "configured",
+      planLabel: "自定义接口",
+      authMethod: "custom-provider",
+      detail: "自定义供应商（haoagent_custom · relay.example.com）",
+    });
+
+    // Switch system default (official) -> custom-api -> system default
+    await store.selectAccount("codex-app", customAcc.id);
+    expect(store.getActiveAccount("codex-app")?.id).toBe(customAcc.id);
+    expect(store.getLaunchEnvForRuntime("codex-app")).toEqual({
+      CODEX_HOME: customAcc.homeDir,
+      OPENAI_API_KEY: "sk-relay-secret-4321",
+      OPENAI_BASE_URL: "https://relay.example.com/v1",
+    });
+    // Must not leak system default official quota while custom-api is active
+    expect(store.getCachedQuota("codex-app")).toBeNull();
+
+    const snapCustomActive = await store.getSnapshot();
+    const codexCustomGroup = snapCustomActive.providers.find((p) => p.provider === "codex-app")!;
+    expect(codexCustomGroup.activeAccountId).toBe(customAcc.id);
+    expect(codexCustomGroup.systemDefaultStatus).toMatchObject({
+      authState: "authenticated",
+      email: "official@example.com",
+      planLabel: "Plus",
+      authMethod: "chatgpt-oauth",
+    });
+    expect(codexCustomGroup.accounts[0]).toMatchObject({
+      id: customAcc.id,
+      accountKind: "custom-api",
+      authState: "configured",
+      planLabel: "自定义接口",
+    });
+
+    await store.selectAccount("codex-app", null);
+    expect(store.getActiveAccount("codex-app")).toBeNull();
+    expect(store.getLaunchEnvForRuntime("codex-app")).toBeUndefined();
+    expect(store.getCachedQuota("codex-app")).toEqual(quotaSnapshot);
+  });
+
   it("removes only the cancelled account directory and keeps sibling accounts intact", async () => {
     const root = createTempDir();
     const homeDir = path.join(root, "home");

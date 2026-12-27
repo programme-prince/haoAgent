@@ -1210,7 +1210,10 @@ export class AiAccountStore {
     if (provider === "antigravity") {
       return activeAcc?.quota ?? this.state.antigravityNativeQuota ?? null;
     }
-    return activeAcc?.quota ?? this.state.systemDefaultQuotas[provider] ?? null;
+    if (activeAcc) {
+      return activeAcc.quota ?? null;
+    }
+    return this.state.systemDefaultQuotas[provider] ?? null;
   }
 
   getAccountLabel(provider: AiAccountProvider, accountId: string | null): string {

@@ -332,6 +332,135 @@ base_url = "https://api.example.com/v1"
     });
   });
 
+  it("treats Codex desktop requires_openai_auth=true wrapper without base_url/env_key as official auth", async () => {
+    const desktopToml = `
+model_provider = "custom" # desktop wrapper
+model = "gpt-6.2-sol"
+[model_providers.custom]
+name = "OpenAI"
+requires_openai_auth = true # use official OAuth
+supports_websockets = true
+wire_api = "responses"
+`;
+    expect(parseCodexCustomProviderInfo(desktopToml)).toBeNull();
+    expect(parseCodexCustomProvider(desktopToml)).toBeNull();
+
+    // Quoted section header + whitespace + empty base_url/env_key still count as official auth
+    const quotedWrapperToml = `
+model_provider = 'custom'
+[ model_providers . "custom" ] # comment
+requires_openai_auth = true
+base_url = "   "
+env_key = ''
+`;
+    expect(parseCodexCustomProviderInfo(quotedWrapperToml)).toBeNull();
+
+    // Adding base_url or env_key, or omitting/disabling requires_openai_auth, keeps custom classification
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "custom"
+[model_providers.custom]
+requires_openai_auth = true
+base_url = "https://relay.example.com/v1" # relay
+`)
+    ).toEqual({ provider: "custom", baseUrl: "https://relay.example.com/v1" });
+
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "custom"
+[model_providers.custom]
+requires_openai_auth = true
+env_key = "MY_RELAY_KEY"
+`)
+    ).toEqual({ provider: "custom", baseUrl: undefined });
+
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "custom"
+[model_providers.custom]
+requires_openai_auth = false
+`)
+    ).toEqual({ provider: "custom", baseUrl: undefined });
+
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "custom"
+[model_providers.custom]
+wire_api = "responses"
+`)
+    ).toEqual({ provider: "custom", baseUrl: undefined });
+
+    // Only top-level model_provider and exact [model_providers.<provider>] table apply
+    expect(
+      parseCodexCustomProviderInfo(`
+[profiles.work]
+model_provider = "custom"
+[model_providers.custom]
+base_url = "https://ignored.example.com/v1"
+`)
+    ).toBeNull();
+
+    expect(
+      parseCodexCustomProviderInfo(`
+model_provider = "custom"
+[model_providers.custom.sub]
+base_url = "https://sub.example.com/v1"
+[model_providers.custom]
+requires_openai_auth = true
+`)
+    ).toBeNull();
+
+    // Probe falls through to auth.json and surfaces official email/plan identity
+    const makeJwt = (payload: Record<string, unknown>) => {
+      const h = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+      const b = Buffer.from(JSON.stringify(payload)).toString("base64url");
+      return `${h}.${b}.sig`;
+    };
+    const home = makeTempHome();
+    const codexDir = path.join(home, ".codex");
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.writeFileSync(path.join(codexDir, "config.toml"), desktopToml);
+    fs.writeFileSync(
+      path.join(codexDir, "auth.json"),
+      JSON.stringify({
+        auth_mode: "chatgpt",
+        tokens: {
+          id_token: makeJwt({
+            email: "user@example.com",
+            "https://api.openai.com/auth": { chatgpt_plan_type: "plus" },
+          }),
+        },
+      })
+    );
+    const officialRes = await probeCodexAuthStatus("__nonexistent_codex_bin__", {}, home);
+    expect(officialRes).toEqual({
+      authStatus: "authenticated",
+      authLabel: "已登录",
+      authLabelCode: "runtime.auth.signedIn",
+      authDetail: "官方账号已登录（user@example.com · Plus）",
+      authDetailCode: "runtime.auth.detail.officialSignedInWith",
+      authDetailParams: { account: "user@example.com · Plus" },
+    });
+
+    // Managed haoagent_custom relay config must still be detected as custom API
+    const managedHome = makeTempHome();
+    const managedDir = path.join(managedHome, ".codex");
+    fs.mkdirSync(managedDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(managedDir, "config.toml"),
+      `model_provider = "haoagent_custom"\n[model_providers.haoagent_custom]\nbase_url = "https://relay.example.com/v1"\nenv_key = "OPENAI_API_KEY"\n`
+    );
+    const relayRes = await probeCodexAuthStatus("__nonexistent_codex_bin__", {}, managedHome);
+    expect(relayRes).toEqual({
+      authStatus: "configured",
+      authLabel: "自定义接口",
+      authLabelCode: "runtime.auth.customApi",
+      authDetail: "自定义供应商（haoagent_custom · relay.example.com）",
+      authDetailCode: "runtime.auth.detail.customProviderWithHost",
+      authDetailParams: { provider: "haoagent_custom", host: "relay.example.com" },
+    });
+  });
+
   it("distinguishes Codex official tokens from API key in auth.json", async () => {
     const home = makeTempHome();
     const codexDir = path.join(home, ".codex");
