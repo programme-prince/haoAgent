@@ -124,6 +124,11 @@ describe("RuntimeManager CLI install/update", () => {
     const npmScript = path.join(otherNode, "npm.cjs");
     await writeFile(npmScript, `
       const args = process.argv.slice(2);
+      if (args[0] === "--version") {
+        if (process.env.HAOAGENT_TEST_NPM_UNAVAILABLE === "1") process.exit(127);
+        process.stdout.write("11.0.0");
+        process.exit(0);
+      }
       if (args[0] === "config" && args[1] === "list") {
         process.stdout.write(JSON.stringify({ registry: process.env.HAOAGENT_TEST_REGISTRY || "https://registry.npmjs.org" }));
         process.exit(0);
@@ -182,6 +187,24 @@ describe("RuntimeManager CLI install/update", () => {
   async function npmCalls() {
     return (await readFile(npmLog, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   }
+
+  it.each([false, true])("returns an actionable npm error (updating=%s)", async (updating) => {
+    const binaryPath = updating ? (await fakeNpmInstall("@openai/codex", "codex")).shim : undefined;
+    const manager = withHealth("codex-app", { available: updating, binaryPath });
+    vi.stubEnv("HAOAGENT_TEST_NPM_UNAVAILABLE", "1");
+
+    const result = await manager.installOrUpdate("codex-app");
+
+    expect(result).toMatchObject({
+      ok: false,
+      command: "",
+      failureHintCode: "runtime.install.npmUnavailable",
+      failureHintParams: { packageName: "@openai/codex" },
+    });
+    expect(result.output).toContain("npm install -g @openai/codex");
+    expect(existsSync(npmLog)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it.skipIf(!isWin)("reports a Store (MSIX) install with a dedicated hint instead of the generic npm error", async () => {
     // The path must exist on disk so findInstalledBinary keeps it over `where` lookup.

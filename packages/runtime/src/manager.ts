@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { formatMessage } from "@haoagent/shared";
 import type { RuntimeCapabilities, RuntimeContextUsage, RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { AcpAdapter } from "./adapters/acp.js";
 import { AntigravityAdapter, clearAntigravityModelsCache } from "./adapters/antigravity.js";
@@ -1156,6 +1157,21 @@ export class RuntimeManager {
           runtime: before,
         };
       } else {
+        try {
+          await execCli("npm", ["--version"], { timeout: 4000 });
+        } catch {
+          const failureHintCode = "runtime.install.npmUnavailable";
+          const failureHintParams = { packageName: npm.packageName };
+          return {
+            ok: false,
+            packageName,
+            command: "",
+            output: formatMessage(failureHintCode, "zh-CN", failureHintParams),
+            failureHintCode,
+            failureHintParams,
+            runtime: before,
+          };
+        }
         const latestInfo = await this.getLatestNpmInfo(npm.packageName, true);
         const registryOverride = latestInfo.version &&
           latestInfo.registry.toLowerCase() !== latestInfo.configuredRegistry.toLowerCase()
