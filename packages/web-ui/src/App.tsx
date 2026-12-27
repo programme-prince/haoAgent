@@ -462,7 +462,7 @@ function isAppForeground(): boolean {
 
 export interface AppBootCallbacks {
   onCoreReady?: (info: { version?: string }) => void;
-  onRuntimesReady?: () => void;
+  onRuntimesReady?: (runtimes: RuntimeHealthInfo[]) => void;
   onBootProgress?: (event: BootProgressWsEvent) => void;
   onWsConnected?: () => void;
 }
@@ -568,6 +568,11 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   activeFileTabIdRef.current = activeFileTabId;
   const refreshCoreSeqRef = useRef(0);
   const refreshRuntimesSeqRef = useRef(0);
+  const runtimesInFlightCountRef = useRef(0);
+  const hasAppliedRuntimesRef = useRef(false);
+  const runtimesRetryTimerRef = useRef<number | null>(null);
+  const runtimesRetryAttemptRef = useRef(0);
+  const appUnmountedRef = useRef(false);
   const channelMutationEpochRef = useRef(0);
   const channelRefreshMutationsRef = useRef<Map<string, ChannelRefreshMutation<ChannelRecord>>>(new Map());
   const recordChannelUpsert = (channel: ChannelRecord) => {
@@ -2391,16 +2396,43 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 
   const loadApprovals = () => refreshApprovals(async () => (await api.listPendingApprovals()).approvals);
   const loadNotifications = () => refreshNotifications(async () => (await api.listNotifications({ limit: 200 })).notifications);
+  const clearRuntimesRetry = () => {
+    if (runtimesRetryTimerRef.current !== null) {
+      window.clearTimeout(runtimesRetryTimerRef.current);
+      runtimesRetryTimerRef.current = null;
+    }
+  };
   const refreshRuntimes = async (forceRefresh = false): Promise<boolean> => {
+    clearRuntimesRetry();
     const reqSeq = ++refreshRuntimesSeqRef.current;
+    runtimesInFlightCountRef.current += 1;
     try {
       const rRes = await api.getRuntimesHealth(forceRefresh);
       if (reqSeq !== refreshRuntimesSeqRef.current) return true;
       setRuntimes(rRes.runtimes);
-      bootCallbacksRef.current?.onRuntimesReady?.();
+      hasAppliedRuntimesRef.current = true;
+      runtimesRetryAttemptRef.current = 0;
+      bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
       return true;
     } catch {
+      if (
+        !appUnmountedRef.current &&
+        reqSeq === refreshRuntimesSeqRef.current &&
+        !hasAppliedRuntimesRef.current &&
+        runtimesRetryAttemptRef.current < 5
+      ) {
+        const delayMs = Math.min(5000, 1000 * 2 ** runtimesRetryAttemptRef.current);
+        runtimesRetryAttemptRef.current += 1;
+        runtimesRetryTimerRef.current = window.setTimeout(() => {
+          runtimesRetryTimerRef.current = null;
+          if (!appUnmountedRef.current && !hasAppliedRuntimesRef.current && runtimesInFlightCountRef.current === 0) {
+            void refreshRuntimes(false);
+          }
+        }, delayMs);
+      }
       return false;
+    } finally {
+      runtimesInFlightCountRef.current = Math.max(0, runtimesInFlightCountRef.current - 1);
     }
   };
   const refreshCore = async (forceRuntimeRefresh = false) => {
@@ -2499,6 +2531,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   }, [locale]);
 
   useEffect(() => {
+    appUnmountedRef.current = false;
     void refreshCore();
     type BufferedStreamChunk = {
       channelId: string;
@@ -2695,6 +2728,13 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         void refreshRuntimes(false);
       } else if (ev.type === "boot.progress") {
         bootCallbacksRef.current?.onBootProgress?.(ev);
+        if (
+          ev.runtimesWarmupStatus === "done" &&
+          !hasAppliedRuntimesRef.current &&
+          runtimesInFlightCountRef.current === 0
+        ) {
+          void refreshRuntimes(false);
+        }
       } else if (
         ev.type === "notification.created" ||
         ev.type === "notification.updated" ||
@@ -2884,6 +2924,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
           }
         } else {
           void Promise.allSettled([loadApprovals(), loadNotifications()]);
+          if (!hasAppliedRuntimesRef.current && runtimesInFlightCountRef.current === 0) {
+            void refreshRuntimes(false);
+          }
         }
       } else {
         setWsReconnectedNotice(false);
@@ -2891,6 +2934,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     });
     wsHandleRef.current = disconnect;
     return () => {
+      appUnmountedRef.current = true;
+      clearRuntimesRetry();
       if (streamFlushTimer !== null) {
         window.clearTimeout(streamFlushTimer);
         streamFlushTimer = null;
@@ -3662,6 +3707,10 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       const rRes = await api.getRuntimesHealth(true);
       if (reqSeq === refreshRuntimesSeqRef.current) {
         setRuntimes(rRes.runtimes);
+        hasAppliedRuntimesRef.current = true;
+        runtimesRetryAttemptRef.current = 0;
+        clearRuntimesRetry();
+        bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
       }
       const summary = summarizeCliUpdateCheck(rRes.runtimes);
       showToastMsg(summary.message);
@@ -9108,6 +9157,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
           appVersion={systemInfo?.version}
           daemonReady
           coreLoaded
+          appRuntimesLoaded
           telemetry={createInitialBootTelemetry()}
           isDesktop={Boolean(window.__HAOAGENT_BOOT__)}
           previewMode

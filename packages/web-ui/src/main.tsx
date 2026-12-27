@@ -70,6 +70,7 @@ function BootCoordinator() {
     boot ? boot.initialStage : { stage: "daemon_ready", port: 0, elapsedMs: 0 }
   );
   const [coreLoaded, setCoreLoaded] = useState(false);
+  const [appRuntimesLoaded, setAppRuntimesLoaded] = useState(false);
   const [appVersion, setAppVersion] = useState<string | undefined>(undefined);
   const [forceEnter, setForceEnter] = useState(false);
   const [retryAttempt, setRetryAttempt] = useState(0);
@@ -157,8 +158,9 @@ function BootCoordinator() {
         if (version) setAppVersion(version);
         setCoreLoaded(true);
       },
-      onRuntimesReady: () => {
-        setTelemetry((prev) => markBootWarmupDone(prev));
+      onRuntimesReady: (runtimes) => {
+        setAppRuntimesLoaded(true);
+        setTelemetry((prev) => markBootWarmupDone(prev, runtimes));
         if (!overlayDone) {
           void fetchBootSnapshot();
         }
@@ -225,6 +227,7 @@ function BootCoordinator() {
           daemonReady={daemonReady}
           daemonError={daemonError}
           coreLoaded={coreLoaded}
+          appRuntimesLoaded={appRuntimesLoaded}
           telemetry={telemetry}
           isDesktop={Boolean(boot)}
           attempt={retryAttempt}

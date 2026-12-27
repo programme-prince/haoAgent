@@ -1,10 +1,12 @@
 import {
   INTERACTIVE_RUNTIME_TYPES,
+  isInteractiveRuntimeType,
   type BootRuntimeProgressItem,
   type BootStatusResponse,
   type BootStatusSummary,
   type DesktopBootContext,
   type DesktopBootStagePayload,
+  type RuntimeHealthInfo,
   type StartupAnimationSpeed,
   type WsServerEvent,
 } from "@haoagent/shared";
@@ -131,11 +133,35 @@ export function mergeBootProgressEvent(
   };
 }
 
-export function markBootWarmupDone(current: BootTelemetryState): BootTelemetryState {
-  if (current.runtimesWarmupStatus === "done") return current;
+export function markBootWarmupDone(
+  current: BootTelemetryState,
+  runtimes?: readonly RuntimeHealthInfo[]
+): BootTelemetryState {
+  if (!runtimes || runtimes.length === 0) {
+    if (current.runtimesWarmupStatus === "done") return current;
+    return {
+      ...current,
+      runtimesWarmupStatus: "done",
+    };
+  }
+  const incomingByType = new Map<string, BootRuntimeProgressItem>();
+  for (const info of runtimes) {
+    if (!isInteractiveRuntimeType(info.type)) continue;
+    incomingByType.set(info.type, {
+      type: info.type,
+      status: info.available ? "available" : "unavailable",
+      ...(info.version ? { version: info.version } : {}),
+      ...(info.authStatus ? { authStatus: info.authStatus } : {}),
+    });
+  }
+  const nextRuntimes = current.runtimes.map((item) => {
+    const incoming = incomingByType.get(item.type);
+    return incoming ? mergeBootRuntimeItem(item, incoming) : item;
+  });
   return {
-    ...current,
     runtimesWarmupStatus: "done",
+    runtimes: nextRuntimes,
+    summary: computeBootSummary(nextRuntimes),
   };
 }
 
@@ -145,8 +171,9 @@ export function computeBootProgressPercent(input: {
   waitForRuntimes: boolean;
   summary: BootStatusSummary;
   runtimesWarmupDone?: boolean;
+  appRuntimesLoaded?: boolean;
 }): number {
-  const { daemonReady, coreLoaded, waitForRuntimes, summary, runtimesWarmupDone } = input;
+  const { daemonReady, coreLoaded, waitForRuntimes, summary, runtimesWarmupDone, appRuntimesLoaded } = input;
   let pct = 0;
   if (waitForRuntimes) {
     pct += daemonReady ? 30 : 8;
@@ -156,6 +183,9 @@ export function computeBootProgressPercent(input: {
       pct += Math.round(ratio * 45);
     } else if (runtimesWarmupDone) {
       pct += 45;
+    }
+    if (appRuntimesLoaded === false && pct >= 100) {
+      pct = 99;
     }
   } else {
     pct += daemonReady ? 55 : 15;
@@ -180,6 +210,7 @@ export interface BootGateInput {
   coreLoaded: boolean;
   waitForRuntimes: boolean;
   runtimesWarmupDone: boolean;
+  appRuntimesLoaded: boolean;
   skipRequested: boolean;
   hasDaemonError: boolean;
   slowWaitDismissed: boolean;
@@ -195,10 +226,10 @@ export function evaluateBootGate(input: BootGateInput): BootGateDecision {
   const isReady =
     input.daemonReady &&
     input.coreLoaded &&
-    (!input.waitForRuntimes || input.runtimesWarmupDone);
+    (!input.waitForRuntimes || (input.runtimesWarmupDone && input.appRuntimesLoaded));
 
-  if (input.skipRequested) {
-    return input.daemonReady && input.coreLoaded ? "reveal_fast" : "skip_waiting";
+  if (input.skipRequested && input.daemonReady && input.coreLoaded) {
+    return "reveal_fast";
   }
 
   if (input.elapsedMs >= input.minDurationMs && isReady) {
@@ -206,15 +237,16 @@ export function evaluateBootGate(input: BootGateInput): BootGateDecision {
   }
 
   if (input.elapsedMs >= maxTimeoutMs) {
-    if (input.daemonReady) {
-      return "reveal";
-    }
-    if (!input.isDesktop && input.elapsedMs >= STARTUP_BROWSER_ERROR_TIMEOUT_MS) {
+    if (!input.isDesktop && !input.daemonReady && input.elapsedMs >= STARTUP_BROWSER_ERROR_TIMEOUT_MS) {
       return "error";
     }
     if (!input.slowWaitDismissed) {
       return "slow_wait";
     }
+  }
+
+  if (input.skipRequested) {
+    return "skip_waiting";
   }
 
   return "playing";
