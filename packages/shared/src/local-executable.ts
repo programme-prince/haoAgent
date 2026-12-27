@@ -98,6 +98,14 @@ export function executableEnvValue(env: NodeJS.ProcessEnv, key: string, windows:
   return actualKey === undefined ? undefined : env[actualKey];
 }
 
+export function isWindowsAppExecutionAliasStub(
+  candidate: string,
+  size: number,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return platform === "win32" && size === 0 && /[/\\]microsoft[/\\]windowsapps[/\\]/i.test(candidate);
+}
+
 function globalBinDirectories(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, home: string): string[] {
   const windows = platform === "win32";
   const get = (key: string) => executableEnvValue(env, key, windows);
@@ -133,6 +141,10 @@ function globalBinDirectories(env: NodeJS.ProcessEnv, platform: NodeJS.Platform,
       "/usr/local/bin", "/usr/bin", "/bin",
     ]),
     path.join(home, ".local", "bin"),
+    ...(windows ? [
+      under(localData, "Programs", "OpenAI", "Codex", "bin"),
+      under(localData, "OpenAI", "Codex", "bin"),
+    ] : []),
   ];
   return dirs.filter((entry): entry is string => Boolean(entry));
 }
@@ -184,7 +196,9 @@ export function locateLocalExecutables(
       if (seen.has(key)) continue;
       seen.add(key);
       try {
-        if (!statSync(candidate).isFile()) continue;
+        const stats = statSync(candidate);
+        if (!stats.isFile()) continue;
+        if (isWindowsAppExecutionAliasStub(candidate, stats.size, platform)) continue;
         if (!windows) accessSync(candidate, constants.X_OK);
         results.push(candidate);
       } catch {

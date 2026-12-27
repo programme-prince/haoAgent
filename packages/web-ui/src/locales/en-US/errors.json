@@ -581,6 +581,7 @@
       "claudeNotFound": "claude CLI was not detected. Install Claude Code and sign in (claude auth login).",
       "claudeProbeTimeout": "claude CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
       "codexNotFound": "codex CLI was not detected. Install @openai/codex and sign in (codex login).",
+      "codexStoreCliMissing": "Microsoft Store Codex desktop app was detected, but its bundled CLI was not found. Open the desktop app once to finish initialization, install the official CLI (npm install -g @openai/codex), or specify the codex.exe path in settings.",
       "codexProbeTimeout": "codex CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
       "dshNotFound": "DeepSeek Harness CLI ({{bin}}) was not detected. Install the DeepSeek Harness desktop app or enter dsh.cmd / full path in settings.",
       "dshProbeTimeout": "DeepSeek Harness CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
@@ -606,6 +607,8 @@
     },
     "install": {
       "npmUnavailable": "No working npm installation was found. Install Node.js LTS and restart haoAgent, or run npm install -g {{packageName}} manually in a terminal where npm is available.",
+      "codexStoreManaged": "Detected {{bin}} managed by the Microsoft Store Codex desktop app. haoAgent cannot update it via npm. Update it from the Microsoft Store or the desktop app, or uninstall it and reinstall via npm (npm install -g {{packageName}}).",
+      "codexStandaloneManaged": "Detected {{bin}} installed by the official standalone Codex installer. haoAgent cannot update it via npm. Update it with the official installer, or uninstall it and reinstall via npm (npm install -g {{packageName}}).",
       "requiresProxy": "Verify your network or proxy (VPN) can reach Google services and try again.",
       "lockBusy": "Another CLI update appears to be in progress (or left a stale lock file). Wait a moment and retry, or check that no update process is still running.",
       "npmPrefixUnknown": "Could not determine the global npm directory for {{bin}}. Update it using its original installation method, or specify an npm-installed CLI path in settings and retry."

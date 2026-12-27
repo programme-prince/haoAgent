@@ -7,6 +7,7 @@ export const ZH_CN_RUNTIME_MESSAGES = {
   "runtime.hint.antigravityNotFound": "未检测到 Antigravity CLI ({{bin}})，可按需点击安装或指定可执行路径",
   "runtime.hint.claudeNotFound": "未检测到 claude CLI，请先安装 Claude Code 并完成登录 (claude auth login)",
   "runtime.hint.codexNotFound": "未检测到 codex CLI，请先安装 @openai/codex 并完成登录 (codex login)",
+  "runtime.hint.codexStoreCliMissing": "检测到 Microsoft Store 版 Codex 桌面端，但未找到其内置 CLI。请先打开一次桌面端完成初始化，或在终端安装官方 CLI（npm install -g @openai/codex），也可在设置中手动指定 codex.exe 路径",
   "runtime.hint.dshNotFound": "未检测到 DeepSeek Harness CLI ({{bin}})。请先安装 DeepSeek Harness 桌面端，或在设置中填写 dsh.cmd / 完整路径。",
   "runtime.hint.dshAcpHelpMismatch": "检测到 dsh 命令，但 --profile acp 帮助信息与预期不符，请升级 DeepSeek Harness。",
   "runtime.hint.dshAcpUnavailable": "检测到 dsh ({{version}})，但 ACP 服务不可用（{{bin}} --profile acp --help 失败）：{{detail}}",
@@ -26,6 +27,8 @@ export const ZH_CN_RUNTIME_MESSAGES = {
 
   // Install / login messages
   "runtime.install.npmUnavailable": "未检测到可用的 npm。请安装 Node.js LTS 并重新启动 haoAgent 后重试，或在 npm 可用的终端中手动运行 npm install -g {{packageName}}。",
+  "runtime.install.codexStoreManaged": "检测到 {{bin}} 来自 Microsoft Store 版 Codex 桌面端，haoAgent 无法通过 npm 代为更新。请在 Microsoft Store 或桌面端中更新，或卸载后改用 npm 安装（npm install -g {{packageName}}）。",
+  "runtime.install.codexStandaloneManaged": "检测到 {{bin}} 来自 Codex 官方独立安装器，haoAgent 无法通过 npm 代为更新。请使用官方安装器更新，或卸载后改用 npm 安装（npm install -g {{packageName}}）。",
   "runtime.install.requiresProxy": "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
   "runtime.install.lockBusy": "检测到 CLI 自身已有更新任务正在进行（或上次更新异常中断留下了锁）。请稍候片刻重试，或在任务管理器中确认没有残留的更新进程。",
   "runtime.login.titleClaude": "Claude Code 登录",
@@ -51,6 +54,7 @@ export const EN_US_RUNTIME_MESSAGES: Record<keyof typeof ZH_CN_RUNTIME_MESSAGES,
   "runtime.hint.antigravityNotFound": "Antigravity CLI ({{bin}}) was not detected. Install it or specify an executable path.",
   "runtime.hint.claudeNotFound": "claude CLI was not detected. Install Claude Code and sign in (claude auth login).",
   "runtime.hint.codexNotFound": "codex CLI was not detected. Install @openai/codex and sign in (codex login).",
+  "runtime.hint.codexStoreCliMissing": "Microsoft Store Codex desktop app was detected, but its bundled CLI was not found. Open the desktop app once to finish initialization, install the official CLI (npm install -g @openai/codex), or specify the codex.exe path in settings.",
   "runtime.hint.dshNotFound": "DeepSeek Harness CLI ({{bin}}) was not detected. Install the DeepSeek Harness desktop app or enter dsh.cmd / full path in settings.",
   "runtime.hint.dshAcpHelpMismatch": "The dsh command was found, but its --profile acp help output is unexpected. Please upgrade DeepSeek Harness.",
   "runtime.hint.dshAcpUnavailable": "dsh ({{version}}) was found, but the ACP service is unavailable ({{bin}} --profile acp --help failed): {{detail}}",
@@ -70,6 +74,8 @@ export const EN_US_RUNTIME_MESSAGES: Record<keyof typeof ZH_CN_RUNTIME_MESSAGES,
 
   // Install / login messages
   "runtime.install.npmUnavailable": "No working npm installation was found. Install Node.js LTS and restart haoAgent, or run npm install -g {{packageName}} manually in a terminal where npm is available.",
+  "runtime.install.codexStoreManaged": "Detected {{bin}} managed by the Microsoft Store Codex desktop app. haoAgent cannot update it via npm. Update it from the Microsoft Store or the desktop app, or uninstall it and reinstall via npm (npm install -g {{packageName}}).",
+  "runtime.install.codexStandaloneManaged": "Detected {{bin}} installed by the official standalone Codex installer. haoAgent cannot update it via npm. Update it with the official installer, or uninstall it and reinstall via npm (npm install -g {{packageName}}).",
   "runtime.install.requiresProxy": "Verify your network or proxy (VPN) can reach Google services and try again.",
   "runtime.install.lockBusy": "Another CLI update appears to be in progress (or left a stale lock file). Wait a moment and retry, or check that no update process is still running.",
   "runtime.login.titleClaude": "Claude Code Sign-in",
