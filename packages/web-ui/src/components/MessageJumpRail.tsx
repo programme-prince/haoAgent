@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MessageRecord } from "@haoagent/shared";
 
@@ -10,92 +10,141 @@ function extractPreview(content: string, fallback: string): string {
   return cleaned || content.replace(/\s+/g, " ").trim() || fallback;
 }
 
+function revealTick(rail: HTMLDivElement, button: HTMLButtonElement) {
+  const viewport = rail.getBoundingClientRect();
+  const tick = button.getBoundingClientRect();
+  // Scroll only the rail. scrollIntoView can also move the surrounding chat.
+  if (tick.top < viewport.top) rail.scrollTop -= Math.ceil(viewport.top - tick.top);
+  else if (tick.bottom > viewport.bottom) rail.scrollTop += Math.ceil(tick.bottom - viewport.bottom);
+}
+
 export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
   userMessages: MessageRecord[];
   activeMessageId: string;
   onJump: (messageId: string) => void;
 }) {
-  const { t } = useTranslation("editor");
+  const { t, i18n } = useTranslation("editor");
   const { userMessages, activeMessageId, onJump } = props;
   const railRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  const [hovered, setHovered] = useState<{
-    id: string;
-    index: number;
-    preview: string;
-    y: number;
-  } | null>(null);
+  const previewRef = useRef<HTMLButtonElement>(null);
+  const tooltipId = useId();
+  const [previewId, setPreviewId] = useState("");
+  const [focusedId, setFocusedId] = useState("");
+  const [previewY, setPreviewY] = useState<number | null>(null);
 
-  const attachmentFallback = t("jumpRail.attachmentPreview");
-  const items = useMemo(
-    () =>
-      userMessages.map((msg, index) => ({
-        id: msg.id,
-        index,
-        preview: extractPreview(msg.content, attachmentFallback),
-      })),
-    [userMessages, attachmentFallback]
-  );
+  const items = useMemo(() => {
+    const numbers = new Intl.NumberFormat(i18n.resolvedLanguage);
+    return userMessages.map((message, index) => {
+      const number = numbers.format(index + 1);
+      return { message, number, label: t("jumpRail.jumpTo", { index: number }) };
+    });
+  }, [userMessages, i18n.resolvedLanguage, t]);
+  const lastId = items.at(-1)?.message.id;
+  const effectiveActiveId = activeMessageId || lastId;
+  const tabStopId = items.find(({ message }) => message.id === focusedId)?.message.id
+    ?? items.find(({ message }) => message.id === effectiveActiveId)?.message.id
+    ?? lastId;
+  const hasItems = items.length > 0;
+  const previewItem = items.find(({ message }) => message.id === previewId);
 
-  if (items.length === 0) return null;
+  const syncPreviewPosition = useCallback(() => {
+    const rail = railRef.current;
+    const button = previewRef.current;
+    if (!rail || !button) {
+      setPreviewY(null);
+      return;
+    }
+    const center = button.offsetTop - rail.scrollTop + button.offsetHeight / 2;
+    setPreviewY(center > 0 && center < rail.clientHeight ? rail.offsetTop + center : null);
+  }, []);
 
-  const effectiveActiveId =
-    activeMessageId || items[items.length - 1]?.id || "";
-  const compact = items.length > 24;
+  const syncActivePosition = useCallback(() => {
+    const rail = railRef.current;
+    const active = rail?.querySelector<HTMLButtonElement>('[aria-current="true"]');
+    if (rail && active) revealTick(rail, active);
+    syncPreviewPosition();
+  }, [syncPreviewPosition]);
 
-  const updateHoverFromButton = (
-    btn: HTMLButtonElement,
-    item: { id: string; index: number; preview: string }
-  ) => {
-    const scrollTop = railRef.current?.scrollTop ?? 0;
-    const y = btn.offsetTop - scrollTop + btn.offsetHeight / 2;
-    setVisible(true);
-    setHovered((prev) =>
-      prev && prev.id === item.id && Math.abs(prev.y - y) < 0.5
-        ? prev
-        : { ...item, y }
-    );
-  };
+  // A prepend moves the button even when the active message ID stays the same.
+  useLayoutEffect(syncActivePosition, [effectiveActiveId, userMessages, syncActivePosition]);
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const observer = new ResizeObserver(syncActivePosition);
+    observer.observe(rail);
+    return () => observer.disconnect();
+  }, [hasItems, syncActivePosition]);
+  useLayoutEffect(syncPreviewPosition, [previewItem, syncPreviewPosition]);
+
+  if (!hasItems) return null;
+  const previewVisible = !!previewItem && previewY !== null;
 
   return (
-    <div
-      className="msg-jump-rail-wrap"
-      onMouseLeave={() => setVisible(false)}
-    >
+    <div className="msg-jump-rail-wrap">
       <div
-        className={`msg-jump-tooltip ${visible && hovered ? "visible" : ""}`}
-        style={{
-          transform: `translate3d(0, ${hovered?.y ?? 0}px, 0) translateY(-50%)`,
-        }}
+        id={tooltipId}
+        className={`msg-jump-tooltip ${previewVisible ? "visible" : ""}`}
+        style={{ transform: `translate3d(0, ${previewY ?? 0}px, 0) translateY(-50%)` }}
         role="tooltip"
-        aria-hidden={!visible || !hovered}
+        aria-hidden={!previewVisible}
       >
-        {hovered && (
+        {previewItem && (
           <>
-            <span className="msg-jump-tooltip-index">#{hovered.index + 1}</span>
-            <span className="msg-jump-tooltip-text">{hovered.preview}</span>
+            <span className="msg-jump-tooltip-index" aria-hidden="true">#{previewItem.number}</span>
+            <span className="msg-jump-tooltip-text">{extractPreview(previewItem.message.content, t("jumpRail.attachmentPreview"))}</span>
           </>
         )}
       </div>
 
       <div
         ref={railRef}
-        className={`msg-jump-rail ${compact ? "compact" : ""}`}
+        className="msg-jump-rail"
+        role="toolbar"
+        aria-orientation="vertical"
         aria-label={t("jumpRail.ariaLabel")}
+        onMouseLeave={() => setPreviewId("")}
+        onScroll={syncPreviewPosition}
+        onKeyDown={(event) => {
+          const rail = event.currentTarget;
+          const button = event.target as HTMLButtonElement;
+          let target: Element | null;
+          switch (event.key) {
+            case "ArrowUp": target = button.previousElementSibling; break;
+            case "ArrowDown": target = button.nextElementSibling; break;
+            case "Home": target = rail.firstElementChild; break;
+            case "End": target = rail.lastElementChild; break;
+            default: return;
+          }
+          event.preventDefault();
+          if (target instanceof HTMLButtonElement) {
+            revealTick(rail, target);
+            target.focus({ preventScroll: true });
+          }
+        }}
       >
-        {items.map((item) => {
-          const isActive = item.id === effectiveActiveId;
-          const isHovered = visible && hovered?.id === item.id;
+        {items.map(({ message, label }) => {
+          const isActive = message.id === effectiveActiveId;
+          const isPreview = message.id === previewItem?.message.id;
           return (
             <button
-              key={item.id}
+              key={message.id}
+              ref={isPreview ? previewRef : undefined}
               type="button"
-              className={`msg-jump-tick ${isActive ? "active" : ""} ${isHovered ? "hovered" : ""}`}
-              aria-label={t("jumpRail.jumpTo", { index: item.index + 1 })}
-              onMouseEnter={(e) => updateHoverFromButton(e.currentTarget, item)}
-              onFocus={(e) => updateHoverFromButton(e.currentTarget, item)}
-              onBlur={() => setVisible(false)}
-              onClick={() => onJump(item.id)}
+              className="msg-jump-tick"
+              aria-current={isActive || undefined}
+              aria-label={label}
+              aria-describedby={isPreview && previewVisible ? tooltipId : undefined}
+              tabIndex={message.id === tabStopId ? 0 : -1}
+              onMouseEnter={() => setPreviewId(message.id)}
+              onFocus={() => {
+                setFocusedId(message.id);
+                setPreviewId(message.id);
+              }}
+              onBlur={() => {
+                setFocusedId("");
+                setPreviewId("");
+              }}
+              onClick={() => onJump(message.id)}
             >
               <span className="msg-jump-tick-bar" />
             </button>
