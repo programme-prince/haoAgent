@@ -1,5 +1,5 @@
 import type { ChannelRecord, MessageRecord, MessageTimelineBlock, QueuedMessageRecord, RuntimeNoticeMeta, ToolCallSnapshot } from "./channel.js";
-import type { BotConfig, ReasoningEffort, RuntimeType } from "./bot.js";
+import type { BotConfig, InteractiveRuntimeType, ReasoningEffort, RuntimeType } from "./bot.js";
 import type { RuntimeCapabilities } from "../runtime-capabilities.js";
 import type { WorkItemComment, WorkItemRecord } from "./item.js";
 import type { OfferRecord } from "./offer.js";
@@ -216,6 +216,29 @@ export interface RuntimeHealthInfo {
   models?: RuntimeModelOption[];
 }
 
+export interface BootRuntimeProgressItem {
+  type: InteractiveRuntimeType;
+  status: "pending" | "checking" | "available" | "unavailable";
+  version?: string;
+  /** Reuses RuntimeHealthInfo.authStatus instead of inventing a separate boolean. */
+  authStatus?: RuntimeAuthStatus;
+  elapsedMs?: number;
+}
+
+export interface BootStatusSummary {
+  total: number;
+  completed: number;
+  available: number;
+}
+
+export interface BootStatusResponse {
+  startedAt: number;
+  daemonReady: true;
+  runtimesWarmupStatus: "idle" | "running" | "done";
+  runtimes: BootRuntimeProgressItem[];
+  summary: BootStatusSummary;
+}
+
 export type WsServerEvent =
   | { type: "message.runtime_notice"; messageId: string; notice?: string; meta?: RuntimeNoticeMeta }
   | { type: "message.created"; message: MessageRecord }
@@ -281,6 +304,12 @@ export type WsServerEvent =
   | { type: "browser.cursor_event"; cursor: BrowserCursorEvent }
   | { type: "accounts.updated"; provider?: import("./ai-accounts.js").AiAccountProvider; activeAccountId?: string | null; reason?: string }
   | { type: "runtimes.updated"; reason?: "warmup" | "revalidated" | "updates" | "refresh" }
+  | {
+      type: "boot.progress";
+      runtimesWarmupStatus: "running" | "done";
+      runtime?: BootRuntimeProgressItem;
+      summary: BootStatusSummary;
+    }
   | { type: "skill_candidate.updated"; candidate: import("./after-turn.js").SkillCandidateRecord };
 
 export interface WsServerEnvelope {

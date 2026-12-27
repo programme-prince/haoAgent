@@ -88,7 +88,9 @@ import {
   getGroupDir,
   getGroupsDir,
   getGroupWorkspaceDir,
+  INTERACTIVE_RUNTIME_TYPES,
   isAntigravityOrchestrator,
+  isInteractiveRuntimeType,
   RuntimeTypeSchema,
   ReviseMessageInputSchema,
   SearchMemoryInputSchema,
@@ -109,6 +111,9 @@ import {
   type AiAccountsSnapshot,
   type AiProviderAccountGroup,
   type AttachmentRecord,
+  type BootRuntimeProgressItem,
+  type BootStatusResponse,
+  type BootStatusSummary,
   type BotFileNode,
   type ChannelRecord,
   type OfferStatus,
@@ -1105,6 +1110,65 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
   const botRegistry = new BotRegistry(db, dataDir, memoryStore);
   const runtimeManager = new RuntimeManager({ npmPrefix: path.resolve(dataDir, "runtime", "npm") });
+  const bootStartedAt = Date.now();
+  let runtimesWarmupStatus: BootStatusResponse["runtimesWarmupStatus"] = "idle";
+  let daemonClosing = false;
+  const bootRuntimeItems = new Map<string, BootRuntimeProgressItem>(
+    INTERACTIVE_RUNTIME_TYPES.map((type) => [type, { type, status: "pending" }])
+  );
+  const getBootSummary = (): BootStatusSummary => {
+    let completed = 0;
+    let available = 0;
+    for (const item of bootRuntimeItems.values()) {
+      if (item.status === "available" || item.status === "unavailable") {
+        completed += 1;
+        if (item.status === "available") available += 1;
+      }
+    }
+    return { total: bootRuntimeItems.size, completed, available };
+  };
+  const getBootStatusSnapshot = (): BootStatusResponse => ({
+    startedAt: bootStartedAt,
+    daemonReady: true,
+    runtimesWarmupStatus,
+    runtimes: INTERACTIVE_RUNTIME_TYPES.map((type) => ({ ...bootRuntimeItems.get(type)! })),
+    summary: getBootSummary(),
+  });
+  const emitBootProgress = (
+    status: "running" | "done",
+    runtime?: BootRuntimeProgressItem
+  ): void => {
+    if (daemonClosing) return;
+    eventBus.emit("*", "boot", {
+      type: "boot.progress",
+      runtimesWarmupStatus: status,
+      ...(runtime ? { runtime: { ...runtime } } : {}),
+      summary: getBootSummary(),
+    });
+  };
+  const markBootRuntimeStarted = (type: string): void => {
+    if (!isInteractiveRuntimeType(type)) return;
+    const prev = bootRuntimeItems.get(type);
+    if (!prev || prev.status !== "pending") return;
+    const next: BootRuntimeProgressItem = { ...prev, status: "checking" };
+    bootRuntimeItems.set(type, next);
+    emitBootProgress("running", next);
+  };
+  const markBootRuntimeChecked = (info: RuntimeHealthInfo, elapsedMs?: number): void => {
+    if (!isInteractiveRuntimeType(info.type)) return;
+    const nextStatus = info.available ? "available" : "unavailable";
+    const next: BootRuntimeProgressItem = {
+      type: info.type,
+      status: nextStatus,
+      ...(info.version ? { version: info.version } : {}),
+      ...(info.authStatus ? { authStatus: info.authStatus } : {}),
+      ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+    };
+    bootRuntimeItems.set(info.type, next);
+    if (runtimesWarmupStatus === "running") {
+      emitBootProgress("running", next);
+    }
+  };
   const aiAccountStore = new AiAccountStore({
     dataDir,
     db,
@@ -2642,6 +2706,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return;
       }
 
+      if (pathname === "/api/v1/boot/status" && req.method === "GET") {
+        sendJson(res, 200, getBootStatusSnapshot());
+        return;
+      }
+
       if (pathname === "/api/v1/system/info" && req.method === "GET") {
         sendJson(res, 200, {
           name: "haoAgent",
@@ -2733,6 +2802,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           })
           .catch(() => {});
         const enriched = enrichRuntimeHealthWithAccounts(runtimes, accountsSnapshot);
+        if (runtimesWarmupStatus === "idle") {
+          for (const info of enriched) {
+            markBootRuntimeChecked(info);
+          }
+          runtimesWarmupStatus = "done";
+          emitBootProgress("done");
+        }
         if (forceRefresh) {
           // Let other connected clients pick up the forced re-detect result.
           eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "refresh" });
@@ -6131,24 +6207,34 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   }, 1_000).unref();
   pulls.start();
   prCiWatcher.start();
-  let warmupTimer: NodeJS.Timeout | undefined;
   if (options.warmupRuntimes === true) {
     const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
-    warmupTimer = setTimeout(() => {
-      void runtimeManager
-        .checkAllHealth(overrides, { checkUpdates: false })
-        .then(() => {
-          // No WS client can be subscribed yet; connecting clients fetch fresh /health anyway.
-          return runtimeManager.refreshLatestVersions();
-        })
-        .then((changed) => {
-          if (changed) {
-            eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
-          }
-        })
-        .catch(() => {});
-    }, 300);
-    warmupTimer.unref?.();
+    runtimesWarmupStatus = "running";
+    emitBootProgress("running");
+    void runtimeManager
+      .checkAllHealth(overrides, {
+        checkUpdates: false,
+        prioritizeTypes: INTERACTIVE_RUNTIME_TYPES,
+        onItemStarted: (type) => markBootRuntimeStarted(type),
+        onItemChecked: (info, elapsedMs) => markBootRuntimeChecked(info, elapsedMs),
+      })
+      .then(() => {
+        if (daemonClosing) return false;
+        runtimesWarmupStatus = "done";
+        emitBootProgress("done");
+        return runtimeManager.refreshLatestVersions();
+      })
+      .then((changed) => {
+        if (!daemonClosing && changed) {
+          eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
+        }
+      })
+      .catch(() => {
+        if (!daemonClosing && runtimesWarmupStatus === "running") {
+          runtimesWarmupStatus = "done";
+          emitBootProgress("done");
+        }
+      });
   }
   return {
     get port() {
@@ -6193,6 +6279,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     notificationService,
     externalUsage,
     async close() {
+      daemonClosing = true;
       externalUsage.close();
       imGatewaysClosing = true;
       clearTimeout(remoteConnectTimer);
@@ -6202,7 +6289,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       clearInterval(swarmStallTimer);
       clearTimeout(autoArchiveInitialTimer);
       clearInterval(autoArchiveTimer);
-      if (warmupTimer) clearTimeout(warmupTimer);
       if (walCheckpointTimer) clearInterval(walCheckpointTimer);
       pulls.close();
       prCiWatcher.close();
