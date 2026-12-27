@@ -295,9 +295,10 @@ function parseApiStdout(stdout: string): unknown {
   }
 }
 
-async function requestOpenCodeApi(bin: string, apiPath: string): Promise<unknown> {
+async function requestOpenCodeApi(bin: string, apiPath: string, env?: NodeJS.ProcessEnv): Promise<unknown> {
   try {
     const { stdout } = await execCli(bin, ["api", "GET", apiPath], {
+      env,
       timeout: 8000,
       maxBuffer: 8 * 1024 * 1024,
     });
@@ -317,16 +318,16 @@ function delay(ms: number): Promise<void> {
  * Reads the live catalog through `opencode api` (served by the OpenCode background
  * service). Falls back to `undefined` on older CLIs or when the server is unreachable.
  */
-export async function fetchOpenCodeLiveCatalog(bin: string): Promise<OpenCodeLiveCatalog | undefined> {
+export async function fetchOpenCodeLiveCatalog(bin: string, env?: NodeJS.ProcessEnv): Promise<OpenCodeLiveCatalog | undefined> {
   const [modelsRaw, providersRaw] = await Promise.all([
-    requestOpenCodeApi(bin, "/api/model"),
-    requestOpenCodeApi(bin, "/api/provider"),
+    requestOpenCodeApi(bin, "/api/model", env),
+    requestOpenCodeApi(bin, "/api/provider", env),
   ]);
   let models = parseOpenCodeLiveModels(modelsRaw);
   if (Object.keys(models).length === 0) {
     // The first call after the service boots can return an empty catalog while it warms up.
     await delay(700);
-    models = parseOpenCodeLiveModels(await requestOpenCodeApi(bin, "/api/model"));
+    models = parseOpenCodeLiveModels(await requestOpenCodeApi(bin, "/api/model", env));
   }
   const providerNames = parseOpenCodeLiveProviders(providersRaw);
   if (Object.keys(models).length === 0 && Object.keys(providerNames).length === 0) return undefined;
@@ -720,7 +721,7 @@ const discoveredIdsCache = new Map<
   { ids: string[]; live?: OpenCodeLiveCatalog; fetchedAt: number }
 >();
 
-export async function discoverOpenCodeModels(bin: string): Promise<RuntimeModelOption[]> {
+export async function discoverOpenCodeModels(bin: string, env?: NodeJS.ProcessEnv): Promise<RuntimeModelOption[]> {
   const meta = readOpenCodeLocalMetadata();
   await applyOpenCodeGatewayNames(meta);
   const cached = discoveredIdsCache.get(bin);
@@ -730,10 +731,11 @@ export async function discoverOpenCodeModels(bin: string): Promise<RuntimeModelO
 
   const [idsResult, liveResult] = await Promise.allSettled([
     execCli(bin, ["models"], {
+      env,
       timeout: 8000,
       maxBuffer: 2 * 1024 * 1024,
     }),
-    fetchOpenCodeLiveCatalog(bin),
+    fetchOpenCodeLiveCatalog(bin, env),
   ]);
 
   const discoveredIds =
@@ -753,7 +755,8 @@ export async function discoverOpenCodeModels(bin: string): Promise<RuntimeModelO
 }
 
 export async function resolveOpenCodeExecutable(
-  bin: string
+  bin: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ executable: string; useShell: boolean }> {
   const trimmed = bin.trim() || "opencode";
   if (process.platform !== "win32") {
@@ -777,7 +780,7 @@ export async function resolveOpenCodeExecutable(
     const native = checkNpmNative(trimmed);
     if (native) return { executable: native, useShell: false };
   }
-  const candidates = locateLocalExecutables(trimmed);
+  const candidates = locateLocalExecutables(trimmed, { env, extraWindowsExtensions: [".ps1"] });
   const directExe = candidates.find((c) => /\.exe$/i.test(c) && fs.existsSync(c));
   if (directExe) return { executable: directExe, useShell: false };
   for (const c of candidates) {

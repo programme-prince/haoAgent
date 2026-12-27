@@ -48,6 +48,7 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
     try {
       const { version, binaryPath: resolvedPath } = await probeCliBinary(bin, { env: probeEnv });
       const effectiveBin = resolvedPath || bin;
+      const catalogEnv = env?.PATH === undefined ? process.env : { ...process.env, PATH: env.PATH };
       const customAccountDir = resolveOpenCodeAccountDirFromEnv(env);
       let models: RuntimeHealthInfo["models"];
       let rawAuth: Awaited<ReturnType<typeof probeOpenCodeAuthStatus>>;
@@ -57,11 +58,11 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
           probeOpenCodeAuthStatus(effectiveBin, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
         ]);
         rawAuth = authRes;
-        models = customModels ?? (await discoverOpenCodeModels(effectiveBin).catch(() => []));
+        models = customModels ?? (await discoverOpenCodeModels(effectiveBin, catalogEnv).catch(() => []));
       } else {
         const [authRes, discoveredModels] = await Promise.all([
           probeOpenCodeAuthStatus(effectiveBin, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
-          discoverOpenCodeModels(effectiveBin).catch(() => []),
+          discoverOpenCodeModels(effectiveBin, catalogEnv).catch(() => []),
         ]);
         rawAuth = authRes;
         models = discoveredModels;

@@ -5,13 +5,21 @@ import { fileURLToPath } from 'node:url';
 
 const cwd = fileURLToPath(new URL('..', import.meta.url));
 const packageManager = process.env.npm_execpath;
-if (!packageManager) throw new Error('Run this script via pnpm pack:win');
+const [platform, ...args] = process.argv.slice(2);
+if (!packageManager || !['win', 'mac', 'linux'].includes(platform)) {
+  throw new Error('Run this script via pnpm pack:win, pack:mac or pack:linux');
+}
+if (args.includes('--universal')) throw new Error('Build separate x64 and arm64 packages to bundle Node.js.');
 const stagingRoot = path.join(cwd, "build");
 fs.mkdirSync(stagingRoot, { recursive: true });
 const tempRoot = fs.realpathSync(stagingRoot);
 const stage = fs.mkdtempSync(path.join(tempRoot, 'haoagent-pack-'));
 const relativeStage = path.relative(cwd, path.join(stage, "daemon"));
-const env = { ...process.env, HAOAGENT_DAEMON_STAGE: relativeStage.replaceAll(path.sep, "/") };
+const env = {
+  ...process.env,
+  HAOAGENT_DAEMON_STAGE: relativeStage.replaceAll(path.sep, '/'),
+  HAOAGENT_NODE_STAGE: path.relative(cwd, path.join(stage, 'node')).replaceAll(path.sep, '/'),
+};
 const run = (...args) => {
   const run = spawnSync(process.execPath, [packageManager, ...args], { cwd, env, stdio: 'inherit' });
   if (run.error) throw run.error;
@@ -48,10 +56,10 @@ const pruneUnusedClaudeSdkBinaries = (daemonDir) => {
     }
   }
   if (removed.length === 0) {
-    console.warn('[pack-win] warning: no @anthropic-ai/claude-agent-sdk-* platform package found to prune.');
+    console.warn('[pack] warning: no @anthropic-ai/claude-agent-sdk-* platform package found to prune.');
   } else {
     const list = removed.map((item) => `${item.name} (${(item.size / 1048576).toFixed(1)} MiB)`).join(', ');
-    console.log(`[pack-win] pruned unused Claude SDK binaries: ${list} — freed ${(freedBytes / 1048576).toFixed(1)} MiB (${freedBytes} bytes)`);
+    console.log(`[pack] pruned unused Claude SDK binaries: ${list} — freed ${(freedBytes / 1048576).toFixed(1)} MiB (${freedBytes} bytes)`);
   }
   // Guard against un-hoisted nested copies surviving under daemon/node_modules.
   const scanNodeModules = (nmDir) => {
@@ -63,7 +71,7 @@ const pruneUnusedClaudeSdkBinaries = (daemonDir) => {
           if (!pkg.isDirectory()) continue;
           const pkgDir = path.join(full, pkg.name);
           if (entry.name === '@anthropic-ai' && pkg.name.startsWith('claude-agent-sdk-')) {
-            throw new Error(`[pack-win] residual Claude SDK platform package found after pruning: ${pkgDir}`);
+            throw new Error(`[pack] residual Claude SDK platform package found after pruning: ${pkgDir}`);
           }
           const nested = path.join(pkgDir, 'node_modules');
           if (fs.existsSync(nested)) scanNodeModules(nested);
@@ -85,15 +93,14 @@ try {
   run('--filter', '@haoagent/daemon', 'deploy', '--legacy', '--prod', '--config.node-linker=hoisted', relativeStage);
   pruneUnusedClaudeSdkBinaries(path.join(stage, 'daemon'));
   // Windows uses node-pty's bundled Node-API binaries, as in the desktop smoke test.
-  const args = process.argv.slice(2);
   // Reuse the workspace Electron only for native builds. Cross-builds and
   // explicitly selected versions/distributions remain electron-builder's job.
   const local = path.join(cwd, 'node_modules', 'electron', 'dist');
-  if (process.platform === 'win32' && fs.existsSync(path.join(local, 'electron.exe')) &&
+  if (platform === 'win' && process.platform === 'win32' && fs.existsSync(path.join(local, 'electron.exe')) &&
       !args.some(arg => /arch|arm|ia32|x64|universal|electronDist|electronVersion/i.test(arg))) {
     args.push(`--config.electronDist=${local}`);
   }
-  run('exec', 'electron-builder', '--win', '--config.npmRebuild=false', ...args);
+  run('exec', 'electron-builder', `--${platform}`, ...(platform === 'win' ? ['--config.npmRebuild=false'] : []), ...args);
 } finally {
   if (path.dirname(fs.realpathSync(stage)) === tempRoot && path.basename(stage).startsWith('haoagent-pack-')) {
     fs.rmSync(stage, { recursive: true, force: true });
