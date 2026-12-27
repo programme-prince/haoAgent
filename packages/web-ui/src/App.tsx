@@ -4169,7 +4169,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 
     pendingRestoreChannelRef.current = "";
     autoFollowRef.current = false;
-    setActiveJumpMsgId(targetId);
+    const isUserMessage = userMessages.some((message) => message.id === targetId);
+    if (isUserMessage) setActiveJumpMsgId(targetId);
     if (highlightTimerRef.current !== null) {
       window.clearTimeout(highlightTimerRef.current);
       highlightTimerRef.current = null;
@@ -4189,8 +4190,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         const nearBottom = isNearBottom(container.scrollHeight, container.scrollTop, container.clientHeight);
         autoFollowRef.current = nearBottom;
         setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
+        if (interrupted || !isUserMessage) syncActiveJumpMessage(container);
         if (interrupted) {
-          syncActiveJumpMessage(container);
           saveVisibleChatScroll(container);
           return;
         }
@@ -7923,6 +7924,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                 </div>
                 {userMessages.length > 0 && (
                   <MessageJumpRail
+                    key={activeChannel.id}
                     userMessages={userMessages}
                     activeMessageId={activeJumpMsgId}
                     onJump={jumpToMessageById}
