@@ -419,7 +419,7 @@ export function StartupScreen({
     const { available, completed, total } = effectiveTelemetry.summary;
     if (!effectiveDaemonReady) return t("startup.telemetry.connectingDaemon");
     if (!effectiveCoreLoaded) return t("startup.telemetry.loadingWorkspace");
-    if (prefs.waitForRuntimes && completed < total) {
+    if (prefs.waitForRuntimes && !effectiveWarmupDone && completed < total) {
       return t("startup.telemetry.probing", { completed, total, available });
     }
     if (prefs.waitForRuntimes && !effectiveAppRuntimesLoaded) {

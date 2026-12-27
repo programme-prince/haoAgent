@@ -228,8 +228,8 @@ export function evaluateBootGate(input: BootGateInput): BootGateDecision {
     input.coreLoaded &&
     (!input.waitForRuntimes || (input.runtimesWarmupDone && input.appRuntimesLoaded));
 
-  if (input.skipRequested) {
-    return input.daemonReady && input.coreLoaded ? "reveal_fast" : "skip_waiting";
+  if (input.skipRequested && input.daemonReady && input.coreLoaded) {
+    return "reveal_fast";
   }
 
   if (input.elapsedMs >= input.minDurationMs && isReady) {
@@ -243,6 +243,10 @@ export function evaluateBootGate(input: BootGateInput): BootGateDecision {
     if (!input.slowWaitDismissed) {
       return "slow_wait";
     }
+  }
+
+  if (input.skipRequested) {
+    return "skip_waiting";
   }
 
   return "playing";

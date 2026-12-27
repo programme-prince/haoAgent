@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
 import {
   DEFAULT_STARTUP_ANIMATION_PREFERENCES,
   INTERACTIVE_RUNTIME_TYPES,
@@ -303,8 +304,32 @@ describe("daemon boot status telemetry & startupAnimation settings", () => {
       expect(calls).toHaveLength(2);
       expect(calls[1]?.onlyTypes).not.toContain("codex-app");
 
-      releaseNonInteractive();
-      await new Promise((r) => setTimeout(r, 20));
+      const warmupEvent = new Promise<{ type: string; reason?: string }>((resolve, reject) => {
+        const ws = new WebSocket(`ws://${daemon!.host}:${daemon!.port}/ws`);
+        const timer = setTimeout(() => {
+          ws.close();
+          reject(new Error("timed out waiting for runtimes.updated warmup event"));
+        }, 3000);
+        ws.once("open", () => {
+          ws.send(JSON.stringify({ type: "subscribe", channelIds: ["*"] }));
+          releaseNonInteractive();
+        });
+        ws.on("message", (raw) => {
+          const parsed = JSON.parse(raw.toString()) as {
+            event?: { type?: string; reason?: string };
+          };
+          if (parsed.event?.type === "runtimes.updated" && parsed.event.reason === "warmup") {
+            clearTimeout(timer);
+            ws.close();
+            resolve({ type: parsed.event.type, reason: parsed.event.reason });
+          }
+        });
+        ws.once("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      await expect(warmupEvent).resolves.toEqual({ type: "runtimes.updated", reason: "warmup" });
     } finally {
       spy.mockRestore();
       cachedSpy.mockRestore();

@@ -530,6 +530,34 @@ describe("three-gate boot evaluator", () => {
         forceEnter: true,
       })
     ).toBe("reveal_fast");
+    // Early Esc while core is still loading must not trap the user on skip_waiting past 8s/30s.
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_MAX_TIMEOUT_MS,
+        skipRequested: true,
+        coreLoaded: false,
+      })
+    ).toBe("slow_wait");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_MAX_TIMEOUT_MS,
+        skipRequested: true,
+        coreLoaded: false,
+        slowWaitDismissed: true,
+      })
+    ).toBe("skip_waiting");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_BROWSER_ERROR_TIMEOUT_MS,
+        skipRequested: true,
+        daemonReady: false,
+        coreLoaded: false,
+        isDesktop: false,
+      })
+    ).toBe("error");
   });
 });
 

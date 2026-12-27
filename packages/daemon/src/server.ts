@@ -6267,7 +6267,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                 onlyTypes: nonInteractiveTypes,
               })
               .then((bgResults) => {
-                if (!daemonClosing && bgResults.some((item) => item.available && item.type !== "mock")) {
+                if (!daemonClosing && bgResults.length > 0) {
                   eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "warmup" });
                 }
                 return bgResults;

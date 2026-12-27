@@ -570,6 +570,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const refreshRuntimesSeqRef = useRef(0);
   const runtimesInFlightCountRef = useRef(0);
   const hasAppliedRuntimesRef = useRef(false);
+  const runtimesRetryTimerRef = useRef<number | null>(null);
+  const runtimesRetryAttemptRef = useRef(0);
+  const appUnmountedRef = useRef(false);
   const channelMutationEpochRef = useRef(0);
   const channelRefreshMutationsRef = useRef<Map<string, ChannelRefreshMutation<ChannelRecord>>>(new Map());
   const recordChannelUpsert = (channel: ChannelRecord) => {
@@ -2393,7 +2396,14 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 
   const loadApprovals = () => refreshApprovals(async () => (await api.listPendingApprovals()).approvals);
   const loadNotifications = () => refreshNotifications(async () => (await api.listNotifications({ limit: 200 })).notifications);
+  const clearRuntimesRetry = () => {
+    if (runtimesRetryTimerRef.current !== null) {
+      window.clearTimeout(runtimesRetryTimerRef.current);
+      runtimesRetryTimerRef.current = null;
+    }
+  };
   const refreshRuntimes = async (forceRefresh = false): Promise<boolean> => {
+    clearRuntimesRetry();
     const reqSeq = ++refreshRuntimesSeqRef.current;
     runtimesInFlightCountRef.current += 1;
     try {
@@ -2401,9 +2411,25 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       if (reqSeq !== refreshRuntimesSeqRef.current) return true;
       setRuntimes(rRes.runtimes);
       hasAppliedRuntimesRef.current = true;
+      runtimesRetryAttemptRef.current = 0;
       bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
       return true;
     } catch {
+      if (
+        !appUnmountedRef.current &&
+        reqSeq === refreshRuntimesSeqRef.current &&
+        !hasAppliedRuntimesRef.current &&
+        runtimesRetryAttemptRef.current < 5
+      ) {
+        const delayMs = Math.min(5000, 1000 * 2 ** runtimesRetryAttemptRef.current);
+        runtimesRetryAttemptRef.current += 1;
+        runtimesRetryTimerRef.current = window.setTimeout(() => {
+          runtimesRetryTimerRef.current = null;
+          if (!appUnmountedRef.current && !hasAppliedRuntimesRef.current && runtimesInFlightCountRef.current === 0) {
+            void refreshRuntimes(false);
+          }
+        }, delayMs);
+      }
       return false;
     } finally {
       runtimesInFlightCountRef.current = Math.max(0, runtimesInFlightCountRef.current - 1);
@@ -2505,6 +2531,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   }, [locale]);
 
   useEffect(() => {
+    appUnmountedRef.current = false;
     void refreshCore();
     type BufferedStreamChunk = {
       channelId: string;
@@ -2907,6 +2934,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     });
     wsHandleRef.current = disconnect;
     return () => {
+      appUnmountedRef.current = true;
+      clearRuntimesRetry();
       if (streamFlushTimer !== null) {
         window.clearTimeout(streamFlushTimer);
         streamFlushTimer = null;
@@ -3678,6 +3707,10 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       const rRes = await api.getRuntimesHealth(true);
       if (reqSeq === refreshRuntimesSeqRef.current) {
         setRuntimes(rRes.runtimes);
+        hasAppliedRuntimesRef.current = true;
+        runtimesRetryAttemptRef.current = 0;
+        clearRuntimesRetry();
+        bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
       }
       const summary = summarizeCliUpdateCheck(rRes.runtimes);
       showToastMsg(summary.message);
