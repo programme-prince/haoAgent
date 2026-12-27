@@ -34,6 +34,39 @@ export function deployRemoteHostKey(
   return send<DeployRemoteKeyResult>({ type: "ssh.deploy_key", hostId, ...input }, 180_000);
 }
 
+export function createRemoteHostAutoConnect(connect: (id: string) => Promise<unknown>) {
+  const attempted = new Map<string, string>();
+  return (host: RemoteHostSummary) => {
+    if (attempted.get(host.id) === host.updatedAt) return;
+    attempted.set(host.id, host.updatedAt);
+    if (host.state === "disconnected") void connect(host.id).catch(() => {});
+  };
+}
+
+export function useRemoteHostAutoConnect(
+  remote: ReturnType<typeof useRemoteHosts>,
+  sessionHostId?: string | null,
+  projectHostId?: string | null,
+  settingsHostId?: string | null,
+) {
+  const { ready, hosts, refresh } = remote;
+  const [activate] = useState(() => createRemoteHostAutoConnect(async id => {
+    try { await api.connectRemoteHost(id, "background"); }
+    finally { await refresh(); }
+  }));
+  const activateHost = useCallback((id?: string | null) => {
+    if (!ready) return;
+    const host = id && hosts.find(candidate => candidate.id === id);
+    if (host) activate(host);
+  }, [ready, hosts, activate]);
+  useEffect(() => {
+    activateHost(sessionHostId);
+    activateHost(projectHostId);
+    activateHost(settingsHostId);
+  }, [activateHost, sessionHostId, projectHostId, settingsHostId]);
+  return activateHost;
+}
+
 /** One owner in App. The prompts survive closing Settings, but never a socket change. */
 export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationRequest) => void) {
   const operation = useRef(onTerminalOperation);

@@ -88,6 +88,8 @@
     "connectTimeout": "Connection timed out. Check the host address and port.",
     "hostNotFound": "Host not found. Check the host address.",
     "authFailed": "Authentication failed. Check the username, key, or password.",
+    "interactiveAuthRequired": "This remote host requires interactive authentication. Connect in the desktop app to sign in.",
+    "hostKeyConfirmationRequired": "Connect in the desktop app to verify the remote host fingerprint.",
     "sshFailed": "SSH connection failed. Check the host and authentication settings.",
     "disconnected": "Remote connection was disconnected.",
     "authCancelled": "Authentication cancelled"

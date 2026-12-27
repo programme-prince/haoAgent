@@ -7,7 +7,7 @@ import { browseRemoteDirectory, createRemoteDirectory, createRemoteWorkspaceFs }
 import {
   RemoteGitCloneInputSchema, RemoteMkdirInputSchema,
   SshControlMessageSchema, SshPtyMessageSchema, type HostKeyDecision, type SshControlEvent,
-  type SshControlMessage, type SshDesktopAccess, type SshPrompt, type TerminalDescriptor, type TerminalEvent,
+  type ResolvedUiLocale, type SshControlMessage, type SshDesktopAccess, type SshPrompt, type TerminalDescriptor, type TerminalEvent,
 } from "@haoagent/shared";
 import { RemoteHostStore } from "../remote-host-store.js";
 import type { ProcessTransport } from "@haoagent/runtime";
@@ -84,8 +84,12 @@ export class SshGateway {
     return this.store.execGit(hostId, cwd, args, options);
   }
 
-  createProcessTransport(hostId: string): ProcessTransport {
+  createProcessTransport(hostId: string): Promise<ProcessTransport> {
     return this.store.createProcessTransport(hostId);
+  }
+
+  connectReferencedHosts(): void {
+    this.store.connectReferencedHosts();
   }
 
   probeRuntimes(hostId: string, refresh = false): Promise<RemoteRuntimesProbeResult> {
@@ -279,7 +283,7 @@ export class SshGateway {
     });
   }
 
-  async handleHttp(req: IncomingMessage, res: ServerResponse, pathname: string, send: SendJson) {
+  async handleHttp(req: IncomingMessage, res: ServerResponse, pathname: string, send: SendJson, locale: ResolvedUiLocale) {
     res.setHeader("Cache-Control", "no-store");
     if (!this.authorized(req)) return send(res, 403, { error: "请通过本机桌面主窗口管理远程主机" });
     const route = pathname.slice("/api/v1/remote-hosts".length);
@@ -345,6 +349,12 @@ export class SshGateway {
           return send(res, 200, { state, error });
         }
         if (action === "connect" && req.method === "POST") {
+          const mode = new URL(req.url ?? pathname, "http://127.0.0.1").searchParams.get("mode");
+          if (mode === "background" || mode === "demand") {
+            if (mode === "background") await this.store.connectInBackground(id);
+            else await this.store.ensureConnected(id);
+            return send(res, 200, { state: this.store.state(id).state });
+          }
           if (!this.control || this.control.readyState !== this.control.OPEN)
             return send(res, 409, { error: "认证窗口尚未就绪，请重试" });
           return send(res, 200, { state: this.store.connect(id).state });
@@ -357,7 +367,9 @@ export class SshGateway {
       }
       return send(res, 404, { error: "未找到远程主机操作" });
     } catch (error) {
-      return send(res, 400, { error: error instanceof SshError ? error.message : "无法处理远程主机配置" });
+      return send(res, 400, error instanceof SshError
+        ? { error: error.localizedMessage(locale), code: error.messageKey }
+        : { error: "无法处理远程主机配置" });
     }
   }
 

@@ -5,7 +5,7 @@ import type {
 import type { SshHostKeys } from "./ssh-host-keys.js";
 import type { SshConfigResolver } from "./ssh-config-resolver.js";
 import { createAuthHandler, type SshCredentials } from "./ssh-auth.js";
-import { asSshError, cancelled, SshError } from "./ssh-errors.js";
+import { asSshError, cancelled, connectionTimeout, hostKeyConfirmationRequired, interactiveAuthRequired, SshError } from "./ssh-errors.js";
 import { createSshProxyStream } from "./ssh-proxy.js";
 import type { Duplex } from "node:stream";
 
@@ -24,6 +24,9 @@ interface ConnectionOptions {
 
 const RETRY_MS = [1000, 2000, 5000, 10000, 30000];
 const STABLE_MS = 60_000;
+const AUTO_CONNECT_TIMEOUT_MS = 20_000;
+
+type ConnectedTransport = { client: Client; signal: AbortSignal };
 
 /** One owner per host. An attempt owns its client, timers and all prompts, including rekeys. */
 export class SshConnection {
@@ -35,15 +38,19 @@ export class SshConnection {
   private retry?: NodeJS.Timeout;
   private stable?: NodeJS.Timeout;
   private disposed = false;
+  private automatic = false;
+  private established = false;
+  private retryAfter = 0;
   private credentials: SshCredentials = {};
   private status: RemoteHostConnectionState = "disconnected";
-  private lastError?: string;
+  private failure?: SshError;
+  private waiting?: { promise: Promise<ConnectedTransport>; finish: (error?: SshError) => void };
 
   constructor(private readonly host: RemoteHost, private readonly callbacks: SshConnectionCallbacks,
     private readonly options: ConnectionOptions) {}
 
   get state() { return this.status; }
-  get error() { return this.lastError; }
+  get error() { return this.failure?.message; }
   get active() {
     return this.status === "connecting" || this.status === "reconnecting" || this.status === "connected";
   }
@@ -54,16 +61,37 @@ export class SshConnection {
   }
 
   /** Desktop transport only. Never pass this object into the Hub MCP bridge. */
-  connectedClient(): { client: Client; signal: AbortSignal } {
+  connectedClient(): ConnectedTransport {
     if (this.status !== "connected" || !this.client || !this.credentialAbortController)
       throw new SshError("channel", "请先连接远程主机");
     return { client: this.client, signal: this.credentialAbortController.signal };
   }
 
-  private setState(state: RemoteHostConnectionState, message?: string) {
+  waitUntilConnected(): Promise<ConnectedTransport> {
+    if (this.state === "connected") return Promise.resolve(this.connectedClient());
+    if (!this.active) return Promise.reject(this.failure ?? cancelled());
+    if (this.waiting) return this.waiting.promise;
+    let finish!: (error?: SshError) => void;
+    const promise = new Promise<ConnectedTransport>((resolve, reject) => {
+      const timer = setTimeout(() => finish(connectionTimeout()), AUTO_CONNECT_TIMEOUT_MS);
+      timer.unref();
+      finish = (error) => {
+        clearTimeout(timer);
+        this.waiting = undefined;
+        if (error) reject(error);
+        else resolve(this.connectedClient());
+      };
+    });
+    this.waiting = { promise, finish };
+    return promise;
+  }
+
+  private setState(state: RemoteHostConnectionState, failure?: SshError) {
     this.status = state;
-    this.lastError = message;
-    this.callbacks.onStateChange(this.host.id, state, message);
+    this.failure = failure;
+    if (state === "connected") this.waiting?.finish();
+    else if (!this.active) this.waiting?.finish(failure ?? cancelled());
+    this.callbacks.onStateChange(this.host.id, state, failure?.message);
   }
 
   private stopAttempt() {
@@ -80,7 +108,7 @@ export class SshConnection {
     sock?.destroy();
   }
 
-  private clearSecrets() {
+  clearCredentials() {
     delete this.credentials.password;
     delete this.credentials.passphrase;
   }
@@ -89,14 +117,25 @@ export class SshConnection {
     if (this.disposed) return;
     this.disposed = true;
     this.stopAttempt();
-    this.clearSecrets();
+    this.clearCredentials();
     this.setState("disconnected");
   }
 
-  connect(): void {
+  connect(automatic = false): void {
     if (this.disposed) throw cancelled();
-    if (this.state === "connected" || this.state === "connecting") return;
-    this.retryIndex = 0;
+    if (this.state === "connected") return;
+    if (automatic) {
+      if (this.active) return;
+      if (this.failure && (this.failure.kind === "auth" || this.failure.kind === "host-key" || Date.now() < this.retryAfter)) {
+        throw this.failure;
+      }
+    } else {
+      if (this.state === "connecting" && !this.automatic) return;
+      this.retryIndex = 0;
+      this.retryAfter = 0;
+    }
+    this.automatic = automatic;
+    this.established = false;
     void this.attempt(false);
   }
 
@@ -104,20 +143,22 @@ export class SshConnection {
     const failure = asSshError(error);
     this.stopAttempt();
     if (failure.kind === "network") {
-      const delay = (this.options.reconnectDelays ?? RETRY_MS)[this.retryIndex++];
-      if (delay !== undefined) {
+      const delays = this.options.reconnectDelays ?? RETRY_MS;
+      const delay = delays[this.retryIndex++];
+      if (delay !== undefined && (!this.automatic || this.established)) {
         this.retry = setTimeout(() => void this.attempt(true), delay);
         this.retry.unref();
-        this.setState("reconnecting", failure.message);
+        this.setState("reconnecting", failure);
         return;
       }
+      this.retryAfter = Date.now() + (delay ?? delays.at(-1) ?? 0);
     }
-    this.clearSecrets();
+    if (!this.automatic) this.clearCredentials();
     switch (failure.kind) {
-      case "auth": this.setState("auth-failed", failure.message); break;
+      case "auth": this.setState("auth-failed", failure); break;
       case "cancelled": this.setState("disconnected"); break;
-      case "network": this.setState("reconnection-failed", failure.message); break;
-      default: this.setState("error", failure.message);
+      case "network": this.setState("reconnection-failed", failure); break;
+      default: this.setState("error", failure);
     }
   }
 
@@ -128,8 +169,18 @@ export class SshConnection {
     const { signal } = this.credentialAbortController = new AbortController();
     const current = () => !this.disposed && !signal.aborted && this.generation === generation;
     const fail = (err: unknown) => { if (current()) this.failed(err); };
+    const automatic = this.automatic;
+    let ready = false;
+    let timer: NodeJS.Timeout | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      if (!ready && current()) timer = setTimeout(() => fail(connectionTimeout()), automatic ? AUTO_CONNECT_TIMEOUT_MS : 30_000);
+    };
+    signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    if (automatic) arm();
     this.setState(reconnecting ? "reconnecting" : "connecting");
     try {
+      if (automatic && this.host.authMethod === "password") throw interactiveAuthRequired();
       const resolved = await this.options.config.resolve(this.host);
       if (!current()) return;
       const { host } = resolved;
@@ -144,18 +195,11 @@ export class SshConnection {
         proxySock.on("error", fail);
       }
       const client = this.client = this.options.createClient?.() ?? new ssh2.Client();
-      let ready = false;
-      let timer: NodeJS.Timeout;
-      const arm = () => {
-        clearTimeout(timer);
-        if (!ready && current()) timer = setTimeout(() => fail({ level: "client-timeout" }), 30_000);
-      };
       const interactive = async <T>(prompt: () => Promise<T>): Promise<T> => {
         if (!current()) throw cancelled();
         clearTimeout(timer);
         try { return await prompt(); } finally { arm(); }
       };
-      signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
       client.on("error", fail);
       client.once("close", () => fail(ready
         ? new SshError("network", "远程连接已断开")
@@ -163,13 +207,14 @@ export class SshConnection {
       client.once("ready", () => {
         if (!current()) return;
         ready = true;
+        this.established = true;
         clearTimeout(timer);
         client.setNoDelay(true);
         this.stable = setTimeout(() => { if (current()) this.retryIndex = 0; }, STABLE_MS);
         this.stable.unref();
         this.setState("connected");
       });
-      arm();
+      if (!automatic) arm();
       client.connect({
         ...(proxySock ? { sock: proxySock } : { host: host.host, port: host.port }),
         username: host.username,
@@ -177,12 +222,14 @@ export class SshConnection {
         ...(host.agentForward ? { agentForward: true, agent: host.identityAgent || process.env.SSH_AUTH_SOCK } : {}),
         hostVerifier: (key: Buffer, verify: (accept: boolean) => void) => {
           void this.options.keys.verify(host, key, resolved,
-            (request, s) => interactive(() => this.callbacks.onHostKeyVerification(request, s)), signal)
+            (request, s) => automatic ? Promise.reject(hostKeyConfirmationRequired())
+              : interactive(() => this.callbacks.onHostKeyVerification(request, s)), signal)
             .then(() => { if (current()) verify(true); })
             .catch(err => { if (current()) { fail(err); verify(false); } });
         },
-        authHandler: createAuthHandler(host, this.credentials,
-          (request, s) => interactive(() => this.callbacks.onCredentialRequest(request, s)), signal, fail),
+        authHandler: createAuthHandler(host, automatic ? {} : this.credentials,
+          (request, s) => automatic ? Promise.reject(interactiveAuthRequired())
+            : interactive(() => this.callbacks.onCredentialRequest(request, s)), signal, fail),
       });
     } catch (error) {
       fail(error);

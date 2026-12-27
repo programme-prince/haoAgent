@@ -447,7 +447,7 @@
     "linkedHost": "关联远程主机",
     "connecting": "正在连接…",
     "notConnected": "尚未连接",
-    "offlineHint": "当前可查看历史消息，连接后即可发消息、操作文件或打开远程终端。",
+    "offlineHint": "发送消息或打开远程终端时会尝试连接。需要验证时，可在桌面端手动连接。",
     "connectingBtn": "连接中…",
     "connect": "一键连接",
     "hostSettings": "主机设置",

@@ -94,7 +94,7 @@ describe("AgentHistoryService remote & ACP integration", () => {
     dbs.push(db);
     const gateway: RemoteHistoryGateway = {
       getHostState: () => ({ state: "disconnected", error: "Host unreachable" }),
-      execCommand: vi.fn(),
+      execCommand: vi.fn().mockRejectedValue(new Error("Host unreachable")),
     };
     const service = new AgentHistoryService(db, () => undefined, { remoteSsh: gateway });
     const res = await service.list("proj_remote", {

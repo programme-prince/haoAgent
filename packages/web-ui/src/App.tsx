@@ -188,8 +188,8 @@ import {
   validRemoteCwd,
   type RemoteHostSummary,
 } from "@haoagent/shared";
-import { isRemoteCli, remoteChoices, remoteRuntimeIssue, sessionInput, useRemotePool, useRemotePoolHosts, type SessionWorkspace } from "./remote-cli.js";
-import { useRemoteHosts } from "./use-remote-hosts.js";
+import { isRemoteCli, loadRemotePool, remoteChoices, remoteRuntimeIssue, sessionInput, useRemotePool, useRemotePoolHosts, type SessionWorkspace } from "./remote-cli.js";
+import { useRemoteHostAutoConnect, useRemoteHosts } from "./use-remote-hosts.js";
 import { SshHostKeyDialog } from "./components/SshHostKeyDialog.js";
 import { SshPassphraseDialog } from "./components/SshPassphraseDialog.js";
 import { ModelPicker } from "./components/ModelPicker.js";
@@ -466,6 +466,7 @@ export function App() {
   const [sideChatWidth, setSideChatWidth] = usePanelWidth("side-chat");
   const [sideChatWide, setSideChatWide] = useState(false);
   const pendingSends = useRef(new Map<string, number>());
+  const preparingRemoteSends = useRef(new Set<string>());
   const [wsState, setWsState] = useState<WsConnectionState>({
     phase: "connecting",
     attempt: 0,
@@ -829,6 +830,7 @@ export function App() {
   }, [codeRefs.setBuffer]);
   const checkingRefs = useRef(new Set<string>());
   const sendInputs = { channel: activeChannelId, workspaceDir, draft, refs: codeRefs.items,
+    hostId: activeChannel?.hostId, runtime: activeChannel?.session?.runtimeType, model: activeChannel?.session?.model,
     attachments: pendingAttachments[activeChannelId], reply: replyTargets[activeChannelId], group: groupReplyDrafts[activeChannelId] };
   const currentSendInputs = useRef(sendInputs);
   currentSendInputs.current = sendInputs;
@@ -882,6 +884,13 @@ export function App() {
   const remote = useRemoteHosts(op => {
     if (op.hostId && ownsSession(op.channelId)) terminalOpHandlerRef.current?.(op);
   });
+  const activateRemoteHost = useRemoteHostAutoConnect(
+    remote,
+    activeChannel?.archived ? undefined : activeChannel?.hostId,
+    workspaceTarget?.kind === "project" ? workspaceTarget.project.hostId
+      : workspaceTarget?.kind === "channel" && !workspaceTarget.channel.archived ? workspaceTarget.channel.hostId : undefined,
+    projectSettings?.hostId,
+  );
   const activeChannelRemoteHost = activeChannel?.hostId
     ? remote.hosts.find((host) => host.id === activeChannel.hostId)
     : undefined;
@@ -909,26 +918,11 @@ export function App() {
     terminalPrefs.value.shell,
     false,
     () => toolOutputsRef.current?.select(""),
-    activeChannel?.hostId
-      ? {          hostId: activeChannel.hostId,
-          host: activeChannelRemoteHost,
-          onDisconnected: (hostId) => {
-            const target = remote.hosts.find((h) => h.id === hostId);
-            if (!target) {
-              showToastMsg(tc("toast.remoteHostNotFound"));
-              return;
-            }
-            if (target.state === "connecting" || target.state === "reconnecting") {
-              showToastMsg(tc("toast.remoteHostConnecting", { label: target.label }));
-              return;
-            }
-            showToastMsg(tc("toast.remoteHostAutoConnecting", { label: target.label }));
-            void api.connectRemoteHost(hostId).then(() => remote.refresh()).catch((err) => {
-              showToastMsg(err instanceof Error ? err.message : String(err));
-            });
-          },
-        }
-      : undefined,
+    activeChannel?.hostId ? {
+      hostId: activeChannel.hostId,
+      host: activeChannelRemoteHost,
+      onHostUnavailable: () => showToastMsg(tc("toast.remoteHostNotFound")),
+    } : undefined,
     hasOwnBinding(shortcutPrefs, "terminal.toggleDock")
       ? resolveShortcutChord("terminal.toggleDock", shortcutPrefs)
       : undefined
@@ -3668,7 +3662,7 @@ export function App() {
   };
 
   const handleSend = async (explicitMode?: "normal" | "queue" | "steer") => {
-    if (!ownsSession(activeChannelId) || pendingSends.current.has(activeChannelId)) return;
+    if (!ownsSession(activeChannelId) || pendingSends.current.has(activeChannelId) || preparingRemoteSends.current.has(activeChannelId)) return;
     const text = draft.trim();
     const attached = pendingAttachments[activeChannelId] ?? [];
     const replyTarget = replyTargets[activeChannelId] ?? null;
@@ -3677,29 +3671,29 @@ export function App() {
       showToastMsg(tc("toast.attachmentUploadingWait"));
       return;
     }
-    if (activeChannel?.hostId && activeChannelRemoteHost?.state !== "connected") {
-      if (!activeChannelRemoteHost) {
-        showToastMsg(tc("toast.linkedRemoteHostNotFound"));
-        return;
+    if (activeChannelRemoteHost) {
+      preparingRemoteSends.current.add(activeChannelId);
+      try {
+        if (activeChannelRemoteHost.state !== "connected") {
+          try { await api.connectRemoteHost(activeChannelRemoteHost.id, "demand"); }
+          finally { await remote.refresh(); }
+        }
+        if (remoteCli) {
+          const pool = await loadRemotePool(activeChannelRemoteHost);
+          const runtime = pool.runtimes.find(r => r.type === activeRuntime);
+          const issue = pool.error || remoteRuntimeIssue(runtime);
+          if (issue) return showToastMsg(issue);
+          const model = activeChannel?.session?.model;
+          if (model && !runtime?.models?.some(m => m.id === model)) return showToastMsg(tc("toast.modelNotInRemoteList"));
+        }
+        if ((Object.keys(sendInputs) as (keyof typeof sendInputs)[]).some(key => currentSendInputs.current[key] !== sendInputs[key])) {
+          return showToastMsg(tc("toast.sessionOrDraftChanged"));
+        }
+      } catch (error) {
+        return showToastMsg(error instanceof Error ? error.message : String(error));
+      } finally {
+        preparingRemoteSends.current.delete(activeChannelId);
       }
-      if (activeChannelRemoteHost.state === "connecting" || activeChannelRemoteHost.state === "reconnecting") {
-        showToastMsg(tc("toast.remoteHostConnectingSendLater", { label: activeChannelRemoteHost.label }));
-        return;
-      }
-      showToastMsg(tc("toast.remoteHostAutoConnectingSendLater", { label: activeChannelRemoteHost.label }));
-      void connectRemoteHostById(activeChannelRemoteHost.id).catch((err) => {
-        showToastMsg(err instanceof Error ? err.message : String(err));
-      });
-      return;
-    }
-    if (remoteCli && !remoteIssue && !activePool.loading && activeChannel?.session?.model &&
-        !activeHealth?.models?.some(m => m.id === activeChannel.session?.model)) {
-      showToastMsg(tc("toast.modelNotInRemoteList"));
-      return;
-    }
-    if (remoteCli && (activePool.loading || remoteIssue)) {
-      showToastMsg(remoteIssue || tc("remoteBanner.probingRemoteCliSendLater"));
-      return;
     }
     const mode: "normal" | "queue" | "steer" =
       explicitMode ?? (isStreaming ? "queue" : "normal");
@@ -5156,17 +5150,6 @@ export function App() {
     if (!host) return showToastMsg(tc("toast.remoteHostNotFoundShort"));
     if (!canCreateRemoteTerminal) return showToastMsg(remoteTerminalUnavailableHint);
     if (!ownsSession(activeChannelId)) return showToastMsg(tc("toast.openRemoteTerminalInOwningWindow"));
-    let ready = host;
-    if (host.state !== "connected") {
-      try {
-        const res = await api.connectRemoteHost(host.id);
-        ready = { ...host, state: res.state };
-        void remote.refresh();
-      } catch (e) {
-        return showToastMsg(e instanceof Error ? e.message : String(e));
-      }
-      if (ready.state !== "connected") return showToastMsg(tc("toast.remoteHostNotConnectedRetry"));
-    }
     setShowNewSessionMenu(false);
     closeSettings();
     setProjectSettings(null);
@@ -5174,7 +5157,7 @@ export function App() {
     setActiveFileTabId("");
     setActiveBrowserTabId("");
     toolOutputs.select("");
-    terminals.createRemote(ready, directory || project.root);
+    terminals.createRemote(host, directory || project.root);
   };
   const createTerminalFromMenu = (shell: keyof typeof shellNames) => {
     if (!canCreateTerminal) return;
@@ -5219,7 +5202,7 @@ export function App() {
   const sessionWindow = useSessionWindow({
     backupDirty,
     channel: activeChannelId, ready: !!systemInfo && wsConnected && !daemonError && (!child || !!activeChannel),
-    busy: () => uploadingFiles || pendingSends.current.has(activeChannelId) || checkingRefs.current.has(activeChannelId) ||
+    busy: () => uploadingFiles || pendingSends.current.has(activeChannelId) || preparingRemoteSends.current.has(activeChannelId) || checkingRefs.current.has(activeChannelId) ||
       !!annotation || !!document.querySelector(".preview-recording-live, .preview-recording-dialog") ||
       terminals.local.some(g => g.panes.some(p => p.status === "starting")),
     inventory: () => {
@@ -6578,6 +6561,7 @@ export function App() {
                 onCancelRename={() => setInlineRename(null)}
                 onSettings={setProjectSettings} onOpenRemoteTerminal={openProjectRemoteTerminal}
                 onConnectRemoteHost={hostId => void connectRemoteHostById(hostId).catch(e => showToastMsg(String(e)))}
+                onOpenRemoteHost={activateRemoteHost}
                 onSearch={setSearchScope} onRemove={removeProject}
                 onAgentHistory={project => {
                   closeSettings();

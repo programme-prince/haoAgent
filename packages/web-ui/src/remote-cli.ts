@@ -68,7 +68,7 @@ export function remoteRuntimePatch(runtimeType: InteractiveRuntimeType): UpdateS
 
 type Probe = Awaited<ReturnType<typeof api.listRemoteHostRuntimes>>;
 type Snapshot = { loading: boolean; error: string; runtimes: RuntimeHealthInfo[]; capabilities?: Probe["capabilities"] };
-type Entry = { snapshot: Snapshot; expires: number; updatedAt: string };
+type Entry = { snapshot: Snapshot; expires: number; updatedAt: string; result: Promise<Snapshot> };
 const pending: Snapshot = { loading: true, error: "", runtimes: [] };
 
 // `useSyncExternalStore` compares snapshots with Object.is, so this must return a
@@ -110,27 +110,34 @@ export function createRemotePool(probe: typeof api.listRemoteHostRuntimes) {
     const entry = entries.get(id);
     return !id ? offlineSnapshot() : entry?.updatedAt === updatedAt ? entry.snapshot : pending;
   }
-  async function load(id: string, updatedAt: string, force = false) {
-    if (!id) return;
+  function load(id: string, updatedAt: string, force = false): Promise<Snapshot> {
+    if (!id) return Promise.resolve(offlineSnapshot());
     const prev = entries.get(id);
-    if (prev?.updatedAt === updatedAt && (prev.snapshot.loading || (!force && prev.expires > Date.now()))) return;
-    const entry: Entry = { snapshot: pending, expires: 0, updatedAt };
+    if (prev?.updatedAt === updatedAt && (prev.snapshot.loading || (!force && prev.expires > Date.now()))) return prev.result;
+    const result = Promise.resolve().then(async () => {
+      try {
+        entry.snapshot = { ...await probe(id), loading: false, error: "" };
+        entry.expires = Date.now() + 60_000;
+      } catch {
+        entry.snapshot = { loading: false, error: tr("chat:remoteCli.probeFailed"), runtimes: [] };
+        entry.expires = Date.now() + 5_000;
+      }
+      if (entries.get(id) === entry) notify();
+      return entry.snapshot;
+    });
+    const entry: Entry = { snapshot: pending, expires: 0, updatedAt, result };
     entries.set(id, entry);
     notify();
-    try {
-      const result = await probe(id);
-      entry.snapshot = { ...result, loading: false, error: "" };
-      entry.expires = Date.now() + 60_000;
-    } catch {
-      entry.snapshot = { loading: false, error: tr("chat:remoteCli.probeFailed"), runtimes: [] };
-      entry.expires = Date.now() + 5_000;
-    }
-    if (entries.get(id) === entry) notify();
+    return result;
   }
   return { read, load, retain, subscribe };
 }
 
 const pool = createRemotePool(id => api.listRemoteHostRuntimes(id));
+
+export function loadRemotePool(host: RemoteHostSummary) {
+  return pool.load(host.id, host.updatedAt);
+}
 
 export function useRemotePoolHosts(hosts: RemoteHostSummary[]) {
   useEffect(() => pool.retain(hosts), [hosts]);
@@ -141,5 +148,5 @@ export function useRemotePool(host?: RemoteHostSummary, sessionId?: string) {
   const updatedAt = host?.updatedAt ?? "";
   const snapshot = useSyncExternalStore(pool.subscribe, () => pool.read(id, updatedAt), offlineSnapshot);
   useEffect(() => { void pool.load(id, updatedAt); }, [id, updatedAt, sessionId]);
-  return { ...snapshot, refresh: () => pool.load(id, updatedAt, true), connected: !!id };
+  return { ...snapshot, refresh: async () => { await pool.load(id, updatedAt, true); }, connected: !!id };
 }

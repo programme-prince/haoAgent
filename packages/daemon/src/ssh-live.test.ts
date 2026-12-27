@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SshControlEvent, TerminalEvent } from "@haoagent/shared";
 import ssh2 from "ssh2";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import WebSocket from "ws";
+import { openDaemonDatabase } from "./db/schema.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
 type Frame = SshControlEvent | TerminalEvent | { type: "pong" };
@@ -15,16 +16,20 @@ const sockets: WebSocket[] = [];
 let daemon: DaemonInstance;
 let dataDir: string;
 
+function startFixture(dbPath = ":memory:") {
+  return startDaemonServer({
+    host: "127.0.0.1", port: 0, dataDir, dbPath, sshHome: join(dataDir, "home"),
+    seedDefaults: false, startAutomationScheduler: false, warmupRuntimes: false,
+  });
+}
+
 beforeEach(async () => {
   dataDir = mkdtempSync(join(tmpdir(), "hao-ssh-live-"));
   vi.stubEnv("HAOAGENT_DATA_DIR", dataDir);
   vi.stubEnv("HAOAGENT_SSH_FORCE_SYSTEM_TRANSPORT", undefined);
   vi.stubEnv("HAOAGENT_SSH_KNOWN_HOSTS", undefined);
   vi.stubEnv("HAOAGENT_SSH_HOST_KEY_POLICY", "ask");
-  daemon = await startDaemonServer({
-    host: "127.0.0.1", port: 0, dataDir, dbPath: ":memory:", sshHome: join(dataDir, "home"),
-    seedDefaults: false, startAutomationScheduler: false, warmupRuntimes: false,
-  });
+  daemon = await startFixture();
 });
 
 afterEach(async () => {
@@ -63,16 +68,26 @@ function request(path: string, method = "GET", body?: object, token = daemon.ssh
 }
 
 // Real SSH handshake and channel requests, but no shell, commands, files or external hosts.
-async function echoServer() {
+async function echoServer(authorizedKey?: Buffer) {
   const keys = ssh2.utils.generateKeyPairSync("ed25519");
   const encoded = Buffer.from(keys.public.split(" ")[1], "base64");
   const fingerprint = "SHA256:" + createHash("sha256").update(encoded).digest("base64").replace(/=+$/, "");
   const password = randomUUID();
   const sizes: number[][] = [];
+  let connections = 0;
   const server = new ssh2.Server({ hostKeys: [keys.private] }, client => {
+    connections++;
     client.on("error", () => {}); // Expected when a host key or password prompt is cancelled.
     client.on("authentication", auth => {
-      if (auth.method === "password" && auth.username === "test" && auth.password === password) auth.accept();
+      if (authorizedKey) {
+        if (auth.method !== "publickey" || auth.username !== "test" || !auth.key.data.equals(authorizedKey)) {
+          auth.reject(["publickey"]);
+          return;
+        }
+        const key = ssh2.utils.parseKey(authorizedKey);
+        if (!(key instanceof Error) && (!auth.signature || key.verify(auth.blob, auth.signature, auth.hashAlgo) === true)) auth.accept();
+        else auth.reject(["publickey"]);
+      } else if (auth.method === "password" && auth.username === "test" && auth.password === password) auth.accept();
       else auth.reject(["password"]);
     });
     client.on("ready", () => client.on("session", accept => {
@@ -89,10 +104,94 @@ async function echoServer() {
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing SSH fixture address");
-  return { server, password, sizes, fingerprint, port: address.port };
+  return { server, password, sizes, fingerprint, port: address.port, publicKey: keys.public, connections: () => connections };
+}
+
+async function keyFixture(passphrase?: string) {
+  const key = ssh2.utils.generateKeyPairSync("ed25519", passphrase ? { passphrase, cipher: "aes256-ctr" } : undefined);
+  const identityFile = join(dataDir, "login-key");
+  writeFileSync(identityFile, key.private, { mode: 0o600 });
+  const fixture = await echoServer(Buffer.from(key.public.split(" ")[1], "base64"));
+  const rememberHost = () => {
+    const sshDir = join(dataDir, "home", ".ssh");
+    mkdirSync(sshDir, { recursive: true });
+    writeFileSync(join(sshDir, "known_hosts"), `[127.0.0.1]:${fixture.port} ${fixture.publicKey}\n`);
+  };
+  const host = { label: "Key fixture", host: "127.0.0.1", port: fixture.port, username: "test", authMethod: "key", identityFile };
+  return { ...fixture, host, rememberHost };
 }
 
 describe("SSH desktop gateway", () => {
+  it("preconnects a persisted remote project after daemon restart without a desktop control socket", async ({ onTestFinished }) => {
+    const fixture = await keyFixture();
+    onTestFinished(() => new Promise<void>(resolve => fixture.server.close(() => resolve())));
+    fixture.rememberHost();
+    await daemon.close();
+    const dbPath = join(dataDir, "restart.db");
+    daemon = await startFixture(dbPath);
+    const created = await request("remote-hosts", "POST", fixture.host);
+    expect(created.status).toBe(201);
+    const { host } = await created.json() as { host: { id: string } };
+    await daemon.close();
+    const db = openDaemonDatabase(dbPath);
+    try {
+      db.prepare("INSERT INTO projects (id, name, root, host_id) VALUES ('p', 'Remote', '/project', ?)").run(host.id);
+    } finally { db.close(); }
+
+    daemon = await startFixture(dbPath);
+    const path = "remote-hosts/" + host.id;
+    await vi.waitFor(async () => {
+      expect(await (await request(path + "/state")).json()).toMatchObject({ state: "connected" });
+    }, timeout);
+    expect(fixture.connections()).toBe(1);
+  }, 20_000);
+
+  it("connects on PTY demand and coalesces simultaneous requests behind desktop authorization", async ({ onTestFinished }) => {
+    const fixture = await keyFixture();
+    onTestFinished(() => new Promise<void>(resolve => fixture.server.close(() => resolve())));
+    fixture.rememberHost();
+    const { host } = await (await request("remote-hosts", "POST", fixture.host)).json() as { host: { id: string } };
+    const path = `remote-hosts/${host.id}`;
+    expect((await request(path + "/connect?mode=demand", "POST", undefined, "")).status).toBe(403);
+    expect((await request(path + "/connect?mode=background", "POST", undefined, daemon.sshDesktop.pty)).status).toBe(403);
+    const pty = await authorized("pty");
+    pty.send({ type: "start", id: randomUUID(), channelId: "test_channel", hostId: host.id, cwd: "/", cols: 80, rows: 24 });
+    const requests = await Promise.all([
+      request(path + "/connect?mode=demand", "POST"),
+      request(path + "/connect?mode=background", "POST"),
+    ]);
+    expect(requests.map(response => response.status)).toEqual([200, 200]);
+    await pty.take("ready");
+    expect(fixture.connections()).toBe(1);
+    await request(path + "/disconnect", "POST");
+    expect(await (await request(path + "/connect?mode=background", "POST")).json()).toMatchObject({ state: "disconnected" });
+    expect(await (await request(path + "/connect?mode=demand", "POST")).json()).toMatchObject({ state: "connected" });
+    expect(fixture.connections()).toBe(2);
+  });
+
+  it.each(["unknown-key", "passphrase"] as const)("stops automatic %s authentication without opening a prompt", async (mode) => {
+    const fixture = await keyFixture(mode === "passphrase" ? randomUUID() : undefined);
+    onTestFinished(() => new Promise<void>(resolve => fixture.server.close(() => resolve())));
+    if (mode === "passphrase") fixture.rememberHost();
+    const { host } = await (await request("remote-hosts", "POST", fixture.host)).json() as { host: { id: string } };
+    const path = `remote-hosts/${host.id}/connect`;
+    const control = await authorized("control");
+    const failure = await fetch(daemon.baseUrl + "/api/v1/" + path + "?mode=demand", {
+      method: "POST", headers: { Authorization: "Bearer " + daemon.sshDesktop.control, "X-HaoAgent-Locale": "zh-CN" },
+    });
+    expect(failure.status).toBe(400);
+    expect(await failure.json()).toMatchObject({ error: expect.stringContaining(mode === "passphrase" ? "交互认证" : "指纹") });
+    const english = await fetch(daemon.baseUrl + "/api/v1/" + path + "?mode=demand", {
+      method: "POST", headers: { Authorization: "Bearer " + daemon.sshDesktop.control, "X-HaoAgent-Locale": "en-US" },
+    });
+    expect(english.status).toBe(400);
+    expect(await english.json()).toMatchObject({ error: expect.stringContaining(mode === "passphrase" ? "interactive authentication" : "fingerprint") });
+    expect(fixture.connections()).toBe(1);
+    expect(control.frames.filter(f => f.type === "ssh.credential_requested" || f.type === "ssh.host_key_verification_required")).toEqual([]);
+    expect((await request(path, "POST")).status).toBe(200);
+    await control.take(mode === "passphrase" ? "ssh.credential_requested" : "ssh.host_key_verification_required");
+  });
+
   it("allows Electron's file origin only with the desktop capability, and rejects web origins", async () => {
     const get = (origin: string, token?: string) => fetch(daemon.baseUrl + "/api/v1/remote-hosts", {
       headers: { Origin: origin, ...(token && { Authorization: "Bearer " + token }) },

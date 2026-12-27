@@ -319,8 +319,11 @@ export const api = {
     request<{ host: RemoteHost }>("/api/v1/remote-hosts/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify(input) }),
   deleteRemoteHost: (id: string) =>
     request<{ removed: boolean }>("/api/v1/remote-hosts/" + encodeURIComponent(id), { method: "DELETE" }),
-  connectRemoteHost: (id: string) =>
-    request<{ state: RemoteHostConnectionState }>("/api/v1/remote-hosts/" + encodeURIComponent(id) + "/connect", { method: "POST" }),
+  connectRemoteHost: (id: string, mode?: "background" | "demand") =>
+    request<{ state: RemoteHostConnectionState }>(
+      "/api/v1/remote-hosts/" + encodeURIComponent(id) + "/connect" + (mode ? `?mode=${mode}` : ""),
+      { method: "POST" },
+    ),
   disconnectRemoteHost: (id: string) =>
     request<{ state: RemoteHostConnectionState }>("/api/v1/remote-hosts/" + encodeURIComponent(id) + "/disconnect", { method: "POST" }),
   githubIssue: (input: GitHubIssueAction) =>

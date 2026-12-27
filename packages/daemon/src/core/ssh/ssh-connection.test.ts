@@ -35,6 +35,62 @@ function setup() {
 afterEach(() => vi.useRealTimers());
 
 describe("SSH connection lifecycle", () => {
+  it("shares a bounded automatic attempt and backs off after a network failure", async () => {
+    const { connection, clients } = setup();
+    connection.connect(true);
+    const pending = connection.waitUntilConnected();
+    connection.connect(true);
+    expect(connection.waitUntilConnected()).toBe(pending);
+    const failed = expect(pending).rejects.toMatchObject({ kind: "network" });
+    await vi.advanceTimersByTimeAsync(0);
+    clients[0].emit("error", { code: "ECONNREFUSED" });
+    await failed;
+    expect(() => connection.connect(true)).toThrow();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(clients).toHaveLength(1);
+    connection.connect(true);
+    const retry = connection.waitUntilConnected();
+    await vi.advanceTimersByTimeAsync(0);
+    clients[1].emit("ready");
+    await expect(retry).resolves.toMatchObject({ client: clients[1] });
+    clients[1].emit("close");
+    expect(connection.state).toBe("reconnecting");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(clients).toHaveLength(3);
+    connection.dispose();
+  });
+
+  it("times out configuration resolution and discards its late result", async () => {
+    const { connection, config, clients } = setup();
+    const gate = Promise.withResolvers<{ host: typeof host }>();
+    config.resolve.mockReturnValueOnce(gate.promise);
+    connection.connect(true);
+    const failed = expect(connection.waitUntilConnected()).rejects.toMatchObject({ kind: "network" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await failed;
+    expect(connection.state).toBe("reconnection-failed");
+    gate.resolve({ host });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clients).toEqual([]);
+  });
+
+  it("does not retry automatic authentication failures and still allows manual connection", async () => {
+    const { connection, clients } = setup();
+    connection.connect(true);
+    const failed = expect(connection.waitUntilConnected()).rejects.toMatchObject({ kind: "auth" });
+    await vi.advanceTimersByTimeAsync(0);
+    clients[0].emit("error", { level: "client-authentication" });
+    await failed;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(() => connection.connect(true)).toThrow();
+    expect(clients).toHaveLength(1);
+    connection.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    clients[1].emit("ready");
+    expect(connection.state).toBe("connected");
+    connection.dispose();
+  });
+
   it("fences a stale resolver and refuses events after disposal", async () => {
     const { connection, clients } = setup();
     connection.connect();

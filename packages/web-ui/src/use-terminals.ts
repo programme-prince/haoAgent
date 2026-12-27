@@ -76,7 +76,7 @@ export type ShellTab = Group & Pick<Pane, "title" | "status" | "pid" | "activity
 export interface RemoteTerminalContext {
   hostId?: string;
   host?: RemoteHostSummary;
-  onDisconnected?: (hostId: string, directory: string) => void;
+  onHostUnavailable?: () => void;
 }
 
 export function useTerminals(
@@ -279,11 +279,8 @@ export function useTerminals(
     if (!bridge || !channelId) return;
     if (remoteContext?.hostId) {
       const targetDir = directory || cwd || "/";
-      if (remoteContext.host?.state === "connected") {
-        createRemote(remoteContext.host, targetDir);
-      } else {
-        remoteContext.onDisconnected?.(remoteContext.hostId, targetDir);
-      }
+      if (remoteContext.host) createRemote(remoteContext.host, targetDir);
+      else remoteContext.onHostUnavailable?.();
       return;
     }
     if (!cwd || shell === "ssh") return;
@@ -292,7 +289,7 @@ export function useTerminals(
     select(id, !!expanded);
   }
   function createRemote(host: RemoteHostSummary, directory: string, options?: { persist?: boolean; leaseId?: string }) {
-    if (!bridge || !channelId || floating || child || host.state !== "connected") return;
+    if (!bridge || !channelId || floating || child) return;
     const persist = options?.persist ?? host.persistTerminals;
     const pane: Pane = {
       ...newPane("ssh"),

@@ -447,7 +447,7 @@
     "linkedHost": "Linked remote host",
     "connecting": "Connecting…",
     "notConnected": "Not connected",
-    "offlineHint": "You can view message history now. Connect to send messages, browse files, or open a remote terminal.",
+    "offlineHint": "Sending a message or opening a remote terminal will try to connect. Use Connect if the host requires authentication.",
     "connectingBtn": "Connecting…",
     "connect": "Connect",
     "hostSettings": "Host settings",

@@ -10,7 +10,7 @@ import { credentialValid, type SshCredentials } from "./ssh/ssh-auth.js";
 import { SshConfigResolver } from "./ssh/ssh-config-resolver.js";
 import { SshConnection, type SshConnectionCallbacks } from "./ssh/ssh-connection.js";
 import { SshHostKeys } from "./ssh/ssh-host-keys.js";
-import { SshError } from "./ssh/ssh-errors.js";
+import { cancelled, SshError } from "./ssh/ssh-errors.js";
 import { execRemoteGit, execRemoteGitClone } from "./ssh/ssh-git.js";
 import {
   createSshProcessTransport,
@@ -52,11 +52,14 @@ function decode(row: Record<string, unknown>): RemoteHost {
 
 function invalid(message: string): never { throw new SshError("config", message); }
 
+const MAX_CONNECTED_HOSTS = 8;
+
 export class RemoteHostStore {
   readonly config: SshConfigResolver;
   readonly leases: SshPtyLeaseStore;
   private readonly keys: SshHostKeys;
   private readonly connections = new Map<string, SshConnection>();
+  private readonly manuallyDisconnected = new Set<string>();
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly sessions = new Map<string, number>();
   private readonly sftpChannels = new Map<string, { client: Client; promise: Promise<SFTPWrapper> }>();
@@ -134,6 +137,7 @@ export class RemoteHostStore {
     const count = Number(refRow?.n ?? 0);
     if (count > 0) invalid(`仍有 ${count} 个远程项目引用此主机，请先移除项目`);
     this.release(id);
+    this.manuallyDisconnected.delete(id);
     this.keys.forget(host);
     this.db.prepare("DELETE FROM remote_hosts WHERE id = ?").run(id);
   }
@@ -165,7 +169,11 @@ export class RemoteHostStore {
     connection.setCredentials(input);
     if (!connection.active) {
       clearTimeout(this.idleTimers.get(id));
-      const timer = setTimeout(() => this.release(id), 10 * 60_000);
+      const timer = setTimeout(() => {
+        this.idleTimers.delete(id);
+        if (connection.active) connection.clearCredentials();
+        else this.release(id);
+      }, 10 * 60_000);
       this.idleTimers.set(id, timer.unref());
     }
   }
@@ -262,19 +270,55 @@ export class RemoteHostStore {
     });
   }
 
+  private availableConnection(host: RemoteHost) {
+    const id = host.id;
+    if (!this.connections.get(id)?.active && [...this.connections.values()].filter(c => c.active).length >= MAX_CONNECTED_HOSTS)
+      invalid("最多同时连接 8 台远程主机");
+    return this.getConnection(host);
+  }
+
   connect(id: string) {
     const host = this.find(id);
-    if (!this.connections.get(id)?.active && [...this.connections.values()].filter(c => c.active).length >= 8)
-      invalid("最多同时连接 8 台远程主机");
+    const connection = this.availableConnection(host);
     clearTimeout(this.idleTimers.get(id));
     this.idleTimers.delete(id);
-    this.getConnection(host).connect();
+    connection.connect();
+    this.manuallyDisconnected.delete(id);
     return this.summary(host);
   }
 
   disconnect(id: string) {
     this.find(id);
+    this.manuallyDisconnected.add(id);
     this.release(id);
+  }
+
+  async ensureConnected(id: string) {
+    const current = this.connections.get(id);
+    if (current?.state === "connected") return current.connectedClient();
+    const connection = current?.active ? current : this.availableConnection(this.find(id));
+    connection.connect(true);
+    const transport = await connection.waitUntilConnected();
+    if (transport.signal.aborted) throw cancelled();
+    this.manuallyDisconnected.delete(id);
+    return transport;
+  }
+
+  async connectInBackground(id: string): Promise<void> {
+    if (this.manuallyDisconnected.has(id)) return;
+    await this.ensureConnected(id);
+  }
+
+  connectReferencedHosts(): void {
+    // Projects have no archive state. Standalone session references only count while active.
+    const hosts = this.db.prepare(`
+      SELECT id FROM remote_hosts WHERE id IN (
+        SELECT host_id FROM projects WHERE host_id IS NOT NULL
+        UNION
+        SELECT host_id FROM channels WHERE host_id IS NOT NULL AND archived = 0
+      ) ORDER BY created_at, id
+    `).all() as { id: string }[];
+    for (const { id } of hosts) void this.connectInBackground(id).catch(() => {});
   }
 
   private release(id: string) {
@@ -286,8 +330,7 @@ export class RemoteHostStore {
   }
 
   async withSftp<T>(id: string, fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
-    const transport = this.connections.get(id)?.connectedClient();
-    if (!transport) throw new SshError("channel", "请先连接远程主机");
+    const transport = await this.ensureConnected(id);
     let entry = this.sftpChannels.get(id);
     if (!entry || entry.client !== transport.client) {
       const clear = () => {
@@ -329,8 +372,7 @@ export class RemoteHostStore {
     options?: { channelId?: string; cwd?: string; persist?: boolean; leaseId?: string }
   ): Promise<{ pty: SshPty; lease?: SshPtyLeaseRecord }> {
     const host = this.find(id);
-    const transport = this.connections.get(id)?.connectedClient();
-    if (!transport) throw new SshError("channel", "请先连接远程主机");
+    const transport = await this.ensureConnected(id);
     const count = this.sessions.get(id) ?? 0;
     if (count >= 16) throw new SshError("channel", "每台主机最多打开 16 个终端");
     this.sessions.set(id, count + 1);
@@ -392,50 +434,32 @@ export class RemoteHostStore {
     this.find(id);
     const existing = this.leases.get(leaseId);
     if (!existing || existing.hostId !== id) return false;
-    const transport = this.connections.get(id)?.connectedClient();
-    if (transport && existing.relayMode === "tmux") {
-      await killRemoteTmuxSession(transport.client, transport.signal, existing.sessionName);
-    } else if (existing.relayMode === "tmux") {
-      // Host is not connected: best-effort one-shot connect so the remote tmux
-      // session is still killed instead of leaking on the remote host.
+    if (existing.relayMode === "tmux") {
+      const connected = this.connections.get(id)?.state === "connected";
       try {
-        const host = this.find(id);
-        const connection = this.getConnection(host);
-        if (!connection.active) connection.connect();
-        const deadline = Date.now() + 20_000;
-        while (
-          Date.now() < deadline &&
-          (connection.state === "connecting" || connection.state === "reconnecting")
-        ) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-        }
-        const fresh = this.connections.get(id)?.connectedClient();
-        if (fresh) await killRemoteTmuxSession(fresh.client, fresh.signal, existing.sessionName);
-        // Restore the pre-call state: this path only runs when the host was disconnected.
-        if (!connection.active) this.release(id);
-      } catch {
-        // Unreachable host: nothing more we can do here.
+        const transport = await this.ensureConnected(id);
+        await killRemoteTmuxSession(transport.client, transport.signal, existing.sessionName);
+      } catch (error) {
+        // Preserve best-effort cleanup when the host was already offline.
+        if (connected) throw error;
       }
     }
     this.leases.markTerminated(leaseId);
     return true;
   }
 
-  execGit(id: string, cwd: string, args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }): Promise<string> {
-    const transport = this.connections.get(id)?.connectedClient();
-    if (!transport) return Promise.reject(new SshError("channel", "请先连接远程主机"));
+  async execGit(id: string, cwd: string, args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }): Promise<string> {
+    const transport = await this.ensureConnected(id);
     return execRemoteGit(transport.client, transport.signal, cwd, args, options);
   }
 
-  gitClone(id: string, parentDir: string, url: string, name?: string): Promise<{ path: string; name: string }> {
-    const transport = this.connections.get(id)?.connectedClient();
-    if (!transport) return Promise.reject(new SshError("channel", "请先连接远程主机"));
+  async gitClone(id: string, parentDir: string, url: string, name?: string): Promise<{ path: string; name: string }> {
+    const transport = await this.ensureConnected(id);
     return execRemoteGitClone(transport.client, transport.signal, parentDir, url, name);
   }
 
-  createProcessTransport(id: string): ProcessTransport {
-    const transport = this.connections.get(id)?.connectedClient();
-    if (!transport) throw new SshError("channel", "请先连接远程主机");
+  async createProcessTransport(id: string): Promise<ProcessTransport> {
+    const transport = await this.ensureConnected(id);
     return createSshProcessTransport(transport.client, transport.signal, id,
       () => this.shellEnvs.get(transport.signal)?.value);
   }
@@ -463,9 +487,8 @@ export class RemoteHostStore {
     return entry.promise;
   }
 
-  probeRuntimes(id: string, refresh = false): Promise<RemoteRuntimesProbeResult> {
-    const transport = this.connections.get(id)?.connectedClient();
-    if (!transport) return Promise.reject(new SshError("channel", "请先连接远程主机"));
+  async probeRuntimes(id: string, refresh = false): Promise<RemoteRuntimesProbeResult> {
+    const transport = await this.ensureConnected(id);
     const { client, signal } = transport;
     const cached = this.runtimeProbes.get(signal);
     if (!refresh && cached && cached.expires > Date.now()) return cached.result;
@@ -480,32 +503,29 @@ export class RemoteHostStore {
     return result;
   }
 
-  openReverseTunnel(id: string, localPort: number): Promise<SshReverseHttpTunnel> {
-    const transport = this.connections.get(id)?.connectedClient();
-    if (!transport) return Promise.reject(new SshError("channel", "请先连接远程主机"));
+  async openReverseTunnel(id: string, localPort: number): Promise<SshReverseHttpTunnel> {
+    const transport = await this.ensureConnected(id);
     return openSshReverseHttpTunnel(transport.client, transport.signal, localPort);
   }
 
-  execCommand(
+  async execCommand(
     id: string,
     cwd: string,
     command: string,
     options?: { timeoutMs?: number; maxBuffer?: number }
   ): Promise<RemoteShellExecResult> {
-    const transport = this.connections.get(id)?.connectedClient();
-    if (!transport) return Promise.reject(new SshError("channel", "请先连接远程主机"));
+    const transport = await this.ensureConnected(id);
     return execRemoteShellCommand(transport.client, transport.signal, cwd, command, options);
   }
 
-  searchFiles(
+  async searchFiles(
     id: string,
     rootDir: string,
     query: string,
     subPath?: string,
     maxResults?: number
   ): Promise<{ matches: string[]; truncated: boolean }> {
-    const transport = this.connections.get(id)?.connectedClient();
-    if (!transport) return Promise.reject(new SshError("channel", "请先连接远程主机"));
+    const transport = await this.ensureConnected(id);
     return searchRemoteWorkspace(transport.client, transport.signal, rootDir, query, subPath, maxResults);
   }
 
