@@ -400,6 +400,9 @@
     "manageGroupMembers": "Manage members"
   },
   "message": {
+    "loadEarlier": "Load earlier messages",
+    "loadingEarlier": "Loading earlier messages…",
+    "loadEarlierFailed": "Couldn't load earlier messages. Try again.",
     "sideChatTitle": "Start a side chat from this message",
     "senderMe": "Me",
     "senderSystem": "System",

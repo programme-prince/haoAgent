@@ -5222,7 +5222,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (around) return sendJson(res, 200, { messages: collabEngine.messageContext(channelId, around) });
           const limit = Number(url.searchParams.get("limit") || 100);
           const includeGroupReplies = url.searchParams.get("includeGroupReplies") === "1";
-          return sendJson(res, 200, { messages: collabEngine.listMessages(channelId, limit, includeGroupReplies) });
+          const before = url.searchParams.get("before") || undefined;
+          return sendJson(res, 200, collabEngine.listMessagesPage(channelId, { limit, before, includeGroupReplies }));
         }
         if (action === "messages" && req.method === "POST") {
           const body = SendMessageInputSchema.parse(await readJsonBody(req));

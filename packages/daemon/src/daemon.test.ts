@@ -37,6 +37,71 @@ describe("haoAgent Daemon end-to-end", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it("paginates message history by an exclusive cursor and bounds the page size", async () => {
+    const group = daemon.collabEngine.createChannel({ type: "group", name: "History", memberBotIds: [] });
+    const other = daemon.collabEngine.createChannel({ type: "group", name: "Other", memberBotIds: [] });
+    const ids = Array.from({ length: 205 }, (_, index) => `msg_${String(index).padStart(3, "0")}`);
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      const insert = db.prepare(`INSERT INTO messages (id, channel_id, trace_id, sender_type, created_at, updated_at)
+        VALUES (?, ?, 'trace', 'user', '2026-01-01', '2026-01-01')`);
+      for (const id of ids) insert.run(id, group.id);
+      insert.run("msg_other", other.id);
+    } finally {
+      db.close();
+    }
+    const endpoint = `${daemon.baseUrl}/api/v1/channels/${group.id}/messages`;
+    const list = async (query = "") => {
+      const response = await fetch(endpoint + query);
+      expect(response.status).toBe(200);
+      const body = await response.json() as { messages: Array<{ id: string }>; hasMore: boolean };
+      return { ids: body.messages.map(({ id }) => id), hasMore: body.hasMore };
+    };
+    const latest = await list();
+    expect(latest).toEqual({ ids: ids.slice(105), hasMore: true });
+    const older = await list(`?before=${latest.ids[0]}`);
+    expect(older).toEqual({ ids: ids.slice(5, 105), hasMore: true });
+    const first = await list(`?before=${older.ids[0]}`);
+    expect(first).toEqual({ ids: ids.slice(0, 5), hasMore: false });
+    expect([...first.ids, ...older.ids, ...latest.ids]).toEqual(ids);
+    expect(await list(`?before=${first.ids[0]}`)).toEqual({ ids: [], hasMore: false });
+    expect(await list("?limit=500")).toEqual({ ids: ids.slice(5), hasMore: true });
+    expect(await list("?limit=-1")).toEqual({ ids: ids.slice(-1), hasMore: true });
+    expect(await list("?limit=2.7")).toEqual({ ids: ids.slice(-2), hasMore: true });
+    expect(await list("?limit=invalid")).toEqual(latest);
+    expect(daemon.collabEngine.listMessages(group.id, 1000)).toHaveLength(205);
+
+    const context = await fetch(`${endpoint}?around=msg_004`);
+    expect((await context.json()).messages.map(({ id }: { id: string }) => id)).toEqual(ids.slice(0, 13));
+  });
+
+  it("extends history pages to group reply parents and computes hasMore from the expanded boundary", async () => {
+    const group = daemon.collabEngine.createChannel({ type: "group", name: "Replies", memberBotIds: [] });
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      const insert = db.prepare(`INSERT INTO messages
+        (id, channel_id, trace_id, sender_type, parent_message_id, group_reply_mode, created_at, updated_at)
+        VALUES (?, ?, 'trace', ?, ?, ?, '2026-01-01', '2026-01-01')`);
+      insert.run("msg_01", group.id, "user", null, null);
+      insert.run("msg_02", group.id, "user", null, null);
+      insert.run("msg_03", group.id, "bot", "msg_01", "parallel");
+      insert.run("msg_04", group.id, "user", null, null);
+      insert.run("msg_05", group.id, "bot", "msg_04", "parallel");
+    } finally {
+      db.close();
+    }
+    const engine = daemon.collabEngine;
+    const compact = (page: ReturnType<typeof engine.listMessagesPage>) => ({
+      ids: page.messages.map(({ id }) => id), hasMore: page.hasMore,
+    });
+    const newest = engine.listMessagesPage(group.id, { limit: 1, includeGroupReplies: true });
+    const earlier = engine.listMessagesPage(group.id, { before: newest.messages[0].id, limit: 2, includeGroupReplies: true });
+    expect(compact(newest)).toEqual({ ids: ["msg_04", "msg_05"], hasMore: true });
+    expect(compact(earlier)).toEqual({ ids: ["msg_01", "msg_02", "msg_03"], hasMore: false });
+    expect(compact(engine.listMessagesPage(group.id, { before: "msg_04", limit: 2 })))
+      .toEqual({ ids: ["msg_02", "msg_03"], hasMore: true });
+  });
+
   it("deletes the home DM without deleting its bot or children and only recreates it on demand", async () => {
     const bot = daemon.botRegistry.createBot({ id: "home", name: "Home", role: "", persona: "", avatar: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });

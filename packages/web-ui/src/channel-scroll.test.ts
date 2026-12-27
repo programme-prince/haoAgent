@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   BOTTOM_STICK_THRESHOLD_PX,
   captureChannelScrollSnapshot,
+  captureHistoryPrependScroll,
   isNearBottom,
+  resolveHistoryPrependScrollTop,
   resolveRestoredScrollTop,
   type ScrollableElementLike,
 } from "./channel-scroll.js";
@@ -170,5 +172,23 @@ describe("channel-scroll", () => {
       targetTop: 900,
       atBottom: false,
     });
+  });
+
+  it("keeps the message under the viewport after prepending, even when the user began near the bottom", () => {
+    const before = createMockContainer({ scrollHeight: 620, clientHeight: 600, scrollTop: 0,
+      messages: [{ id: "m2", topInContent: 40, height: 500 }] });
+    const snapshot = captureHistoryPrependScroll(before);
+    const after = createMockContainer({ scrollHeight: 1520, clientHeight: 600, scrollTop: 740,
+      messages: [{ id: "m1", topInContent: 24, height: 700 }, { id: "m2", topInContent: 780, height: 500 }] });
+    expect(snapshot.atBottom).toBe(false);
+    // The browser may already have anchored the message. Growth below it must not be added to scrollTop.
+    expect(resolveHistoryPrependScrollTop(after, snapshot)).toBe(740);
+  });
+
+  it("uses the scroll height difference when the previous message anchor disappears", () => {
+    const before = createMockContainer({ scrollHeight: 1000, clientHeight: 600, scrollTop: 55,
+      messages: [{ id: "m2", topInContent: 50, height: 500 }] });
+    const after = createMockContainer({ scrollHeight: 1400, clientHeight: 600, scrollTop: 55, messages: [] });
+    expect(resolveHistoryPrependScrollTop(after, captureHistoryPrependScroll(before))).toBe(455);
   });
 });

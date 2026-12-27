@@ -2035,6 +2035,10 @@ body,
   gap: 18px;
 }
 
+.chat-load-earlier {
+  align-self: center;
+}
+
 /* 聊天外观的运行时覆盖规则统一放在文件末尾，见「设置 → 外观 → 聊天外观」。 */
 
 /* ── Session Change Summary ──────────────────────────────── */
