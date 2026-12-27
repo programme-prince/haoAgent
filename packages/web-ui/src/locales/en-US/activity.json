@@ -408,8 +408,9 @@
     "aria": "Next step suggestions",
     "label": "Suggested next",
     "loading": "Generating suggestions…",
-    "chipTitleWithReason": "Based on: {{reason}}\nClick to fill the composer; edit before sending",
-    "chipTitle": "Click to fill the composer; edit before sending",
+    "chipTitleWithReason": "Based on: {{reason}}\n{{action}}",
+    "chipTitle": "Click to add to the draft",
+    "chipRemove": "Click again to remove the selection",
     "refresh": "Regenerate suggestions",
     "dismiss": "Dismiss suggestions"
   },

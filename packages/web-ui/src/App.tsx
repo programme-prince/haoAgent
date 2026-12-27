@@ -8034,6 +8034,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                 {composerAssistPrefs.suggestions && (composerAssist.suggestionsLoading || composerAssist.suggestions.length > 0) && (
                   <ComposerSuggestions
                     suggestions={composerAssist.suggestions}
+                    selectedSuggestions={composerAssist.selectedSuggestions}
                     loading={composerAssist.suggestionsLoading}
                     onPick={composerAssist.pickSuggestion}
                     onDismiss={composerAssist.dismissSuggestions}
