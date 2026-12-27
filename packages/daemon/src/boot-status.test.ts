@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_STARTUP_ANIMATION_PREFERENCES,
   INTERACTIVE_RUNTIME_TYPES,
@@ -176,5 +176,139 @@ describe("daemon boot status telemetry & startupAnimation settings", () => {
     expect(maxActive).toBe(2);
     expect(started.slice(0, INTERACTIVE_RUNTIME_TYPES.length)).toEqual([...INTERACTIVE_RUNTIME_TYPES]);
     expect(checked.length).toBeGreaterThanOrEqual(INTERACTIVE_RUNTIME_TYPES.length);
+  });
+
+  it("probes only requested types when onlyTypes is specified", async () => {
+    const manager = new RuntimeManager();
+    const called: RuntimeType[] = [];
+    for (const type of [...INTERACTIVE_RUNTIME_TYPES, "acp", "pty", "mock"] as const) {
+      manager.register({
+        type,
+        capabilities: manager.getCapabilities(type),
+        checkHealth: async () => {
+          called.push(type);
+          return { type, available: true, version: "1.0.0" };
+        },
+        createSession: async () => {
+          throw new Error("not used");
+        },
+      });
+    }
+
+    const res = await manager.checkAllHealth(undefined, {
+      checkUpdates: false,
+      onlyTypes: INTERACTIVE_RUNTIME_TYPES,
+    });
+    expect(res.map((r) => r.type)).toEqual([...INTERACTIVE_RUNTIME_TYPES]);
+    expect(called).toEqual([...INTERACTIVE_RUNTIME_TYPES]);
+    expect(called).not.toContain("acp");
+    expect(called).not.toContain("pty");
+  });
+
+  it("single-flights /api/v1/runtimes/health onto active interactive warmup and defers non-interactive probes", async () => {
+    let releaseInteractive!: () => void;
+    let releaseNonInteractive!: () => void;
+    const interactiveGate = new Promise<void>((resolve) => {
+      releaseInteractive = resolve;
+    });
+    const nonInteractiveGate = new Promise<void>((resolve) => {
+      releaseNonInteractive = resolve;
+    });
+    const calls: Array<{ onlyTypes?: readonly RuntimeType[] }> = [];
+    let cachedItems: RuntimeHealthInfo[] = [];
+    const spy = vi
+      .spyOn(RuntimeManager.prototype, "checkAllHealth")
+      .mockImplementation(async function (this: RuntimeManager, _overrides, options) {
+        calls.push({ onlyTypes: options?.onlyTypes });
+        const types = options?.onlyTypes ?? [...INTERACTIVE_RUNTIME_TYPES, "acp", "pty", "mock"];
+        const isInteractivePass = types.every((t) =>
+          (INTERACTIVE_RUNTIME_TYPES as readonly string[]).includes(t)
+        );
+        if (isInteractivePass) {
+          for (const t of types) options?.onItemStarted?.(t);
+          await interactiveGate;
+          const items: RuntimeHealthInfo[] = types.map((type) => ({
+            type,
+            available: true,
+            version: "1.2.3",
+          }));
+          cachedItems = items;
+          for (const info of items) options?.onItemChecked?.(info, 12);
+          return items;
+        }
+        await nonInteractiveGate;
+        return types.map((type) => ({ type, available: false }));
+      });
+    const cachedSpy = vi
+      .spyOn(RuntimeManager.prototype, "getCachedHealth")
+      .mockImplementation(() => cachedItems);
+    const refreshVersionsSpy = vi
+      .spyOn(RuntimeManager.prototype, "refreshLatestVersions")
+      .mockResolvedValue(false);
+
+    try {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-boot-singleflight-"));
+      daemon = await startDaemonServer({
+        port: 0,
+        dataDir: tmpDir,
+        dbPath: path.join(tmpDir, "haoagent.db"),
+        seedDefaults: false,
+        watchMemoryFiles: false,
+        warmupRuntimes: true,
+      });
+
+      // Exactly one warmup sweep launched for interactive types only.
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.onlyTypes).toEqual([...INTERACTIVE_RUNTIME_TYPES]);
+
+      // Track when both GET /runtimes/health handlers have actually entered the route.
+      let entered = 0;
+      const bothEntered = new Promise<void>((resolve) => {
+        const orig = daemon!.aiAccountStore.getSnapshot.bind(daemon!.aiAccountStore);
+        vi.spyOn(daemon!.aiAccountStore, "getSnapshot").mockImplementation(async () => {
+          entered += 1;
+          if (entered >= 2) resolve();
+          return orig();
+        });
+      });
+
+      // Two concurrent GET /runtimes/health requests must wait on the SAME warmup task.
+      const p1 = fetch(`${daemon.baseUrl}/api/v1/runtimes/health`).then((r) => r.json());
+      const p2 = fetch(`${daemon.baseUrl}/api/v1/runtimes/health`).then((r) => r.json());
+      await bothEntered;
+      expect(calls).toHaveLength(1);
+
+      releaseInteractive();
+      const [b1, b2] = (await Promise.all([p1, p2])) as Array<{ runtimes: RuntimeHealthInfo[] }>;
+      expect(b1.runtimes.map((r) => r.type)).toEqual([...INTERACTIVE_RUNTIME_TYPES]);
+      expect(b2.runtimes.map((r) => r.type)).toEqual([...INTERACTIVE_RUNTIME_TYPES]);
+
+      // Boot status is already done even though non-interactive background probe is still blocked.
+      const status = (await fetch(`${daemon.baseUrl}/api/v1/boot/status`).then((r) =>
+        r.json()
+      )) as BootStatusResponse;
+      expect(status.runtimesWarmupStatus).toBe("done");
+      expect(status.summary).toEqual({
+        total: INTERACTIVE_RUNTIME_TYPES.length,
+        completed: INTERACTIVE_RUNTIME_TYPES.length,
+        available: INTERACTIVE_RUNTIME_TYPES.length,
+      });
+
+      // A third GET arriving while non-interactive background probe is still blocked
+      // must return immediately from cache without invoking checkAllHealth.
+      const b3 = (await fetch(`${daemon.baseUrl}/api/v1/runtimes/health`).then((r) =>
+        r.json()
+      )) as { runtimes: RuntimeHealthInfo[] };
+      expect(b3.runtimes.map((r) => r.type)).toEqual([...INTERACTIVE_RUNTIME_TYPES]);
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.onlyTypes).not.toContain("codex-app");
+
+      releaseNonInteractive();
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      spy.mockRestore();
+      cachedSpy.mockRestore();
+      refreshVersionsSpy.mockRestore();
+    }
   });
 });

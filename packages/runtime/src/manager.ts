@@ -674,8 +674,18 @@ export class RuntimeManager {
     return adapter.readContextUsage(mergedEnv ? { ...options, env: mergedEnv } : options);
   }
 
-  getCachedHealth(): RuntimeHealthInfo[] {
-    return Array.from(this.lastHealthCache.values());
+  getCachedHealth(types?: readonly RuntimeType[]): RuntimeHealthInfo[] {
+    if (!types) return Array.from(this.lastHealthCache.values());
+    const result: RuntimeHealthInfo[] = [];
+    for (const type of types) {
+      const cached = this.lastHealthCache.get(type);
+      if (cached) result.push(cached);
+    }
+    return result;
+  }
+
+  getRegisteredTypes(): RuntimeType[] {
+    return Array.from(this.adapters.keys());
   }
 
   getAdapter(type: RuntimeType): AgentRuntimeAdapter {
@@ -1092,24 +1102,30 @@ export class RuntimeManager {
       allowStale?: boolean;
       onRevalidated?: () => void;
       prioritizeTypes?: readonly RuntimeType[];
+      onlyTypes?: readonly RuntimeType[];
       onItemStarted?: (type: RuntimeType) => void;
       onItemChecked?: (info: RuntimeHealthInfo, elapsedMs: number) => void;
     }
   ): Promise<RuntimeHealthInfo[]> {
     const revalidations: Array<Promise<unknown>> = [];
     const registeredTypes = Array.from(this.adapters.keys());
+    const baseTypes =
+      options?.onlyTypes !== undefined
+        ? Array.from(new Set(options.onlyTypes.filter((t) => this.adapters.has(t))))
+        : registeredTypes;
+    const baseTypeSet = new Set(baseTypes);
     const prioritized =
       options?.prioritizeTypes && options.prioritizeTypes.length > 0
-        ? Array.from(new Set(options.prioritizeTypes.filter((t) => this.adapters.has(t))))
+        ? Array.from(new Set(options.prioritizeTypes.filter((t) => baseTypeSet.has(t))))
         : [];
     const prioritizedSet = new Set(prioritized);
     const orderedTypes =
       prioritized.length > 0
         ? [
             ...prioritized,
-            ...registeredTypes.filter((t) => !prioritizedSet.has(t)),
+            ...baseTypes.filter((t) => !prioritizedSet.has(t)),
           ]
-        : registeredTypes;
+        : baseTypes;
     const results = await mapWithConcurrency(
       orderedTypes,
       HEALTH_CHECK_CONCURRENCY,

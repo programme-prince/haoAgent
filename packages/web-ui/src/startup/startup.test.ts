@@ -23,6 +23,7 @@ import {
   computeBootProgressPercent,
   createInitialBootTelemetry,
   evaluateBootGate,
+  markBootWarmupDone,
   mergeBootProgressEvent,
   mergeBootSnapshot,
   shouldMountAppOnBoot,
@@ -327,6 +328,54 @@ describe("boot telemetry monotonic merge and progress", () => {
         summary: { total: 6, completed: 0, available: 0 },
       })
     ).toBe(100);
+
+    expect(
+      computeBootProgressPercent({
+        daemonReady: true,
+        coreLoaded: true,
+        waitForRuntimes: true,
+        summary: { total: 6, completed: 6, available: 5 },
+        runtimesWarmupDone: true,
+        appRuntimesLoaded: false,
+      })
+    ).toBe(99);
+  });
+
+  it("applies health results monotonically when markBootWarmupDone receives runtimes", () => {
+    const initial = createInitialBootTelemetry();
+    const updated = markBootWarmupDone(initial, [
+      {
+        type: INTERACTIVE_RUNTIME_TYPES[0]!,
+        displayName: "First",
+        description: "",
+        available: true,
+        version: "2.3.4",
+        authStatus: "authenticated",
+        models: [],
+        isDebug: false,
+      },
+      {
+        type: INTERACTIVE_RUNTIME_TYPES[1]!,
+        displayName: "Second",
+        description: "",
+        available: false,
+        models: [],
+        isDebug: false,
+      },
+    ]);
+    expect(updated.runtimesWarmupStatus).toBe("done");
+    expect(updated.runtimes[0]).toMatchObject({
+      type: INTERACTIVE_RUNTIME_TYPES[0],
+      status: "available",
+      version: "2.3.4",
+      authStatus: "authenticated",
+    });
+    expect(updated.runtimes[1]).toMatchObject({
+      type: INTERACTIVE_RUNTIME_TYPES[1],
+      status: "unavailable",
+    });
+    expect(updated.summary.available).toBe(1);
+    expect(updated.summary.completed).toBe(2);
   });
 });
 
@@ -338,6 +387,7 @@ describe("three-gate boot evaluator", () => {
     coreLoaded: true,
     waitForRuntimes: true,
     runtimesWarmupDone: true,
+    appRuntimesLoaded: true,
     skipRequested: false,
     hasDaemonError: false,
     slowWaitDismissed: false,
@@ -350,15 +400,65 @@ describe("three-gate boot evaluator", () => {
     expect(evaluateBootGate({ ...base, elapsedMs: 1500 })).toBe("reveal");
   });
 
-  it("waits for runtimes warmup when waitForRuntimes is enabled until 8s cap", () => {
+  it("does not auto-reveal at 8s when runtimes warmup or App runtime state is not ready", () => {
     expect(
-      evaluateBootGate({ ...base, elapsedMs: 2000, runtimesWarmupDone: false })
+      evaluateBootGate({ ...base, elapsedMs: 2000, runtimesWarmupDone: false, appRuntimesLoaded: false })
     ).toBe("playing");
     expect(
-      evaluateBootGate({ ...base, elapsedMs: 2000, runtimesWarmupDone: false, waitForRuntimes: false })
+      evaluateBootGate({ ...base, elapsedMs: 2000, runtimesWarmupDone: true, appRuntimesLoaded: false })
+    ).toBe("playing");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: 2000,
+        runtimesWarmupDone: false,
+        appRuntimesLoaded: false,
+        waitForRuntimes: false,
+      })
     ).toBe("reveal");
     expect(
       evaluateBootGate({ ...base, elapsedMs: STARTUP_MAX_TIMEOUT_MS, runtimesWarmupDone: false })
+    ).toBe("slow_wait");
+    expect(
+      evaluateBootGate({ ...base, elapsedMs: STARTUP_MAX_TIMEOUT_MS, appRuntimesLoaded: false })
+    ).toBe("slow_wait");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_MAX_TIMEOUT_MS + 2000,
+        runtimesWarmupDone: false,
+        slowWaitDismissed: true,
+      })
+    ).toBe("playing");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_MAX_TIMEOUT_MS + 2500,
+        runtimesWarmupDone: true,
+        appRuntimesLoaded: true,
+        slowWaitDismissed: true,
+      })
+    ).toBe("reveal");
+  });
+
+  it("does not auto-reveal at 8s when waitForRuntimes is false but coreLoaded is still false", () => {
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_MAX_TIMEOUT_MS,
+        coreLoaded: false,
+        waitForRuntimes: false,
+      })
+    ).toBe("slow_wait");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_MAX_TIMEOUT_MS + 1000,
+        coreLoaded: true,
+        waitForRuntimes: false,
+        runtimesWarmupDone: false,
+        appRuntimesLoaded: false,
+      })
     ).toBe("reveal");
   });
 
@@ -384,6 +484,16 @@ describe("three-gate boot evaluator", () => {
         isDesktop: false,
       })
     ).toBe("error");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_BROWSER_ERROR_TIMEOUT_MS,
+        daemonReady: true,
+        coreLoaded: true,
+        runtimesWarmupDone: false,
+        isDesktop: false,
+      })
+    ).toBe("slow_wait");
   });
 
   it("shows error when daemon_error is active and auto-recovers when daemonReady flips true", () => {
@@ -395,12 +505,30 @@ describe("three-gate boot evaluator", () => {
     ).toBe("reveal");
   });
 
-  it("handles skip requests cleanly", () => {
+  it("allows immediate user skip/force-enter even when runtimes are still pending", () => {
     expect(
       evaluateBootGate({ ...base, skipRequested: true, coreLoaded: false })
     ).toBe("skip_waiting");
     expect(
-      evaluateBootGate({ ...base, skipRequested: true, daemonReady: true, coreLoaded: true })
+      evaluateBootGate({
+        ...base,
+        skipRequested: true,
+        daemonReady: true,
+        coreLoaded: true,
+        runtimesWarmupDone: false,
+        appRuntimesLoaded: false,
+      })
+    ).toBe("reveal_fast");
+    expect(
+      evaluateBootGate({
+        ...base,
+        elapsedMs: STARTUP_MAX_TIMEOUT_MS,
+        daemonReady: true,
+        coreLoaded: false,
+        runtimesWarmupDone: false,
+        appRuntimesLoaded: false,
+        forceEnter: true,
+      })
     ).toBe("reveal_fast");
   });
 });

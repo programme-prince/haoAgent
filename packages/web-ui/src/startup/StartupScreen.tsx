@@ -85,6 +85,7 @@ export interface StartupScreenProps {
   daemonReady: boolean;
   daemonError?: Extract<DesktopBootStagePayload, { stage: "daemon_error" }> | null;
   coreLoaded: boolean;
+  appRuntimesLoaded: boolean;
   telemetry: BootTelemetryState;
   isDesktop: boolean;
   previewMode?: boolean;
@@ -100,6 +101,7 @@ export function StartupScreen({
   daemonReady,
   daemonError,
   coreLoaded,
+  appRuntimesLoaded,
   telemetry,
   isDesktop,
   previewMode = false,
@@ -256,6 +258,7 @@ export function StartupScreen({
   const effectiveDaemonReady = previewMode ? elapsedMs >= 260 : daemonReady;
   const effectiveCoreLoaded = previewMode ? elapsedMs >= 520 : coreLoaded;
   const effectiveWarmupDone = effectiveTelemetry.runtimesWarmupStatus === "done";
+  const effectiveAppRuntimesLoaded = previewMode ? effectiveWarmupDone : appRuntimesLoaded;
 
   const rawProgress = computeBootProgressPercent({
     daemonReady: effectiveDaemonReady,
@@ -263,6 +266,7 @@ export function StartupScreen({
     waitForRuntimes: prefs.waitForRuntimes,
     summary: effectiveTelemetry.summary,
     runtimesWarmupDone: effectiveWarmupDone,
+    appRuntimesLoaded: effectiveAppRuntimesLoaded,
   });
 
   useEffect(() => {
@@ -270,13 +274,6 @@ export function StartupScreen({
   }, [rawProgress]);
 
   const progress = exitMode ? 100 : maxProgress;
-
-  // Reset slow-wait dismissal if daemon later reports ready.
-  useEffect(() => {
-    if (daemonReady && slowWaitDismissed) {
-      setSlowWaitDismissed(false);
-    }
-  }, [daemonReady, slowWaitDismissed]);
 
   const decision = useMemo(
     () =>
@@ -287,6 +284,7 @@ export function StartupScreen({
         coreLoaded: effectiveCoreLoaded,
         waitForRuntimes: prefs.waitForRuntimes,
         runtimesWarmupDone: effectiveWarmupDone,
+        appRuntimesLoaded: effectiveAppRuntimesLoaded,
         skipRequested,
         hasDaemonError: !previewMode && Boolean(daemonError),
         slowWaitDismissed,
@@ -300,6 +298,7 @@ export function StartupScreen({
       effectiveCoreLoaded,
       prefs.waitForRuntimes,
       effectiveWarmupDone,
+      effectiveAppRuntimesLoaded,
       skipRequested,
       previewMode,
       daemonError,
@@ -395,12 +394,24 @@ export function StartupScreen({
     }
   };
 
+  const slowPhase: "daemon" | "workspace" | "runtimes" = !effectiveDaemonReady
+    ? "daemon"
+    : !effectiveCoreLoaded
+      ? "workspace"
+      : "runtimes";
+
   const subtitle = (() => {
     if (decision === "error") return t("startup.stage.error");
-    if (decision === "slow_wait") return t("startup.stage.slow");
+    if (decision === "slow_wait") {
+      if (slowPhase === "workspace") return t("startup.stage.slowWorkspace");
+      if (slowPhase === "runtimes") return t("startup.stage.slowRuntimes");
+      return t("startup.stage.slow");
+    }
     if (!effectiveDaemonReady) return t("startup.stage.daemon");
     if (!effectiveCoreLoaded) return t("startup.stage.workspace");
-    if (prefs.waitForRuntimes && !effectiveWarmupDone) return t("startup.stage.runtimes");
+    if (prefs.waitForRuntimes && (!effectiveWarmupDone || !effectiveAppRuntimesLoaded)) {
+      return t("startup.stage.runtimes");
+    }
     return t("startup.stage.ready");
   })();
 
@@ -408,8 +419,11 @@ export function StartupScreen({
     const { available, completed, total } = effectiveTelemetry.summary;
     if (!effectiveDaemonReady) return t("startup.telemetry.connectingDaemon");
     if (!effectiveCoreLoaded) return t("startup.telemetry.loadingWorkspace");
-    if (completed < total && prefs.waitForRuntimes) {
+    if (prefs.waitForRuntimes && completed < total) {
       return t("startup.telemetry.probing", { completed, total, available });
+    }
+    if (prefs.waitForRuntimes && !effectiveAppRuntimesLoaded) {
+      return t("startup.telemetry.applyingRuntimes");
     }
     return t("startup.telemetry.ready", { count: available });
   })();
@@ -542,7 +556,13 @@ export function StartupScreen({
           <div className="hao-startup-prompt-wrap">
             <PromptCard
               label={t("startup.slow.cardLabel")}
-              heading={t("startup.slow.title")}
+              heading={
+                slowPhase === "workspace"
+                  ? t("startup.slow.workspaceTitle")
+                  : slowPhase === "runtimes"
+                    ? t("startup.slow.runtimesTitle")
+                    : t("startup.slow.title")
+              }
               secondaryAction={
                 <button
                   type="button"
@@ -565,7 +585,13 @@ export function StartupScreen({
                 </button>
               }
             >
-              <p className="question-detail">{t("startup.slow.description")}</p>
+              <p className="question-detail">
+                {slowPhase === "workspace"
+                  ? t("startup.slow.workspaceDescription")
+                  : slowPhase === "runtimes"
+                    ? t("startup.slow.runtimesDescription")
+                    : t("startup.slow.description")}
+              </p>
             </PromptCard>
           </div>
         )}

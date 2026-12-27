@@ -397,19 +397,26 @@
       "runtimes": "Probing local agent runtimes…",
       "ready": "All set",
       "slow": "Core services are taking longer than usual…",
+      "slowWorkspace": "Workspace data is taking longer than usual…",
+      "slowRuntimes": "Local agent runtime checks are taking longer than usual…",
       "error": "Core services failed to start"
     },
     "telemetry": {
       "connectingDaemon": "daemon.init // establishing connection to core service",
       "loadingWorkspace": "workspace.sync // hydrating sessions and workspace state",
       "probing": "runtime.probe // {{completed}}/{{total}} checked ({{available}} available)",
+      "applyingRuntimes": "runtime.sync // syncing runtime health to the workbench",
       "ready_one": "boot.complete // {{count}} agent runtime ready",
       "ready_other": "boot.complete // {{count}} agent runtimes ready"
     },
     "slow": {
       "cardLabel": "Slow startup",
       "title": "Core service is still starting",
-      "description": "First-run migrations or security scans can take longer than usual. You can keep waiting and enter automatically when ready."
+      "description": "First-run migrations or security scans can take longer than usual. You can keep waiting and enter automatically when ready.",
+      "workspaceTitle": "Workspace is still loading",
+      "workspaceDescription": "Local workspace sync is taking longer than usual. You can keep waiting to enter automatically when ready, or enter anyway.",
+      "runtimesTitle": "Agent runtimes are still being checked",
+      "runtimesDescription": "Cold-start CLI checks can take longer than usual. Keep waiting and status bar icons will be ready as soon as the workbench reveals."
     },
     "error": {
       "cardLabel": "Startup diagnostics",

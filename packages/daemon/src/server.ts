@@ -1112,6 +1112,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const runtimeManager = new RuntimeManager({ npmPrefix: path.resolve(dataDir, "runtime", "npm") });
   const bootStartedAt = Date.now();
   let runtimesWarmupStatus: BootStatusResponse["runtimesWarmupStatus"] = "idle";
+  let startupWarmupPromise: Promise<RuntimeHealthInfo[]> | null = null;
+  let startupWarmupDone = false;
+  let nonInteractiveWarmupPromise: Promise<RuntimeHealthInfo[]> | null = null;
   let daemonClosing = false;
   const bootRuntimeItems = new Map<string, BootRuntimeProgressItem>(
     INTERACTIVE_RUNTIME_TYPES.map((type) => [type, { type, status: "pending" }])
@@ -2776,31 +2779,61 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/runtimes/health" && req.method === "GET") {
         const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
         const forceRefresh = url.searchParams.get("refresh") === "1";
-        const [runtimes, accountsSnapshot] = await Promise.all([
-          runtimeManager.checkAllHealth(
+        const accountsPromise = aiAccountStore.getSnapshot().catch(() => null);
+        let runtimes: RuntimeHealthInfo[];
+        let skipVersionRefresh = false;
+        if (!forceRefresh && startupWarmupPromise) {
+          // Single-flight: reuse the active interactive warmup promise instead of
+          // launching a duplicate checkAllHealth sweep during startup.
+          skipVersionRefresh = true;
+          try {
+            runtimes = await startupWarmupPromise;
+          } catch {
+            runtimes = runtimeManager.getCachedHealth(INTERACTIVE_RUNTIME_TYPES);
+          }
+        } else if (!forceRefresh && startupWarmupDone && nonInteractiveWarmupPromise) {
+          // Interactive warmup already completed; return cached health immediately
+          // without blocking on the background non-interactive probe pass (e.g. acp).
+          skipVersionRefresh = true;
+          const cached = runtimeManager.getCachedHealth();
+          const hasAllInteractive =
+            cached.filter((info) => isInteractiveRuntimeType(info.type)).length >=
+            INTERACTIVE_RUNTIME_TYPES.length;
+          runtimes = hasAllInteractive
+            ? cached
+            : await runtimeManager.checkAllHealth(overrides, {
+                checkUpdates: false,
+                onlyTypes: INTERACTIVE_RUNTIME_TYPES,
+                allowStale: true,
+              });
+        } else {
+          runtimes = await runtimeManager.checkAllHealth(
             overrides,
             forceRefresh
               ? { forceRefresh: true, checkUpdates: true }
               : {
                   checkUpdates: false,
                   allowStale: true,
+                  prioritizeTypes: INTERACTIVE_RUNTIME_TYPES,
                   onRevalidated: () => {
                     eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "revalidated" });
                   },
                 }
-          ),
-          aiAccountStore.getSnapshot().catch(() => null),
-        ]);
+          );
+        }
+        const accountsSnapshot = await accountsPromise;
         // Refresh version metadata regardless of warmup mode so embedders that start
         // the daemon without warmupRuntimes still get hasUpdate/latestVersion after TTL expiry.
-        void runtimeManager
-          .refreshLatestVersions()
-          .then((changed) => {
-            if (changed) {
-              eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
-            }
-          })
-          .catch(() => {});
+        if (!skipVersionRefresh) {
+          void runtimeManager
+            .refreshLatestVersions()
+            .then((changed) => {
+              if (changed) {
+                eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
+              }
+            })
+            .catch(() => {});
+        }
         const enriched = enrichRuntimeHealthWithAccounts(runtimes, accountsSnapshot);
         if (runtimesWarmupStatus === "idle") {
           for (const info of enriched) {
@@ -6209,32 +6242,71 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   prCiWatcher.start();
   if (options.warmupRuntimes === true) {
     const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+    const nonInteractiveTypes = runtimeManager
+      .getRegisteredTypes()
+      .filter((type) => !isInteractiveRuntimeType(type));
     runtimesWarmupStatus = "running";
     emitBootProgress("running");
-    void runtimeManager
+    const warmupTask = runtimeManager
       .checkAllHealth(overrides, {
         checkUpdates: false,
+        onlyTypes: INTERACTIVE_RUNTIME_TYPES,
         prioritizeTypes: INTERACTIVE_RUNTIME_TYPES,
         onItemStarted: (type) => markBootRuntimeStarted(type),
         onItemChecked: (info, elapsedMs) => markBootRuntimeChecked(info, elapsedMs),
       })
-      .then(() => {
-        if (daemonClosing) return false;
-        runtimesWarmupStatus = "done";
-        emitBootProgress("done");
-        return runtimeManager.refreshLatestVersions();
-      })
-      .then((changed) => {
-        if (!daemonClosing && changed) {
-          eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
+      .then((results) => {
+        startupWarmupDone = true;
+        if (!daemonClosing) {
+          runtimesWarmupStatus = "done";
+          emitBootProgress("done");
+          if (nonInteractiveTypes.length > 0) {
+            const bgTask = runtimeManager
+              .checkAllHealth(overrides, {
+                checkUpdates: false,
+                onlyTypes: nonInteractiveTypes,
+              })
+              .then((bgResults) => {
+                if (!daemonClosing && bgResults.some((item) => item.available && item.type !== "mock")) {
+                  eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "warmup" });
+                }
+                return bgResults;
+              })
+              .catch(() => [] as RuntimeHealthInfo[])
+              .finally(() => {
+                if (nonInteractiveWarmupPromise === bgTask) {
+                  nonInteractiveWarmupPromise = null;
+                }
+              });
+            nonInteractiveWarmupPromise = bgTask;
+          }
+          void runtimeManager
+            .refreshLatestVersions()
+            .then((changed) => {
+              if (!daemonClosing && changed) {
+                eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
+              }
+            })
+            .catch(() => {});
         }
+        return results;
       })
-      .catch(() => {
+      .catch((err) => {
+        startupWarmupDone = true;
         if (!daemonClosing && runtimesWarmupStatus === "running") {
           runtimesWarmupStatus = "done";
           emitBootProgress("done");
         }
+        throw err;
+      })
+      .finally(() => {
+        if (startupWarmupPromise === warmupTask) {
+          startupWarmupPromise = null;
+        }
       });
+    startupWarmupPromise = warmupTask;
+    // Prevent unhandled rejection if warmup fails before any client awaits it.
+    void warmupTask.catch(() => {});
   }
   return {
     get port() {
