@@ -34,4 +34,12 @@ describe("OutboundSecretGuard", () => {
       .toBe("before\n[REDACTED_PRIVATE_KEY_PEM]\nafter");
     expect(guard.redact(`${start}\npartial-fixture-payload`)).toBe("[REDACTED_PRIVATE_KEY_PEM]");
   });
+
+  it("redacts generic bearer/basic tokens and preserves redaction markers in one pass", () => {
+    const guard = new OutboundSecretGuard();
+    expect(guard.redact("Authorization: Bearer opaque_custom_token_123456"))
+      .toBe("Authorization: [REDACTED_AUTH_HEADER_TOKEN]");
+    expect(guard.redact("value E _ short-secret", ["E", "_", "short-secret"]))
+      .toBe("value [REDACTED_SECRET] [REDACTED_SECRET] [REDACTED_SECRET]");
+  });
 });

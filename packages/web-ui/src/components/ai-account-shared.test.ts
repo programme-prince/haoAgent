@@ -153,9 +153,9 @@ describe("status usage helpers", () => {
                 updatedAt: iso(-HOUR),
                 buckets: [
                   bucket({ id: "gemini-5h", label: "Gemini 5h", group: "Gemini", usedPercent: 82, resetsAt: realIso(HOUR + 11 * 60_000) }),
-                  bucket({ id: "gemini-weekly", label: "Gemini 周", group: "Gemini", window: "weekly", usedPercent: 36, resetsAt: iso(6 * 24 * HOUR) }),
+                  bucket({ id: "gemini-weekly", label: "Gemini 周", group: "Gemini", window: "weekly", usedPercent: 36, resetsAt: realIso(6 * 24 * HOUR) }),
                   bucket({ id: "3p-5h", label: "Claude / GPT 5h", group: "Claude / GPT", usedPercent: 0 }),
-                  bucket({ id: "3p-weekly", label: "Claude / GPT 周", group: "Claude / GPT", window: "weekly", usedPercent: 50, resetsAt: iso(5 * 24 * HOUR) }),
+                  bucket({ id: "3p-weekly", label: "Claude / GPT 周", group: "Claude / GPT", window: "weekly", usedPercent: 50, resetsAt: realIso(5 * 24 * HOUR) }),
                 ],
               },
               lastUsedAt: null,

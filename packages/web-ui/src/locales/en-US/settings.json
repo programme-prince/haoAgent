@@ -1190,7 +1190,7 @@
     "clearSecret": "Clear secret",
     "notifyOnBotReply": "Forward Bot replies to mapped chats",
     "notifyOnDispatch": "Send task assignments and results to mapped chats",
-    "notifyOnApproval": "Forward approval alerts to mapped chats",
+    "notifyOnApproval": "Forward approval and confirmation cards to mapped chats",
     "saveAndReconnect": "Save & reconnect",
     "mappingsTitle": "Channel mappings",
     "mappingsDesc": "Bind external chat IDs (Telegram supports chatId or chatId:threadId; Feishu uses chat_id) to internal channels.",

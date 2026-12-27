@@ -15,6 +15,7 @@ const SECRET_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   { label: "telegram_bot_token", regex: /(?<![A-Za-z0-9])\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g },
   { label: "url_basic_auth", regex: /https?:\/\/[^/\s:@]+:[^/\s:@]+@[^/\s]+/g },
   { label: "private_key_pem", regex: /-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g },
+  { label: "auth_header_token", regex: /(?<![A-Za-z0-9])(?:Bearer|Basic)\s+[A-Za-z0-9._~+\/-]{16,}=*(?![A-Za-z0-9._~+\/-])/gi },
 ];
 
 export interface OutboundSecretGuardOptions {
@@ -64,11 +65,16 @@ export class OutboundSecretGuard {
     return hits.length === 0 ? { ok: true } : { ok: false, hits };
   }
 
-  redact(text: string): string {
+  redact(text: string, additionalSecrets: readonly string[] = []): string {
     if (!text) return text;
     let out = text;
-    for (const secret of this.collectConfiguredSecrets()) {
-      out = out.split(secret).join("[REDACTED_SECRET]");
+    const literals = [...new Set([...this.collectConfiguredSecrets(), ...additionalSecrets]
+      .filter((secret) => secret && text.includes(secret)))];
+    // Match the original text in one pass so short values cannot rewrite a redaction marker.
+    if (literals.length > 0) {
+      const escaped = literals.sort((a, b) => b.length - a.length)
+        .map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      out = out.replace(new RegExp(escaped.join("|"), "g"), "[REDACTED_SECRET]");
     }
     for (const pattern of SECRET_PATTERNS) {
       pattern.regex.lastIndex = 0;

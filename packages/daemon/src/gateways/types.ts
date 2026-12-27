@@ -1,4 +1,4 @@
-import type { ImGatewayPlatformStatus, UserQuestion } from "@haoagent/shared";
+import type { ImGatewayPlatformStatus, ImOfferCardPayload, UserQuestion } from "@haoagent/shared";
 
 export type ImPlatform = "telegram" | "feishu";
 
@@ -88,4 +88,6 @@ export interface ImGatewayAdapter {
   ): Promise<ImSendAttachmentResult>;
   editMessage(externalId: string, messageId: string, text: string): Promise<void>;
   sendApprovalCard(externalId: string, card: ImApprovalCardPayload): Promise<{ messageId?: string } | void>;
+  sendOfferCard?(externalId: string, card: ImOfferCardPayload): Promise<{ messageId: string }>;
+  updateOfferCard?(externalId: string, messageId: string, card: ImOfferCardPayload): Promise<void>;
 }

@@ -1,7 +1,35 @@
 import { z } from "zod";
+import type { OfferStatus } from "./offer.js";
 
 export const ImPlatformSchema = z.enum(["telegram", "feishu"]);
 export type ImPlatform = z.infer<typeof ImPlatformSchema>;
+
+export interface ImOfferAction {
+  offerId: string;
+  mappingId: string;
+  decision: "accept" | "reject";
+  optionIndex?: number;
+}
+
+export interface ImOfferDecisionEvent extends ImOfferAction {
+  platform: ImPlatform;
+  accountId?: string;
+  externalId: string;
+  messageId: string;
+  senderId: string;
+}
+
+export type ImOfferDecisionResult = "accepted" | "rejected" | "alreadyHandled" | "expired" |
+  "notInChat" | "invalidChoice" | "unavailable" | "failed";
+
+export interface ImOfferCardPayload {
+  status: OfferStatus | "expired";
+  heading: string;
+  title: string;
+  summary: string;
+  footer: string;
+  actions: Array<{ label: string; style: "primary" | "danger"; data: string }>;
+}
 
 /** Stable ID assigned when migrating a legacy single-object Feishu config or DB mapping. */
 export const DEFAULT_FEISHU_ACCOUNT_ID = "feishu_default";
