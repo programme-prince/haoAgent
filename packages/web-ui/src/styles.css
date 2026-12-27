@@ -5915,6 +5915,10 @@ textarea.input {
   bottom: 38px;
   left: 50%;
   transform: translateX(-50%);
+  width: max-content;
+  max-width: min(40rem, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+  text-align: center;
   background: var(--color-primary);
   color: #ffffff;
   padding: 7px 14px;
@@ -7396,6 +7400,14 @@ textarea.input {
   background: rgba(20, 20, 19, 0.05);
   padding: 0 6px;
   border-radius: var(--radius-full);
+}
+
+.ag-model-scope-hint {
+  margin: 0;
+  padding: 0 var(--space-md) var(--space-sm);
+  color: var(--color-secondary);
+  font-size: var(--font-label-xs-size);
+  line-height: 1.4;
 }
 
 .ag-model-search {

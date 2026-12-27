@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type {
@@ -12,6 +12,7 @@ import type {
 } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconClose, IconEye, IconEyeOff, IconPlug, IconRefresh } from "../icons.js";
+import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 
 interface CustomApiAccountModalProps {
   provider: AiAccountProvider;
@@ -79,13 +80,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !saving) onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, saving]);
+  const dialog = useWorkspaceDialog<HTMLDivElement>(onClose, saving);
 
   const validateBaseUrl = (value: string): string | null => {
     const trimmed = value.trim();
@@ -191,16 +186,20 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
   return (
     <div
       className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isEdit
-        ? t("customApi.dialog.ariaEdit", { provider: providerDisplayName })
-        : t("customApi.dialog.ariaCreate", { provider: providerDisplayName })}
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="modal ai-custom-api-modal">
+      <div
+        className="modal ai-custom-api-modal"
+        ref={dialog}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={isEdit
+          ? t("customApi.dialog.ariaEdit", { provider: providerDisplayName })
+          : t("customApi.dialog.ariaCreate", { provider: providerDisplayName })}
+      >
         <div className="modal-header">
           <div className="ai-custom-api-modal-title">
             <IconPlug size={15} />
@@ -379,12 +378,16 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
             <label htmlFor="custom-api-model">{t("customApi.fields.defaultModelLabel")}</label>
             <input
               id="custom-api-model"
+              aria-describedby="custom-api-model-hint"
               type="text"
               className="input mono"
               placeholder={modelPlaceholder(provider, t)}
               value={defaultModel}
               onChange={(e) => setDefaultModel(e.target.value)}
             />
+            <span id="custom-api-model-hint" className="ai-custom-api-hint">
+              {t("customApi.fields.defaultModelHint")}
+            </span>
           </div>
 
           {provider === "opencode" && (

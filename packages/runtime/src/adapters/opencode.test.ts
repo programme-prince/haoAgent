@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReasoningEffort, RuntimeEvent } from "@haoagent/shared";
+import { CUSTOM_OPENCODE_PROVIDER_ID } from "../shared/custom-api-models.js";
 import {
   applyOpenCodeGatewayNames,
   buildOpenCodeMcpConfigs,
@@ -1087,7 +1088,11 @@ describe("OpenCode model discovery & variant helpers", () => {
     expect(events.at(-2)).toMatchObject({ type: "tool_call", toolCall: { resultPreview: "background job" } });
   });
 
-  it("forwards local model.json default model and saved variant when runtimeConfig.model is omitted", async () => {
+  it.each([
+    ["system default and saved variant", false, undefined, { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "high" }],
+    ["managed account default", true, undefined, { providerID: CUSTOM_OPENCODE_PROVIDER_ID, id: "account-model" }],
+    ["explicit model over the account default", true, `${CUSTOM_OPENCODE_PROVIDER_ID}/explicit-model`, { providerID: CUSTOM_OPENCODE_PROVIDER_ID, id: "explicit-model" }],
+  ] as const)("forwards the %s to OpenCode", async (_label, managed, model, expected) => {
     const xdgState = path.join(tmpHome, "xdg-state");
     const xdgCache = path.join(tmpHome, "xdg-cache");
     const xdgConfig = path.join(tmpHome, "xdg-config");
@@ -1119,6 +1124,16 @@ describe("OpenCode model discovery & variant helpers", () => {
       }),
       "utf8"
     );
+
+    const managedConfig = path.join(tmpHome, "managed", "config");
+    if (managed) {
+      await mkdir(path.join(managedConfig, "opencode"), { recursive: true });
+      await writeFile(
+        path.join(managedConfig, "opencode", "opencode.json"),
+        JSON.stringify({ model: `${CUSTOM_OPENCODE_PROVIDER_ID}/account-model` }),
+        "utf8"
+      );
+    }
 
     let createdBody: Record<string, unknown> | undefined;
     let sseRes: http.ServerResponse | undefined;
@@ -1153,18 +1168,20 @@ describe("OpenCode model discovery & variant helpers", () => {
         cwd: tmpHome,
         systemPrompt: "",
         mcpServers: [],
-        runtimeConfig: {},
+        runtimeConfig: managed ? {
+          model,
+          env: {
+            XDG_CONFIG_HOME: managedConfig,
+            XDG_STATE_HOME: path.join(tmpHome, "managed", "state"),
+          },
+        } : {},
         approvalPolicy: "full-auto",
       },
       { baseUrl: `http://127.0.0.1:${addr.port}`, authHeader: "Basic test", close: () => {} }
     );
     try {
       await session.init();
-      expect(createdBody?.model).toEqual({
-        providerID: "opencode",
-        id: "deepseek-v4.1-flash-free",
-        variant: "high",
-      });
+      expect(createdBody?.model).toEqual(expected);
     } finally {
       await session.close();
       sseRes?.end();

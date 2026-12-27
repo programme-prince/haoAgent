@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getModelReasoningEffortOptions,
@@ -123,9 +123,11 @@ export function ModelPicker(props: {
   modelGovernance?: Record<string, ModelGovernanceEntry>;
   align?: "left" | "right";
   defaultOpen?: boolean;
+  syncBotDefault?: boolean;
   onSelect: (patch: { model?: string; reasoningEffort?: ReasoningEffort; orchestrator?: AntigravityOrchestrator }) => Promise<void>;
 }) {
   const { t } = useTranslation("misc");
+  const scopeHintId = useId();
   const [open, setOpen] = useState(Boolean(props.defaultOpen));
   const [search, setSearch] = useState("");
   const [showHiddenModels, setShowHiddenModels] = useState(false);
@@ -160,10 +162,7 @@ export function ModelPicker(props: {
   const effectiveConfiguredModel = previewModel ? previewModel.model : configuredModel;
 
   const allModels = props.runtime?.models ?? [];
-  const defaultModel = useMemo(
-    () => allModels.find((m) => m.isDefault) ?? (remote ? undefined : allModels[0]),
-    [allModels, remote]
-  );
+  const defaultModel = useMemo(() => allModels.find((m) => m.isDefault), [allModels]);
 
   const staleRemoteModel = remote && effectiveConfiguredModel && !allModels.some(m => m.id === effectiveConfiguredModel);
   const activeModelId = remote
@@ -272,6 +271,8 @@ export function ModelPicker(props: {
   const pairSelected = effectiveRuntimeType === "antigravity" && isAntigravityOrchestrator(activeModelId)
     && (entry?.id === activeModelId || !!props.orchestrator);
   const showPair = canConfigure && (editingPair || pairSelected);
+  const resetToBot = Boolean(botFallbackModel && (!props.syncBotDefault || props.orchestrator));
+  const resetModelLabel = resetToBot ? botFallbackModel : defaultModel?.id;
   const q = search.trim().toLowerCase();
   const filteredModels = useMemo(() => {
     const visible = allModels.filter((m) => {
@@ -326,7 +327,7 @@ export function ModelPicker(props: {
   const handleChooseModelAndEffort = (modelId: string | undefined, effort?: ReasoningEffort) => {
     setEditingPair(false);
     const seq = ++selectionSeqRef.current;
-    setPreviewModel({ model: modelId });
+    setPreviewModel({ model: modelId ?? (resetToBot ? botFallbackModel : undefined) });
     setPreviewEffort(effort ?? null);
     Promise.resolve(props.onSelect({ model: modelId, reasoningEffort: effort })).catch(() => {
       if (mountedRef.current && selectionSeqRef.current === seq) {
@@ -548,6 +549,7 @@ export function ModelPicker(props: {
           className={`ag-model-popover${showPair ? " with-orchestrator" : ""}`}
           role="dialog"
           aria-label={t("modelPicker.dialogAria")}
+          aria-describedby={scopeHintId}
         >
           <div className="ag-model-head">
             <span>{remote ? t("modelPicker.head.remote") : t("modelPicker.head.local")}</span>
@@ -555,6 +557,11 @@ export function ModelPicker(props: {
               {remote?.host && remote.host + " · "}{RUNTIME_LABELS[effectiveRuntimeType] || effectiveRuntimeType}
             </span>
           </div>
+          <p className="ag-model-scope-hint" id={scopeHintId}>
+            {t(props.syncBotDefault
+              ? canConfigure || props.orchestrator ? "modelPicker.scope.botAndOrchestrator" : "modelPicker.scope.bot"
+              : "modelPicker.scope.session")}
+          </p>
 
           {allModels.length > 7 && (
             <div className="ag-model-search">
@@ -757,11 +764,10 @@ export function ModelPicker(props: {
               <button
                 type="button"
                 className="ag-model-foot-row"
-                title={t("modelPicker.footer.resetBotTitle")}
                 onClick={() => handleChooseModelAndEffort(undefined, undefined)}
               >
-                <span>{props.orchestrator && botFallbackModel ? t("modelPicker.footer.resetBot") : t("modelPicker.footer.resetLocalCli")}</span>
-                <span className="ag-model-foot-hint">{botFallbackModel || defaultModel?.id || "Auto"}</span>
+                <span>{t(resetToBot ? "modelPicker.footer.resetBot" : "modelPicker.footer.resetEngineDefault")}</span>
+                {resetModelLabel && <span className="ag-model-foot-hint" title={resetModelLabel}>{resetModelLabel}</span>}
               </button>
             )}
           </div>

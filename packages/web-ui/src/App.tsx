@@ -943,6 +943,10 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const remoteCli = isRemoteCli(activeChannel);
   const activePool = useRemotePool(remoteCli ? activeChannelRemoteHost : undefined, activeChannelId);
   const activeRuntime = activeChannel?.session?.runtimeType;
+  const syncComposerBotDefault = Boolean(
+    !remoteCli && activeChannel && activeDmBot &&
+    isBotPrimarySession(activeChannel, activeDmBot.id) && activeRuntime === activeDmBot.runtimeType
+  );
   const sessionHealth = remoteCli ? activePool.runtimes : runtimes;
   const activeHealth = sessionHealth.find(r => r.type === activeRuntime);
   const remoteIssue = remoteCli && !activePool.loading
@@ -8471,6 +8475,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                             refresh: activePool.connected ? activePool.refresh : undefined,
                           } : undefined}
                           modelGovernance={remoteCli ? undefined : systemInfo?.settings.subsessionRouting?.modelGovernance}
+                          syncBotDefault={syncComposerBotDefault}
                           onSelect={async (patch) => {
                             const { channel } = await api.updateSessionConfig(activeChannel.id, {
                               ...(remoteCli ? { remoteExecutionMode: "remote-cli" } : {}),
@@ -8487,32 +8492,34 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                             );
                             if (patch.orchestrator) {
                               if (!channel.session?.orchestrator) {
-                                throw new Error(tc("toast.orchestratorNotSavedRestart"));
+                                throw new Error(tc("toast.orchestratorNotSaved"));
                               }
                               showToastMsg(tc("toast.appliedOrchestrator"));
                               return;
                             }
-                            if (!remoteCli && !patch.model && activeChannel.session?.orchestrator) {
-                              showToastMsg(tc("toast.restoredDefaultModel"));
-                              return;
-                            }
-                            const syncBotDefault =
-                              !remoteCli &&
-                              isBotPrimarySession(activeChannel, activeDmBot.id) &&
-                              activeChannel.session?.runtimeType === activeDmBot.runtimeType;
+                            const syncBotDefault = syncComposerBotDefault && Boolean(patch.model || !activeChannel.session?.orchestrator);
                             if (syncBotDefault) {
-                              await api.updateBot(activeDmBot.id, {
-                                runtimeConfig: {
-                                  ...activeDmBot.runtimeConfig,
-                                  model: patch.model,
-                                  reasoningEffort: patch.reasoningEffort,
-                                },
-                              });
+                              try {
+                                await api.updateBot(activeDmBot.id, {
+                                  runtimeConfig: {
+                                    ...activeDmBot.runtimeConfig,
+                                    model: patch.model,
+                                    reasoningEffort: patch.reasoningEffort,
+                                  },
+                                });
+                              } catch {
+                                showToastMsg(tc("toast.sessionModelSavedBotDefaultFailed"));
+                                return;
+                              }
                               await refreshCore();
                             }
-                            const modelText = patch.model || (remoteCli ? tc("composer.defaultRemoteModel") : tc("composer.defaultLocalModel"));
+                            const scopeText = syncBotDefault ? tc("composer.thisSessionAndBotDefault") : tc("composer.onlyThisSession");
+                            if (!patch.model && !remoteCli) {
+                              showToastMsg(tc("toast.restoredDefaultModel", { scope: scopeText }));
+                              return;
+                            }
+                            const modelText = patch.model || tc("composer.defaultRemoteModel");
                             const effText = patch.reasoningEffort ? ` · ${patch.reasoningEffort}` : "";
-                            const scopeText = syncBotDefault ? "" : tc("composer.onlyThisSession");
                             showToastMsg(tc("toast.switchedModel", { model: modelText, effort: effText, scope: scopeText }));
                           }}
                         />
@@ -9247,7 +9254,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       {remote.prompt?.type === "ssh.credential_requested" &&
         <SshPassphraseDialog key={remote.prompt.requestId} request={remote.prompt}
           host={remote.hosts.find(h => h.id === remote.prompt?.hostId)} />}
-      {toast && <div className="toast">{toast}</div>}
+      <div role="status" aria-atomic="true">
+        {toast && <div className="toast">{toast}</div>}
+      </div>
       {startupPreviewOpen && (
         <StartupScreen
           prefs={readStartupPrefs()}
