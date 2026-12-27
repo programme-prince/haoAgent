@@ -97,12 +97,66 @@ describe("browser-bridge security helpers", () => {
     });
 
     expect(
-      handleGuestWindowOpen({ id: 42, hostWebContents: host, loadURL }, "file:///D:/report.html", "new-window")
+      handleGuestWindowOpen(
+        { id: 42, getURL: () => "https://www.bing.com/search?q=haoagent", hostWebContents: host, loadURL },
+        "  https://example.com/trimmed  ",
+        "foreground-tab"
+      )
+    ).toEqual({ action: "deny" });
+    expect(send).toHaveBeenLastCalledWith("haoagent:browser-new-tab", {
+      guestId: 42,
+      url: "https://example.com/trimmed",
+    });
+
+    expect(
+      handleGuestWindowOpen(
+        { id: 42, getURL: () => "file:///D:/index.html", hostWebContents: host, loadURL },
+        "file:///D:/report.html",
+        "new-window"
+      )
     ).toEqual({ action: "deny" });
     expect(send).toHaveBeenLastCalledWith("haoagent:browser-new-tab", {
       guestId: 42,
       url: "file:///D:/report.html",
     });
+    expect(loadURL).not.toHaveBeenCalled();
+  });
+
+  it("blocks cross-scheme file: and remote UNC file: window-open requests from web guests", () => {
+    const send = vi.fn();
+    const loadURL = vi.fn(async () => {});
+    const host = { isDestroyed: () => false, send };
+
+    // https/http or unknown opener must not open local file: URLs (neither via IPC nor fallback loadURL)
+    expect(
+      handleGuestWindowOpen(
+        { id: 10, getURL: () => "https://evil.example/", hostWebContents: host, loadURL },
+        "file:///C:/Windows/win.ini",
+        "foreground-tab"
+      )
+    ).toEqual({ action: "deny" });
+    expect(
+      handleGuestWindowOpen(
+        { id: 10, getURL: () => "http://127.0.0.1:8080/", hostWebContents: null, loadURL },
+        "file:///D:/secret.html"
+      )
+    ).toEqual({ action: "deny" });
+    expect(
+      handleGuestWindowOpen(
+        { id: 10, hostWebContents: host, loadURL },
+        "file:///D:/report.html",
+        "new-window"
+      )
+    ).toEqual({ action: "deny" });
+    // Even from a file: opener, remote UNC/SMB hosts must be rejected
+    expect(
+      handleGuestWindowOpen(
+        { id: 10, getURL: () => "file:///D:/index.html", hostWebContents: host, loadURL },
+        "file://attacker.example/share/x.html",
+        "foreground-tab"
+      )
+    ).toEqual({ action: "deny" });
+    expect(send).not.toHaveBeenCalled();
     expect(loadURL).not.toHaveBeenCalled();
   });
 
@@ -129,7 +183,7 @@ describe("browser-bridge security helpers", () => {
     const send = vi.fn();
     const loadURL = vi.fn(async () => {});
     const host = { isDestroyed: () => false, send };
-    for (const bad of ["javascript:alert(1)", "data:text/html,<h1>x</h1>", "cmd://calc", "about:blank", ""]) {
+    for (const bad of ["javascript:alert(1)", "data:text/html,<h1>x</h1>", "vbscript:msgbox(1)", "blob:https://example.com/123", "cmd://calc", "about:blank", ""]) {
       expect(handleGuestWindowOpen({ id: 9, hostWebContents: host, loadURL }, bad, "foreground-tab")).toEqual({
         action: "deny",
       });

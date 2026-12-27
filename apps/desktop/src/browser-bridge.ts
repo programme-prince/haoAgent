@@ -184,8 +184,36 @@ export function resolveExternalTarget(raw: string):
   return { kind: "url", url: parsed.href };
 }
 
+export function isAllowedGuestWindowOpenUrl(raw: unknown, openerUrl?: string): raw is string {
+  if (!isAllowedBrowserExternalUrl(raw)) return false;
+  let target: URL;
+  try {
+    target = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (target.protocol === "http:" || target.protocol === "https:") {
+    return true;
+  }
+  if (target.protocol === "file:") {
+    // Only allow file: popups when the opener itself is a local file: document,
+    // and disallow remote UNC/SMB hosts (e.g. file://attacker/share/...).
+    if (target.hostname && target.hostname.toLowerCase() !== "localhost") {
+      return false;
+    }
+    if (typeof openerUrl !== "string" || !openerUrl.trim()) return false;
+    try {
+      return new URL(openerUrl.trim()).protocol === "file:";
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export interface GuestWindowOpenTarget {
   id: number;
+  getURL?: () => string;
   hostWebContents?: {
     isDestroyed: () => boolean;
     send: (channel: string, payload: unknown) => void;
@@ -203,16 +231,23 @@ export function handleGuestWindowOpen(
   url: string,
   disposition?: string
 ): { action: "deny" } {
-  if (isAllowedBrowserExternalUrl(url)) {
+  let openerUrl = "";
+  try {
+    openerUrl = contents.getURL?.() ?? "";
+  } catch {
+    openerUrl = "";
+  }
+  if (isAllowedGuestWindowOpenUrl(url, openerUrl)) {
+    const safeUrl = new URL(url.trim()).href;
     const host = contents.hostWebContents;
     if (host && !host.isDestroyed()) {
       host.send("haoagent:browser-new-tab", {
         guestId: contents.id,
-        url,
+        url: safeUrl,
         ...(disposition === "background-tab" ? { background: true } : {}),
       });
     } else {
-      void contents.loadURL(url).catch(() => {});
+      void contents.loadURL(safeUrl).catch(() => {});
     }
   }
   return { action: "deny" };

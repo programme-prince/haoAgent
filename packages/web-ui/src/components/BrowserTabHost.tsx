@@ -301,6 +301,8 @@ export const BrowserTabHost = React.forwardRef<
   onCloseTabRef.current = props.onCloseTab;
   const tabsRef = useRef(props.tabs);
   tabsRef.current = props.tabs;
+  const hiddenRef = useRef(props.hidden);
+  hiddenRef.current = props.hidden;
 
   // Listen for Electron new-tab requests (target="_blank" / window.open / middle-click)
   useEffect(() => {
@@ -329,8 +331,6 @@ export const BrowserTabHost = React.forwardRef<
   // Global keyboard shortcuts when a browser tab is active
   const activeTabIdRef = useRef(props.activeTabId);
   activeTabIdRef.current = props.activeTabId;
-  const hiddenRef = useRef(props.hidden);
-  hiddenRef.current = props.hidden;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

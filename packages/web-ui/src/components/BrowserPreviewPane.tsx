@@ -380,6 +380,7 @@ export const BrowserPreviewPane = forwardRef<
     if (!isElectron || !webviewSrc) return;
     const wv = webviewRef.current;
     if (!wv) return;
+    guestIdRef.current = undefined;
     setWebviewReady(false);
 
     const updateNavFlags = () => {
