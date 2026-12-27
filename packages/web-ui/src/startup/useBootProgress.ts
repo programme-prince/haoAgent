@@ -220,6 +220,20 @@ export function evaluateBootGate(input: BootGateInput): BootGateDecision {
   return "playing";
 }
 
+export function shouldMountAppOnBoot(input: {
+  isDesktop: boolean;
+  shouldPlay: boolean;
+  daemonReady: boolean;
+  daemonError: boolean;
+  forceEnter: boolean;
+}): boolean {
+  if (!input.isDesktop || input.daemonReady || input.forceEnter) return true;
+  // When startup overlay is skipped (e.g. enabled: false), never strand the user
+  // on a blank placeholder if daemon startup failed — mount App so it shows its error UI.
+  if (!input.shouldPlay && input.daemonError) return true;
+  return false;
+}
+
 /**
  * Subscribe FIRST, then reconcile with getDaemonStage() so no transition pushed
  * between the two calls can ever be lost.

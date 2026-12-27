@@ -22,6 +22,7 @@ import {
   markBootWarmupDone,
   mergeBootProgressEvent,
   mergeBootSnapshot,
+  shouldMountAppOnBoot,
   subscribeDesktopBootStage,
   type BootTelemetryState,
 } from "./startup/useBootProgress.js";
@@ -71,6 +72,7 @@ function BootCoordinator() {
   const [coreLoaded, setCoreLoaded] = useState(false);
   const [appVersion, setAppVersion] = useState<string | undefined>(undefined);
   const [forceEnter, setForceEnter] = useState(false);
+  const [retryAttempt, setRetryAttempt] = useState(0);
   const [overlayDone, setOverlayDone] = useState(!shouldPlay);
   const [telemetry, setTelemetry] = useState<BootTelemetryState>(() =>
     createInitialBootTelemetry()
@@ -157,6 +159,9 @@ function BootCoordinator() {
       },
       onRuntimesReady: () => {
         setTelemetry((prev) => markBootWarmupDone(prev));
+        if (!overlayDone) {
+          void fetchBootSnapshot();
+        }
       },
       onBootProgress: (event) => {
         setTelemetry((prev) => mergeBootProgressEvent(prev, event));
@@ -171,6 +176,7 @@ function BootCoordinator() {
   );
 
   const handleRetryDaemon = useCallback(async () => {
+    setRetryAttempt((n) => n + 1);
     if (boot) {
       setDaemonStage({ stage: "daemon_spawning", startedAt: Date.now() });
       const next = await boot.retryDaemon();
@@ -189,7 +195,13 @@ function BootCoordinator() {
     }
   }, [boot]);
 
-  const canMountApp = !boot || daemonReady || forceEnter;
+  const canMountApp = shouldMountAppOnBoot({
+    isDesktop: Boolean(boot),
+    shouldPlay,
+    daemonReady,
+    daemonError: Boolean(daemonError),
+    forceEnter,
+  });
 
   return (
     <>
@@ -202,7 +214,7 @@ function BootCoordinator() {
           style={{
             position: "fixed",
             inset: 0,
-            background: boot.windowBackground,
+            background: boot!.windowBackground,
           }}
         />
       ) : null}
@@ -215,6 +227,7 @@ function BootCoordinator() {
           coreLoaded={coreLoaded}
           telemetry={telemetry}
           isDesktop={Boolean(boot)}
+          attempt={retryAttempt}
           onRetryDaemon={handleRetryDaemon}
           onForceEnter={() => setForceEnter(true)}
           onFinish={() => setOverlayDone(true)}

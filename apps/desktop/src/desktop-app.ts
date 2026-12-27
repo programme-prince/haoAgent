@@ -283,7 +283,10 @@ function shutdownDaemonGracefully(timeoutMs = 6000): Promise<void> {
       clearTimeout(timer);
       proc.off("exit", finish);
       proc.off("error", finish);
-      if (daemonProc === proc) daemonProc = null;
+      if (daemonProc === proc) {
+        daemonProc = null;
+        sessionWindows?.rebindDaemon();
+      }
       daemonShutdownPromise = null;
       resolve();
     };
@@ -538,9 +541,37 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
   // Wait for daemon IPC ready, HTTP health poll, premature exit, spawn error, or fixed 30s deadline.
   const ready = new Promise<void>((resolve) => {
     let settled = false;
+    let healthyDetected = false;
+    let healthyGraceTimer: NodeJS.Timeout | undefined;
+    const clearTimers = () => {
+      clearTimeout(deadlineTimer);
+      if (healthyGraceTimer) {
+        clearTimeout(healthyGraceTimer);
+        healthyGraceTimer = undefined;
+      }
+    };
+    const finishReady = () => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      proc.off("exit", onEarlyExit);
+      proc.off("error", onSpawnError);
+      setBootStage({
+        stage: "daemon_ready",
+        port: DAEMON_PORT,
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+      });
+      resolve();
+    };
     const deadlineTimer = setTimeout(() => {
       if (settled || daemonProc !== proc) return;
+      if (healthyDetected) {
+        finishReady();
+        return;
+      }
       settled = true;
+      clearTimers();
+      proc.off("message", onMessage);
       proc.off("exit", onEarlyExit);
       proc.off("error", onSpawnError);
       setBootStage({
@@ -552,23 +583,11 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
     }, DAEMON_START_DEADLINE_MS);
     deadlineTimer.unref?.();
 
-    const finishReady = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(deadlineTimer);
-      proc.off("exit", onEarlyExit);
-      proc.off("error", onSpawnError);
-      setBootStage({
-        stage: "daemon_ready",
-        port: DAEMON_PORT,
-        elapsedMs: Math.max(0, Date.now() - startedAt),
-      });
-      resolve();
-    };
     const onEarlyExit = (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadlineTimer);
+      clearTimers();
+      proc.off("message", onMessage);
       proc.off("error", onSpawnError);
       const detail = signal ? `signal=${signal}` : `code=${code ?? "unknown"}`;
       setBootStage({
@@ -582,7 +601,8 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
     const onSpawnError = (err: Error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadlineTimer);
+      clearTimers();
+      proc.off("message", onMessage);
       proc.off("exit", onEarlyExit);
       const detail = err.name || "spawn_error";
       setBootStage({
@@ -612,7 +632,11 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
     void (async () => {
       while (!settled && Date.now() - startedAt < DAEMON_START_DEADLINE_MS) {
         if (await isDaemonHealthy()) {
-          if (!settled) setTimeout(finishReady, 300).unref();
+          healthyDetected = true;
+          if (!settled) {
+            healthyGraceTimer = setTimeout(finishReady, 300);
+            healthyGraceTimer.unref?.();
+          }
           return;
         }
         await new Promise((r) => setTimeout(r, 50));
@@ -625,6 +649,7 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
 function retryDaemon(): Promise<DesktopBootStagePayload> {
   if (daemonRetryPromise) return daemonRetryPromise;
   daemonRetryPromise = (async () => {
+    setBootStage({ stage: "daemon_spawning", startedAt: Date.now() });
     if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null) {
       await shutdownDaemonGracefully(4000);
     }
@@ -649,7 +674,8 @@ async function createMainWindow(
 ): Promise<void> {
   ensureStartupStateLoaded();
   const winIcon = process.platform === "win32" ? loadAppIcon() : undefined;
-  const backdrop = parallelBoot ? resolveStartupBackdrop(startupPrefs) : null;
+  const shouldUseStartupBackdrop = parallelBoot || computeBootPlan() === "play";
+  const backdrop = shouldUseStartupBackdrop ? resolveStartupBackdrop(startupPrefs) : null;
   const windowBackground = backdrop ? backdrop.backgroundColor : DEFAULT_WINDOW_BG;
   mainWindow = new BrowserWindow({
     width: 1280,

@@ -88,6 +88,7 @@ export interface StartupScreenProps {
   telemetry: BootTelemetryState;
   isDesktop: boolean;
   previewMode?: boolean;
+  attempt?: number;
   onRetryDaemon?: () => void | Promise<unknown>;
   onForceEnter?: () => void;
   onFinish: () => void;
@@ -102,6 +103,7 @@ export function StartupScreen({
   telemetry,
   isDesktop,
   previewMode = false,
+  attempt = 0,
   onRetryDaemon,
   onForceEnter,
   onFinish,
@@ -132,10 +134,22 @@ export function StartupScreen({
   const finishedRef = useRef(false);
   const exitTimerRef = useRef<number | null>(null);
   const readyChimePlayedRef = useRef(false);
+  const prevAttemptRef = useRef(attempt);
+
+  // Reset slow-wait elapsed timer when a manual retry begins.
+  useEffect(() => {
+    if (prevAttemptRef.current === attempt) return;
+    prevAttemptRef.current = attempt;
+    startedAtRef.current = Date.now();
+    setElapsedMs(0);
+    setSlowWaitDismissed(false);
+  }, [attempt]);
 
   // Sync Windows titlebar overlay to match startup backdrop; restore on exit/unmount.
   useLayoutEffect(() => {
     clearBootPendingAttribute();
+    const prevFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const root = document.getElementById("root");
     const prevInert = root?.inert ?? false;
     const prevAriaHidden = root?.getAttribute("aria-hidden") ?? null;
@@ -155,6 +169,9 @@ export function StartupScreen({
         root.inert = prevInert;
         if (prevAriaHidden === null) root.removeAttribute("aria-hidden");
         else root.setAttribute("aria-hidden", prevAriaHidden);
+      }
+      if (prevFocused && prevFocused.isConnected) {
+        try { prevFocused.focus(); } catch { /* ignore */ }
       }
       void boot?.setTitleBarOverlay?.({ mode: "restore" })?.catch(() => {});
     };
@@ -299,7 +316,7 @@ export function StartupScreen({
 
     const fast = decision === "reveal_fast";
     setExitMode(fast ? "fast" : "normal");
-    if (prefs.sound && !readyChimePlayedRef.current) {
+    if (prefs.sound && !fast && !readyChimePlayedRef.current) {
       readyChimePlayedRef.current = true;
       void playStartupChime("ready");
     }
@@ -343,13 +360,17 @@ export function StartupScreen({
     setSkipRequested(true);
   };
 
+  const keyStateRef = useRef({ canSkip, handleRequestSkip });
+  keyStateRef.current = { canSkip, handleRequestSkip };
+
   // Capture-phase keyboard isolation while startup layer is mounted.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && canSkip) {
+      const { canSkip: allow, handleRequestSkip: requestSkip } = keyStateRef.current;
+      if (event.key === "Escape" && allow) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        handleRequestSkip();
+        requestSkip();
         return;
       }
       if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -362,7 +383,7 @@ export function StartupScreen({
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  });
+  }, []);
 
   const handleRetry = async () => {
     if (!onRetryDaemon || retrying) return;

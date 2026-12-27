@@ -66,6 +66,7 @@ function isSameStartupPrefs(
 
 let cachedPrefs: StartupAnimationPreferences | null = null;
 let cachedRaw: string | null | undefined = undefined;
+let lastSyncedDesktopSerialized: string | null = null;
 let memoryOnly = false;
 let storageBound = false;
 const listeners = new Set<() => void>();
@@ -148,7 +149,22 @@ function persistStartupPrefsInternal(
     memoryOnly = true;
   }
   if (options?.syncDesktop !== false && typeof window !== "undefined") {
-    void window.__HAOAGENT_BOOT__?.syncPrefs?.(normalized)?.catch(() => {});
+    const boot = window.__HAOAGENT_BOOT__;
+    if (boot?.syncPrefs) {
+      if (lastSyncedDesktopSerialized === null && boot.initialPrefs) {
+        lastSyncedDesktopSerialized = JSON.stringify(
+          normalizeStartupAnimationPreferences(boot.initialPrefs)
+        );
+      }
+      if (serialized !== lastSyncedDesktopSerialized) {
+        lastSyncedDesktopSerialized = serialized;
+        void boot.syncPrefs(normalized)?.catch(() => {
+          if (lastSyncedDesktopSerialized === serialized) {
+            lastSyncedDesktopSerialized = null;
+          }
+        });
+      }
+    }
   }
   if (changed) {
     notifyListeners();
@@ -299,5 +315,6 @@ export function clearBootPendingAttribute(): void {
 export function _resetStartupPrefsCacheForTest(): void {
   cachedPrefs = null;
   cachedRaw = undefined;
+  lastSyncedDesktopSerialized = null;
   memoryOnly = false;
 }

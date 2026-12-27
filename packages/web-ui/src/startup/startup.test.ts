@@ -25,6 +25,7 @@ import {
   evaluateBootGate,
   mergeBootProgressEvent,
   mergeBootSnapshot,
+  shouldMountAppOnBoot,
   subscribeDesktopBootStage,
 } from "./useBootProgress.js";
 
@@ -112,6 +113,50 @@ describe("startup animation preferences", () => {
     expect(readStartupPrefs()).toEqual(serverPrefs);
     expect(JSON.parse(ls.getItem(STARTUP_PREFS_STORAGE_KEY)!)).toEqual(serverPrefs);
     expect(syncPrefs).toHaveBeenLastCalledWith(serverPrefs);
+    const callCountAfterChange = syncPrefs.mock.calls.length;
+
+    // Repeated authoritative sync with identical prefs must not trigger redundant IPC/disk writes.
+    syncStartupPrefsFromServer(serverPrefs);
+    expect(syncPrefs).toHaveBeenCalledTimes(callCountAfterChange);
+  });
+
+  it("mounts App instead of stranding on a blank screen when startup screen is skipped and daemon errors", () => {
+    expect(
+      shouldMountAppOnBoot({
+        isDesktop: true,
+        shouldPlay: false,
+        daemonReady: false,
+        daemonError: true,
+        forceEnter: false,
+      })
+    ).toBe(true);
+    expect(
+      shouldMountAppOnBoot({
+        isDesktop: true,
+        shouldPlay: false,
+        daemonReady: false,
+        daemonError: false,
+        forceEnter: false,
+      })
+    ).toBe(false);
+    expect(
+      shouldMountAppOnBoot({
+        isDesktop: true,
+        shouldPlay: true,
+        daemonReady: false,
+        daemonError: true,
+        forceEnter: false,
+      })
+    ).toBe(false);
+    expect(
+      shouldMountAppOnBoot({
+        isDesktop: true,
+        shouldPlay: true,
+        daemonReady: false,
+        daemonError: true,
+        forceEnter: true,
+      })
+    ).toBe(true);
   });
 });
 

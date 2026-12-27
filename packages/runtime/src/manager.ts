@@ -1098,11 +1098,16 @@ export class RuntimeManager {
   ): Promise<RuntimeHealthInfo[]> {
     const revalidations: Array<Promise<unknown>> = [];
     const registeredTypes = Array.from(this.adapters.keys());
-    const orderedTypes =
+    const prioritized =
       options?.prioritizeTypes && options.prioritizeTypes.length > 0
+        ? Array.from(new Set(options.prioritizeTypes.filter((t) => this.adapters.has(t))))
+        : [];
+    const prioritizedSet = new Set(prioritized);
+    const orderedTypes =
+      prioritized.length > 0
         ? [
-            ...options.prioritizeTypes.filter((t) => this.adapters.has(t)),
-            ...registeredTypes.filter((t) => !options.prioritizeTypes!.includes(t)),
+            ...prioritized,
+            ...registeredTypes.filter((t) => !prioritizedSet.has(t)),
           ]
         : registeredTypes;
     const results = await mapWithConcurrency(

@@ -149,8 +149,8 @@ contextBridge.exposeInMainWorld(
 if (
   process.isMainFrame &&
   (location.protocol === "file:" ||
-    location.hostname === "127.0.0.1" ||
-    location.hostname === "localhost")
+    ((location.protocol === "http:" || location.protocol === "https:") &&
+      (location.hostname === "127.0.0.1" || location.hostname === "localhost")))
 ) {
   const bootInit = ipcRenderer.sendSync("haoagent:boot-init") as
     | import("@haoagent/shared").DesktopBootInitPayload

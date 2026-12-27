@@ -439,10 +439,23 @@
   --color-border: rgba(250, 249, 245, 0.1);
   --color-border-strong: rgba(250, 249, 245, 0.2);
   --color-surface-hover: rgba(250, 249, 245, 0.08);
+  --ct-hover-wash: rgba(250, 249, 245, 0.08);
+  --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.42);
   --color-accent: color-mix(in srgb, var(--ct-terracotta, #d97757) 80%, #ffffff);
+  --color-accent-hover: color-mix(in srgb, var(--ct-terracotta, #d97757) 88%, #ffffff);
   --color-accent-soft: color-mix(in srgb, var(--startup-accent) 22%, transparent);
   --color-on-primary: #141413;
   --color-error: #fb7185;
+}
+
+.hao-startup-layer.theme-dark .hao-startup-prompt-wrap .btn:not(.primary) {
+  background: rgba(250, 249, 245, 0.06);
+  border-color: rgba(250, 249, 245, 0.22);
+  color: #faf9f5;
+}
+
+.hao-startup-layer.theme-dark .hao-startup-prompt-wrap .btn:not(.primary):hover {
+  background: rgba(250, 249, 245, 0.12);
 }
 
 .hao-startup-prompt-detail {
@@ -451,11 +464,6 @@
   font-size: 11px;
   color: var(--color-secondary);
   overflow-wrap: anywhere;
-}
-
-.hao-startup-layer.is-preview-badge {
-  font-family: var(--font-code-sm-family);
-  font-size: 11px;
 }
 
 .hao-startup-preview-chip {
