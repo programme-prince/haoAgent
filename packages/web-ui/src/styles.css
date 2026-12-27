@@ -12340,6 +12340,16 @@ textarea.input {
   border-color: var(--color-accent-ring);
 }
 
+.composer-suggestion-chip.is-selected {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+
+.composer-suggestion-check {
+  flex-shrink: 0;
+  color: var(--color-accent);
+}
+
 .composer-suggestion-chip:focus-visible,
 .composer-suggestions-icon-btn:focus-visible {
   outline: 1px solid var(--color-accent);

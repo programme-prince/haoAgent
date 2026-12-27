@@ -408,8 +408,9 @@
     "aria": "下一步建议",
     "label": "接下来可以",
     "loading": "正在根据上下文生成…",
-    "chipTitleWithReason": "依据：{{reason}}\n点击填入输入框，可继续编辑后发送",
-    "chipTitle": "点击填入输入框，可继续编辑后发送",
+    "chipTitleWithReason": "依据：{{reason}}\n{{action}}",
+    "chipTitle": "点击添加到草稿",
+    "chipRemove": "再次点击可取消选择",
     "refresh": "重新生成建议",
     "dismiss": "忽略这组建议"
   },
