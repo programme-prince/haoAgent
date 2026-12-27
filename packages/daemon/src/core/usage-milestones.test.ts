@@ -1,8 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
+import { formatRuntimePlatformLabel } from "@haoagent/shared";
 import { describe, expect, it } from "vitest";
 import { getTokenMilestones, markTokenMilestoneCelebrated } from "./usage-milestones.js";
 
-function createTestDb() {
+function createTestDb(withExternal = false) {
   const db = new DatabaseSync(":memory:");
   db.exec(`
     CREATE TABLE app_settings (
@@ -24,6 +25,28 @@ function createTestDb() {
       PRIMARY KEY (message_id, event_key)
     );
   `);
+  if (withExternal) {
+    db.exec(`
+      CREATE TABLE usage_external (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        cwd TEXT NOT NULL DEFAULT '',
+        project_key TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL,
+        input INTEGER NOT NULL,
+        output INTEGER NOT NULL,
+        cached INTEGER,
+        cache_write INTEGER,
+        reported_cost_usd REAL,
+        at TEXT NOT NULL,
+        day TEXT,
+        event_key TEXT NOT NULL,
+        meta TEXT,
+        UNIQUE(source, session_id, event_key)
+      );
+    `);
+  }
   return db;
 }
 
@@ -149,6 +172,89 @@ describe("usage milestones", () => {
       const res = getTokenMilestones(db);
       expect(res.recentDailyAverage).toBeGreaterThan(1_500_000);
       expect(res.recentDailyAverage).toBeLessThanOrEqual(2_500_000);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("maps external source keys via formatRuntimePlatformLabel", () => {
+    expect(formatRuntimePlatformLabel("claude")).toBe("Claude");
+    expect(formatRuntimePlatformLabel("claude-sdk")).toBe("Claude");
+    expect(formatRuntimePlatformLabel("codex")).toBe("Codex");
+    expect(formatRuntimePlatformLabel("codex-app")).toBe("Codex");
+    expect(formatRuntimePlatformLabel("opencode")).toBe("OpenCode");
+    expect(formatRuntimePlatformLabel("dsh")).toBe("DeepSeek Harness");
+    expect(formatRuntimePlatformLabel("antigravity")).toBe("Antigravity");
+  });
+
+  it("merges usage_external into totals, platforms, achievedAt timeline, and recentDailyAverage", () => {
+    const db = createTestDb(true);
+    try {
+      const insertInt = db.prepare(
+        `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, at)
+         VALUES (?, ?, 'ch1', 'b1', ?, 'm1', ?, ?, NULL, ?)`
+      );
+      const insertExt = db.prepare(
+        `INSERT INTO usage_external (source, session_id, cwd, project_key, model, input, output, cached, cache_write, reported_cost_usd, at, day, event_key, meta)
+         VALUES (?, ?, '', '', 'm-ext', ?, ?, NULL, 0, NULL, ?, ?, ?, NULL)`
+      );
+
+      // Internal claude-sdk + external claude should merge under Claude
+      insertInt.run("m1", "e1", "claude-sdk", 500_000, 100_000, "2026-01-10T08:00:00.000Z"); // 600k
+      insertExt.run("claude", "ext-c1", 400_000, 100_000, "2026-01-15T09:00:00.000Z", null, "k1"); // +500k => 1.1M (crosses 1m)
+      // External codex and internal codex-app should merge under Codex
+      insertExt.run("codex", "ext-x1", 8_000_000, 1_000_000, "2026-02-01T10:00:00.000Z", null, "k2"); // +9M => 10.1M (crosses 10m)
+      insertInt.run("m2", "e1", "codex-app", 1_000_000, 500_000, "2026-02-01T10:00:00.000Z"); // +1.5M => 11.6M
+      // DSH daily aggregate row
+      const oneDayAgo = new Date(Date.now() - 86_400_000).toISOString();
+      insertExt.run("dsh", "dsh:daily", 80_000_000, 10_000_000, oneDayAgo, oneDayAgo.slice(0, 10), "dsh-k1"); // +90M => 101.6M (crosses 100m)
+
+      const res = getTokenMilestones(db);
+      expect(res.totalInput).toBe(89_900_000);
+      expect(res.totalOutput).toBe(11_700_000);
+      expect(res.totalTokens).toBe(101_600_000);
+      expect(res.highestUnlockedId).toBe("100m");
+      expect(res.platforms.map((p) => [p.runtime, p.label, p.tokens])).toEqual([
+        ["dsh", "DeepSeek Harness", 90_000_000],
+        ["codex-app", "Codex", 10_500_000],
+        ["claude-sdk", "Claude", 1_100_000],
+      ]);
+
+      const byId = Object.fromEntries(res.milestones.map((m) => [m.id, m]));
+      expect(byId["1m"]).toMatchObject({ unlocked: true, achievedAt: "2026-01-15T09:00:00.000Z" });
+      expect(byId["10m"]).toMatchObject({ unlocked: true, achievedAt: "2026-02-01T10:00:00.000Z" });
+      expect(byId["100m"]).toMatchObject({ unlocked: true, achievedAt: oneDayAgo });
+      expect(res.recentDailyAverage).toBeGreaterThanOrEqual(80_000_000);
+      expect(res.recentDailyAverage).toBeLessThanOrEqual(95_000_000);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("handles multi-tier jump when external usage pushes total past 100亿 (10b / 105y)", () => {
+    const db = createTestDb(true);
+    try {
+      db.prepare(
+        `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, at)
+         VALUES ('m1', 'e1', 'ch1', 'b1', 'claude-sdk', 'm1', 3_000_000_000, 995_000_000, NULL, '2026-03-01T10:00:00.000Z')`
+      ).run();
+      markTokenMilestoneCelebrated(db, "35y");
+
+      db.prepare(
+        `INSERT INTO usage_external (source, session_id, cwd, project_key, model, input, output, cached, cache_write, reported_cost_usd, at, day, event_key, meta)
+         VALUES ('dsh', 'dsh:daily', '', '', 'deepseek', 5_500_000_000, 505_000_000, NULL, 0, NULL, '2026-03-05T12:00:00.000Z', '2026-03-05', 'k1', 'fold')`
+      ).run();
+
+      const res = getTokenMilestones(db);
+      expect(res.totalTokens).toBe(10_000_000_000);
+      expect(res.highestUnlockedId).toBe("10b");
+      expect(res.celebratedId).toBe("35y");
+      const byId = Object.fromEntries(res.milestones.map((m) => [m.id, m]));
+      expect(byId["10b"]).toMatchObject({ unlocked: true, achievedAt: "2026-03-05T12:00:00.000Z" });
+
+      expect(markTokenMilestoneCelebrated(db, "10b")).toBe("10b");
+      expect(getTokenMilestones(db).celebratedId).toBe("10b");
+      expect(markTokenMilestoneCelebrated(db, "35y")).toBe("10b");
     } finally {
       db.close();
     }

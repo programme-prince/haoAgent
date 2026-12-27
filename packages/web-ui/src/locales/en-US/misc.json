@@ -124,7 +124,7 @@
       "unlockedFallback": "Unlocked",
       "preview": "Preview",
       "nextStarHint": "· {{remaining}} to next forging star ({{target}})",
-      "footHint": "Counts total tokens across all platforms in haoAgent. Click any badge to view or share.",
+      "footHint": "Counts total tokens across haoAgent and local external CLIs. Click any badge to view or share.",
       "pillLive": "{{value}} total",
       "pillMilestone": "{{value}} badge",
       "pillDefault": "Badges",

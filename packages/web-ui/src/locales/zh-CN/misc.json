@@ -124,7 +124,7 @@
       "unlockedFallback": "已解锁",
       "preview": "预览",
       "nextStarHint": "· 距下一颗精锻星（{{target}}）还差 {{remaining}}",
-      "footHint": "统计全部平台在 haoAgent 中的 Token 总和，点击任意勋章可打开毛玻璃纪念弹窗或保存分享",
+      "footHint": "统计 haoAgent 与已接入外部 CLI 的 Token 总和，点击任意勋章可打开毛玻璃纪念弹窗或保存分享",
       "pillLive": "{{value}} 战绩",
       "pillMilestone": "{{value}} 徽章",
       "pillDefault": "纪念徽章",

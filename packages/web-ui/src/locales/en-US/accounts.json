@@ -685,7 +685,7 @@
       "expand": "Expand badges",
       "collapse": "Collapse badges",
       "progressAria": "Progress to next token badge: {{pct}}%",
-      "internalOnlyNote": "haoAgent sessions only"
+      "internalOnlyNote": "Includes haoAgent & external CLI usage"
     },
     "scope": {
       "aria": "Usage scope",
@@ -754,6 +754,10 @@
     },
     "metrics": {
       "sessions": "Sessions",
+      "sessionsTooltipAll": "{{internal}} haoAgent + {{external}} external CLI · {{sources}} sources",
+      "sessionsTooltipAllNoDaily": "{{internal}} haoAgent + {{external}} external CLI (excludes daily aggregates) · {{sources}} sources",
+      "sessionsTooltipInternal": "{{internal}} haoAgent sessions",
+      "sessionsTooltipDailyOnly": "Daily-aggregated records only (e.g. DSH); no per-session count",
       "officialCost": "Est. cost",
       "totalTokens": "Total tokens",
       "activeDays": "Active days",
@@ -815,7 +819,7 @@
         "cost": "Cost"
       }
     },
-    "footnote": "Input includes cache reads; costs are estimated from official model pricing (unpriced models show —; click an amount to toggle ¥ / $). External CLI scans skip sessions managed inside haoAgent; token badges count haoAgent usage only.",
+    "footnote": "Input includes cache reads; costs are estimated from official model pricing (unpriced models show —; click an amount to toggle ¥ / $). External CLI scans skip sessions managed inside haoAgent; token badges and the new-session usage card count all sources.",
     "compactFoot": {
       "models": "Last {{days}}d trend · {{period}} share",
       "overview": "Avg {{avg}} tokens per active day",

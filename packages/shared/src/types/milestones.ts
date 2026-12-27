@@ -257,7 +257,9 @@ export function computeMilestoneStarProgress(
 
 const RUNTIME_PLATFORM_LABELS: Record<string, string> = {
   "claude-sdk": "Claude",
+  claude: "Claude",
   "codex-app": "Codex",
+  codex: "Codex",
   opencode: "OpenCode",
   antigravity: "Antigravity",
   pi: "Pi",

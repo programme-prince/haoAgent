@@ -588,6 +588,17 @@ export interface ExternalUsageScanStatus {
   sources: Record<string, ExternalUsageScanSourceStatus>;
 }
 
+export interface UsageSessionCounts {
+  /** Distinct internal haoAgent channel IDs in the filtered time range. */
+  internal: number;
+  /** Distinct external CLI session IDs (excluding synthetic daily aggregates like "dsh:daily"). */
+  external: number;
+  /** Distinct data sources present in the filtered rows. */
+  sources: number;
+  /** True when external rows include synthetic daily aggregates (e.g. DSH) excluded from the session count. */
+  hasDailyAggregates?: boolean;
+}
+
 export interface UsageResponse {
   rows: UsageRow[];
   details: UsageRow[];
@@ -595,6 +606,7 @@ export interface UsageResponse {
   facets?: UsageFacets;
   total?: number;
   externalScan?: ExternalUsageScanStatus;
+  sessionCounts?: UsageSessionCounts;
 }
 
 export interface ModelCostBreakdown {

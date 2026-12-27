@@ -50,43 +50,97 @@ export function markTokenMilestoneCelebrated(
   return next;
 }
 
+const PLATFORM_KEY_ALIASES: Record<string, string> = {
+  claude: "claude-sdk",
+  codex: "codex-app",
+};
+
+function normalizeMilestonePlatformKey(runtime: string): string {
+  return PLATFORM_KEY_ALIASES[runtime] ?? runtime;
+}
+
+function hasTable(db: DatabaseSync, tableName: string): boolean {
+  const row = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+    .get(tableName);
+  return Boolean(row);
+}
+
 export function getTokenMilestones(db: DatabaseSync): TokenMilestonesResponse {
-  const platformRows = db
+  const includeExternal = hasTable(db, "usage_external");
+
+  const mergedPlatforms = new Map<
+    string,
+    { runtime: string; input: number; output: number; tokens: number }
+  >();
+  const addPlatformRows = (
+    rows: Array<{ runtime: string; input: number; output: number; tokens: number }>
+  ) => {
+    for (const row of rows) {
+      const key = normalizeMilestonePlatformKey(row.runtime);
+      const input = Number(row.input) || 0;
+      const output = Number(row.output) || 0;
+      const tokens = Number(row.tokens) || 0;
+      const prev = mergedPlatforms.get(key);
+      if (prev) {
+        prev.input += input;
+        prev.output += output;
+        prev.tokens += tokens;
+      } else {
+        mergedPlatforms.set(key, { runtime: key, input, output, tokens });
+      }
+    }
+  };
+
+  const internalPlatformRows = db
     .prepare(
       `SELECT runtime,
               COALESCE(SUM(input), 0) AS input,
               COALESCE(SUM(output), 0) AS output,
               COALESCE(SUM(input + output), 0) AS tokens
        FROM token_usage
-       GROUP BY runtime
-       ORDER BY tokens DESC, runtime ASC`
+       GROUP BY runtime`
     )
     .all() as Array<{ runtime: string; input: number; output: number; tokens: number }>;
+  addPlatformRows(internalPlatformRows);
+
+  if (includeExternal) {
+    const externalPlatformRows = db
+      .prepare(
+        `SELECT source AS runtime,
+                COALESCE(SUM(input), 0) AS input,
+                COALESCE(SUM(output), 0) AS output,
+                COALESCE(SUM(input + output), 0) AS tokens
+         FROM usage_external
+         GROUP BY source`
+      )
+      .all() as Array<{ runtime: string; input: number; output: number; tokens: number }>;
+    addPlatformRows(externalPlatformRows);
+  }
+
+  const platformRows = [...mergedPlatforms.values()].sort(
+    (a, b) => b.tokens - a.tokens || a.runtime.localeCompare(b.runtime)
+  );
 
   let totalTokens = 0;
   let totalInput = 0;
   let totalOutput = 0;
   for (const row of platformRows) {
-    totalInput += Number(row.input) || 0;
-    totalOutput += Number(row.output) || 0;
-    totalTokens += Number(row.tokens) || 0;
+    totalInput += row.input;
+    totalOutput += row.output;
+    totalTokens += row.tokens;
   }
 
   const platforms: PlatformTokenTotal[] = platformRows
-    .filter((row) => (Number(row.tokens) || 0) > 0)
-    .map((row) => {
-      const tokens = Number(row.tokens) || 0;
-      const input = Number(row.input) || 0;
-      const output = Number(row.output) || 0;
-      return {
-        runtime: row.runtime,
-        label: formatRuntimePlatformLabel(row.runtime),
-        tokens,
-        input,
-        output,
-        share: totalTokens > 0 ? tokens / totalTokens : 0,
-      };
-    });
+    .filter((row) => row.tokens > 0)
+    .map((row) => ({
+      runtime: row.runtime,
+      label: formatRuntimePlatformLabel(row.runtime),
+      tokens: row.tokens,
+      input: row.input,
+      output: row.output,
+      share: totalTokens > 0 ? row.tokens / totalTokens : 0,
+    }));
 
   const ladder = buildTokenMilestones(totalTokens);
   const achievedAtById = new Map<TokenMilestoneId, string>();
@@ -95,11 +149,20 @@ export function getTokenMilestones(db: DatabaseSync): TokenMilestonesResponse {
   if (unlockedDefs.length > 0) {
     let running = 0;
     let nextIdx = 0;
-    const stmt = db.prepare(
-      `SELECT at, (input + output) AS delta
-       FROM token_usage
-       ORDER BY at ASC, rowid ASC`
-    );
+    const stmt = includeExternal
+      ? db.prepare(
+          `SELECT at, (input + output) AS delta, 0 AS src_order, rowid AS sort_id
+           FROM token_usage
+           UNION ALL
+           SELECT at, (input + output) AS delta, 1 AS src_order, id AS sort_id
+           FROM usage_external
+           ORDER BY at ASC, src_order ASC, sort_id ASC`
+        )
+      : db.prepare(
+          `SELECT at, (input + output) AS delta
+           FROM token_usage
+           ORDER BY at ASC, rowid ASC`
+        );
     for (const row of stmt.iterate() as Iterable<{ at: string; delta: number }>) {
       const delta = Number(row.delta) || 0;
       if (delta <= 0) continue;
@@ -130,14 +193,26 @@ export function getTokenMilestones(db: DatabaseSync): TokenMilestonesResponse {
   const nowMs = Date.now();
   const windowDays = 14;
   const sinceIso = new Date(nowMs - windowDays * 86_400_000).toISOString();
-  const recentRow = db
-    .prepare(
-      `SELECT COALESCE(SUM(input + output), 0) AS recentTokens,
-              MIN(at) AS firstAt
-       FROM token_usage
-       WHERE at >= ?`
-    )
-    .get(sinceIso) as { recentTokens: number; firstAt: string | null } | undefined;
+  const recentRow = (includeExternal
+    ? db
+        .prepare(
+          `SELECT COALESCE(SUM(delta), 0) AS recentTokens,
+                  MIN(at) AS firstAt
+           FROM (
+             SELECT at, (input + output) AS delta FROM token_usage WHERE at >= ?
+             UNION ALL
+             SELECT at, (input + output) AS delta FROM usage_external WHERE at >= ?
+           )`
+        )
+        .get(sinceIso, sinceIso)
+    : db
+        .prepare(
+          `SELECT COALESCE(SUM(input + output), 0) AS recentTokens,
+                  MIN(at) AS firstAt
+           FROM token_usage
+           WHERE at >= ?`
+        )
+        .get(sinceIso)) as { recentTokens: number; firstAt: string | null } | undefined;
 
   let recentDailyAverage = 0;
   const recentTokens = Number(recentRow?.recentTokens) || 0;
