@@ -174,7 +174,7 @@ async function verify() {
   await key('Escape');
   await wait('document.activeElement===' + element(trigger));
   await open('发布检查');
-  await wait('document.querySelectorAll(".command-palette [role=option]").length===2');
+  await wait('document.querySelectorAll(".command-palette [role=option]").length===3');
   await key('Down');
   await wait('document.querySelector("#command-1").ariaSelected==="true"');
   await search('发布检查 beta');
