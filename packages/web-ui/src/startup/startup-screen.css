@@ -12,8 +12,12 @@
   --startup-accent: var(--ct-terracotta, #d97757);
   --startup-accent-soft: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.18);
   --startup-ok: #15803d;
-  --startup-ok-soft: rgba(21, 128, 61, 0.12);
-  --startup-glow: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.12);
+  --startup-ok-soft: rgba(21, 128, 61, 0.14);
+  --startup-accent-ring: var(--startup-accent);
+  --startup-badge-bg: #ffffff;
+  --startup-badge-border: rgba(22, 22, 22, 0.11);
+  --startup-badge-shadow: 0 6px 18px rgba(22, 22, 22, 0.08), 0 1px 3px rgba(22, 22, 22, 0.06);
+  --startup-glow: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.14);
 
   position: fixed;
   inset: 0;
@@ -44,11 +48,15 @@
   --startup-border: rgba(250, 249, 245, 0.14);
   --startup-pill-bg: rgba(36, 35, 33, 0.72);
   --startup-track: rgba(250, 249, 245, 0.12);
-  --startup-accent: color-mix(in srgb, var(--ct-terracotta, #d97757) 80%, #ffffff);
-  --startup-accent-soft: color-mix(in srgb, var(--startup-accent) 22%, transparent);
+  --startup-accent: color-mix(in srgb, var(--ct-terracotta, #d97757) 68%, #ffffff);
+  --startup-accent-soft: color-mix(in srgb, var(--startup-accent) 26%, transparent);
+  --startup-accent-ring: color-mix(in srgb, var(--ct-terracotta, #d97757) 58%, #ffffff);
   --startup-ok: #4ade80;
-  --startup-ok-soft: rgba(74, 222, 128, 0.14);
-  --startup-glow: color-mix(in srgb, var(--startup-accent) 16%, transparent);
+  --startup-ok-soft: rgba(74, 222, 128, 0.18);
+  --startup-badge-bg: #f5f3ee;
+  --startup-badge-border: rgba(250, 249, 245, 0.28);
+  --startup-badge-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(250, 249, 245, 0.12);
+  --startup-glow: color-mix(in srgb, var(--startup-accent) 18%, transparent);
 }
 
 .hao-startup-layer.is-exiting {
@@ -175,24 +183,48 @@
   align-items: center;
   width: 100%;
   max-width: 680px;
-  padding: 24px 24px 16px;
+  padding: 24px 24px 20px;
   box-sizing: border-box;
-  gap: 18px;
+  gap: 20px;
+}
+
+/* Orbit arena: 6 authentic runtime Logo pucks orbiting the central haoAgent mark */
+.hao-startup-orbit-arena {
+  --orbit-r: clamp(68px, min(18vw, 14vh), 108px);
+  --scatter-r: calc(var(--orbit-r) * 1.38);
+  --badge-size: clamp(34px, 6vw, 46px);
+  --orbit-entry-item-ms: 500ms;
+  --orbit-scatter-item-ms: 440ms;
+
+  position: relative;
+  width: calc(var(--orbit-r) * 2 + var(--badge-size) + 28px);
+  height: calc(var(--orbit-r) * 2 + var(--badge-size) + 28px);
+  max-width: calc(100vw - 24px);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: opacity 240ms ease, transform 240ms ease;
+}
+
+.hao-startup-layer.is-error .hao-startup-orbit-arena {
+  opacity: 0.42;
+  transform: scale(0.92);
 }
 
 .hao-startup-emblem {
   position: relative;
-  width: 144px;
-  height: 144px;
+  width: 112px;
+  height: 112px;
   display: grid;
   place-items: center;
+  z-index: 2;
 }
 
 .hao-startup-orbit-svg {
   position: absolute;
   inset: 0;
-  width: 144px;
-  height: 144px;
+  width: 112px;
+  height: 112px;
   overflow: visible;
 }
 
@@ -201,7 +233,7 @@
   stroke: var(--startup-border);
   stroke-width: 1;
   stroke-dasharray: 2 6;
-  transform-origin: 72px 72px;
+  transform-origin: 56px 56px;
   animation: haoStartupSpinSlow 24s linear infinite;
 }
 
@@ -213,29 +245,45 @@
 
 .hao-startup-orbit-progress {
   fill: none;
-  stroke: var(--startup-accent);
+  stroke: var(--startup-accent-ring);
   stroke-width: 2;
   stroke-linecap: round;
   transform: rotate(-90deg);
-  transform-origin: 72px 72px;
+  transform-origin: 56px 56px;
   transition: stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .hao-startup-pulse-ring {
   position: absolute;
-  width: 78px;
-  height: 78px;
+  width: 72px;
+  height: 72px;
   border-radius: var(--radius-full);
-  border: 1px solid var(--startup-accent);
+  border: 1px solid var(--startup-accent-ring);
   opacity: 0;
   pointer-events: none;
   animation: haoStartupPulseRing 1100ms cubic-bezier(0.22, 1, 0.36, 1) 620ms 1 forwards;
 }
 
+.hao-orbit-shockwave {
+  position: absolute;
+  width: calc(var(--orbit-r) * 1.9);
+  height: calc(var(--orbit-r) * 1.9);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--startup-accent-ring);
+  opacity: 0;
+  pointer-events: none;
+  animation: haoOrbitShockwave 760ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.hao-orbit-shockwave.is-delayed {
+  border-color: var(--startup-ok);
+  animation-delay: 110ms;
+}
+
 .hao-startup-logo-svg {
   position: relative;
-  width: 68px;
-  height: 58px;
+  width: 54px;
+  height: 46px;
   z-index: 1;
 }
 
@@ -277,12 +325,220 @@
   animation: none;
 }
 
+.hao-orbit-guide-ring {
+  position: absolute;
+  width: calc(var(--orbit-r) * 2);
+  height: calc(var(--orbit-r) * 2);
+  border-radius: var(--radius-full);
+  border: 1px dashed var(--startup-border);
+  opacity: 0;
+  transform: scale(0.82);
+  pointer-events: none;
+  transition:
+    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 320ms ease;
+}
+
+.hao-startup-orbit-arena.is-phase-entering .hao-orbit-guide-ring,
+.hao-startup-orbit-arena.is-phase-orbiting .hao-orbit-guide-ring {
+  opacity: 0.7;
+  transform: scale(1);
+}
+
+.hao-startup-orbit-arena.is-phase-scattering .hao-orbit-guide-ring,
+.hao-startup-orbit-arena.is-phase-activated .hao-orbit-guide-ring {
+  opacity: 0;
+  transform: scale(1.42);
+  border-color: var(--startup-accent-ring);
+}
+
+/* Wheel holds all 6 slots and spins gently only after ring formation */
+.hao-orbit-wheel {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  transform-origin: center;
+  will-change: transform;
+}
+
+.hao-startup-orbit-arena.is-phase-orbiting .hao-orbit-wheel {
+  animation: haoOrbitWheelSpin 28s linear infinite;
+}
+
+.hao-startup-orbit-arena.is-phase-scattering .hao-orbit-wheel,
+.hao-startup-orbit-arena.is-phase-activated .hao-orbit-wheel {
+  animation: haoOrbitWheelSpin 28s linear infinite;
+  animation-play-state: paused;
+}
+
+.hao-orbit-slot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  transform: rotate(var(--slot-angle));
+  will-change: transform;
+}
+
+/* Radial arm moves each puck from center -> orbit -> scatter along its slot ray */
+.hao-orbit-arm {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  will-change: transform, opacity;
+  opacity: 0;
+  transform: rotate(-42deg) translateY(0) scale(0.28);
+}
+
+.hao-startup-orbit-arena.is-phase-entering .hao-orbit-arm {
+  animation: haoOrbitFlyOut var(--orbit-entry-item-ms) cubic-bezier(0.2, 1.18, 0.36, 1) var(--entry-delay) forwards;
+}
+
+.hao-startup-orbit-arena.is-phase-orbiting .hao-orbit-arm {
+  opacity: 1;
+  transform: rotate(0deg) translateY(calc(-1 * var(--orbit-r))) scale(1);
+}
+
+.hao-startup-orbit-arena.is-phase-scattering .hao-orbit-arm,
+.hao-startup-orbit-arena.is-phase-activated .hao-orbit-arm {
+  opacity: 1;
+  transform: rotate(0deg) translateY(calc(-1 * var(--orbit-r))) scale(1);
+  animation: haoOrbitScatter var(--orbit-scatter-item-ms) cubic-bezier(0.22, 1.24, 0.36, 1) var(--scatter-delay) forwards;
+}
+
+.hao-orbit-slot.is-muted .hao-orbit-arm {
+  animation-fill-mode: forwards;
+}
+
+.hao-startup-orbit-arena.is-phase-scattering .hao-orbit-slot.is-muted .hao-orbit-arm,
+.hao-startup-orbit-arena.is-phase-activated .hao-orbit-slot.is-muted .hao-orbit-arm {
+  animation-name: haoOrbitScatterMuted;
+}
+
+.hao-orbit-unrotate {
+  transform: rotate(calc(-1 * var(--slot-angle)));
+}
+
+.hao-orbit-upright {
+  will-change: transform;
+}
+
+.hao-startup-orbit-arena.is-phase-orbiting .hao-orbit-upright {
+  animation: haoOrbitCounterSpin 28s linear infinite;
+}
+
+.hao-startup-orbit-arena.is-phase-scattering .hao-orbit-upright,
+.hao-startup-orbit-arena.is-phase-activated .hao-orbit-upright {
+  animation: haoOrbitCounterSpin 28s linear infinite;
+  animation-play-state: paused;
+}
+
+/* Crisp warm-ceramic puck guarantees authentic color & contrast for dark logos on both themes */
+.hao-orbit-badge {
+  position: relative;
+  width: var(--badge-size);
+  height: var(--badge-size);
+  margin-left: calc(var(--badge-size) / -2);
+  margin-top: calc(var(--badge-size) / -2);
+  border-radius: var(--radius-full);
+  background: var(--startup-badge-bg);
+  border: 1px solid var(--startup-badge-border);
+  box-shadow: var(--startup-badge-shadow);
+  display: grid;
+  place-items: center;
+  transition:
+    opacity 260ms ease,
+    border-color 260ms ease,
+    box-shadow 300ms ease,
+    transform 280ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+.hao-orbit-badge-halo {
+  position: absolute;
+  inset: -4px;
+  border-radius: var(--radius-full);
+  border: 1px solid transparent;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 280ms ease, border-color 280ms ease, transform 280ms ease;
+}
+
+.hao-orbit-badge-icon {
+  display: grid;
+  place-items: center;
+  width: 60%;
+  height: 60%;
+  transition: opacity 260ms ease, filter 260ms ease;
+}
+
+.hao-orbit-badge-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.hao-orbit-slot.is-idle .hao-orbit-badge {
+  opacity: 0.86;
+}
+
+.hao-orbit-slot.is-probing .hao-orbit-badge {
+  border-color: var(--startup-accent-ring);
+}
+
+.hao-orbit-slot.is-probing .hao-orbit-badge-halo {
+  border-color: var(--startup-accent-ring);
+  opacity: 0.72;
+  animation: haoOrbitProbePulse 1250ms ease-in-out infinite;
+}
+
+.hao-orbit-slot.is-ready .hao-orbit-badge {
+  border-color: var(--startup-accent-ring);
+  box-shadow:
+    var(--startup-badge-shadow),
+    0 0 0 3px var(--startup-accent-soft);
+}
+
+.hao-orbit-slot.is-ready .hao-orbit-badge-halo {
+  border-color: var(--startup-ok);
+  opacity: 0.55;
+}
+
+.hao-orbit-slot.is-muted .hao-orbit-badge {
+  opacity: 0.42;
+}
+
+.hao-orbit-slot.is-muted .hao-orbit-badge-icon {
+  filter: grayscale(0.7);
+}
+
+.hao-startup-orbit-arena.is-phase-scattering .hao-orbit-slot.is-ready .hao-orbit-badge,
+.hao-startup-orbit-arena.is-phase-activated .hao-orbit-slot.is-ready .hao-orbit-badge {
+  border-color: var(--startup-ok);
+  box-shadow:
+    var(--startup-badge-shadow),
+    0 0 0 4px var(--startup-ok-soft),
+    0 0 22px var(--startup-accent-soft);
+}
+
+.hao-startup-orbit-arena.is-phase-scattering .hao-orbit-slot.is-ready .hao-orbit-badge-halo,
+.hao-startup-orbit-arena.is-phase-activated .hao-orbit-slot.is-ready .hao-orbit-badge-halo {
+  border-color: var(--startup-ok);
+  opacity: 0.9;
+  animation: haoOrbitActivateHalo var(--orbit-scatter-item-ms) cubic-bezier(0.22, 1, 0.36, 1) var(--scatter-delay) forwards;
+}
+
 .hao-startup-heading {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
   text-align: center;
+  margin-top: clamp(16px, 3vh, 28px);
 }
 
 .hao-startup-title {
@@ -303,88 +559,17 @@
   min-height: 20px;
 }
 
-/* 6-engine runtime matrix */
-.hao-startup-matrix {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  max-width: 560px;
-  margin-top: 4px;
-}
-
-.hao-startup-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--startup-border);
-  background: var(--startup-pill-bg);
-  font-family: var(--font-label-sm-family);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--startup-muted);
-  transition:
-    opacity 200ms ease,
-    border-color 200ms ease,
-    background-color 200ms ease,
-    color 200ms ease,
-    transform 240ms cubic-bezier(0.34, 1.45, 0.64, 1);
-}
-
-.hao-startup-pill-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--startup-subtle);
-  flex-shrink: 0;
-}
-
-.hao-startup-pill.is-checking {
-  border-color: var(--startup-accent-soft);
-  color: var(--startup-fg);
-}
-
-.hao-startup-pill.is-checking .hao-startup-pill-dot {
-  background: var(--startup-accent);
-  animation: haoStartupDotPulse 1s ease-in-out infinite;
-}
-
-.hao-startup-pill.is-available {
-  border-color: var(--startup-accent);
-  background: var(--startup-accent-soft);
-  color: var(--startup-fg);
-  transform: scale(1.02);
-}
-
-.hao-startup-pill.is-available .hao-startup-pill-dot {
-  background: var(--startup-ok);
-}
-
-.hao-startup-pill.is-unavailable {
-  opacity: 0.48;
-}
-
-.hao-startup-pill-version {
-  font-family: var(--font-code-sm-family);
-  font-size: 11px;
-  color: var(--startup-muted);
-}
-
-/* Progress bar & single-line telemetry */
+/* Minimal 2px progress bar */
 .hao-startup-progress-block {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  margin-top: 4px;
+  margin-top: 2px;
   width: 100%;
 }
 
 .hao-startup-progress-track {
-  width: 320px;
+  width: 280px;
   max-width: calc(100vw - 48px);
   height: 2px;
   border-radius: var(--radius-full);
@@ -395,21 +580,8 @@
 .hao-startup-progress-fill {
   height: 100%;
   border-radius: var(--radius-full);
-  background: var(--startup-accent);
+  background: var(--startup-accent-ring);
   transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.hao-startup-telemetry {
-  margin: 0;
-  max-width: calc(100vw - 48px);
-  font-family: var(--font-code-sm-family);
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--startup-muted);
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .hao-startup-skip-hint {
@@ -524,14 +696,99 @@
   }
 }
 
-@keyframes haoStartupDotPulse {
+@keyframes haoOrbitFlyOut {
+  0% {
+    opacity: 0;
+    transform: rotate(-42deg) translateY(0) scale(0.28);
+  }
+  58% {
+    opacity: 1;
+    transform: rotate(4deg) translateY(calc(-1 * var(--orbit-r) * 1.07)) scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(0deg) translateY(calc(-1 * var(--orbit-r))) scale(1);
+  }
+}
+
+@keyframes haoOrbitWheelSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes haoOrbitCounterSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes haoOrbitScatter {
+  0% {
+    opacity: 1;
+    transform: rotate(0deg) translateY(calc(-1 * var(--orbit-r))) scale(1);
+  }
+  62% {
+    opacity: 1;
+    transform: rotate(0deg) translateY(calc(-1 * var(--scatter-r))) scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(0deg) translateY(calc(-1 * var(--scatter-r) * 0.96)) scale(1.04);
+  }
+}
+
+@keyframes haoOrbitScatterMuted {
+  0% {
+    opacity: 1;
+    transform: rotate(0deg) translateY(calc(-1 * var(--orbit-r))) scale(1);
+  }
+  100% {
+    opacity: 0.22;
+    transform: rotate(0deg) translateY(calc(-1 * var(--scatter-r))) scale(0.88);
+  }
+}
+
+@keyframes haoOrbitProbePulse {
   0%, 100% {
-    opacity: 0.4;
-    transform: scale(0.85);
+    opacity: 0.35;
+    transform: scale(0.96);
   }
   50% {
-    opacity: 1;
-    transform: scale(1.15);
+    opacity: 0.95;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes haoOrbitActivateHalo {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.95);
+  }
+  60% {
+    opacity: 0.65;
+    transform: scale(1.36);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.56);
+  }
+}
+
+@keyframes haoOrbitShockwave {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.52);
   }
 }
 
@@ -548,26 +805,46 @@
 
 @media (prefers-reduced-motion: reduce) {
   .hao-startup-layer,
+  .hao-startup-orbit-arena,
   .hao-startup-orbit-progress,
   .hao-startup-progress-fill,
-  .hao-startup-pill {
+  .hao-orbit-badge,
+  .hao-orbit-badge-halo,
+  .hao-orbit-badge-icon,
+  .hao-orbit-guide-ring {
     transition-duration: 180ms;
     transition-property: opacity;
   }
 
-  .hao-startup-layer.is-exiting {
+  .hao-startup-layer.is-exiting,
+  .hao-startup-layer.is-error .hao-startup-orbit-arena {
     transform: none;
   }
 
   .hao-startup-ambient,
   .hao-startup-orbit-outer,
   .hao-startup-pulse-ring,
-  .hao-startup-pill.is-checking .hao-startup-pill-dot {
-    animation: none;
+  .hao-orbit-shockwave,
+  .hao-orbit-wheel,
+  .hao-orbit-arm,
+  .hao-orbit-upright,
+  .hao-orbit-badge-halo {
+    animation: none !important;
   }
 
-  .hao-startup-pulse-ring {
+  .hao-startup-pulse-ring,
+  .hao-orbit-shockwave {
     display: none;
+  }
+
+  .hao-startup-orbit-arena.is-reduced .hao-orbit-guide-ring {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+
+  .hao-startup-orbit-arena.is-reduced .hao-orbit-arm {
+    opacity: 1;
+    transform: rotate(0deg) translateY(calc(-1 * var(--orbit-r))) scale(1);
   }
 
   .hao-startup-logo-stroke-mask {

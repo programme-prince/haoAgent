@@ -17,7 +17,126 @@ export const STARTUP_SPEED_DURATIONS: Readonly<Record<StartupAnimationSpeed, num
   cinematic: 2300,
 };
 
-export const STARTUP_MAX_TIMEOUT_MS = 8000;
+export type OrbitAnimationPhase = "entering" | "orbiting" | "scattering" | "activated";
+
+export interface OrbitPhaseTimings {
+  entryStartMs: number;
+  entryStaggerMs: number;
+  entryItemMs: number;
+  minHoldMs: number;
+  scatterStaggerMs: number;
+  scatterItemMs: number;
+  scatterHoldMs: number;
+}
+
+export const STARTUP_ORBIT_TIMINGS: Readonly<Record<StartupAnimationSpeed, OrbitPhaseTimings>> = {
+  fast: {
+    entryStartMs: 100,
+    entryStaggerMs: 120,
+    entryItemMs: 440,
+    minHoldMs: 400,
+    scatterStaggerMs: 60,
+    scatterItemMs: 380,
+    scatterHoldMs: 100,
+  },
+  normal: {
+    entryStartMs: 180,
+    entryStaggerMs: 140,
+    entryItemMs: 500,
+    minHoldMs: 500,
+    scatterStaggerMs: 70,
+    scatterItemMs: 440,
+    scatterHoldMs: 120,
+  },
+  cinematic: {
+    entryStartMs: 240,
+    entryStaggerMs: 170,
+    entryItemMs: 560,
+    minHoldMs: 600,
+    scatterStaggerMs: 80,
+    scatterItemMs: 480,
+    scatterHoldMs: 160,
+  },
+};
+
+export function getOrbitEntryDurationMs(
+  timings: OrbitPhaseTimings,
+  itemCount = INTERACTIVE_RUNTIME_TYPES.length
+): number {
+  const lastIndex = Math.max(0, itemCount - 1);
+  return timings.entryStartMs + lastIndex * timings.entryStaggerMs + timings.entryItemMs;
+}
+
+export function getOrbitScatterDurationMs(
+  timings: OrbitPhaseTimings,
+  itemCount = INTERACTIVE_RUNTIME_TYPES.length
+): number {
+  const lastIndex = Math.max(0, itemCount - 1);
+  return lastIndex * timings.scatterStaggerMs + timings.scatterItemMs + timings.scatterHoldMs;
+}
+
+export function getOrbitSlotAngleDeg(
+  index: number,
+  total = INTERACTIVE_RUNTIME_TYPES.length
+): number {
+  if (total <= 0) return -90;
+  return -90 + (index * 360) / total;
+}
+
+export type OrbitRuntimeVisualState = "idle" | "probing" | "ready" | "muted";
+
+export function mapBootRuntimeVisualState(
+  status: BootRuntimeProgressItem["status"]
+): OrbitRuntimeVisualState {
+  switch (status) {
+    case "checking":
+      return "probing";
+    case "available":
+      return "ready";
+    case "unavailable":
+      return "muted";
+    case "pending":
+    default:
+      return "idle";
+  }
+}
+
+export function evaluateOrbitPhase(input: {
+  elapsedMs: number;
+  speed: StartupAnimationSpeed;
+  readyToScatter: boolean;
+  scatterStartedAtMs: number | null;
+  reducedMotion?: boolean;
+  itemCount?: number;
+}): OrbitAnimationPhase {
+  const {
+    elapsedMs,
+    speed,
+    readyToScatter,
+    scatterStartedAtMs,
+    reducedMotion = false,
+    itemCount,
+  } = input;
+  if (reducedMotion) {
+    return readyToScatter ? "activated" : "orbiting";
+  }
+  const timings = STARTUP_ORBIT_TIMINGS[speed] ?? STARTUP_ORBIT_TIMINGS.normal;
+  const entryTotalMs = getOrbitEntryDurationMs(timings, itemCount);
+  const scatterTotalMs = getOrbitScatterDurationMs(timings, itemCount);
+
+  if (scatterStartedAtMs !== null) {
+    return elapsedMs - scatterStartedAtMs >= scatterTotalMs ? "activated" : "scattering";
+  }
+  if (elapsedMs < entryTotalMs) {
+    return "entering";
+  }
+  if (readyToScatter && elapsedMs >= entryTotalMs + timings.minHoldMs) {
+    return "scattering";
+  }
+  return "orbiting";
+}
+
+export const STARTUP_SLOW_SUBTITLE_MS = 8000;
 export const STARTUP_BROWSER_ERROR_TIMEOUT_MS = 30000;
 export const STARTUP_EXIT_LIGHT_MS = 320;
 export const STARTUP_EXIT_DARK_MS = 420;
@@ -196,7 +315,6 @@ export function computeBootProgressPercent(input: {
 
 export type BootGateDecision =
   | "playing"
-  | "slow_wait"
   | "error"
   | "skip_waiting"
   | "reveal"
@@ -205,23 +323,30 @@ export type BootGateDecision =
 export interface BootGateInput {
   elapsedMs: number;
   minDurationMs: number;
-  maxTimeoutMs?: number;
   daemonReady: boolean;
   coreLoaded: boolean;
   waitForRuntimes: boolean;
   runtimesWarmupDone: boolean;
   appRuntimesLoaded: boolean;
+  orbitComplete?: boolean;
   skipRequested: boolean;
   hasDaemonError: boolean;
-  slowWaitDismissed: boolean;
   forceEnter: boolean;
   isDesktop: boolean;
 }
 
 export function evaluateBootGate(input: BootGateInput): BootGateDecision {
-  const maxTimeoutMs = input.maxTimeoutMs ?? STARTUP_MAX_TIMEOUT_MS;
   if (input.forceEnter) return "reveal_fast";
   if (input.hasDaemonError && !input.daemonReady) return "error";
+
+  // Browser mode falls back to an error diagnostic if daemon stays unreachable for 30s.
+  if (
+    !input.isDesktop &&
+    !input.daemonReady &&
+    input.elapsedMs >= STARTUP_BROWSER_ERROR_TIMEOUT_MS
+  ) {
+    return "error";
+  }
 
   const isReady =
     input.daemonReady &&
@@ -232,17 +357,8 @@ export function evaluateBootGate(input: BootGateInput): BootGateDecision {
     return "reveal_fast";
   }
 
-  if (input.elapsedMs >= input.minDurationMs && isReady) {
+  if (input.elapsedMs >= input.minDurationMs && isReady && (input.orbitComplete ?? true)) {
     return "reveal";
-  }
-
-  if (input.elapsedMs >= maxTimeoutMs) {
-    if (!input.isDesktop && !input.daemonReady && input.elapsedMs >= STARTUP_BROWSER_ERROR_TIMEOUT_MS) {
-      return "error";
-    }
-    if (!input.slowWaitDismissed) {
-      return "slow_wait";
-    }
   }
 
   if (input.skipRequested) {
