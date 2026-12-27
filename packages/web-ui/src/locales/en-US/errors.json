@@ -165,6 +165,7 @@
     "translationUnavailable": "Translation service is temporarily unavailable or rate-limited",
     "invalidTimeRange": "Invalid time range",
     "invalidPage": "Invalid page number",
+    "invalidUsageScope": "Invalid usage scope",
     "dispatchPrimaryRequired": "Select a primary session to dispatch tasks",
     "dispatchCredentialRequired": "Credentials from the current primary session are required",
     "remoteProjectDesktopOnly": "Add remote projects from the main desktop window",

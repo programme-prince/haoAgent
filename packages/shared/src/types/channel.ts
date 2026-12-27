@@ -532,6 +532,8 @@ export interface TokenUsage {
 export type CostCurrency = "CNY" | "USD";
 export type CostSource = "reported" | "catalog" | "builtin" | "unknown";
 
+export type UsageScope = "all" | "internal" | "external";
+
 export interface UsageRow extends TokenUsage {
   botId: string;
   channelId: string;
@@ -542,11 +544,48 @@ export interface UsageRow extends TokenUsage {
   /** Computed official cost in USD (null when official pricing is unavailable). */
   costUsd?: number | null;
   costSource?: CostSource;
+  /** Data source: "haoagent" for internal token_usage rows, or external CLI source name. */
+  source?: string;
+  /** Normalized project key (lowercase forward-slash cwd). */
+  projectKey?: string;
+  /** Resolved project display name (matched project name, cwd basename, or raw remote path). */
+  projectName?: string;
+  /** Raw cwd when available. */
+  cwd?: string;
+  /** Origin bucket distinguishing haoAgent internal sessions from external CLI logs. */
+  origin?: "internal" | "external";
+  /** Optional metadata (e.g. "fold" or "ledger" for DSH daily aggregated rows). */
+  meta?: string;
+}
+
+export interface UsageProjectFacet {
+  key: string;
+  name: string;
 }
 
 export interface UsageFacets {
   bots: string[];
   models: string[];
+  sources?: string[];
+  projects?: UsageProjectFacet[];
+}
+
+export interface ExternalUsageScanSourceStatus {
+  records: number;
+  sessions: number;
+  files: number;
+  reused: number;
+  failed: number;
+  torn?: number;
+  error?: string;
+}
+
+export interface ExternalUsageScanStatus {
+  scanning: boolean;
+  lastScannedAt: string | null;
+  lastDurationMs: number | null;
+  error: string | null;
+  sources: Record<string, ExternalUsageScanSourceStatus>;
 }
 
 export interface UsageResponse {
@@ -555,6 +594,7 @@ export interface UsageResponse {
   usdToCnyRate?: number;
   facets?: UsageFacets;
   total?: number;
+  externalScan?: ExternalUsageScanStatus;
 }
 
 export interface ModelCostBreakdown {

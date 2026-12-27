@@ -228,6 +228,13 @@ import { NotificationService } from "./core/notification-service.js";
 import { OfferHub } from "./core/offer-hub.js";
 import { SettingsStore } from "./core/settings-store.js";
 import { discoverLocalSkills, readLocalSkillContent, syncBotSkills } from "./core/skills-sync.js";
+import {
+  ExternalUsageService,
+  buildChannelProjectMap,
+  buildProjectAttributor,
+  queryExternalUsageDetails,
+  queryExternalUsageRows,
+} from "./core/external-usage-service.js";
 import { openDaemonDatabase } from "./db/schema.js";
 import { CheckpointRecovery } from "./core/checkpoint-recovery.js";
 import type { WindowProbeProvider } from "./core/recovery-windows.js";
@@ -381,6 +388,7 @@ export interface DaemonInstance {
   readonly aiAccountStore: AiAccountStore;
   readonly settingsStore: SettingsStore;
   readonly notificationService: NotificationService;
+  readonly externalUsage: ExternalUsageService;
   close(): Promise<void>;
 }
 
@@ -1090,6 +1098,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const antigravityUsage = new AntigravityTranscriptUsageResolver(
     dbPath === ":memory:" ? "" : undefined
   );
+  const externalUsage = new ExternalUsageService({
+    db,
+    dataDir,
+    disabled: dbPath === ":memory:",
+  });
 
   let actualPort = requestedPort;
   let previewPort = 0;
@@ -1127,6 +1140,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   );
   aiAccountStore.setActiveRuntimeChecker((provider) => collabEngine.hasActiveTurnsForRuntime(provider));
   collabEngine.conversationSearch.startBackgroundBackfill();
+  externalUsage.warmInBackground();
   const githubReader = options.githubReader ?? readGitHub;
   const pulls = new GitHubPulls(db, githubReader, notificationService);
   const needsYouHub = new NeedsYouHub(db, approvalHub);
@@ -1960,8 +1974,30 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const page = Number(url.searchParams.get("page") ?? 0);
         const botFilter = url.searchParams.get("botId")?.trim() ?? "";
         const modelFilter = url.searchParams.get("model")?.trim() ?? "";
+        const sourceFilter = url.searchParams.get("source")?.trim() ?? "";
+        const projectFilter = url.searchParams.get("project")?.trim() ?? "";
+        const hasScopeParam = url.searchParams.has("scope");
+        const rawScope = url.searchParams.get("scope")?.trim() ?? "";
+        const includeGlobalMeta = hasScopeParam || Boolean(sourceFilter) || Boolean(projectFilter);
+        const scope: "internal" | "all" | "external" = hasScopeParam
+          ? (rawScope as "internal" | "all" | "external")
+          : includeGlobalMeta
+            ? "all"
+            : "internal";
+        if (scope !== "internal" && scope !== "all" && scope !== "external") {
+          return sendError(res, req, 400, "server.invalidUsageScope", undefined, resolveRequestLocale(req));
+        }
         if (from === undefined || to === undefined) return sendError(res, req, 400, "server.invalidTimeRange", undefined, resolveRequestLocale(req));
         if (!Number.isSafeInteger(page) || page < 0 || page > 1e8) return sendError(res, req, 400, "server.invalidPage", undefined, resolveRequestLocale(req));
+        if (includeGlobalMeta && scope !== "internal") {
+          externalUsage.refreshIfStale();
+        }
+        const includeInternal = scope !== "external";
+        const includeExternal = scope !== "internal";
+        const attributeProject = includeGlobalMeta ? buildProjectAttributor(db) : null;
+        const channelProjects = includeGlobalMeta && attributeProject
+          ? buildChannelProjectMap(db, attributeProject)
+          : null;
         const dimensions = "bot_id AS botId, channel_id AS channelId, runtime, model";
         const range = "FROM token_usage WHERE at >= ? AND at < ?";
         const routedUsage =
@@ -1984,6 +2020,26 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           aggregated: number | null;
           eventKey?: string;
           records: number;
+        };
+        type UsageResponseRow = {
+          botId: string;
+          channelId: string;
+          runtime: string;
+          model: string;
+          at: string;
+          input: number;
+          output: number;
+          cached: number | null;
+          cacheWrite: number | null;
+          records: number;
+          costUsd: number | null;
+          costSource: "reported" | "catalog" | "builtin" | "unknown";
+          source?: string;
+          origin?: "internal" | "external";
+          projectKey?: string;
+          projectName?: string;
+          cwd?: string;
+          meta?: string;
         };
 
         // Lazy-loaded session lookup for resolving historical `group/*` records via local Magpie usage.jsonl
@@ -2010,7 +2066,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sessionByChannelBot.get(`${channelId}\0${botId}`) ?? sessionByChannel?.get(channelId) ?? [];
         };
 
-        const enrichRow = (r: RawUsageRow, aggregated?: boolean) => {
+        const enrichRow = (r: RawUsageRow, aggregated?: boolean): UsageResponseRow => {
           const records = Number(r.records) || 1;
           const resolved = pricingService.resolveUsageCost({
             model: r.model,
@@ -2024,6 +2080,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             aggregated: aggregated ??
               (records > 1 || isUsageRecordAggregated(r.runtime, r.aggregated, r.eventKey)),
           });
+          const proj = channelProjects ? channelProjects.resolveChannelProject(r.channelId) : undefined;
           return {
             botId: r.botId,
             channelId: r.channelId,
@@ -2037,20 +2094,32 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             records: Number(r.records) || 0,
             costUsd: resolved.costUsd,
             costSource: resolved.source,
+            ...(includeGlobalMeta
+              ? {
+                  source: "haoagent",
+                  origin: "internal" as const,
+                  projectKey: proj?.key ?? "",
+                  projectName: proj?.name ?? "",
+                }
+              : {}),
           };
         };
 
         // Price routed requests individually before combining them into hourly buckets.
-        const rawNonGroupRows = db.prepare(`SELECT ${dimensions}, strftime('%Y-%m-%dT%H:00:00Z',at) AS at,
-          SUM(input) AS input, SUM(output) AS output, SUM(cached) AS cached,
-          SUM(cache_write) AS cacheWrite, SUM(reported_cost_usd) AS reportedCostUsd,
-          MAX(aggregated) AS aggregated,
-          COUNT(*) AS records
-          ${range} AND NOT ${routedUsage}
-          GROUP BY 1,2,3,4,5, cached IS NULL, reported_cost_usd IS NULL ORDER BY 5`).all(from, to) as RawUsageRow[];
+        const rawNonGroupRows = includeInternal
+          ? (db.prepare(`SELECT ${dimensions}, strftime('%Y-%m-%dT%H:00:00Z',at) AS at,
+              SUM(input) AS input, SUM(output) AS output, SUM(cached) AS cached,
+              SUM(cache_write) AS cacheWrite, SUM(reported_cost_usd) AS reportedCostUsd,
+              MAX(aggregated) AS aggregated,
+              COUNT(*) AS records
+              ${range} AND NOT ${routedUsage}
+              GROUP BY 1,2,3,4,5, cached IS NULL, reported_cost_usd IS NULL ORDER BY 5`).all(from, to) as RawUsageRow[])
+          : [];
 
-        const rawRoutedRows = db.prepare(`SELECT rowid AS rowId, ${detailColumns}
-          ${range} AND ${routedUsage} ORDER BY at DESC, rowid DESC`).all(from, to) as RawUsageRow[];
+        const rawRoutedRows = includeInternal
+          ? (db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+              ${range} AND ${routedUsage} ORDER BY at DESC, rowid DESC`).all(from, to) as RawUsageRow[])
+          : [];
 
         const bucketKey = (r: RawUsageRow) =>
           `${r.botId}\0${r.channelId}\0${r.runtime}\0${r.model}\0${r.at}\0${r.cached === null}\0${r.reportedCostUsd === null}`;
@@ -2094,7 +2163,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
 
         const addRoutedToBuckets = (
-          target: Map<string, ReturnType<typeof enrichRow>>,
+          target: Map<string, UsageResponseRow>,
           r: RawUsageRow,
           segs: ResolvedSegs,
           onlyModel?: string
@@ -2148,50 +2217,99 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         };
 
         // Always build unfiltered buckets for the time range so facet options stay stable.
-        const unfilteredBuckets = new Map<string, ReturnType<typeof enrichRow>>();
+        const unfilteredBuckets = new Map<string, UsageResponseRow>();
         for (const r of rawNonGroupRows) unfilteredBuckets.set(bucketKey(r), enrichRow(r));
         for (const r of rawRoutedRows) {
           const segs = typeof r.rowId === "number" ? resolvedRouted.get(r.rowId) ?? null : null;
           addRoutedToBuckets(unfilteredBuckets, r, segs);
         }
 
+        const externalRows: UsageResponseRow[] = includeExternal && attributeProject
+          ? (queryExternalUsageRows({ db, from, to, pricingService, attribute: attributeProject }) as UsageResponseRow[])
+          : [];
+
         const botTotals = new Map<string, number>();
         const modelTotals = new Map<string, number>();
+        const sourceTotals = new Map<string, number>();
+        const projectTotals = new Map<string, { name: string; total: number }>();
         for (const row of unfilteredBuckets.values()) {
           const tok = row.input + row.output;
           botTotals.set(row.botId, (botTotals.get(row.botId) ?? 0) + tok);
           modelTotals.set(row.model, (modelTotals.get(row.model) ?? 0) + tok);
+          if (includeGlobalMeta) {
+            sourceTotals.set("haoagent", (sourceTotals.get("haoagent") ?? 0) + tok);
+            if (row.projectKey) {
+              const prev = projectTotals.get(row.projectKey);
+              projectTotals.set(row.projectKey, { name: row.projectName || row.projectKey, total: (prev?.total ?? 0) + tok });
+            }
+          }
+        }
+        for (const row of externalRows) {
+          const tok = row.input + row.output;
+          modelTotals.set(row.model, (modelTotals.get(row.model) ?? 0) + tok);
+          const src = row.source || row.runtime;
+          sourceTotals.set(src, (sourceTotals.get(src) ?? 0) + tok);
+          if (row.projectKey) {
+            const prev = projectTotals.get(row.projectKey);
+            projectTotals.set(row.projectKey, { name: row.projectName || row.projectKey, total: (prev?.total ?? 0) + tok });
+          }
         }
         const sortFacet = (sums: Map<string, number>) =>
           [...sums.entries()]
             .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
             .map(([key]) => key);
-        const facets = {
-          bots: sortFacet(botTotals),
-          models: sortFacet(modelTotals),
+        const facets = includeGlobalMeta
+          ? {
+              bots: sortFacet(botTotals),
+              models: sortFacet(modelTotals),
+              sources: sortFacet(sourceTotals),
+              projects: [...projectTotals.entries()]
+                .sort((a, b) => b[1].total - a[1].total || a[1].name.localeCompare(b[1].name))
+                .map(([key, v]) => ({ key, name: v.name })),
+            }
+          : {
+              bots: sortFacet(botTotals),
+              models: sortFacet(modelTotals),
+            };
+
+        const matchesInternalFilters = (row: UsageResponseRow) => {
+          if (sourceFilter && sourceFilter !== "haoagent") return false;
+          if (botFilter && row.botId !== botFilter) return false;
+          if (projectFilter && row.projectKey !== projectFilter) return false;
+          return true;
+        };
+        const matchesExternalFilters = (row: UsageResponseRow) => {
+          if (botFilter) return false;
+          if (sourceFilter && (row.source || row.runtime) !== sourceFilter) return false;
+          if (modelFilter && row.model !== modelFilter) return false;
+          if (projectFilter && row.projectKey !== projectFilter) return false;
+          return true;
         };
 
-        let rows: ReturnType<typeof enrichRow>[];
-        if (modelFilter) {
-          const filteredBuckets = new Map<string, ReturnType<typeof enrichRow>>();
+        let internalRows: UsageResponseRow[];
+        if (modelFilter && includeInternal && (!sourceFilter || sourceFilter === "haoagent")) {
+          const filteredBuckets = new Map<string, UsageResponseRow>();
           for (const r of rawNonGroupRows) {
             if (botFilter && r.botId !== botFilter) continue;
             if (r.model !== modelFilter) continue;
-            filteredBuckets.set(bucketKey(r), enrichRow(r));
+            const enriched = enrichRow(r);
+            if (projectFilter && enriched.projectKey !== projectFilter) continue;
+            filteredBuckets.set(bucketKey(r), enriched);
           }
           for (const r of rawRoutedRows) {
             if (botFilter && r.botId !== botFilter) continue;
+            if (projectFilter && channelProjects && channelProjects.resolveChannelProject(r.channelId).key !== projectFilter) continue;
             const segs = typeof r.rowId === "number" ? resolvedRouted.get(r.rowId) ?? null : null;
             addRoutedToBuckets(filteredBuckets, r, segs, modelFilter);
           }
-          rows = [...filteredBuckets.values()].sort((a, b) => a.at.localeCompare(b.at));
+          internalRows = [...filteredBuckets.values()];
         } else {
-          rows = [...unfilteredBuckets.values()]
-            .filter((row) => !botFilter || row.botId === botFilter)
-            .sort((a, b) => a.at.localeCompare(b.at));
+          internalRows = [...unfilteredBuckets.values()].filter(matchesInternalFilters);
         }
+        const filteredExternalRows = externalRows.filter(matchesExternalFilters);
+        const rows = [...internalRows, ...filteredExternalRows].sort((a, b) => a.at.localeCompare(b.at));
 
-        const formatDetailRow = (r: RawUsageRow, preResolved?: ResolvedSegs) => {
+        const formatDetailRow = (r: RawUsageRow, preResolved?: ResolvedSegs): UsageResponseRow => {
           const segs = preResolved !== undefined ? preResolved : resolveVirtualUsage(r);
           if (!segs || segs.length === 0) return enrichRow(r);
           const distinctModels = [...new Set(segs.map((s) => s.actualModel))];
@@ -2217,6 +2335,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             distinctModels.length === 1
               ? `${distinctModels[0]} (${r.model.replace(/\[\d+[km]\]$/i, "")})`
               : `${distinctModels.join(" + ")} (${r.model.replace(/\[\d+[km]\]$/i, "")})`;
+          const proj = channelProjects ? channelProjects.resolveChannelProject(r.channelId) : undefined;
           return {
             botId: r.botId,
             channelId: r.channelId,
@@ -2230,49 +2349,117 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             records: 1,
             costUsd: anyPriced ? totalCost : null,
             costSource: anyPriced ? source : ("unknown" as const),
+            ...(includeGlobalMeta
+              ? {
+                  source: "haoagent",
+                  origin: "internal" as const,
+                  projectKey: proj?.key ?? "",
+                  projectName: proj?.name ?? "",
+                }
+              : {}),
           };
         };
 
-        let details: ReturnType<typeof formatDetailRow>[] = [];
+        let details: UsageResponseRow[] = [];
         let total = rows.reduce((n, r) => n + r.records, 0);
         if (url.searchParams.has("page")) {
-          if (modelFilter) {
-            const allDetails = (botFilter
-              ? db.prepare(`SELECT rowid AS rowId, ${detailColumns}
-                  ${range} AND bot_id = ? ORDER BY at DESC, rowid DESC`).all(from, to, botFilter)
-              : db.prepare(`SELECT rowid AS rowId, ${detailColumns}
-                  ${range} ORDER BY at DESC, rowid DESC`).all(from, to)) as RawUsageRow[];
-            const matchingDetails = allDetails.filter((r) => {
-              if (typeof r.rowId === "number" && resolvedRouted.has(r.rowId)) {
-                const segs = resolvedRouted.get(r.rowId);
-                return segs && segs.length > 0
-                  ? segs.some((s) => s.actualModel === modelFilter)
-                  : r.model === modelFilter;
-              }
-              return r.model === modelFilter;
-            });
-            total = matchingDetails.length;
-            details = matchingDetails.slice(page * 20, page * 20 + 20).map((r) => {
-              const pre = typeof r.rowId === "number" && resolvedRouted.has(r.rowId)
-                ? resolvedRouted.get(r.rowId)
-                : undefined;
-              return formatDetailRow(r, pre);
-            });
+          if (!includeExternal && !projectFilter && (!sourceFilter || sourceFilter === "haoagent")) {
+            if (modelFilter) {
+              const allDetails = (botFilter
+                ? db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                    ${range} AND bot_id = ? ORDER BY at DESC, rowid DESC`).all(from, to, botFilter)
+                : db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                    ${range} ORDER BY at DESC, rowid DESC`).all(from, to)) as RawUsageRow[];
+              const matchingDetails = allDetails.filter((r) => {
+                if (typeof r.rowId === "number" && resolvedRouted.has(r.rowId)) {
+                  const segs = resolvedRouted.get(r.rowId);
+                  return segs && segs.length > 0
+                    ? segs.some((s) => s.actualModel === modelFilter)
+                    : r.model === modelFilter;
+                }
+                return r.model === modelFilter;
+              });
+              total = matchingDetails.length;
+              details = matchingDetails.slice(page * 20, page * 20 + 20).map((r) => {
+                const pre = typeof r.rowId === "number" && resolvedRouted.has(r.rowId)
+                  ? resolvedRouted.get(r.rowId)
+                  : undefined;
+                return formatDetailRow(r, pre);
+              });
+            } else {
+              const rawDetails = (botFilter
+                ? db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                    ${range} AND bot_id = ? ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, botFilter, page * 20)
+                : db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                    ${range} ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, page * 20)) as RawUsageRow[];
+              details = rawDetails.map((r) => {
+                const pre = typeof r.rowId === "number" && resolvedRouted.has(r.rowId)
+                  ? resolvedRouted.get(r.rowId)
+                  : undefined;
+                return formatDetailRow(r, pre);
+              });
+            }
           } else {
-            const rawDetails = (botFilter
-              ? db.prepare(`SELECT rowid AS rowId, ${detailColumns}
-                  ${range} AND bot_id = ? ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, botFilter, page * 20)
-              : db.prepare(`SELECT rowid AS rowId, ${detailColumns}
-                  ${range} ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, page * 20)) as RawUsageRow[];
-            details = rawDetails.map((r) => {
-              const pre = typeof r.rowId === "number" && resolvedRouted.has(r.rowId)
-                ? resolvedRouted.get(r.rowId)
-                : undefined;
-              return formatDetailRow(r, pre);
-            });
+            let internalDetails: UsageResponseRow[] = [];
+            if (includeInternal && (!sourceFilter || sourceFilter === "haoagent")) {
+              const allDetails = (botFilter
+                ? db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                    ${range} AND bot_id = ? ORDER BY at DESC, rowid DESC`).all(from, to, botFilter)
+                : db.prepare(`SELECT rowid AS rowId, ${detailColumns}
+                    ${range} ORDER BY at DESC, rowid DESC`).all(from, to)) as RawUsageRow[];
+              const matchingInternal = allDetails.filter((r) => {
+                if (projectFilter && channelProjects && channelProjects.resolveChannelProject(r.channelId).key !== projectFilter) {
+                  return false;
+                }
+                if (!modelFilter) return true;
+                if (typeof r.rowId === "number" && resolvedRouted.has(r.rowId)) {
+                  const segs = resolvedRouted.get(r.rowId);
+                  return segs && segs.length > 0
+                    ? segs.some((s) => s.actualModel === modelFilter)
+                    : r.model === modelFilter;
+                }
+                return r.model === modelFilter;
+              });
+              internalDetails = matchingInternal.map((r) => {
+                const pre = typeof r.rowId === "number" && resolvedRouted.has(r.rowId)
+                  ? resolvedRouted.get(r.rowId)
+                  : undefined;
+                return formatDetailRow(r, pre);
+              });
+            }
+            const extDetailRes = includeExternal && !botFilter && attributeProject
+              ? queryExternalUsageDetails({
+                  db,
+                  from,
+                  to,
+                  pricingService,
+                  attribute: attributeProject,
+                  sourceFilter: sourceFilter || undefined,
+                  modelFilter: modelFilter || undefined,
+                  projectFilter: projectFilter || undefined,
+                })
+              : { total: 0, details: [] };
+            const combined = [...internalDetails, ...(extDetailRes.details as UsageResponseRow[])]
+              .sort((a, b) => b.at.localeCompare(a.at));
+            total = combined.length;
+            details = combined.slice(page * 20, page * 20 + 20);
           }
         }
-        return sendJson(res, 200, { rows, details, total, facets, usdToCnyRate: pricingService.getUsdToCnyRate() });
+        return sendJson(res, 200, {
+          rows,
+          details,
+          total,
+          facets,
+          usdToCnyRate: pricingService.getUsdToCnyRate(),
+          ...(includeGlobalMeta ? { externalScan: externalUsage.getStatus() } : {}),
+        });
+      }
+      if (pathname === "/api/v1/usage/external/status" && req.method === "GET") {
+        return sendJson(res, 200, externalUsage.getStatus());
+      }
+      if (pathname === "/api/v1/usage/scan" && req.method === "POST") {
+        const status = await externalUsage.scanNow();
+        return sendJson(res, 200, status);
       }
       if (pathname === "/api/v1/usage/milestones" && req.method === "GET") {
         return sendJson(res, 200, getTokenMilestones(db));
@@ -5841,7 +6028,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     aiAccountStore,
     settingsStore,
     notificationService,
+    externalUsage,
     async close() {
+      externalUsage.close();
       imGatewaysClosing = true;
       imConfigGeneration++;
       imGatewayManager.pauseDispatchResults();
