@@ -271,6 +271,45 @@
           "normal": "Standard"
         }
       },
+      "startup": {
+        "sectionTitle": "Startup animation",
+        "badgeOn": "Enabled · Atelier Pulse",
+        "badgeOff": "Disabled",
+        "enableTitle": "Enable startup animation",
+        "enableDesc": "Show the main window immediately while the daemon starts and probes local agents. Turn off to go straight into the workbench.",
+        "frequencyLabel": "When to play",
+        "frequencyDesc": "Choose when the startup animation is shown.",
+        "frequencies": {
+          "cold-start": "Cold start / restart only",
+          "every-load": "Every page load",
+          "daily": "First launch each day"
+        },
+        "themeLabel": "Backdrop theme",
+        "themeDesc": "Choose the backdrop color for the startup screen.",
+        "themes": {
+          "light": "Warm light",
+          "dark": "Deep charcoal",
+          "system": "Follow system"
+        },
+        "lightWorkbenchNote": "The workbench uses a light theme, so entering from a dark backdrop transitions brightness.",
+        "speedLabel": "Pacing",
+        "speedDesc": "Adjust the minimum display duration before revealing the ready workbench.",
+        "speeds": {
+          "fast": "Fast",
+          "normal": "Normal",
+          "cinematic": "Cinematic"
+        },
+        "waitRuntimesLabel": "Wait for agent probes",
+        "waitRuntimesDesc": "Wait for initial local agent probes to finish during the animation (capped at 8s). Turn off to enter as soon as core data loads.",
+        "allowSkipLabel": "Allow skipping with Esc",
+        "allowSkipDesc": "Press Esc or click the top-right skip button to finish early.",
+        "soundLabel": "Startup chime",
+        "soundDesc": "Play a subtle local WebAudio chime with no network requests (off by default).",
+        "previewLabel": "Preview",
+        "previewDesc": "Play Atelier Pulse once with a simulated 6-engine probe stream without affecting real services.",
+        "previewButton": "Preview animation",
+        "saveFailed": "Failed to save startup animation settings"
+      },
       "thought": {
         "sectionTitle": "Thought translation",
         "enableTitle": "Auto-translate thoughts",
@@ -343,5 +382,49 @@
     "reviewed": "Review recorded",
     "actionFailed": "Action failed",
     "reportNotFound": "Report not found"
+  },
+  "startup": {
+    "dialogLabel": "haoAgent startup screen",
+    "brandLabel": "HAOAGENT // WORKBENCH",
+    "previewBadge": "PREVIEW",
+    "skip": "Skip",
+    "closePreview": "Close preview",
+    "skipWaiting": "Connecting to core services; entering as soon as ready…",
+    "runtimeMatrixLabel": "Local agent probe status",
+    "stage": {
+      "daemon": "Starting core services…",
+      "workspace": "Loading workspace and agents…",
+      "runtimes": "Probing local agent runtimes…",
+      "ready": "All set",
+      "slow": "Core services are taking longer than usual…",
+      "error": "Core services failed to start"
+    },
+    "telemetry": {
+      "connectingDaemon": "daemon.init // establishing connection to core service",
+      "loadingWorkspace": "workspace.sync // hydrating sessions and workspace state",
+      "probing": "runtime.probe // {{completed}}/{{total}} checked ({{available}} available)",
+      "ready_one": "boot.complete // {{count}} agent runtime ready",
+      "ready_other": "boot.complete // {{count}} agent runtimes ready"
+    },
+    "slow": {
+      "cardLabel": "Slow startup",
+      "title": "Core service is still starting",
+      "description": "First-run migrations or security scans can take longer than usual. You can keep waiting and enter automatically when ready."
+    },
+    "error": {
+      "cardLabel": "Startup diagnostics",
+      "title": "Core service failed to start",
+      "missing_build": "Daemon build output was not found. Run pnpm build and try again.",
+      "exited": "The daemon exited unexpectedly during startup. Check logs and try again.",
+      "timeout": "Daemon startup timed out. Check port conflicts or security software and try again.",
+      "spawn_failed": "Failed to launch the daemon process. Check your environment and try again.",
+      "generic": "Core services are currently unavailable. Please retry connecting."
+    },
+    "actions": {
+      "keepWaiting": "Keep waiting",
+      "enterAnyway": "Enter anyway",
+      "retry": "Retry connection",
+      "retrying": "Retrying…"
+    }
   }
 }

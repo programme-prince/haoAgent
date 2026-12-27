@@ -153,6 +153,7 @@ import {
 } from "./ThoughtTranslation.js";
 import { LanguageSettings } from "./LanguageSettings.js";
 import { ThemeAccentSettings } from "./ThemeAccentSettings.js";
+import { StartupAnimationSettings } from "../startup/StartupAnimationSettings.js";
 
 export const SETTINGS_TABS = [
   "usage", "runtimes", "accounts", "routing", "mcp", "hooks", "integrations", "swarm", "hosts", "bots", "notifications", "appearance", "shortcuts", "browser", "terminal", "git", "rearview", "storage",
@@ -325,6 +326,7 @@ export function SettingsPage(props: {
   ) => void;
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
+  onPreviewStartup?: () => void;
 }) {
   const { t } = useTranslation("common");
   const { t: ts } = useTranslation("settings");
@@ -3573,6 +3575,13 @@ export function SettingsPage(props: {
                 agentLanguage={agentLanguage}
                 savingAgentLanguage={savingAgentLang}
                 onChangeAgentLanguage={updateAgentLanguage}
+              />
+
+              <StartupAnimationSettings
+                systemInfo={props.systemInfo}
+                onRefresh={props.onRefresh}
+                onToast={props.onToast}
+                onPreview={props.onPreviewStartup}
               />
 
               <div className="cli-group-header" style={{ marginTop: 24 }}>

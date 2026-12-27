@@ -26,6 +26,7 @@ import type {
   AttachmentRecord,
   AutomationRecord,
   AutomationRunRecord,
+  BootStatusResponse,
   BotConfig,
   BotFileNode,
   ChannelRecord,
@@ -553,6 +554,7 @@ export const api = {
       body: JSON.stringify({ milestoneId }),
     }),
   getSystemInfo: () => request<SystemInfoResponse>("/api/v1/system/info"),
+  getBootStatus: () => request<BootStatusResponse>("/api/v1/boot/status"),
   updateSettings: (patch: UpdateAppSettingsInput) =>
     request<{ settings: AppSettings }>("/api/v1/settings", {
       method: "PATCH",

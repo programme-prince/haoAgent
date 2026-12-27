@@ -1,0 +1,575 @@
+/* Atelier Pulse Startup Screen — strictly aligned with DESIGN.md warm neutral tokens */
+
+.hao-startup-layer {
+  --startup-bg: #faf9f5;
+  --startup-fg: #161616;
+  --startup-muted: #70696b;
+  --startup-subtle: rgba(22, 22, 22, 0.48);
+  --startup-grid: rgba(22, 22, 22, 0.045);
+  --startup-border: rgba(22, 22, 22, 0.12);
+  --startup-pill-bg: rgba(255, 255, 255, 0.72);
+  --startup-track: rgba(22, 22, 22, 0.09);
+  --startup-accent: var(--ct-terracotta, #d97757);
+  --startup-accent-soft: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.18);
+  --startup-ok: #15803d;
+  --startup-ok-soft: rgba(21, 128, 61, 0.12);
+  --startup-glow: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.12);
+
+  position: fixed;
+  inset: 0;
+  z-index: 99990;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--startup-bg);
+  color: var(--startup-fg);
+  font-family: var(--font-body-md-family);
+  overflow: hidden;
+  user-select: none;
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hao-startup-layer.theme-dark {
+  --startup-bg: #141413;
+  --startup-fg: #faf9f5;
+  --startup-muted: #a19b9d;
+  --startup-subtle: rgba(250, 249, 245, 0.46);
+  --startup-grid: rgba(250, 249, 245, 0.05);
+  --startup-border: rgba(250, 249, 245, 0.14);
+  --startup-pill-bg: rgba(36, 35, 33, 0.72);
+  --startup-track: rgba(250, 249, 245, 0.12);
+  --startup-accent: color-mix(in srgb, var(--ct-terracotta, #d97757) 80%, #ffffff);
+  --startup-accent-soft: color-mix(in srgb, var(--startup-accent) 22%, transparent);
+  --startup-ok: #4ade80;
+  --startup-ok-soft: rgba(74, 222, 128, 0.14);
+  --startup-glow: color-mix(in srgb, var(--startup-accent) 16%, transparent);
+}
+
+.hao-startup-layer.is-exiting {
+  opacity: 0;
+  transform: scale(1.025);
+  pointer-events: none;
+}
+
+.hao-startup-layer.theme-dark.is-exiting {
+  background-color: #f8f8f6;
+  transition:
+    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hao-startup-layer.is-exiting-fast {
+  transition-duration: 220ms;
+}
+
+/* Precision 32px drafting grid + radial ambient glow */
+.hao-startup-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--startup-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--startup-grid) 1px, transparent 1px);
+  background-size: 32px 32px;
+  -webkit-mask-image: radial-gradient(circle at 50% 48%, #000000 0%, rgba(0, 0, 0, 0.45) 45%, transparent 78%);
+  mask-image: radial-gradient(circle at 50% 48%, #000000 0%, rgba(0, 0, 0, 0.45) 45%, transparent 78%);
+  pointer-events: none;
+}
+
+.hao-startup-ambient {
+  position: absolute;
+  width: 520px;
+  height: 520px;
+  border-radius: var(--radius-full);
+  background: radial-gradient(circle, var(--startup-glow) 0%, transparent 66%);
+  pointer-events: none;
+  opacity: 0.9;
+  animation: haoStartupBreath 3.6s ease-in-out infinite;
+}
+
+/* Top 44px draggable titlebar safe area */
+.hao-startup-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-xl);
+  -webkit-app-region: drag;
+  z-index: 2;
+}
+
+.hao-startup-topbar.has-win-titlebar {
+  padding-right: 148px;
+}
+
+.hao-startup-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--startup-muted);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hao-startup-brand-version {
+  opacity: 0.72;
+}
+
+.hao-startup-skip-btn {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--startup-border);
+  border-radius: var(--radius-full);
+  background: var(--startup-pill-bg);
+  color: var(--startup-muted);
+  font-family: var(--font-label-sm-family);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.hao-startup-skip-btn:hover {
+  color: var(--startup-fg);
+  border-color: var(--startup-accent);
+}
+
+.hao-startup-skip-btn:focus-visible {
+  outline: 2px solid var(--startup-accent);
+  outline-offset: 2px;
+}
+
+.hao-startup-kbd {
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--startup-border);
+  color: var(--startup-subtle);
+}
+
+/* Main centered stage */
+.hao-startup-stage {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 680px;
+  padding: 24px 24px 16px;
+  box-sizing: border-box;
+  gap: 18px;
+}
+
+.hao-startup-emblem {
+  position: relative;
+  width: 144px;
+  height: 144px;
+  display: grid;
+  place-items: center;
+}
+
+.hao-startup-orbit-svg {
+  position: absolute;
+  inset: 0;
+  width: 144px;
+  height: 144px;
+  overflow: visible;
+}
+
+.hao-startup-orbit-outer {
+  fill: none;
+  stroke: var(--startup-border);
+  stroke-width: 1;
+  stroke-dasharray: 2 6;
+  transform-origin: 72px 72px;
+  animation: haoStartupSpinSlow 24s linear infinite;
+}
+
+.hao-startup-orbit-track {
+  fill: none;
+  stroke: var(--startup-track);
+  stroke-width: 2;
+}
+
+.hao-startup-orbit-progress {
+  fill: none;
+  stroke: var(--startup-accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 72px 72px;
+  transition: stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hao-startup-pulse-ring {
+  position: absolute;
+  width: 78px;
+  height: 78px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--startup-accent);
+  opacity: 0;
+  pointer-events: none;
+  animation: haoStartupPulseRing 1100ms cubic-bezier(0.22, 1, 0.36, 1) 620ms 1 forwards;
+}
+
+.hao-startup-logo-svg {
+  position: relative;
+  width: 68px;
+  height: 58px;
+  z-index: 1;
+}
+
+.hao-startup-logo-stroke-mask {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 4.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: haoStartupHandwrite 680ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+
+.hao-startup-logo-glyph {
+  fill: var(--startup-fg);
+}
+
+.hao-startup-logo-dot {
+  fill: var(--startup-accent);
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  transform: scale(0.2);
+  animation: haoStartupDotPop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.hao-startup-logo-dot.dot-1 {
+  animation-delay: 520ms;
+}
+
+.hao-startup-logo-dot.dot-2 {
+  animation-delay: 640ms;
+}
+
+.hao-startup-logo-svg.is-static .hao-startup-logo-dot {
+  opacity: 1;
+  transform: scale(1);
+  animation: none;
+}
+
+.hao-startup-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.hao-startup-title {
+  margin: 0;
+  font-family: var(--font-headline-lg-family);
+  font-size: 28px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--startup-fg);
+}
+
+.hao-startup-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--startup-muted);
+  min-height: 20px;
+}
+
+/* 6-engine runtime matrix */
+.hao-startup-matrix {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 560px;
+  margin-top: 4px;
+}
+
+.hao-startup-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--startup-border);
+  background: var(--startup-pill-bg);
+  font-family: var(--font-label-sm-family);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--startup-muted);
+  transition:
+    opacity 200ms ease,
+    border-color 200ms ease,
+    background-color 200ms ease,
+    color 200ms ease,
+    transform 240ms cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+.hao-startup-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--startup-subtle);
+  flex-shrink: 0;
+}
+
+.hao-startup-pill.is-checking {
+  border-color: var(--startup-accent-soft);
+  color: var(--startup-fg);
+}
+
+.hao-startup-pill.is-checking .hao-startup-pill-dot {
+  background: var(--startup-accent);
+  animation: haoStartupDotPulse 1s ease-in-out infinite;
+}
+
+.hao-startup-pill.is-available {
+  border-color: var(--startup-accent);
+  background: var(--startup-accent-soft);
+  color: var(--startup-fg);
+  transform: scale(1.02);
+}
+
+.hao-startup-pill.is-available .hao-startup-pill-dot {
+  background: var(--startup-ok);
+}
+
+.hao-startup-pill.is-unavailable {
+  opacity: 0.48;
+}
+
+.hao-startup-pill-version {
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  color: var(--startup-muted);
+}
+
+/* Progress bar & single-line telemetry */
+.hao-startup-progress-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  width: 100%;
+}
+
+.hao-startup-progress-track {
+  width: 320px;
+  max-width: calc(100vw - 48px);
+  height: 2px;
+  border-radius: var(--radius-full);
+  background: var(--startup-track);
+  overflow: hidden;
+}
+
+.hao-startup-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--startup-accent);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hao-startup-telemetry {
+  margin: 0;
+  max-width: calc(100vw - 48px);
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--startup-muted);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hao-startup-skip-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--startup-muted);
+}
+
+/* Diagnostic PromptCard wrapper */
+.hao-startup-prompt-wrap {
+  -webkit-app-region: no-drag;
+  position: relative;
+  z-index: 2;
+  width: min(440px, calc(100vw - 32px));
+  margin-top: 8px;
+}
+
+.hao-startup-prompt-wrap .user-question-form {
+  margin-bottom: 0;
+}
+
+.hao-startup-layer.theme-dark .hao-startup-prompt-wrap {
+  --color-surface-elevated: #1c1b19;
+  --color-primary: #faf9f5;
+  --color-secondary: #a19b9d;
+  --color-muted: #a19b9d;
+  --color-border: rgba(250, 249, 245, 0.1);
+  --color-border-strong: rgba(250, 249, 245, 0.2);
+  --color-surface-hover: rgba(250, 249, 245, 0.08);
+  --color-accent: color-mix(in srgb, var(--ct-terracotta, #d97757) 80%, #ffffff);
+  --color-accent-soft: color-mix(in srgb, var(--startup-accent) 22%, transparent);
+  --color-on-primary: #141413;
+  --color-error: #fb7185;
+}
+
+.hao-startup-prompt-detail {
+  margin: 6px 0 0;
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  color: var(--color-secondary);
+  overflow-wrap: anywhere;
+}
+
+.hao-startup-layer.is-preview-badge {
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+}
+
+.hao-startup-preview-chip {
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--startup-border);
+  color: var(--startup-accent);
+  background: var(--startup-accent-soft);
+}
+
+.hao-startup-settings-note {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--color-warning);
+}
+
+.hao-startup-settings-stack.is-disabled {
+  opacity: 0.52;
+  pointer-events: none;
+}
+
+@keyframes haoStartupHandwrite {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes haoStartupDotPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes haoStartupPulseRing {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.68);
+  }
+}
+
+@keyframes haoStartupSpinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes haoStartupDotPulse {
+  0%, 100% {
+    opacity: 0.4;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+@keyframes haoStartupBreath {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hao-startup-layer,
+  .hao-startup-orbit-progress,
+  .hao-startup-progress-fill,
+  .hao-startup-pill {
+    transition-duration: 180ms;
+    transition-property: opacity;
+  }
+
+  .hao-startup-layer.is-exiting {
+    transform: none;
+  }
+
+  .hao-startup-ambient,
+  .hao-startup-orbit-outer,
+  .hao-startup-pulse-ring,
+  .hao-startup-pill.is-checking .hao-startup-pill-dot {
+    animation: none;
+  }
+
+  .hao-startup-pulse-ring {
+    display: none;
+  }
+
+  .hao-startup-logo-stroke-mask {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+
+  .hao-startup-logo-dot {
+    animation: none;
+    opacity: 1;
+    transform: scale(1);
+  }
+}
