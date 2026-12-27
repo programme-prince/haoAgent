@@ -6,12 +6,12 @@ import { buildCommands, commandLabels, findCommands, isPaletteKey, shortcutError
   type Catalog, type Command, type Scope } from "../command-palette.js";
 import { matchShortcutEvent } from "../shortcuts/registry.js";
 import { executeProjectAction } from "../project-actions.js";
-import { IconArrowLeft, IconChat, IconCheckSquare, IconClose, IconFolder, IconListTree, IconSearch, IconSettings, IconTerminal } from "../icons.js";
+import { IconArrowLeft, IconChat, IconCheckSquare, IconClose, IconFolder, IconSearch, IconSettings, IconTerminal } from "../icons.js";
 import { SETTINGS_TABS, type SettingsTab } from "./SettingsPage.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./command-palette.css";
 
-const symbols = { group: IconListTree, session: IconChat, project: IconFolder, action: IconTerminal,
+const symbols = { session: IconChat, project: IconFolder, action: IconTerminal,
   run: IconTerminal, new: IconFolder, item: IconCheckSquare, settings: IconSettings };
 
 export function useCommandPalette(customChord?: string | null) {
@@ -71,7 +71,7 @@ type Props = Catalog & {
 export function CommandPalette(props: Props) {
   const { t } = useTranslation("misc");
   const { t: tCommon } = useTranslation("common");
-  const { palette, channels, bots, projects, groups } = props;
+  const { palette, channels, bots, projects } = props;
   const [scope, setScope] = useState<{ target: Scope; title: string; query: string }>();
   const [input, setInput] = useState(props.initialQuery ?? "");
   const [index, setIndex] = useState(0);
@@ -98,8 +98,8 @@ export function CommandPalette(props: Props) {
     }
     return out;
   }, [tCommon]);
-  const commands = useMemo(() => buildCommands({ channels, bots, projects, groups }, settingsTabLabels, items, scope?.target),
-    [channels, bots, projects, groups, settingsTabLabels, items, scope]);
+  const commands = useMemo(() => buildCommands({ channels, bots, projects }, settingsTabLabels, items, scope?.target),
+    [channels, bots, projects, settingsTabLabels, items, scope]);
   const results = useMemo(() => findCommands(commands, input), [commands, input]);
   const current = Math.max(0, Math.min(index, results.length - 1));
   useEffect(() => {
@@ -110,7 +110,7 @@ export function CommandPalette(props: Props) {
   const choose = (row?: Command) => {
     if (!row || launched.current) return;
     const dest = row.target;
-    if (dest.kind === "group" || dest.kind === "project" || dest.kind === "action") {
+    if (dest.kind === "project" || dest.kind === "action") {
       setScope({ target: dest, title: row.title, query: input });
       reset();
       return;

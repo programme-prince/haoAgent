@@ -12,7 +12,6 @@ import {
   IconEdit,
   IconFolder,
   IconGitFork,
-  IconListTree,
   IconPause,
   IconPin,
   IconPlay,
@@ -87,7 +86,6 @@ export function SidebarContextMenu(props: {
   onCopyBotPath: (bot: BotConfig) => void;
   onResetChannel: (channelId: string, label: string) => void;
   onDeleteBot: (bot: BotConfig) => void;
-  onGroupSession: (channel: ChannelRecord) => void;
   onRenameChannel: (channel: ChannelRecord) => void;
   onCopyChannelPath: (channel: ChannelRecord) => void;
   onDeleteChannel: (channel: ChannelRecord) => void;
@@ -159,11 +157,6 @@ export function SidebarContextMenu(props: {
 
   const rows: MenuRow[] = [];
   const target = menu.target;
-  if (target.kind !== "bot" && !target.channel.archived) {
-    rows.push({ key: "group-session", label: t("sidebar.groupSession"), icon: <IconListTree />,
-      onClick: () => props.onGroupSession(target.channel) });
-  }
-
   const addChildActions = (botId: string, parentId: string) => {
     rows.push({ type: "session", key: "child", label: t("sidebar.newChildSession"),
       disabled: target.kind !== "group" && target.bot?.enabled === false,

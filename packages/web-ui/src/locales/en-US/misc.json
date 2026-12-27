@@ -281,11 +281,9 @@
       "reserved": "Shortcut is reserved for \"{{label}}\". Choose another letter."
     },
     "newProjectSession": "New project session",
-    "sessionCount": "{{count}} sessions",
     "appSettings": "App settings",
     "workItemsBoard": "Work items board",
     "kind": {
-      "group": "Group",
       "project": "Project",
       "action": "Action",
       "new": "New",
@@ -299,7 +297,7 @@
     "backAria": "Back to all commands",
     "searchAria": "Search commands",
     "placeholderScoped": "Filter target session or directory",
-    "placeholderAll": "Search projects, sessions, groups, settings, work items, or actions",
+    "placeholderAll": "Search projects, sessions, settings, work items, or actions",
     "closeAria": "Close command palette",
     "scopePickDir": "Select directory",
     "scopePickSession": "Select session",
@@ -311,9 +309,7 @@
     "saveShortcutError": "Unable to save local setting",
     "searchFullText": "Search all messages",
     "footerHints": "↑↓ Select · Enter Open · Esc Back",
-    "editShortcutAria": "Change command palette shortcut",
-    "sessionCount_one": "{{count}} session",
-    "sessionCount_other": "{{count}} sessions"
+    "editShortcutAria": "Change command palette shortcut"
   },
   "sshHostKey": {
     "title": "Verify Host Key",

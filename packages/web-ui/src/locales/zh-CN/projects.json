@@ -283,32 +283,6 @@
     "botCount_one": "{{count}} 位 Bot",
     "botCount_other": "{{count}} 位 Bot"
   },
-  "sessionGroups": {
-    "storageError": "无法保存会话组，请检查本机存储空间",
-    "title": "会话组",
-    "newGroup": "新建会话组",
-    "menuTitle": "{{name}} 的会话组操作",
-    "unpin": "取消置顶",
-    "pin": "置顶会话组",
-    "editNameAndMembers": "修改名称与成员",
-    "disband": "解散会话组",
-    "disbandConfirm": "解散「{{name}}」？所有会话和聊天记录都会保留。",
-    "emptyAdd": "暂无可用会话 · 添加成员",
-    "removeFromGroup": "移出会话组",
-    "removeFromGroupAria": "移出会话组 {{name}}",
-    "dialogAddOrRemove": "加入或移出会话组",
-    "closeAria": "关闭",
-    "newGroupOptional": "同时新建会话组（可选）",
-    "nameLabel": "会话组名称",
-    "namePlaceholder": "例如，本次发布",
-    "duplicateError": "此名称已被使用",
-    "filterAria": "筛选会话组成员",
-    "filterPlaceholder": "搜索会话、项目、Bot 或目录",
-    "noMatchingSessions": "没有匹配的会话",
-    "localOnlyHint": "仅在本机保存分组。成员各自保留原有权限和聊天上下文。",
-    "cancel": "取消",
-    "saveGroup": "保存会话组"
-  },
   "permissions": {
     "choices": {
       "askAll": {

@@ -281,11 +281,9 @@
       "reserved": "快捷键已用于「{{label}}」，请换一个字母"
     },
     "newProjectSession": "新建项目会话",
-    "sessionCount": "{{count}} 个会话",
     "appSettings": "应用设置",
     "workItemsBoard": "工作事项看板",
     "kind": {
-      "group": "会话组",
       "project": "项目",
       "action": "动作",
       "new": "新建",
@@ -299,7 +297,7 @@
     "backAria": "返回全部命令",
     "searchAria": "搜索命令",
     "placeholderScoped": "筛选目标会话或目录",
-    "placeholderAll": "搜索项目、会话、会话组、设置、工作项或动作",
+    "placeholderAll": "搜索项目、会话、设置、工作项或动作",
     "closeAria": "关闭命令面板",
     "scopePickDir": "选择执行目录",
     "scopePickSession": "选择会话",
@@ -311,9 +309,7 @@
     "saveShortcutError": "无法写入本机设置",
     "searchFullText": "搜索消息全文",
     "footerHints": "↑↓ 选择　Enter 打开　Esc 返回",
-    "editShortcutAria": "修改命令面板快捷键",
-    "sessionCount_one": "{{count}} 个会话",
-    "sessionCount_other": "{{count}} 个会话"
+    "editShortcutAria": "修改命令面板快捷键"
   },
   "sshHostKey": {
     "title": "核对主机密钥",
