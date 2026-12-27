@@ -132,6 +132,13 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
       event.returnValue = trusted(event, h.id) ? { id: h.id, channelId, initial: h.handoff,
         detached: [...children.keys()] } : null;
     });
+    // Child windows never play the startup animation and have no boot context; reply null so a
+    // sync boot-init probe can never block their preload if one is ever sent.
+    if (channelId) {
+      wc.ipc.on("haoagent:boot-init", event => {
+        event.returnValue = null;
+      });
+    }
     wc.ipc.on("haoagent:window-report", (event, id, rows, probe) => {
       if (!trusted(event, id)) return;
       h.rows = Array.isArray(rows) ? rows : undefined;
