@@ -9,6 +9,7 @@ import {
   buildUsageFilterOptions,
   buildUsageQueryParams,
   computeUsageLastPage,
+  resolveCompactSessionMetric,
   UsageFilterChips,
   UsageMilestoneCard,
   UsagePanel,
@@ -91,12 +92,15 @@ describe("UsagePanel helpers", () => {
       projectFilter: "d:/proj",
     });
     expect(compact.get("from")).toBe("2026-12-01T00:00:00.000Z");
+    expect(compact.get("scope")).toBe("all");
     expect(compact.has("page")).toBe(false);
     expect(compact.has("botId")).toBe(false);
     expect(compact.has("model")).toBe(false);
-    expect(compact.has("scope")).toBe(false);
     expect(compact.has("source")).toBe(false);
     expect(compact.has("project")).toBe(false);
+
+    const compactDefault = buildUsageQueryParams({ compact: true });
+    expect(compactDefault.get("scope")).toBe("all");
 
     const global = buildUsageQueryParams({
       compact: false,
@@ -144,6 +148,71 @@ describe("UsagePanel helpers", () => {
       })
     ).toBe(2);
   });
+
+  it("resolves compact session counts accurately across internal, external, and daily-aggregate rows", () => {
+    const t = (key: string, opts?: Record<string, string | number>) =>
+      opts ? `${key}:${JSON.stringify(opts)}` : key;
+
+    expect(
+      resolveCompactSessionMetric(
+        {
+          rows: [],
+          sessionCounts: { internal: 12, external: 34, sources: 4, hasDailyAggregates: true },
+        },
+        t,
+        "zh-CN"
+      )
+    ).toEqual({
+      value: "46",
+      title: 'usage.metrics.sessionsTooltipAllNoDaily:{"internal":"12","external":"34","sources":"4"}',
+    });
+
+    expect(
+      resolveCompactSessionMetric(
+        {
+          rows: [],
+          sessionCounts: { internal: 5, external: 7, sources: 2 },
+        },
+        t,
+        "en-US"
+      )
+    ).toEqual({
+      value: "12",
+      title: 'usage.metrics.sessionsTooltipAll:{"internal":"5","external":"7","sources":"2"}',
+    });
+
+    expect(
+      resolveCompactSessionMetric(
+        {
+          rows: [],
+          sessionCounts: { internal: 0, external: 0, sources: 1, hasDailyAggregates: true },
+        },
+        t,
+        "zh-CN"
+      )
+    ).toEqual({
+      value: "—",
+      title: "usage.metrics.sessionsTooltipDailyOnly",
+    });
+
+    // Legacy fallback ignores external rows with empty channelId
+    expect(
+      resolveCompactSessionMetric(
+        {
+          rows: [
+            { botId: "a", channelId: "c1", runtime: "claude-sdk", origin: "internal", model: "m", at: "", input: 1, output: 1, cached: 0, records: 1 },
+            { botId: "", channelId: "", runtime: "claude", origin: "external", model: "m", at: "", input: 1, output: 1, cached: 0, records: 1 },
+            { botId: "a", channelId: "c2", runtime: "codex-app", origin: "internal", model: "m", at: "", input: 1, output: 1, cached: 0, records: 1 },
+          ],
+        },
+        t,
+        "zh-CN"
+      )
+    ).toEqual({
+      value: "2",
+      title: 'usage.metrics.sessionsTooltipInternal:{"internal":"2"}',
+    });
+  });
 });
 
 describe("UsagePanel subcomponents", () => {
@@ -159,7 +228,7 @@ describe("UsagePanel subcomponents", () => {
     expect(collapsedHtml).toContain("usage-milestone-strip");
     expect(collapsedHtml).toContain('aria-expanded="false"');
     expect(collapsedHtml).toContain('role="progressbar"');
-    expect(collapsedHtml).toContain("仅统计 haoAgent 自有会话");
+    expect(collapsedHtml).toContain("含 haoAgent 与外部 CLI 用量");
     expect(collapsedHtml).not.toContain("token-wall-grid");
 
     const expandedHtml = renderToStaticMarkup(

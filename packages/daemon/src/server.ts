@@ -2453,7 +2453,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                 combinedRefs.push({ kind: "internal", at: r.at, row: r });
               }
             }
-            if (includeExternal && !botFilter && attributeProject) {
+            if (includeExternal && !botFilter && attributeProject && sourceFilter !== "haoagent") {
               const extRows = loadExternalUsageDetailRows({
                 db,
                 from,
@@ -2480,13 +2480,90 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           }
         }
+        let sessionCounts:
+          | { internal: number; external: number; sources: number; hasDailyAggregates?: boolean }
+          | undefined;
+        if (includeGlobalMeta) {
+          const internalSessionCount = new Set(
+            internalRows.map((r) => r.channelId).filter(Boolean)
+          ).size;
+          let externalSessionCount = 0;
+          let hasDailyAggregates = false;
+          if (includeExternal && !botFilter && attributeProject && sourceFilter !== "haoagent") {
+            const extClauses = ["at >= ?", "at < ?"];
+            const extArgs: Array<string | number> = [from, to];
+            if (sourceFilter) {
+              extClauses.push("source = ?");
+              extArgs.push(sourceFilter);
+            }
+            if (modelFilter) {
+              extClauses.push("model = ?");
+              extArgs.push(modelFilter);
+            }
+            const whereSql = extClauses.join(" AND ");
+            if (!projectFilter) {
+              const summary = db
+                .prepare(
+                  `SELECT
+                     COUNT(DISTINCT CASE
+                       WHEN session_id != '' AND session_id != 'dsh:daily' AND (day IS NULL OR day = '')
+                       THEN source || ':' || session_id
+                     END) AS externalCount,
+                     MAX(CASE
+                       WHEN session_id = 'dsh:daily' OR (day IS NOT NULL AND day != '')
+                       THEN 1 ELSE 0
+                     END) AS hasDaily
+                   FROM usage_external
+                   WHERE ${whereSql}`
+                )
+                .get(...extArgs) as { externalCount: number; hasDaily: number } | undefined;
+              externalSessionCount = Number(summary?.externalCount) || 0;
+              hasDailyAggregates = Boolean(summary?.hasDaily);
+            } else {
+              const grouped = db
+                .prepare(
+                  `SELECT source, session_id AS sessionId, cwd, project_key AS projectKey,
+                          CASE WHEN session_id = 'dsh:daily' OR (day IS NOT NULL AND day != '') THEN 1 ELSE 0 END AS isDaily
+                   FROM usage_external
+                   WHERE ${whereSql}
+                   GROUP BY source, session_id, cwd, project_key, isDaily`
+                )
+                .all(...extArgs) as Array<{
+                  source: string;
+                  sessionId: string;
+                  cwd: string;
+                  projectKey: string;
+                  isDaily: number;
+                }>;
+              const distinctSessions = new Set<string>();
+              for (const g of grouped) {
+                if (attributeProject(g.cwd || "", g.projectKey || "").key !== projectFilter) continue;
+                if (g.isDaily) {
+                  hasDailyAggregates = true;
+                } else if (g.sessionId) {
+                  distinctSessions.add(`${g.source}:${g.sessionId}`);
+                }
+              }
+              externalSessionCount = distinctSessions.size;
+            }
+          }
+          const activeSources = new Set<string>();
+          for (const r of internalRows) activeSources.add(r.source || "haoagent");
+          for (const r of filteredExternalRows) activeSources.add(r.source || r.runtime);
+          sessionCounts = {
+            internal: internalSessionCount,
+            external: externalSessionCount,
+            sources: activeSources.size,
+            ...(hasDailyAggregates ? { hasDailyAggregates: true } : {}),
+          };
+        }
         return sendJson(res, 200, {
           rows,
           details,
           total,
           facets,
           usdToCnyRate: pricingService.getUsdToCnyRate(),
-          ...(includeGlobalMeta ? { externalScan: externalUsage.getStatus() } : {}),
+          ...(includeGlobalMeta ? { externalScan: externalUsage.getStatus(), sessionCounts } : {}),
         });
       }
       if (pathname === "/api/v1/usage/external/status" && req.method === "GET") {
@@ -2497,6 +2574,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 200, status);
       }
       if (pathname === "/api/v1/usage/milestones" && req.method === "GET") {
+        externalUsage.refreshIfStale();
         return sendJson(res, 200, getTokenMilestones(db));
       }
       if (pathname === "/api/v1/usage/milestones/celebrate" && req.method === "POST") {

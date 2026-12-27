@@ -108,7 +108,9 @@ export function buildUsageQueryParams(args: {
   const params = new URLSearchParams();
   if (args.from) params.set("from", args.from);
   if (args.to) params.set("to", args.to);
-  if (!args.compact) {
+  if (args.compact) {
+    params.set("scope", args.scope ?? "all");
+  } else {
     params.set("page", String(args.page ?? 0));
     if (args.scope) params.set("scope", args.scope);
     if (args.botFilter) params.set("botId", args.botFilter);
@@ -479,6 +481,58 @@ function ModelBreakdown({
   );
 }
 
+type CompactSessionMetricKey =
+  | "usage.metrics.sessionsTooltipAll"
+  | "usage.metrics.sessionsTooltipAllNoDaily"
+  | "usage.metrics.sessionsTooltipInternal"
+  | "usage.metrics.sessionsTooltipDailyOnly";
+
+export function resolveCompactSessionMetric(
+  result: Pick<UsageResponse, "rows" | "sessionCounts"> | undefined,
+  t: (key: CompactSessionMetricKey, opts?: Record<string, string | number>) => string,
+  locale: string
+): { value: string; title: string } {
+  const counts = result?.sessionCounts;
+  if (counts) {
+    const totalSessions = counts.internal + counts.external;
+    if (totalSessions === 0 && counts.hasDailyAggregates) {
+      return {
+        value: "—",
+        title: t("usage.metrics.sessionsTooltipDailyOnly"),
+      };
+    }
+    const title =
+      counts.external > 0 || counts.hasDailyAggregates
+        ? t(
+            counts.hasDailyAggregates
+              ? "usage.metrics.sessionsTooltipAllNoDaily"
+              : "usage.metrics.sessionsTooltipAll",
+            {
+              internal: counts.internal.toLocaleString(locale),
+              external: counts.external.toLocaleString(locale),
+              sources: counts.sources.toLocaleString(locale),
+            }
+          )
+        : t("usage.metrics.sessionsTooltipInternal", {
+            internal: counts.internal.toLocaleString(locale),
+          });
+    return {
+      value: totalSessions.toLocaleString(locale),
+      title,
+    };
+  }
+  const rows = result?.rows ?? [];
+  const internalDistinct = new Set(
+    rows.filter((r) => r.origin !== "external" && r.channelId).map((r) => r.channelId)
+  ).size;
+  return {
+    value: internalDistinct.toLocaleString(locale),
+    title: t("usage.metrics.sessionsTooltipInternal", {
+      internal: internalDistinct.toLocaleString(locale),
+    }),
+  };
+}
+
 export function UsagePanel({
   compact,
   bots,
@@ -501,7 +555,7 @@ export function UsagePanel({
   const [start, setStart] = useState(day(shift(new Date(), -6)));
   const [end, setEnd] = useState(day(new Date()));
   const [page, setPage] = useState(0);
-  const [scope, setScope] = useState<UsageScope>(compact ? "internal" : "all");
+  const [scope, setScope] = useState<UsageScope>("all");
   const [by, setBy] = useState<Dimension>("model");
   const [botFilter, setBotFilter] = useState("");
   const [modelFilter, setModelFilter] = useState("");
@@ -547,7 +601,7 @@ export function UsagePanel({
       to,
       compact,
       page,
-      scope: compact ? undefined : scope,
+      scope,
       botFilter,
       modelFilter,
       sourceFilter,
@@ -793,12 +847,30 @@ export function UsagePanel({
     setPage(0);
   };
 
+  const compactSessionMetric = compact
+    ? resolveCompactSessionMetric(
+        result,
+        (key, opts) =>
+          key === "usage.metrics.sessionsTooltipDailyOnly"
+            ? t(key)
+            : key === "usage.metrics.sessionsTooltipInternal"
+              ? t(key, { internal: opts?.internal ?? 0 })
+              : t(key, {
+                  internal: opts?.internal ?? 0,
+                  external: opts?.external ?? 0,
+                  sources: opts?.sources ?? 0,
+                }),
+        i18n.language
+      )
+    : null;
+
   const metrics: Array<{ label: string; value: string | number; title?: string; isCost?: boolean }> =
     compact
       ? [
           {
             label: t("usage.metrics.sessions"),
-            value: new Set(rows.map((r) => r.channelId)).size.toLocaleString(i18n.language),
+            value: compactSessionMetric!.value,
+            title: compactSessionMetric!.title,
           },
           {
             label: t("usage.metrics.officialCost"),

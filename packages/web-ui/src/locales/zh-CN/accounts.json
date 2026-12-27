@@ -685,7 +685,7 @@
       "expand": "展开勋章墙",
       "collapse": "收起勋章墙",
       "progressAria": "下一颗 Token 纪念勋章进度 {{pct}}%",
-      "internalOnlyNote": "仅统计 haoAgent 自有会话"
+      "internalOnlyNote": "含 haoAgent 与外部 CLI 用量"
     },
     "scope": {
       "aria": "用量统计范围",
@@ -754,6 +754,10 @@
     },
     "metrics": {
       "sessions": "会话数",
+      "sessionsTooltipAll": "haoAgent {{internal}} 个 + 外部 CLI {{external}} 个 · {{sources}} 个来源",
+      "sessionsTooltipAllNoDaily": "haoAgent {{internal}} 个 + 外部 CLI {{external}} 个（不含按日聚合记录）· {{sources}} 个来源",
+      "sessionsTooltipInternal": "haoAgent {{internal}} 个会话",
+      "sessionsTooltipDailyOnly": "仅含按日聚合记录（如 DSH），无单会话计数",
       "officialCost": "官方费用",
       "totalTokens": "Token 总量",
       "activeDays": "活跃天数",
@@ -815,7 +819,7 @@
         "cost": "费用"
       }
     },
-    "footnote": "输入包含缓存读取；费用按各模型官方标价自动计算（未收录定价显示 —，点击金额可切换 ¥ / $）。外部 CLI 统计自动跳过已在 haoAgent 内托管的会话，纪念勋章仅计入 haoAgent 自有用量。",
+    "footnote": "输入包含缓存读取；费用按各模型官方标价自动计算（未收录定价显示 —，点击金额可切换 ¥ / $）。外部 CLI 统计自动跳过已在 haoAgent 内托管的会话；纪念勋章与新会话用量卡片均统计全部来源。",
     "compactFoot": {
       "models": "近 {{days}} 天趋势 · {{period}}占比",
       "overview": "活跃日平均用量 {{avg}} Token",

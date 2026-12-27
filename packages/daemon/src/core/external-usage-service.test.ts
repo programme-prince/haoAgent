@@ -175,9 +175,13 @@ describe("ExternalUsageService & project attribution", () => {
       });
       expect(details.total).toBe(2);
 
-      // Milestones must NEVER include external usage rows
+      // Milestones include external usage rows (claude ext-1: 150 + dsh: 1500 = 1650)
       const milestones = getTokenMilestones(db);
-      expect(milestones.totalTokens).toBe(0);
+      expect(milestones.totalTokens).toBe(1650);
+      expect(milestones.platforms.map((p) => [p.runtime, p.label, p.tokens])).toEqual([
+        ["dsh", "DeepSeek Harness", 1500],
+        ["claude-sdk", "Claude", 150],
+      ]);
     } finally {
       db.close();
     }
@@ -249,7 +253,7 @@ describe("ExternalUsageService & project attribution", () => {
 });
 
 describe("/api/v1/usage scope & facets integration", () => {
-  it("supports scope=all|internal|external, source/project filters, and excludes external rows from milestones", async () => {
+  it("supports scope=all|internal|external, source/project filters, and includes external rows in milestones", async () => {
     const tmp = makeTmpDir("hao-usage-api-");
     const daemon = await startDaemonServer({
       dataDir: tmp,
@@ -336,11 +340,18 @@ describe("/api/v1/usage scope & facets integration", () => {
       expect(internal.total).toBe(1);
       expect(internal.rows).toHaveLength(1);
       expect(internal.rows[0].source).toBe("haoagent");
+      expect(internal.sessionCounts).toEqual({ internal: 1, external: 0, sources: 1 });
 
       // scope=external returns only usage_external rows
       const external = await (await fetch(`${daemon.baseUrl}/api/v1/usage?scope=external&page=0`)).json();
       expect(external.total).toBe(2);
       expect(external.facets.sources).toEqual(["dsh", "claude"]);
+      expect(external.sessionCounts).toEqual({
+        internal: 0,
+        external: 1,
+        sources: 2,
+        hasDailyAggregates: true,
+      });
       const unpriced = external.details.find((d: { model: string }) => d.model === "unpriced-custom-model-xyz");
       expect(unpriced.costUsd).toBeNull();
       expect(unpriced.costSource).toBe("unknown");
@@ -350,24 +361,75 @@ describe("/api/v1/usage scope & facets integration", () => {
       expect(all.total).toBe(3);
       expect(all.facets.sources).toEqual(["dsh", "claude", "haoagent"]);
       expect(all.facets.projects).toEqual([{ key: "d:/work/shared-proj", name: "SharedProj" }]);
+      expect(all.sessionCounts).toEqual({
+        internal: 1,
+        external: 1,
+        sources: 3,
+        hasDailyAggregates: true,
+      });
 
       // project filter returns both internal and external rows for SharedProj
       const proj = await (
         await fetch(`${daemon.baseUrl}/api/v1/usage?scope=all&project=${encodeURIComponent("d:/work/shared-proj")}&page=0`)
       ).json();
       expect(proj.total).toBe(2);
+      expect(proj.sessionCounts).toEqual({ internal: 1, external: 1, sources: 2 });
 
       // source filter returns only dsh
       const dshOnly = await (await fetch(`${daemon.baseUrl}/api/v1/usage?scope=all&source=dsh&page=0`)).json();
       expect(dshOnly.total).toBe(1);
       expect(dshOnly.rows[0].meta).toBe("fold");
+      expect(dshOnly.sessionCounts).toEqual({
+        internal: 0,
+        external: 0,
+        sources: 1,
+        hasDailyAggregates: true,
+      });
+
+      // source=haoagent with scope=all must exclude external rows, details, sessions, and daily aggregates
+      const haoOnly = await (await fetch(`${daemon.baseUrl}/api/v1/usage?scope=all&source=haoagent&page=0`)).json();
+      expect(haoOnly.total).toBe(1);
+      expect(haoOnly.rows).toHaveLength(1);
+      expect(haoOnly.details).toHaveLength(1);
+      expect(haoOnly.details[0].origin).toBe("internal");
+      expect(haoOnly.sessionCounts).toEqual({
+        internal: 1,
+        external: 0,
+        sources: 1,
+      });
 
       // invalid scope returns 400
       expect((await fetch(`${daemon.baseUrl}/api/v1/usage?scope=bogus`)).status).toBe(400);
 
-      // milestones only count internal haoAgent tokens (200 + 100 = 300)
+      // milestones match /api/v1/usage?scope=all total (internal 300 + dsh 6000 + claude 500 = 6800)
+      const allSum = all.rows.reduce((n: number, r: { input: number; output: number }) => n + r.input + r.output, 0);
       const milestones = await (await fetch(`${daemon.baseUrl}/api/v1/usage/milestones`)).json();
-      expect(milestones.totalTokens).toBe(300);
+      expect(milestones.totalTokens).toBe(allSum);
+      expect(milestones.totalTokens).toBe(6800);
+      expect(milestones.platforms.map((p: { runtime: string; label: string; tokens: number }) => [p.runtime, p.label, p.tokens])).toEqual([
+        ["dsh", "DeepSeek Harness", 6000],
+        ["claude-sdk", "Claude", 800],
+      ]);
+
+      // celebrate accepts stepped IDs beyond 10b (e.g. 105y) and persists monotonically
+      const cel105 = await (
+        await fetch(`${daemon.baseUrl}/api/v1/usage/milestones/celebrate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ milestoneId: "105y" }),
+        })
+      ).json();
+      expect(cel105).toEqual({ celebratedId: "105y" });
+      const cel40 = await (
+        await fetch(`${daemon.baseUrl}/api/v1/usage/milestones/celebrate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ milestoneId: "40y" }),
+        })
+      ).json();
+      expect(cel40).toEqual({ celebratedId: "105y" });
+      const afterCel = await (await fetch(`${daemon.baseUrl}/api/v1/usage/milestones`)).json();
+      expect(afterCel.celebratedId).toBe("105y");
     } finally {
       await daemon.close();
     }
