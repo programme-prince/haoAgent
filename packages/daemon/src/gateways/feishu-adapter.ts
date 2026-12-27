@@ -7,6 +7,9 @@ import {
   DEFAULT_FEISHU_ACCOUNT_ID,
   formatMessage,
   type FeishuChatSummary,
+  type ImOfferCardPayload,
+  type ImOfferDecisionEvent,
+  type ImOfferDecisionResult,
   type ResolvedUiLocale,
   type UserQuestion,
 } from "@haoagent/shared";
@@ -16,6 +19,7 @@ import {
   type FeishuQuestionDraft,
 } from "./feishu-question-card.js";
 import { parseDesktopControlCommand } from "./desktop-control-command.js";
+import { parseImOfferAction } from "./im-offer-card.js";
 import { MAX_DISCOVERED_CHATS, type FeishuDiscoveredChat } from "./feishu-discovered-chats.js";
 import type {
   ImApprovalCardPayload,
@@ -68,6 +72,7 @@ export interface FeishuAdapterOptions {
   acceptsInboundAttachment?: (chatId: string) => boolean;
   getLocale?: () => ResolvedUiLocale;
   onApprovalDecision?: (event: ImApprovalDecisionEvent) => Promise<{ ok: boolean; message?: string }>;
+  onOfferDecision?: (event: ImOfferDecisionEvent) => ImOfferDecisionResult;
   redactQuestionText?: (text: string) => string;
   /** Maximum outbound file upload size in bytes (defaults to 30 MiB). */
   maxOutboundFileBytes?: number;
@@ -290,7 +295,7 @@ function parseApprovalStatusText(statusText: string): {
   };
 }
 
-type CardAction = { approvalId: string; decision: "allow" | "deny" } | FeishuQuestionAction;
+type CardAction = { approvalId: string; decision: "allow" | "deny" } | FeishuQuestionAction | { offerAction: string };
 
 function parseCardActionValue(raw: unknown): CardAction | null {
   let obj: unknown = raw;
@@ -303,6 +308,7 @@ function parseCardActionValue(raw: unknown): CardAction | null {
   }
   if (!obj || typeof obj !== "object") return null;
   const rec = obj as Record<string, unknown>;
+  if ("offerAction" in rec) return { offerAction: typeof rec.offerAction === "string" ? rec.offerAction : "" };
   const approvalId = typeof rec.approvalId === "string" ? rec.approvalId.trim() : "";
   if (!approvalId) return null;
   if (rec.questionAction !== undefined) {
@@ -827,6 +833,24 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     const messageId = (event.context?.open_message_id || event.open_message_id || "").trim();
     const senderId = event.operator?.open_id || event.operator?.user_id || event.open_id || event.user_id;
     const senderName = event.operator?.name;
+
+    if ("offerAction" in parsed) {
+      const action = parseImOfferAction(parsed.offerAction);
+      let result: ImOfferDecisionResult;
+      try {
+        result = !action ? "invalidChoice" : !chatId || !messageId || !senderId ? "notInChat"
+          : this.options.onOfferDecision?.({
+              ...action, platform: "feishu", accountId: this.accountId, externalId: chatId, messageId, senderId,
+            }) ?? "unavailable";
+      } catch {
+        result = "failed";
+      }
+      const message = `imOffer.feedback.${result}` as const;
+      const response = toast(result === "accepted" || result === "rejected" ? "success" : result === "failed" ? "error" : "warning",
+        formatMessage(message, "zh-CN"), formatMessage(message, "en-US"));
+      if (response.toast) response.toast.content = formatMessage(message, this.options.getLocale?.());
+      return response;
+    }
 
     if (!chatId) return toast("error", "缺少会话上下文", "Missing chat context");
 
@@ -1485,9 +1509,12 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
 
   async editMessage(_chatId: string, messageId: string, text: string): Promise<void> {
     this.questionCards.delete(messageId);
-    const token = await this.getTenantAccessToken();
     const originalCard = this.approvalCardsByMessageId.get(messageId);
-    const updatedCard = this.buildResolvedApprovalCard(text, originalCard);
+    await this.patchInteractiveCard(messageId, this.buildResolvedApprovalCard(text, originalCard));
+  }
+
+  private async patchInteractiveCard(messageId: string, updatedCard: Record<string, unknown>): Promise<void> {
+    const token = await this.getTenantAccessToken();
     let res: Response;
     try {
       res = await this.fetchImpl(`${this.apiBaseUrl}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`, {
@@ -1522,6 +1549,33 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       if (err instanceof Error && err.message.startsWith("Feishu editMessage error:")) throw err;
     }
     if (!this.wsError) this.lastError = undefined;
+  }
+
+  private buildOfferCard(card: ImOfferCardPayload): Record<string, unknown> {
+    const template = card.status === "pending" ? "orange" : card.status === "accepted" ? "green"
+      : card.status === "rejected" ? "red" : "grey";
+    const textPart = (content: string) => ({ tag: "plain_text", content });
+    return {
+      config: { wide_screen_mode: true, update_multi: true },
+      header: { template, title: textPart(card.heading) },
+      elements: [
+        ...[card.title, card.summary === card.title ? "" : card.summary].filter(Boolean)
+          .map((content) => ({ tag: "div", text: textPart(content) })),
+        ...card.actions.map(({ label, style, data }) => ({
+          tag: "action",
+          actions: [{ tag: "button", type: style, text: textPart(label), value: { offerAction: data } }],
+        })),
+        { tag: "note", elements: [textPart(card.footer)] },
+      ],
+    };
+  }
+
+  async sendOfferCard(chatId: string, card: ImOfferCardPayload): Promise<{ messageId: string }> {
+    return this.sendRawMessage(chatId, "interactive", JSON.stringify(this.buildOfferCard(card)));
+  }
+
+  async updateOfferCard(_chatId: string, messageId: string, card: ImOfferCardPayload): Promise<void> {
+    await this.patchInteractiveCard(messageId, this.buildOfferCard(card));
   }
 
   async sendApprovalCard(chatId: string, card: ImApprovalCardPayload): Promise<{ messageId: string }> {

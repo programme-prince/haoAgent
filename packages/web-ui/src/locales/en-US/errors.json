@@ -10,6 +10,33 @@
     "untitled": "Untitled task",
     "interrupted": "The task was interrupted when the service restarted."
   },
+  "imOffer": {
+    "kind": {
+      "create_bot": "Create Bot",
+      "create_group": "Create group",
+      "add_mcp_server": "Configure MCP server",
+      "create_automation": "Create automation",
+      "human_decision": "Decision requested",
+      "draft_issue": "Review issue draft"
+    },
+    "confirm": "Confirm and run",
+    "confirmDecision": "Confirm decision",
+    "confirmDraft": "Confirm draft",
+    "reject": "Reject",
+    "expires": "The buttons are available for {{days}} days. You can also respond in haoAgent.",
+    "moreOptions": "Open haoAgent to see all options in full.",
+    "cancelled": "Proposal cancelled.",
+    "feedback": {
+      "accepted": "Proposal confirmed.",
+      "rejected": "Proposal rejected.",
+      "alreadyHandled": "This proposal has already been handled.",
+      "expired": "This card has expired. Open haoAgent to respond.",
+      "notInChat": "This proposal card is not available in this chat.",
+      "invalidChoice": "This choice is unavailable. Select an option on the original card or in haoAgent.",
+      "unavailable": "Unable to access this proposal. Try again or open haoAgent.",
+      "failed": "Could not process the proposal. Check its details in haoAgent and try again."
+    }
+  },
   "imAttachment": {
     "sendFailed": "Failed to send attachment(s): {{items}}",
     "reason": {

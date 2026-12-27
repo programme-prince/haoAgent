@@ -1,3 +1,11 @@
+import {
+  formatMessage,
+  type ImOfferCardPayload,
+  type ImOfferDecisionEvent,
+  type ImOfferDecisionResult,
+  type ResolvedUiLocale,
+} from "@haoagent/shared";
+import { IM_OFFER_ACTION_PREFIX, parseImOfferAction } from "./im-offer-card.js";
 import type {
   ImApprovalCardPayload,
   ImApprovalDecisionEvent,
@@ -14,6 +22,8 @@ export interface TelegramAdapterOptions {
   saveOffset?: (offset: number) => void;
   onInboundMessage?: (event: ImInboundMessageEvent) => Promise<void> | void;
   onApprovalDecision?: (event: ImApprovalDecisionEvent) => Promise<{ ok: boolean; message?: string }>;
+  getLocale?: () => ResolvedUiLocale;
+  onOfferDecision?: (event: ImOfferDecisionEvent) => ImOfferDecisionResult;
 }
 
 interface TelegramUpdate {
@@ -28,7 +38,7 @@ interface TelegramUpdate {
   callback_query?: {
     id: string;
     data?: string;
-    from?: { id?: number; username?: string; first_name?: string };
+    from?: { id?: number; username?: string; first_name?: string; is_bot?: boolean };
     message?: { message_id: number; chat?: { id: number }; message_thread_id?: number };
   };
 }
@@ -195,6 +205,12 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
       return;
     }
 
+    if (update.callback_query?.data?.startsWith(IM_OFFER_ACTION_PREFIX)) {
+      await this.processOfferCallback(update.callback_query);
+      advanceOffset();
+      return;
+    }
+
     if (update.callback_query?.data && update.callback_query.message?.chat) {
       const match = update.callback_query.data.match(/^apr:(allow|deny):(.+)$/);
       if (!match) {
@@ -243,6 +259,29 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
     advanceOffset();
   }
 
+  private async processOfferCallback(query: NonNullable<TelegramUpdate["callback_query"]>): Promise<void> {
+    const action = parseImOfferAction(query.data ?? "");
+    const msg = query.message;
+    let result: ImOfferDecisionResult;
+    try {
+      if (!action) result = "invalidChoice";
+      else if (!msg?.chat || !msg.message_id || !query.from?.id || query.from.is_bot) result = "notInChat";
+      else {
+        const externalId = msg.message_thread_id ? `${msg.chat.id}:${msg.message_thread_id}` : String(msg.chat.id);
+        result = this.options.onOfferDecision?.({
+          ...action, platform: "telegram", externalId, messageId: String(msg.message_id), senderId: String(query.from.id),
+        }) ?? "unavailable";
+      }
+    } catch {
+      result = "failed";
+    }
+    await this.postJson("answerCallbackQuery", {
+      callback_query_id: query.id,
+      text: formatMessage(`imOffer.feedback.${result}`, this.options.getLocale?.()),
+      show_alert: result !== "accepted" && result !== "rejected",
+    }).catch(() => console.warn("[TelegramGatewayAdapter] Failed to acknowledge proposal decision"));
+  }
+
   private async postJson<T>(method: string, payload: Record<string, unknown>, abort?: AbortSignal): Promise<T> {
     let res: Response;
     const timeout = AbortSignal.timeout(15_000);
@@ -259,6 +298,10 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
       throw safe;
     }
     if (!res.ok) {
+      if (method === "editMessageText" && payload.reply_markup) {
+        const data = await res.json().catch(() => null) as { description?: string } | null;
+        if (data?.description?.includes("message is not modified")) return { ok: true } as T;
+      }
       const err = new Error(`Telegram ${method} HTTP ${res.status}`);
       this.lastError = err.message;
       throw err;
@@ -283,12 +326,38 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
   }
 
   async editMessage(externalId: string, messageId: string, text: string): Promise<void> {
+    await this.editText(externalId, messageId, text);
+  }
+
+  private async editText(externalId: string, messageId: string, text: string, clearKeyboard = false): Promise<void> {
     const { chatId } = parseTargetChatId(externalId);
     const numId = Number(messageId);
     if (!Number.isInteger(numId) || numId <= 0) {
       throw new Error("Invalid Telegram messageId");
     }
-    await this.postJson("editMessageText", { chat_id: chatId, message_id: numId, text });
+    await this.postJson("editMessageText", {
+      chat_id: chatId, message_id: numId, text,
+      ...(clearKeyboard ? { reply_markup: { inline_keyboard: [] } } : {}),
+    });
+  }
+
+  private formatOfferText(card: ImOfferCardPayload): string {
+    return [card.heading, card.title, card.summary === card.title ? "" : card.summary, card.footer].filter(Boolean).join("\n\n");
+  }
+
+  async sendOfferCard(externalId: string, card: ImOfferCardPayload): Promise<{ messageId: string }> {
+    const { chatId, threadId } = parseTargetChatId(externalId);
+    const data = await this.postJson<{ result?: { message_id?: number } }>("sendMessage", {
+      chat_id: chatId,
+      ...(threadId ? { message_thread_id: threadId } : {}),
+      text: this.formatOfferText(card),
+      reply_markup: { inline_keyboard: card.actions.map(({ label, data }) => [{ text: label, callback_data: data }]) },
+    });
+    return { messageId: String(data.result?.message_id ?? "") };
+  }
+
+  async updateOfferCard(externalId: string, messageId: string, card: ImOfferCardPayload): Promise<void> {
+    await this.editText(externalId, messageId, this.formatOfferText(card), true);
   }
 
   async sendApprovalCard(externalId: string, card: ImApprovalCardPayload): Promise<{ messageId: string }> {

@@ -6,17 +6,22 @@ import {
   NO_REPLY_TOKEN,
   formatMessage,
   type AttachmentRecord,
+  type DecideOfferInput,
   type ImGatewayAccountStatus,
   type ImGatewayPlatformStatus,
+  type ImOfferDecisionEvent,
+  type ImOfferDecisionResult,
+  type OfferRecord,
   type ResolvedUiLocale,
 } from "@haoagent/shared";
 import type { DispatchNotification, DispatchResultNotification, DispatchStartedNotification } from "../core/dispatch-notification.js";
 import { extractMarkedGroupResultSummary } from "../core/group-execution-helpers.js";
-import type { OutboundSecretGuard } from "../core/outbound-secret-guard.js";
+import { OutboundSecretGuard } from "../core/outbound-secret-guard.js";
 import {
   resolveAttachmentFilePath,
   type AttachmentRootCandidates,
 } from "./attachment-resolver.js";
+import { canShowImOfferOption, getImOfferStatus, readImOfferOptions, readImOfferSecrets, renderImOfferCard } from "./im-offer-card.js";
 import type {
   ImApprovalCardPayload,
   ImChannelMapping,
@@ -74,6 +79,11 @@ interface SentMessage {
   refId: string;
 }
 
+interface ImOfferStore {
+  getOffer(id: string): OfferRecord | null;
+  decideOffer(id: string, input: DecideOfferInput): OfferRecord;
+}
+
 const DISPATCH_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 120_000];
 const DISPATCH_SHUTDOWN_GRACE_MS = 1_000;
 
@@ -103,6 +113,8 @@ export class ImGatewayManager {
   private readonly adapters = new Map<string, ImGatewayAdapter>();
   private readonly sentReplyIds = new Set<string>();
   private readonly dispatchSends = new Map<string, Promise<number>>();
+  private readonly offerSends = new Map<string, Promise<void>>();
+  private readonly offerEdits = new Map<string, Promise<void>>();
   private readonly dispatchResultAbort = new AbortController();
   private dispatchResultsPaused = true;
   private dispatchResultTimer?: NodeJS.Timeout;
@@ -882,5 +894,110 @@ export class ImGatewayManager {
       if (!adapter) continue;
       await adapter.editMessage(rec.externalId, rec.messageId, safeText).catch(() => {});
     }
+  }
+
+  async broadcastOffer(offer: OfferRecord, locale: ResolvedUiLocale, store: ImOfferStore): Promise<void> {
+    if (getImOfferStatus(offer) !== "pending") return;
+    await Promise.all(this.listMappingsForChannel(offer.channelId).map((mapping) => {
+      const key = `${offer.id}:${mapping.id}`;
+      const inFlight = this.offerSends.get(key);
+      if (inFlight) return inFlight;
+      const send = this.sendOffer(mapping, offer, locale, store).finally(() => this.offerSends.delete(key));
+      this.offerSends.set(key, send);
+      return send;
+    }));
+  }
+
+  private async sendOffer(mapping: ImChannelMapping, offer: OfferRecord, locale: ResolvedUiLocale, store: ImOfferStore): Promise<void> {
+    const { platform, accountId, externalId } = mapping;
+    const adapter = this.resolveAdapterForRecord(platform, accountId);
+    const receipt = { platform, accountId, externalId, kind: "offer", refId: offer.id };
+    if (!adapter?.sendOfferCard || this.hasSentMessage(receipt, accountId)) return;
+    const current = store.getOffer(offer.id);
+    if (!current || getImOfferStatus(current) !== "pending") return;
+    try {
+      const card = this.renderOffer(current, mapping.id, locale);
+      const { messageId } = await adapter.sendOfferCard(externalId, card);
+      if (!messageId) throw new Error("Provider did not return a message ID");
+      this.writeSentMessage({ ...receipt, messageId });
+      // The desktop may resolve the proposal while the provider is acknowledging the send.
+      const latest = store.getOffer(offer.id);
+      if (latest && latest.status !== "pending") await this.updateOfferStatus(latest, locale);
+    } catch {
+      console.warn(`[ImGatewayManager] Failed to send or track ${platform} proposal card`);
+    }
+  }
+
+  decideImOffer(event: ImOfferDecisionEvent, locale: ResolvedUiLocale, store: ImOfferStore): ImOfferDecisionResult {
+    const accountId = event.accountId ?? "";
+    const mapping = this.getMapping(event.platform, event.externalId, accountId);
+    if (!event.senderId || !event.messageId || mapping?.id !== event.mappingId) return "notInChat";
+
+    const sent = this.db.prepare(
+      `SELECT 1 FROM im_sent_messages WHERE kind IN ('offer', 'offer_resolved') AND ref_id = ?
+       AND platform = ? AND account_id = ? AND external_id = ? AND message_id = ?`
+    ).get(event.offerId, event.platform, accountId, mapping.externalId, event.messageId);
+    if (!sent) return "notInChat";
+    const offer = store.getOffer(event.offerId);
+    if (!offer || offer.channelId !== mapping.channelId) return "notInChat";
+    if (offer.status !== "pending") {
+      // Retry a card edit that may have failed when the proposal was settled.
+      void this.updateOfferStatus(offer, locale).catch(() => {});
+      return "alreadyHandled";
+    }
+    if (getImOfferStatus(offer) === "expired") return "expired";
+
+    const options = readImOfferOptions(offer);
+    const selectedOption = event.optionIndex === undefined ? undefined : options[event.optionIndex];
+    if (event.decision === "accept" && options.length > 0) {
+      if (event.optionIndex === undefined || selectedOption === undefined || !canShowImOfferOption(selectedOption, event.optionIndex)) {
+        return "invalidChoice";
+      }
+    } else if (event.optionIndex !== undefined) {
+      return "invalidChoice";
+    }
+    // Keeping the pending-state check and decision synchronous prevents concurrent callbacks from running the action twice.
+    const resolved = store.decideOffer(offer.id, { decision: event.decision, note: "", selectedOption });
+    return resolved.status === "accepted" ? "accepted" : "rejected";
+  }
+
+  async updateOfferStatus(offer: OfferRecord, locale: ResolvedUiLocale): Promise<void> {
+    if (offer.status === "pending") return;
+    const card = this.renderOffer(offer, "", locale);
+    await Promise.all(this.listSentMessagesForRef("offer", offer.id).map(async (record) => {
+      const { platform, accountId, externalId, messageId } = record;
+      const mapping = this.getMapping(platform, externalId, accountId);
+      if (mapping?.channelId !== offer.channelId) return;
+      const adapter = this.resolveAdapterForRecord(platform, accountId);
+      if (!adapter?.updateOfferCard) return;
+      const receiptKey = sentMessageKey({ ...record, kind: "offer", refId: offer.id }, accountId);
+      const inFlight = this.offerEdits.get(receiptKey);
+      if (inFlight) return inFlight;
+      const edit = adapter.updateOfferCard(externalId, messageId, card).then(() => {
+        this.db.prepare("UPDATE im_sent_messages SET kind = 'offer_resolved' WHERE ref_key = ? AND message_id = ?")
+          .run(receiptKey, messageId);
+      }).catch(() => {
+        console.warn(`[ImGatewayManager] Failed to update ${platform} proposal card`);
+      }).finally(() => this.offerEdits.delete(receiptKey));
+      this.offerEdits.set(receiptKey, edit);
+      return edit;
+    }));
+  }
+
+  async resyncOfferStatuses(locale: ResolvedUiLocale, store: ImOfferStore): Promise<void> {
+    const rows = this.db.prepare(
+      `SELECT DISTINCT offers.id FROM im_sent_messages JOIN offers ON im_sent_messages.ref_id = offers.id
+       WHERE im_sent_messages.kind = 'offer' AND offers.status <> 'pending'`
+    ).all() as Array<{ id: string }>;
+    for (const { id } of rows) {
+      const offer = store.getOffer(id);
+      if (offer) await this.updateOfferStatus(offer, locale);
+    }
+  }
+
+  private renderOffer(offer: OfferRecord, mappingId: string, locale: ResolvedUiLocale) {
+    const guard = this.secretGuard ?? new OutboundSecretGuard();
+    const secrets = readImOfferSecrets(offer);
+    return renderImOfferCard(offer, mappingId, locale, (text) => secrets ? guard.redact(text, secrets) : "");
   }
 }

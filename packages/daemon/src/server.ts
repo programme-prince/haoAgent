@@ -112,6 +112,9 @@ import {
   type BotFileNode,
   type ChannelRecord,
   type OfferStatus,
+  type DecideOfferInput,
+  type ImOfferDecisionEvent,
+  type ImOfferDecisionResult,
   type RuntimeHealthInfo,
   type TerminalControlOwner,
   type TerminalDescriptor,
@@ -1335,6 +1338,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   let restartNotificationsDispatched = false;
   const imReconfigureWaiters: Array<() => void> = [];
   let initialImGatewaySetup: Promise<void> | undefined;
+  const getImLocale = () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
+  const imOfferStore = {
+    getOffer: (id: string) => offerHub.getOffer(id),
+    decideOffer: (id: string, input: DecideOfferInput) => collabEngine.decideOffer(id, input),
+  };
+  const decideImOffer = (gen: number, event: ImOfferDecisionEvent): ImOfferDecisionResult => {
+    if (imGatewaysClosing || gen !== imConfigGeneration) return "unavailable";
+    return imGatewayManager.decideImOffer(event, getImLocale(), imOfferStore);
+  };
   const reconfigureImGateways = async (): Promise<void> => {
     if (imGatewaysClosing) return;
     imReconfigureActive++;
@@ -1352,6 +1364,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       imGatewayManager.registerAdapter(
         new TelegramGatewayAdapter({
           botToken: prefs.telegram.botToken,
+          getLocale: getImLocale,
+          onOfferDecision: (ev) => decideImOffer(gen, ev),
           loadOffset: () => Number(imGatewayManager.getKvState("telegram_offset") ?? "0") || 0,
           saveOffset: (offset) => imGatewayManager.setKvState("telegram_offset", String(offset)),
           onInboundMessage: async (ev) => {
@@ -1393,7 +1407,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             },
           },
           acceptsInboundAttachment: (chatId) => gen === imConfigGeneration && Boolean(imGatewayManager.getMapping("feishu", chatId, app.id)),
-          getLocale: () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint()),
+          getLocale: getImLocale,
+          onOfferDecision: (ev) => decideImOffer(gen, ev),
           redactQuestionText: (text) => outboundSecretGuard.redact(text),
           onInboundMessage: async (ev) => {
             if (gen !== imConfigGeneration) return;
@@ -1473,7 +1488,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     }
     if (gen === imConfigGeneration) {
       await imGatewayManager.startAll().catch(() => {});
-      if (gen === imConfigGeneration && prefs?.notifyOnDispatch !== false) imGatewayManager.resumeDispatchResults();
+      if (gen === imConfigGeneration) {
+        if (prefs?.notifyOnDispatch !== false) imGatewayManager.resumeDispatchResults();
+        void imGatewayManager.resyncOfferStatuses(getImLocale(), imOfferStore).catch(() => {
+          console.warn("[ImGatewayManager] Failed to reconcile proposal cards");
+        });
+      }
     }
     } finally {
       imReconfigureActive--;
@@ -5562,6 +5582,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           `[Approval ${envelope.event.status}]`
         )
         .catch(() => {});
+    } else if (envelope.event.type === "offer.created") {
+      if (settingsStore.getSettings().imGateways?.notifyOnApproval !== false) {
+        void imGatewayManager.broadcastOffer(envelope.event.offer, getImLocale(), imOfferStore).catch(() => {
+          console.warn("[ImGatewayManager] Failed to broadcast proposal card");
+        });
+      }
+    } else if (envelope.event.type === "offer.resolved") {
+      void imGatewayManager.updateOfferStatus(envelope.event.offer, getImLocale()).catch(() => {
+        console.warn("[ImGatewayManager] Failed to synchronize proposal card status");
+      });
     } else if (envelope.event.type === "browser.op_requested") {
       collabEngine.recordRearviewWaypoint(envelope.channelId, "browser", false);
     } else if (

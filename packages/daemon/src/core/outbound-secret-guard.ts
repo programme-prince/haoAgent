@@ -64,11 +64,16 @@ export class OutboundSecretGuard {
     return hits.length === 0 ? { ok: true } : { ok: false, hits };
   }
 
-  redact(text: string): string {
+  redact(text: string, additionalSecrets: readonly string[] = []): string {
     if (!text) return text;
     let out = text;
-    for (const secret of this.collectConfiguredSecrets()) {
-      out = out.split(secret).join("[REDACTED_SECRET]");
+    const literals = [...new Set([...this.collectConfiguredSecrets(), ...additionalSecrets]
+      .filter((secret) => secret && text.includes(secret)))];
+    // Match the original text in one pass so short values cannot rewrite a redaction marker.
+    if (literals.length > 0) {
+      const escaped = literals.sort((a, b) => b.length - a.length)
+        .map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      out = out.replace(new RegExp(escaped.join("|"), "g"), "[REDACTED_SECRET]");
     }
     for (const pattern of SECRET_PATTERNS) {
       pattern.regex.lastIndex = 0;
