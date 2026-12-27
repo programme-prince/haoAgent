@@ -131,7 +131,13 @@ import {
 } from "@haoagent/shared";
 import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoagent/hub-mcp";
 import { BotMemoryStore, MemoryFileWatcher } from "@haoagent/memory";
-import { launchDshDesktopApp, readAntigravitySubagentTrace, RuntimeManager } from "@haoagent/runtime";
+import {
+  AuthDetailCodes,
+  AuthLabelCodes,
+  launchDshDesktopApp,
+  readAntigravitySubagentTrace,
+  RuntimeManager,
+} from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
 import { AiAccountStore } from "./core/ai-account-store.js";
 import type { AntigravityCredentialBackend } from "./core/antigravity-credential-bridge.js";
@@ -295,40 +301,70 @@ export function enrichRuntimeHealthWithAccounts(
     const group = providerMap.get(rt.type);
 
     if (rt.type === "antigravity" && (!rt.authStatus || rt.authStatus === "unknown")) {
+      const {
+        authLabelParams: _dropLabelParams,
+        authDetailParams: _dropDetailParams,
+        authDetailSuffixCode: _dropDetailSuffix,
+        ...baseRt
+      } = rt;
       const live = group?.currentNativeAccount;
       if (live) {
         const { label, email } = resolveActiveAccountDisplay(group);
         const detailAccount =
           label && email && label !== email ? `${label} · ${email}` : label || email;
         return {
-          ...rt,
+          ...baseRt,
           authStatus: "authenticated" as const,
           authLabel: label ? `已登录（${label}）` : "已登录",
+          authLabelCode: label ? AuthLabelCodes.signedInWith : AuthLabelCodes.signedIn,
+          ...(label ? { authLabelParams: { account: label } } : {}),
           authDetail: detailAccount ? `官方账号已登录（${detailAccount}）` : "官方账号已登录",
+          authDetailCode: detailAccount
+            ? AuthDetailCodes.officialSignedInWith
+            : AuthDetailCodes.officialSignedIn,
+          ...(detailAccount ? { authDetailParams: { account: detailAccount } } : {}),
         };
       }
       return {
-        ...rt,
+        ...baseRt,
         authStatus: "unauthenticated" as const,
         authLabel: "未登录",
+        authLabelCode: AuthLabelCodes.signedOut,
         authDetail: "尚未登录",
+        authDetailCode: AuthDetailCodes.signedOut,
       };
     }
 
-    if (rt.authStatus === "authenticated" && (!rt.authLabel || rt.authLabel === "已登录")) {
+    const isGenericSignedInLabel =
+      rt.authLabelCode === AuthLabelCodes.signedIn ||
+      (!rt.authLabelCode && (!rt.authLabel || rt.authLabel === "已登录"));
+    if (rt.authStatus === "authenticated" && isGenericSignedInLabel) {
       const { label, email } = resolveActiveAccountDisplay(group, rt.authDetail);
       if (label) {
         const detailAccount =
           email && label !== email ? `${label} · ${email}` : label;
-        const nextDetail =
-          rt.authDetail && rt.authDetail.includes(label)
-            ? rt.authDetail
-            : `官方账号已登录（${detailAccount}）`;
+        if (rt.authDetail && rt.authDetail.includes(label)) {
+          return {
+            ...rt,
+            authLabel: `已登录（${label}）`,
+            authLabelCode: AuthLabelCodes.signedInWith,
+            authLabelParams: { account: label },
+          };
+        }
+        const { authDetailSuffixCode: _dropDetailSuffix, ...baseRt } = rt;
         return {
-          ...rt,
+          ...baseRt,
           authLabel: `已登录（${label}）`,
-          authDetail: nextDetail,
+          authLabelCode: AuthLabelCodes.signedInWith,
+          authLabelParams: { account: label },
+          authDetail: `官方账号已登录（${detailAccount}）`,
+          authDetailCode: AuthDetailCodes.officialSignedInWith,
+          authDetailParams: { account: detailAccount },
         };
+      }
+      if (rt.authLabelParams !== undefined) {
+        const { authLabelParams: _dropLabelParams, ...baseRt } = rt;
+        return baseRt;
       }
     }
 

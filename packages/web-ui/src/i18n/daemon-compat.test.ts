@@ -220,6 +220,52 @@ describe("daemon compat localization", () => {
     // When code is omitted, fallback still translates legacy Chinese labels via compat rules.
     expect(localizeRuntimeAuthLabel({ authLabel: "已登录" })).toBe("Signed in");
     expect(
+      localizeRuntimeAuthLabel({
+        authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedIn",
+      })
+    ).toBe("Signed in");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabel: "已登录（a@b.com）",
+        authLabelCode: "runtime.auth.signedInWith",
+        authLabelParams: { account: "a@b.com" },
+      })
+    ).toBe("Signed in (a@b.com)");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabel: "已登录（a@b.com）",
+        authLabelCode: "runtime.auth.signedInWith",
+      })
+    ).toBe("Signed in (a@b.com)");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedInWith",
+        authLabelParams: { account: "   " },
+      })
+    ).toBe("Signed in");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabelCode: "runtime.auth.signedInWith",
+      })
+    ).toBeNull();
+    await i18n.changeLanguage("zh-CN");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabel: "已登录",
+        authLabelCode: "runtime.auth.signedIn",
+      })
+    ).toBe("已登录");
+    expect(
+      localizeRuntimeAuthLabel({
+        authLabel: "已登录（a@b.com）",
+        authLabelCode: "runtime.auth.signedInWith",
+        authLabelParams: { account: "a@b.com" },
+      })
+    ).toBe("已登录（a@b.com）");
+    await i18n.changeLanguage("en-US");
+    expect(
       localizeRuntimeAuthDetail({
         authDetail: "已配置供应商凭证：DeepSeek、OpenAI、Anthropic 等 4 项（另含内置免费模型）",
         authDetailCode: "runtime.auth.detail.providersConfiguredMore",

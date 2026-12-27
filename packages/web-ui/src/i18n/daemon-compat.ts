@@ -201,10 +201,16 @@ export function localizeCodedText(
 export function localizeRuntimeAuthLabel(rt: {
   authLabel?: string | null;
   authLabelCode?: string | null;
+  authLabelParams?: Record<string, string | number>;
 }): string | null {
   if (rt.authLabelCode) {
     const key = `errors:${rt.authLabelCode}`;
-    if (hasLocaleKey(key)) return tr(key);
+    const hasRequiredAccount =
+      rt.authLabelCode !== "runtime.auth.signedInWith" ||
+      String(rt.authLabelParams?.account ?? "").trim().length > 0;
+    if (hasRequiredAccount && hasLocaleKey(key)) {
+      return tr(key, rt.authLabelParams);
+    }
   }
   return localizeAuthLabel(rt.authLabel);
 }

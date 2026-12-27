@@ -196,6 +196,7 @@ export interface RuntimeHealthInfo {
   authLabel?: string;
   /** Structured locale key for `authLabel`; the UI renders this before the legacy string. */
   authLabelCode?: string;
+  authLabelParams?: Record<string, string | number>;
   authDetail?: string;
   /** Structured locale key for `authDetail`, with optional substitutions. */
   authDetailCode?: string;
