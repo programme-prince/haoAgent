@@ -1,6 +1,8 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 import {
@@ -17,6 +19,7 @@ import {
   toFriendlyCodexError,
 } from "./codex-app.js";
 import * as codexStore from "@haoagent/shared/codex-store";
+import * as localExecutable from "@haoagent/shared/local-executable";
 import * as processTools from "../shared/process.js";
 import * as authStatus from "../auth-status.js";
 import { CODEX_THREAD_BUSY_NOTICE } from "@haoagent/shared";
@@ -578,10 +581,14 @@ it("handles checkHealth scenarios for Store relocated CLI, Store+CLI, CLI only, 
     writeFixture(fakePathCli);
 
     // Stub app-server model/list RPC
-    vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+    const rpcCommands: string[] = [];
+    vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(function (this: unknown) {
+      rpcCommands.push((this as { command: string }).command);
+    });
     vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
     vi.spyOn(StdioJsonRpcClient.prototype, "notify").mockImplementation(() => {});
-    vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method) => {
+    vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async function (this: unknown, method) {
+      rpcCommands.push((this as { command: string }).command);
       if (method === "model/list") return { data: [{ id: "gpt-5.3-codex", displayName: "GPT-5.3 Codex", isDefault: true }] };
       return {};
     });
@@ -592,8 +599,10 @@ it("handles checkHealth scenarios for Store relocated CLI, Store+CLI, CLI only, 
     });
     const probeSpy = vi.spyOn(processTools, "probeCliBinary");
     const discoverSpy = vi.spyOn(codexStore, "discoverCodexInstall");
+    const locateSpy = vi.spyOn(localExecutable, "locateLocalExecutables");
 
     // 1. Store relocated CLI only
+    locateSpy.mockReturnValue([fakeRelocated]);
     discoverSpy.mockReturnValue({
       storeRelocatedCliPath: fakeRelocated,
       storeAppInstalled: true,
@@ -606,8 +615,11 @@ it("handles checkHealth scenarios for Store relocated CLI, Store+CLI, CLI only, 
     expect(relocatedRes.binaryPath).toBe(fakeRelocated);
     expect(relocatedRes.models.map((m) => m.id)).toEqual(["gpt-5.3-codex"]);
     expect(authSpy).toHaveBeenCalledWith(fakeRelocated, expect.anything());
+    expect(rpcCommands).toContain(fakeRelocated);
+    expect(rpcCommands).not.toContain("codex");
 
     // 2. Store + CLI (explicit override/env simulates CLI winning)
+    locateSpy.mockReturnValue([fakePathCli, fakeRelocated]);
     discoverSpy.mockReturnValue({
       envCliPath: fakePathCli,
       storeRelocatedCliPath: fakeRelocated,
@@ -622,6 +634,7 @@ it("handles checkHealth scenarios for Store relocated CLI, Store+CLI, CLI only, 
     expect(authSpy).toHaveBeenCalledWith(fakePathCli, expect.anything());
 
     // 3. CLI only
+    locateSpy.mockReturnValue([fakePathCli]);
     discoverSpy.mockReturnValue({
       envCliPath: fakePathCli,
       storeAppInstalled: false,
@@ -633,6 +646,7 @@ it("handles checkHealth scenarios for Store relocated CLI, Store+CLI, CLI only, 
     expect(cliOnlyRes.binaryPath).toBe(fakePathCli);
 
     // 4. Neither Store nor CLI installed
+    locateSpy.mockReturnValue([]);
     probeSpy.mockRejectedValue(new Error("ENOENT"));
     discoverSpy.mockReturnValue({
       storeAppInstalled: false,
@@ -645,6 +659,7 @@ it("handles checkHealth scenarios for Store relocated CLI, Store+CLI, CLI only, 
     expect(missingRes.hintCode).toBe("runtime.hint.codexNotFound");
 
     // 5. Store desktop installed, CLI missing
+    locateSpy.mockReturnValue([]);
     discoverSpy.mockReturnValue({
       storeAppInstalled: true,
       storePackageDirs: [],
@@ -654,6 +669,21 @@ it("handles checkHealth scenarios for Store relocated CLI, Store+CLI, CLI only, 
     expect(storeMissingRes.available).toBe(false);
     expect(storeMissingRes.models).toEqual([]);
     expect(storeMissingRes.hintCode).toBe("runtime.hint.codexStoreCliMissing");
+
+    // 6. Store desktop installed AND relocated CLI exists, but fails with non-transient error (e.g. EPERM)
+    locateSpy.mockReturnValue([fakeRelocated]);
+    const epermError = Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
+    probeSpy.mockRejectedValue(epermError);
+    discoverSpy.mockReturnValue({
+      envCliPath: fakeRelocated,
+      storeRelocatedCliPath: fakeRelocated,
+      storeAppInstalled: true,
+      storePackageDirs: [],
+      storeDataDirs: [],
+    });
+    const brokenCliRes = await adapter.checkHealth(undefined, { CODEX_HOME: emptyCodexHome });
+    expect(brokenCliRes.available).toBe(false);
+    expect(brokenCliRes.hintCode).toBe("runtime.hint.codexNotFound");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -708,4 +738,105 @@ it("falls back to models_cache.json in Store sandbox data directories when app-s
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("skips corrupted models_cache.json and keeps custom-api.json relay models isolated from Store cache", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-codex-cache-safety-"));
+  try {
+    const emptyCodexHome = path.join(root, "codex-home");
+    const badSandboxData = path.join(root, "bad-sandbox");
+    const goodSandboxData = path.join(root, "good-sandbox");
+    fs.mkdirSync(emptyCodexHome, { recursive: true });
+    fs.mkdirSync(badSandboxData, { recursive: true });
+    fs.mkdirSync(goodSandboxData, { recursive: true });
+    fs.writeFileSync(path.join(badSandboxData, "models_cache.json"), "{invalid json", "utf8");
+    fs.mkdirSync(path.join(badSandboxData, ".codex", "models_cache.json"), { recursive: true }); // directory, not file
+    fs.writeFileSync(
+      path.join(goodSandboxData, "models_cache.json"),
+      JSON.stringify({ models: [{ slug: "gpt-5.5-codex", display_name: "GPT-5.5 Codex" }] }),
+      "utf8",
+    );
+
+    vi.spyOn(StdioJsonRpcClient.prototype, "request").mockRejectedValue(new Error("rpc unavailable"));
+    vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+    vi.spyOn(StdioJsonRpcClient.prototype, "notify").mockImplementation(() => {});
+
+    const fallbackModels = await fetchCodexLiveModels(
+      "__nonexistent_codex_bin__",
+      { CODEX_HOME: emptyCodexHome },
+      {
+        platform: "win32",
+        discovery: {
+          storeAppInstalled: true,
+          storePackageDirs: [],
+          storeDataDirs: [badSandboxData, goodSandboxData],
+        },
+      },
+    );
+    expect(fallbackModels.map((m) => m.id)).toEqual(["gpt-5.5-codex"]);
+
+    const customHome = path.join(root, "custom-home");
+    fs.mkdirSync(customHome, { recursive: true });
+    fs.writeFileSync(
+      path.join(customHome, "custom-api.json"),
+      JSON.stringify({ baseUrl: "https://relay.example.test", apiKey: "sk-test", defaultModel: "relay-model" }),
+      "utf8",
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ data: [{ id: "relay-model" }] }), { status: 200 })),
+    );
+    const relayModels = await fetchCodexLiveModels(
+      "__nonexistent_codex_bin__",
+      { CODEX_HOME: customHome },
+      {
+        platform: "win32",
+        discovery: {
+          storeAppInstalled: true,
+          storePackageDirs: [],
+          storeDataDirs: [goodSandboxData],
+        },
+      },
+    );
+    expect(relayModels.map((m) => m.id)).toEqual(["relay-model"]);
+  } finally {
+    vi.unstubAllGlobals();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps remote codex command for SSH transport instead of resolving local Windows Store binary", async () => {
+  const spawnMock = vi.fn(() => {
+    const proc = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(),
+    });
+    return proc;
+  });
+  vi.spyOn(codexStore, "discoverCodexInstall").mockReturnValue({
+    storeRelocatedCliPath: "C:\\Users\\alice\\AppData\\Local\\OpenAI\\Codex\\bin\\codex.exe",
+    storeAppInstalled: true,
+    storePackageDirs: [],
+    storeDataDirs: [],
+  });
+  vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method) =>
+    method === "thread/start" ? { thread: { id: "ssh-t1" }, approvalPolicy: "on-request", sandbox: { type: "workspaceWrite" } } : {},
+  );
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+
+  const session = await new CodexAppServerAdapter().createSession({
+    botId: "bot",
+    botName: "bot",
+    channelId: "ch",
+    cwd: "/remote/project",
+    systemPrompt: "",
+    runtimeConfig: {},
+    approvalPolicy: "ask-all",
+    mcpServers: [],
+    transport: { kind: "ssh", spawn: spawnMock },
+  });
+  expect(spawnMock).toHaveBeenCalledWith(expect.objectContaining({ command: "codex" }));
+  await session.close();
 });

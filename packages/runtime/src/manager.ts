@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
-import { isCodexStoreManagedPath } from "@haoagent/shared/codex-store";
+import { isCodexStoreManagedPath, resetCodexInstallCache } from "@haoagent/shared/codex-store";
 import { killProcessTree, spawnCli, withoutElectronRunAsNode } from "./shared/process.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -614,6 +614,9 @@ export class RuntimeManager {
     if (!type || type === "dsh") {
       clearDshModelsCache();
     }
+    if (!type || type === "codex-app") {
+      resetCodexInstallCache();
+    }
   }
 
   private resolveRuntimeEnv(type: RuntimeType, explicitEnv?: Record<string, string>): Record<string, string> | undefined {
@@ -887,6 +890,8 @@ export class RuntimeManager {
       clearAntigravityModelsCache();
     } else if (type === "dsh") {
       clearDshModelsCache();
+    } else if (type === "codex-app") {
+      resetCodexInstallCache();
     }
 
     const adapter = this.getAdapter(type);

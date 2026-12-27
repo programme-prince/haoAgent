@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RUNTIME_METADATA, type RuntimeHealthInfo, type RuntimeType } from "@haoagent/shared";
 import { runInstallCommand } from "./installer.js";
 import * as processTools from "./shared/process.js";
+import * as codexStore from "@haoagent/shared/codex-store";
 import {
   buildWindowsLoginScript,
   extractDeviceCode,
@@ -288,6 +289,18 @@ describe("RuntimeManager CLI install/update", () => {
     expect(res.command).toContain(relocatedPath);
     manager.cancelLogin("codex-app");
     spawnSpy.mockRestore();
+  });
+
+  it("resets codex-store discovery cache when invalidating codex-app health cache", () => {
+    const resetSpy = vi.spyOn(codexStore, "resetCodexInstallCache");
+    const manager = new RuntimeManager();
+    manager.invalidateHealthCache("claude-sdk");
+    expect(resetSpy).not.toHaveBeenCalled();
+    manager.invalidateHealthCache("codex-app");
+    expect(resetSpy).toHaveBeenCalledTimes(1);
+    manager.invalidateHealthCache();
+    expect(resetSpy).toHaveBeenCalledTimes(2);
+    resetSpy.mockRestore();
   });
 
   it("updates the detected global prefix using npm from another PATH entry and keeps both attempts", async () => {

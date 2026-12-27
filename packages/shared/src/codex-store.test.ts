@@ -122,7 +122,33 @@ describe("codex-store discovery", () => {
     expect(result.storePackageDirs).toEqual([path.resolve(pfPkgDir)]);
     expect(result.storeDataDirs).toContain(path.resolve(sandboxCache));
     expect(result.storeDataDirs).toContain(path.resolve(sandboxState));
+    expect(result.storeDataDirs.indexOf(path.resolve(sandboxCache))).toBeLessThan(
+      result.storeDataDirs.indexOf(path.resolve(localData, "Packages", pkgFamilyName, "LocalCache")),
+    );
     expect(runPowerShell).not.toHaveBeenCalled();
+  });
+
+  it("handles mixed-case localappdata and avoids matching unrelated OpenAI.CodexHelper entries", () => {
+    const relocated = writeFileFixture(path.join(localData, "OpenAI", "Codex", "bin", "codex.exe"));
+    mkdirSync(path.join(localData, "Microsoft", "WindowsApps", "OpenAI.CodexHelper_xyz"), { recursive: true });
+
+    const result = discoverCodexInstall({
+      platform: "win32",
+      home,
+      env: { localappdata: localData, ProgramFiles: programFiles },
+      skipAppxProbe: true,
+    });
+    expect(result.storeRelocatedCliPath).toBe(relocated);
+    expect(result.storeAppInstalled).toBe(false);
+
+    writeFileFixture(path.join(localData, "Microsoft", "WindowsApps", "OpenAI.Codex.exe"), "");
+    const withExactAlias = discoverCodexInstall({
+      platform: "win32",
+      home,
+      env: { localappdata: localData, ProgramFiles: programFiles },
+      skipAppxProbe: true,
+    });
+    expect(withExactAlias.storeAppInstalled).toBe(true);
   });
 
   it("uses Get-AppxPackage fallback with capped timeout and tolerates errors/timeouts silently", () => {

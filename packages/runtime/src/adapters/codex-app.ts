@@ -436,6 +436,7 @@ export async function fetchCodexLiveModels(
     if (items.length > 0) break;
     if (!fs.existsSync(fallbackPath)) continue;
     try {
+      if (!fs.statSync(fallbackPath).isFile()) continue;
       const parsed = JSON.parse(fs.readFileSync(fallbackPath, "utf-8")) as {
         models?: CodexModelListItem[];
         data?: CodexModelListItem[];
@@ -536,9 +537,12 @@ class CodexAppSession implements RuntimeSession {
     const effectiveEnv = options.runtimeConfig.env && Object.keys(options.runtimeConfig.env).length > 0
       ? { ...process.env, ...options.runtimeConfig.env }
       : process.env;
-    const binary = resolveCodexBinary(options.runtimeConfig.binary, effectiveEnv, {
-      skipAppxProbe: true,
-    }).binaryPath;
+    // Remote transports (e.g. SSH) execute on the remote host, so do not resolve local Windows paths.
+    const binary = options.transport
+      ? options.runtimeConfig.binary?.trim() || "codex"
+      : resolveCodexBinary(options.runtimeConfig.binary, effectiveEnv, {
+          skipAppxProbe: true,
+        }).binaryPath;
     const args = options.runtimeConfig.args?.length ? options.runtimeConfig.args : ["app-server"];
     const { config, hubToken } = buildCodexMcpConfig(options.reviewOnly ? [] : options.mcpServers);
     this.mcpConfig = config;
@@ -953,7 +957,7 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
           hintParams: { bin: existingPath },
         };
       }
-      if (!binaryOverride?.trim()) {
+      if (!binaryOverride?.trim() && !resolved.locatedPath) {
         const storeDetected = resolved.discovery.storeAppInstalled
           || discoverCodexInstall({ env: probeEnv }).storeAppInstalled;
         if (storeDetected) {

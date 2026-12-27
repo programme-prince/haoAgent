@@ -8,7 +8,7 @@ const APPX_PROBE_DEFAULT_TIMEOUT_MS = 1500;
 const APPX_PROBE_MAX_TIMEOUT_MS = 2000;
 const DISCOVERY_CACHE_TTL_MS = 2 * 60 * 1000;
 const STORE_PACKAGE_PREFIX_RE = /^OpenAI\.Codex_/i;
-const STORE_ALIAS_PREFIX_RE = /^OpenAI\.Codex/i;
+const STORE_ALIAS_PREFIX_RE = /^OpenAI\.Codex(?:_|\.|$)/i;
 const WINDOWS_APPS_PATH_RE = /[/\\]WindowsApps[/\\]/i;
 
 export type CodexInstallKind = "store-relocated" | "standalone" | "msix-package";
@@ -238,8 +238,8 @@ export function discoverCodexInstall(options: DiscoverCodexInstallOptions = {}):
     if (!isDirectory(pkgDataDir)) continue;
     storeAppInstalled = true;
     const candidateSubdirs = [
-      path.join(pkgDataDir, "LocalCache"),
       path.join(pkgDataDir, "LocalCache", "Local", "OpenAI", "Codex"),
+      path.join(pkgDataDir, "LocalCache"),
       path.join(pkgDataDir, "LocalCache", "Local"),
       path.join(pkgDataDir, "LocalCache", "Roaming"),
       path.join(pkgDataDir, "LocalState"),
