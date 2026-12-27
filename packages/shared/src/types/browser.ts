@@ -255,7 +255,7 @@ export interface DesktopBrowserBridge {
     rect?: { x: number; y: number; width: number; height: number }
   ) => Promise<string>;
   onShortcut?: (cb: (data: { guestId: number; action: string }) => void) => () => void;
-  onNewTabRequest?: (cb: (data: { guestId: number; url: string }) => void) => () => void;
+  onNewTabRequest?: (cb: (data: { guestId: number; url: string; background?: boolean }) => void) => () => void;
   execAgentOp?: (guestId: number, op: BrowserAgentOpPayload) => Promise<BrowserAgentOpResult>;
   detectImportProfiles?: () => Promise<{
     profiles: BrowserImportProfile[];

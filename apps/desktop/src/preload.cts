@@ -69,8 +69,11 @@ contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
       ipcRenderer.removeListener("haoagent:browser-shortcut", handler);
     };
   },
-  onNewTabRequest: (cb: (data: { guestId: number; url: string }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: { guestId: number; url: string }) => {
+  onNewTabRequest: (cb: (data: { guestId: number; url: string; background?: boolean }) => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      data: { guestId: number; url: string; background?: boolean }
+    ) => {
       cb(data);
     };
     ipcRenderer.on("haoagent:browser-new-tab", handler);

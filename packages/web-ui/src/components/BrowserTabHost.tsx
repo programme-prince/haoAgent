@@ -50,7 +50,11 @@ export const BrowserTabHost = React.forwardRef<
     onOpenImport: (partition: string) => void;
     onToggleTakeover: (tabId: string) => void;
     onDismissAuthNotice: (tabId: string) => void;
-    onNewTab: (url?: string, profileId?: BrowserProfileId) => void;
+    onNewTab: (
+      url?: string,
+      profileId?: BrowserProfileId,
+      options?: { channelId?: string; background?: boolean }
+    ) => void;
     onCloseTab: (tabId: string) => void;
     onSendToChat?: (payload: BrowserChatCapturePayload) => void;
     onToast: (msg: string) => void;
@@ -297,8 +301,10 @@ export const BrowserTabHost = React.forwardRef<
   onCloseTabRef.current = props.onCloseTab;
   const tabsRef = useRef(props.tabs);
   tabsRef.current = props.tabs;
+  const hiddenRef = useRef(props.hidden);
+  hiddenRef.current = props.hidden;
 
-  // Listen for Electron new-tab requests (target="_blank" / window.open)
+  // Listen for Electron new-tab requests (target="_blank" / window.open / middle-click)
   useEffect(() => {
     if (!desktopBridge?.onNewTabRequest) return;
     return desktopBridge.onNewTabRequest((data) => {
@@ -306,7 +312,10 @@ export const BrowserTabHost = React.forwardRef<
       const sourceTab = data.guestId
         ? tabsRef.current.find((t) => t.guestId === data.guestId)
         : undefined;
-      onNewTabRef.current(data.url, sourceTab?.profileId);
+      onNewTabRef.current(data.url, sourceTab?.profileId, {
+        channelId: sourceTab?.channelId || undefined,
+        background: Boolean(data.background && !hiddenRef.current),
+      });
     });
   }, [desktopBridge]);
 
@@ -322,8 +331,6 @@ export const BrowserTabHost = React.forwardRef<
   // Global keyboard shortcuts when a browser tab is active
   const activeTabIdRef = useRef(props.activeTabId);
   activeTabIdRef.current = props.activeTabId;
-  const hiddenRef = useRef(props.hidden);
-  hiddenRef.current = props.hidden;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

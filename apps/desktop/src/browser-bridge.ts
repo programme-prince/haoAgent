@@ -184,6 +184,75 @@ export function resolveExternalTarget(raw: string):
   return { kind: "url", url: parsed.href };
 }
 
+export function isAllowedGuestWindowOpenUrl(raw: unknown, openerUrl?: string): raw is string {
+  if (!isAllowedBrowserExternalUrl(raw)) return false;
+  let target: URL;
+  try {
+    target = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (target.protocol === "http:" || target.protocol === "https:") {
+    return true;
+  }
+  if (target.protocol === "file:") {
+    // Only allow file: popups when the opener itself is a local file: document,
+    // and disallow remote UNC/SMB hosts (e.g. file://attacker/share/...).
+    if (target.hostname && target.hostname.toLowerCase() !== "localhost") {
+      return false;
+    }
+    if (typeof openerUrl !== "string" || !openerUrl.trim()) return false;
+    try {
+      return new URL(openerUrl.trim()).protocol === "file:";
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export interface GuestWindowOpenTarget {
+  id: number;
+  getURL?: () => string;
+  hostWebContents?: {
+    isDestroyed: () => boolean;
+    send: (channel: string, payload: unknown) => void;
+  } | null;
+  loadURL: (url: string) => Promise<void>;
+}
+
+/**
+ * Route guest <webview> window-open requests (target="_blank", window.open,
+ * middle/Ctrl-click) into an in-app browser tab while always denying native
+ * Electron popup windows.
+ */
+export function handleGuestWindowOpen(
+  contents: GuestWindowOpenTarget,
+  url: string,
+  disposition?: string
+): { action: "deny" } {
+  let openerUrl = "";
+  try {
+    openerUrl = contents.getURL?.() ?? "";
+  } catch {
+    openerUrl = "";
+  }
+  if (isAllowedGuestWindowOpenUrl(url, openerUrl)) {
+    const safeUrl = new URL(url.trim()).href;
+    const host = contents.hostWebContents;
+    if (host && !host.isDestroyed()) {
+      host.send("haoagent:browser-new-tab", {
+        guestId: contents.id,
+        url: safeUrl,
+        ...(disposition === "background-tab" ? { background: true } : {}),
+      });
+    } else {
+      void contents.loadURL(safeUrl).catch(() => {});
+    }
+  }
+  return { action: "deny" };
+}
+
 export function buildStandardBrowserUserAgent(rawUa: string): string {
   return rawUa
     .replace(/\s+haoAgent\/\S+/gi, "")
@@ -321,17 +390,9 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
         if (cleanWebContentsUa) contents.setUserAgent(cleanWebContentsUa);
       }
       contents.once("destroyed", () => disposeCdpSession(contents.id));
-      contents.setWindowOpenHandler(({ url }) => {
-        if (isAllowedBrowserExternalUrl(url)) {
-          const host = contents.hostWebContents;
-          if (host && !host.isDestroyed()) {
-            host.send("haoagent:browser-new-tab", { guestId: contents.id, url });
-          } else {
-            void contents.loadURL(url).catch(() => {});
-          }
-        }
-        return { action: "deny" };
-      });
+      contents.setWindowOpenHandler(({ url, disposition }) =>
+        handleGuestWindowOpen(contents, url, disposition)
+      );
       // Forward browser-chrome shortcuts while focus is inside the embedded guest <webview>.
       contents.on("before-input-event", (event, input) => {
         const action = matchWebviewShortcut(input);
