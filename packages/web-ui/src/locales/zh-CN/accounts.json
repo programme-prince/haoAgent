@@ -684,18 +684,57 @@
       "allDone": "已达成全部里程碑 · 累计 {{total}}",
       "expand": "展开勋章墙",
       "collapse": "收起勋章墙",
-      "progressAria": "下一颗 Token 纪念勋章进度 {{pct}}%"
+      "progressAria": "下一颗 Token 纪念勋章进度 {{pct}}%",
+      "internalOnlyNote": "仅统计 haoAgent 自有会话"
+    },
+    "scope": {
+      "aria": "用量统计范围",
+      "all": "全部来源",
+      "internal": "haoAgent",
+      "external": "外部 CLI"
+    },
+    "sources": {
+      "haoagent": "haoAgent",
+      "claude": "Claude Code",
+      "codex": "Codex",
+      "opencode": "OpenCode",
+      "dsh": "DeepSeek Harness",
+      "antigravity": "Antigravity"
+    },
+    "external": {
+      "rescan": "重新扫描",
+      "scanning": "正在扫描本机 CLI 会话用量…",
+      "scanNow": "立即扫描",
+      "lastScanned": "上次扫描：{{time}}",
+      "scanError": "部分来源扫描失败：{{error}}",
+      "scanDone": "扫描完成，共记录 {{count}} 条外部用量",
+      "scanDone_one": "扫描完成，共记录 {{count}} 条外部用量",
+      "scanDone_other": "扫描完成，共记录 {{count}} 条外部用量",
+      "empty": "尚未扫到外部 CLI 用量记录",
+      "dshDailyMeta": "按日聚合 · {{origin}}",
+      "originFold": "日志 fold",
+      "originLedger": "账本 ledger",
+      "unattributed": "未归属项目"
     },
     "filter": {
       "botAria": "按 Bot 筛选",
       "modelAria": "按模型筛选",
+      "sourceAria": "按来源筛选",
+      "projectAria": "按项目筛选",
       "allBots": "全部 Bot",
       "allModels": "全部模型",
+      "allSources": "全部来源",
+      "allProjects": "全部项目",
       "modelSearchPlaceholder": "搜索模型…",
+      "projectSearchPlaceholder": "搜索项目…",
       "botChip": "Bot：{{name}}",
       "modelChip": "模型：{{name}}",
+      "sourceChip": "来源：{{name}}",
+      "projectChip": "项目：{{name}}",
       "removeBotAria": "移除 Bot 筛选：{{name}}",
       "removeModelAria": "移除模型筛选：{{name}}",
+      "removeSourceAria": "移除来源筛选：{{name}}",
+      "removeProjectAria": "移除项目筛选：{{name}}",
       "clear": "清除筛选",
       "activeAria": "当前筛选条件",
       "empty": "当前筛选条件下暂无匹配的用量记录"
@@ -727,6 +766,7 @@
     "ranking": {
       "model": "模型",
       "bot": "Bot",
+      "project": "项目",
       "other": "其他",
       "tooltipWithCost": "{{name}} · {{tokens}} Token · 费用 {{cost}}",
       "tooltip": "{{name}} · {{tokens}} Token",
@@ -741,6 +781,7 @@
       "unitDay": "天",
       "byBot": "按 Bot",
       "byModel": "按模型",
+      "byProject": "按项目",
       "dailyAria": "最近 {{days}} 天各模型每日 Token 用量",
       "heatAria": "最近 {{days}} 天每日 Token 用量"
     },
@@ -774,7 +815,7 @@
         "cost": "费用"
       }
     },
-    "footnote": "仅统计引擎已上报的记录。输入包含缓存读取；费用按各模型官方标价自动计算（点击金额可切换 ¥ / $）。",
+    "footnote": "输入包含缓存读取；费用按各模型官方标价自动计算（未收录定价显示 —，点击金额可切换 ¥ / $）。外部 CLI 统计自动跳过已在 haoAgent 内托管的会话，纪念勋章仅计入 haoAgent 自有用量。",
     "compactFoot": {
       "models": "近 {{days}} 天趋势 · {{period}}占比",
       "overview": "活跃日平均用量 {{avg}} Token",

@@ -86,11 +86,28 @@ describe("UsagePanel helpers", () => {
       page: 3,
       botFilter: "maomao",
       modelFilter: "claude-sonnet-4-5",
+      scope: "all",
+      sourceFilter: "dsh",
+      projectFilter: "d:/proj",
     });
     expect(compact.get("from")).toBe("2026-12-01T00:00:00.000Z");
     expect(compact.has("page")).toBe(false);
     expect(compact.has("botId")).toBe(false);
     expect(compact.has("model")).toBe(false);
+    expect(compact.has("scope")).toBe(false);
+    expect(compact.has("source")).toBe(false);
+    expect(compact.has("project")).toBe(false);
+
+    const global = buildUsageQueryParams({
+      compact: false,
+      page: 0,
+      scope: "external",
+      sourceFilter: "dsh",
+      projectFilter: "d:/desktop/agent/haoagent",
+    });
+    expect(global.get("scope")).toBe("external");
+    expect(global.get("source")).toBe("dsh");
+    expect(global.get("project")).toBe("d:/desktop/agent/haoagent");
   });
 
   it("keeps facet dropdown options stable and retains active selection across time ranges", () => {
@@ -308,15 +325,23 @@ describe("UsagePanel subcomponents", () => {
       <UsageFilterChips
         botFilter="maomao"
         modelFilter="claude-sonnet-4-5"
+        sourceFilter="dsh"
+        projectFilter="d:/work/haoagent"
         botLabel={(id) => (id === "maomao" ? "毛毛" : id)}
+        sourceLabel={(s) => (s === "dsh" ? "DeepSeek Harness" : s)}
+        projectLabel={() => "haoAgent"}
         onClearBot={() => {}}
         onClearModel={() => {}}
+        onClearSource={() => {}}
+        onClearProject={() => {}}
         onClearAll={() => {}}
       />
     );
     expect(activeHtml).toContain("usage-active-filters");
     expect(activeHtml).toContain("毛毛");
     expect(activeHtml).toContain("claude-sonnet-4-5");
+    expect(activeHtml).toContain("DeepSeek Harness");
+    expect(activeHtml).toContain("haoAgent");
     expect(activeHtml).toContain("usage-filter-clear");
   });
 
@@ -334,6 +359,7 @@ describe("UsagePanel subcomponents", () => {
     expect(fullHtml).toContain("usage-milestone-strip");
     expect(fullHtml).toContain('aria-expanded="false"');
     expect(fullHtml).toContain("usage-currency-btn");
+    expect(fullHtml).toContain("usage-rescan-btn");
     expect(fullHtml).toContain("usage-toolbar");
     expect(fullHtml).not.toContain("<select");
   });

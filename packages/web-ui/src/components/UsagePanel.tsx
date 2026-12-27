@@ -8,6 +8,8 @@ import {
   type TokenMilestonesResponse,
   type UsageResponse,
   type UsageRow,
+  type UsageScope,
+  type ExternalUsageScanStatus,
 } from "@haoagent/shared";
 import { useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
@@ -51,11 +53,20 @@ const palette = [
   "var(--amber)",
   "var(--muted)",
 ];
-type Dimension = "model" | "botId";
+type Dimension = "model" | "botId" | "projectKey";
+
+function dimValue(row: UsageRow, by: Dimension): string {
+  if (by === "projectKey") return row.projectKey ?? "";
+  return row[by];
+}
 
 function ranking(rows: UsageRow[], by: Dimension) {
   const sums = new Map<string, number>();
-  for (const row of rows) sums.set(row[by], (sums.get(row[by]) ?? 0) + total(row));
+  for (const row of rows) {
+    const key = dimValue(row, by);
+    if (!key) continue;
+    sums.set(key, (sums.get(key) ?? 0) + total(row));
+  }
   return [...sums].sort((a, b) => b[1] - a[1]);
 }
 
@@ -71,7 +82,8 @@ const modelColors = [
 function costSums(rows: UsageRow[], by: Dimension) {
   const sums = new Map<string, { costUsd: number; hasPriced: boolean }>();
   for (const row of rows) {
-    const key = row[by];
+    const key = dimValue(row, by);
+    if (!key) continue;
     const entry = sums.get(key) ?? { costUsd: 0, hasPriced: false };
     if (typeof row.costUsd === "number" && Number.isFinite(row.costUsd)) {
       entry.costUsd += row.costUsd;
@@ -89,14 +101,20 @@ export function buildUsageQueryParams(args: {
   page?: number;
   botFilter?: string;
   modelFilter?: string;
+  scope?: UsageScope;
+  sourceFilter?: string;
+  projectFilter?: string;
 }): URLSearchParams {
   const params = new URLSearchParams();
   if (args.from) params.set("from", args.from);
   if (args.to) params.set("to", args.to);
   if (!args.compact) {
     params.set("page", String(args.page ?? 0));
+    if (args.scope) params.set("scope", args.scope);
     if (args.botFilter) params.set("botId", args.botFilter);
     if (args.modelFilter) params.set("model", args.modelFilter);
+    if (args.sourceFilter) params.set("source", args.sourceFilter);
+    if (args.projectFilter) params.set("project", args.projectFilter);
   }
   return params;
 }
@@ -238,24 +256,62 @@ export function UsageMilestoneCard({
 export function UsageFilterChips({
   botFilter,
   modelFilter,
+  sourceFilter = "",
+  projectFilter = "",
   botLabel,
+  sourceLabel = (s) => s,
+  projectLabel = (p) => p,
   onClearBot,
   onClearModel,
+  onClearSource,
+  onClearProject,
   onClearAll,
 }: {
   botFilter: string;
   modelFilter: string;
+  sourceFilter?: string;
+  projectFilter?: string;
   botLabel: (botId: string) => string;
+  sourceLabel?: (source: string) => string;
+  projectLabel?: (projectKey: string) => string;
   onClearBot: () => void;
   onClearModel: () => void;
+  onClearSource?: () => void;
+  onClearProject?: () => void;
   onClearAll: () => void;
 }) {
   const { t } = useTranslation("accounts");
-  if (!botFilter && !modelFilter) return null;
+  if (!botFilter && !modelFilter && !sourceFilter && !projectFilter) return null;
   const resolvedBot = botFilter ? botLabel(botFilter) : "";
+  const resolvedSource = sourceFilter ? sourceLabel(sourceFilter) : "";
+  const resolvedProject = projectFilter ? projectLabel(projectFilter) : "";
 
   return (
     <div className="usage-active-filters" role="region" aria-label={t("usage.filter.activeAria")}>
+      {sourceFilter && onClearSource && (
+        <button
+          type="button"
+          className="usage-filter-chip"
+          onClick={onClearSource}
+          aria-label={t("usage.filter.removeSourceAria", { name: resolvedSource })}
+          title={t("usage.filter.removeSourceAria", { name: resolvedSource })}
+        >
+          <span>{t("usage.filter.sourceChip", { name: resolvedSource })}</span>
+          <IconClose size={12} />
+        </button>
+      )}
+      {projectFilter && onClearProject && (
+        <button
+          type="button"
+          className="usage-filter-chip"
+          onClick={onClearProject}
+          aria-label={t("usage.filter.removeProjectAria", { name: resolvedProject })}
+          title={t("usage.filter.removeProjectAria", { name: resolvedProject })}
+        >
+          <span>{t("usage.filter.projectChip", { name: resolvedProject })}</span>
+          <IconClose size={12} />
+        </button>
+      )}
       {botFilter && (
         <button
           type="button"
@@ -442,9 +498,14 @@ export function UsagePanel({
   const [start, setStart] = useState(day(shift(new Date(), -6)));
   const [end, setEnd] = useState(day(new Date()));
   const [page, setPage] = useState(0);
-  const [by, setBy] = useState<Dimension>("botId");
+  const [scope, setScope] = useState<UsageScope>(compact ? "internal" : "all");
+  const [by, setBy] = useState<Dimension>("model");
   const [botFilter, setBotFilter] = useState("");
   const [modelFilter, setModelFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [projectFilter, setProjectFilter] = useState("");
+  const [scanStatus, setScanStatus] = useState<ExternalUsageScanStatus | null>(null);
+  const [scanningManual, setScanningManual] = useState(false);
   const [badgesExpanded, setBadgesExpanded] = useState(false);
   const [models, setModels] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -483,8 +544,11 @@ export function UsagePanel({
       to,
       compact,
       page,
+      scope: compact ? undefined : scope,
       botFilter,
       modelFilter,
+      sourceFilter,
+      projectFilter,
     });
     api
       .usage(params)
@@ -497,6 +561,7 @@ export function UsagePanel({
             setPage(lastPage);
             return;
           }
+          if (data.externalScan) setScanStatus(data.externalScan);
         }
         setResult(data);
         setLoading(false);
@@ -510,7 +575,7 @@ export function UsagePanel({
     return () => {
       cancelled = true;
     };
-  }, [period, start, end, compact, page, refresh, botFilter, modelFilter, t]);
+  }, [period, start, end, compact, page, refresh, scope, botFilter, modelFilter, sourceFilter, projectFilter, t]);
 
   useEffect(() => {
     if (milestones) return;
@@ -584,14 +649,76 @@ export function UsagePanel({
             ? t("usage.peak.am", { hour: peak })
             : t("usage.peak.pm", { hour: peak % 12 });
 
-  const ranks = { botId: ranking(rows, "botId"), model: ranking(rows, "model") };
-  const costsByDim = { botId: costSums(rows, "botId"), model: costSums(rows, "model") };
-  const label = (key: Dimension, value: string) =>
-    key === "model" ? value : bots.find((b) => b.id === value)?.name ?? value;
+  const isScanning = scanningManual || Boolean(scanStatus?.scanning);
+  const handleManualScan = async () => {
+    if (isScanning) return;
+    setScanningManual(true);
+    try {
+      const next = await api.scanExternalUsage();
+      setScanStatus(next);
+      const totalExt = Object.values(next.sources ?? {}).reduce((n, s) => n + (s.records > 0 ? s.records : 0), 0);
+      onToast?.(t("usage.external.scanDone", { count: totalExt }));
+      setRefresh((v) => v + 1);
+    } catch {
+      setError(t("usage.loadError"));
+    } finally {
+      setScanningManual(false);
+    }
+  };
 
-  const hasActiveFilter = Boolean(!compact && (botFilter || modelFilter));
+  const projectNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of result?.facets?.projects ?? []) {
+      if (p.key) map.set(p.key, p.name || p.key);
+    }
+    for (const r of rows) {
+      if (r.projectKey && !map.has(r.projectKey)) {
+        map.set(r.projectKey, r.projectName || r.projectKey);
+      }
+    }
+    return map;
+  }, [result?.facets?.projects, rows]);
+
+  const sourceLabel = (src: string): string => {
+    switch (src) {
+      case "haoagent":
+        return t("usage.sources.haoagent");
+      case "claude":
+        return t("usage.sources.claude");
+      case "codex":
+        return t("usage.sources.codex");
+      case "opencode":
+        return t("usage.sources.opencode");
+      case "dsh":
+        return t("usage.sources.dsh");
+      case "antigravity":
+        return t("usage.sources.antigravity");
+      default:
+        return src;
+    }
+  };
+
+  const ranks = {
+    botId: ranking(rows, "botId"),
+    model: ranking(rows, "model"),
+    projectKey: ranking(rows, "projectKey"),
+  };
+  const costsByDim = {
+    botId: costSums(rows, "botId"),
+    model: costSums(rows, "model"),
+    projectKey: costSums(rows, "projectKey"),
+  };
+  const label = (key: Dimension, value: string) => {
+    if (key === "model") return value;
+    if (key === "projectKey") return projectNames.get(value) ?? value;
+    return bots.find((b) => b.id === value)?.name ?? value;
+  };
+
+  const hasActiveFilter = Boolean(!compact && (botFilter || modelFilter || sourceFilter || projectFilter));
   const facetBots = result?.facets?.bots ?? ranks.botId.map(([id]) => id);
   const facetModels = result?.facets?.models ?? ranks.model.map(([m]) => m);
+  const facetSources = result?.facets?.sources ?? [];
+  const facetProjects = result?.facets?.projects ?? [];
   const botOptions = buildUsageFilterOptions(
     facetBots,
     botFilter,
@@ -604,7 +731,25 @@ export function UsagePanel({
     (m) => m,
     t("usage.filter.allModels")
   );
+  const sourceOptions = buildUsageFilterOptions(
+    facetSources,
+    sourceFilter,
+    sourceLabel,
+    t("usage.filter.allSources")
+  );
+  const projectOptions = buildUsageFilterOptions(
+    facetProjects.map((p) => p.key),
+    projectFilter,
+    (k) => projectNames.get(k) ?? k,
+    t("usage.filter.allProjects")
+  );
 
+  const handleSelectScope = (next: UsageScope) => {
+    setScope(next);
+    if (next === "external") setBotFilter("");
+    if (next === "internal") setSourceFilter("");
+    setPage(0);
+  };
   const handleSelectBot = (next: string) => {
     setBotFilter(next);
     setPage(0);
@@ -613,15 +758,28 @@ export function UsagePanel({
     setModelFilter(next);
     setPage(0);
   };
+  const handleSelectSource = (next: string) => {
+    setSourceFilter(next);
+    if (next && next !== "haoagent") setBotFilter("");
+    setPage(0);
+  };
+  const handleSelectProject = (next: string) => {
+    setProjectFilter(next);
+    setPage(0);
+  };
   const handleClearFilters = () => {
     setBotFilter("");
     setModelFilter("");
+    setSourceFilter("");
+    setProjectFilter("");
     setPage(0);
   };
   const handleToggleRankFilter = (key: Dimension, value: string) => {
     if (compact) return;
     if (key === "botId") {
       setBotFilter((prev) => (prev === value ? "" : value));
+    } else if (key === "projectKey") {
+      setProjectFilter((prev) => (prev === value ? "" : value));
     } else {
       setModelFilter((prev) => (prev === value ? "" : value));
     }
@@ -675,14 +833,19 @@ export function UsagePanel({
         ];
 
   const renderRank = (key: Dimension) => {
-    const activeVal = key === "botId" ? botFilter : modelFilter;
+    const activeVal = key === "botId" ? botFilter : key === "projectKey" ? projectFilter : modelFilter;
+    const rankTitleLabel =
+      key === "model"
+        ? t("usage.ranking.model")
+        : key === "projectKey"
+          ? t("usage.ranking.project")
+          : t("usage.ranking.bot");
     return (
       <section className={`usage-ranking${!compact ? " usage-card usage-card-rank" : ""}`} key={key}>
         {!compact && (
           <div className="usage-rank-head">
             <strong>
-              {key === "model" ? t("usage.ranking.model") : t("usage.ranking.bot")} ·{" "}
-              {ranks[key].length}
+              {rankTitleLabel} · {ranks[key].length}
             </strong>
           </div>
         )}
@@ -784,7 +947,8 @@ export function UsagePanel({
   for (const row of rows) {
     const bar = lookup.get(bucket(new Date(row.at)));
     if (!bar) continue;
-    const index = top.indexOf(row[by]);
+    const keyVal = dimValue(row, by);
+    const index = keyVal ? top.indexOf(keyVal) : -1;
     bar.values[index < 0 ? 4 : index] += total(row);
     bar.sum += total(row);
   }
@@ -836,17 +1000,46 @@ export function UsagePanel({
   const totalPages = Math.max(1, Math.ceil(totalDetails / 20));
   const filterControls = (
     <div className="usage-filter-controls">
-      <FormSelect
-        size="sm"
-        align="right"
-        className="usage-filter-select"
-        popoverWidth={240}
-        ariaLabel={t("usage.filter.botAria")}
-        value={botFilter}
-        options={botOptions}
-        searchable={botOptions.length >= 7}
-        onChange={handleSelectBot}
-      />
+      {scope !== "internal" && sourceOptions.length > 1 && (
+        <FormSelect
+          size="sm"
+          align="right"
+          className="usage-filter-select"
+          popoverWidth={200}
+          ariaLabel={t("usage.filter.sourceAria")}
+          value={sourceFilter}
+          options={sourceOptions}
+          searchable={false}
+          onChange={handleSelectSource}
+        />
+      )}
+      {projectOptions.length > 1 && (
+        <FormSelect
+          size="sm"
+          align="right"
+          className="usage-filter-select"
+          popoverWidth={260}
+          ariaLabel={t("usage.filter.projectAria")}
+          value={projectFilter}
+          options={projectOptions}
+          searchable={projectOptions.length >= 7}
+          searchPlaceholder={t("usage.filter.projectSearchPlaceholder")}
+          onChange={handleSelectProject}
+        />
+      )}
+      {scope !== "external" && (
+        <FormSelect
+          size="sm"
+          align="right"
+          className="usage-filter-select"
+          popoverWidth={240}
+          ariaLabel={t("usage.filter.botAria")}
+          value={botFilter}
+          options={botOptions}
+          searchable={botOptions.length >= 7}
+          onChange={handleSelectBot}
+        />
+      )}
       <FormSelect
         size="sm"
         align="right"
@@ -924,6 +1117,22 @@ export function UsagePanel({
           <div className="usage-actions">
             <button
               type="button"
+              className={`usage-rescan-btn${isScanning ? " is-spinning" : ""}`}
+              disabled={isScanning}
+              title={
+                scanStatus?.lastScannedAt
+                  ? t("usage.external.lastScanned", {
+                      time: new Date(scanStatus.lastScannedAt).toLocaleString(i18n.language),
+                    })
+                  : t("usage.external.rescan")
+              }
+              onClick={() => void handleManualScan()}
+            >
+              <IconRefresh size={13} />
+              <span>{isScanning ? t("usage.external.scanning") : t("usage.external.rescan")}</span>
+            </button>
+            <button
+              type="button"
               className="usage-currency-btn"
               title={t("usage.currency.switchTitle", {
                 currency:
@@ -946,7 +1155,32 @@ export function UsagePanel({
         )}
       </div>
 
-      {!compact && <div className="usage-toolbar">{ranges}</div>}
+      {!compact && (
+        <div className="usage-toolbar">
+          {ranges}
+          <div className="usage-switch" role="group" aria-label={t("usage.scope.aria")}>
+            {(["all", "internal", "external"] as UsageScope[]).map((s) => (
+              <button
+                key={s}
+                type="button"
+                aria-pressed={scope === s}
+                onClick={() => handleSelectScope(s)}
+              >
+                {t(`usage.scope.${s}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {!compact && (isScanning || scanStatus?.error) && (
+        <div className={`usage-scan-status${scanStatus?.error && !isScanning ? " is-error" : ""}`} role="status">
+          <span>
+            {isScanning
+              ? t("usage.external.scanning")
+              : t("usage.external.scanError", { error: scanStatus?.error ?? "" })}
+          </span>
+        </div>
+      )}
       {custom && (
         <DateRangePicker
           start={start}
@@ -972,9 +1206,15 @@ export function UsagePanel({
         <UsageFilterChips
           botFilter={botFilter}
           modelFilter={modelFilter}
+          sourceFilter={sourceFilter}
+          projectFilter={projectFilter}
           botLabel={(id) => label("botId", id)}
+          sourceLabel={sourceLabel}
+          projectLabel={(k) => projectNames.get(k) ?? k}
           onClearBot={() => handleSelectBot("")}
           onClearModel={() => handleSelectModel("")}
+          onClearSource={() => handleSelectSource("")}
+          onClearProject={() => handleSelectProject("")}
           onClearAll={handleClearFilters}
         />
       )}
@@ -1010,6 +1250,21 @@ export function UsagePanel({
               </button>
             </div>
           </section>
+        ) : scope === "external" ? (
+          <div className="usage-card usage-state">
+            <p>{isScanning ? t("usage.external.scanning") : t("usage.external.empty")}</p>
+            {!isScanning && (
+              <div style={{ display: "flex", justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="usage-filter-empty-btn"
+                  onClick={() => void handleManualScan()}
+                >
+                  {t("usage.external.scanNow")}
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <div className="usage-card usage-state">
             <p>{t("usage.empty")}</p>
@@ -1102,6 +1357,9 @@ export function UsagePanel({
                     <button aria-pressed={by === "model"} onClick={() => setBy("model")}>
                       {t("usage.trend.byModel")}
                     </button>
+                    <button aria-pressed={by === "projectKey"} onClick={() => setBy("projectKey")}>
+                      {t("usage.trend.byProject")}
+                    </button>
                   </div>
                 </div>
                 <div className="usage-chart" key={`${period}-${by}-${botFilter}-${modelFilter}-${refresh}`}>
@@ -1154,6 +1412,7 @@ export function UsagePanel({
               <div className="usage-ranks">
                 {renderRank("botId")}
                 {renderRank("model")}
+                {renderRank("projectKey")}
               </div>
 
               <section className="usage-card usage-card-details">
@@ -1168,34 +1427,47 @@ export function UsagePanel({
                       </tr>
                     </thead>
                     <tbody>
-                      {result.details.map((r, i) => (
-                        <tr key={i}>
-                          <td>{new Date(r.at).toLocaleString(i18n.language)}</td>
-                          <td title={r.channelId}>
-                            {label("botId", r.botId)}
-                            <small>{channels?.find((c) => c.id === r.channelId)?.name ?? r.channelId}</small>
-                          </td>
-                          <td title={r.model}>
-                            {r.model}
-                            <small>{r.runtime}</small>
-                          </td>
-                          <td>{r.input.toLocaleString(i18n.language)}</td>
-                          <td>{r.cached?.toLocaleString(i18n.language) ?? "—"}</td>
-                          <td>{r.output.toLocaleString(i18n.language)}</td>
-                          <td>{total(r).toLocaleString(i18n.language)}</td>
-                          <td
-                            title={
-                              r.costUsd != null
-                                ? t("usage.cost.tablePricedTitle")
-                                : t("usage.cost.tableUnpricedTitle")
-                            }
-                          >
-                            {r.costUsd != null
-                              ? formatCostAmount(r.costUsd, currency, usdToCnyRate)
-                              : "—"}
-                          </td>
-                        </tr>
-                      ))}
+                      {result.details.map((r, i) => {
+                        const isExternal = r.origin === "external";
+                        const extSub = isExternal
+                          ? r.source === "dsh" && r.meta
+                            ? t("usage.external.dshDailyMeta", {
+                                origin:
+                                  r.meta === "fold"
+                                    ? t("usage.external.originFold")
+                                    : t("usage.external.originLedger"),
+                              })
+                            : r.projectName || r.cwd || r.channelId || t("usage.external.unattributed")
+                          : channels?.find((c) => c.id === r.channelId)?.name ?? r.channelId;
+                        return (
+                          <tr key={i}>
+                            <td>{new Date(r.at).toLocaleString(i18n.language)}</td>
+                            <td title={isExternal ? r.cwd || r.channelId : r.channelId}>
+                              {isExternal ? sourceLabel(r.source || r.runtime) : label("botId", r.botId)}
+                              <small>{extSub}</small>
+                            </td>
+                            <td title={r.model}>
+                              {r.model}
+                              <small>{r.runtime}</small>
+                            </td>
+                            <td>{r.input.toLocaleString(i18n.language)}</td>
+                            <td>{r.cached?.toLocaleString(i18n.language) ?? "—"}</td>
+                            <td>{r.output.toLocaleString(i18n.language)}</td>
+                            <td>{total(r).toLocaleString(i18n.language)}</td>
+                            <td
+                              title={
+                                r.costUsd != null
+                                  ? t("usage.cost.tablePricedTitle")
+                                  : t("usage.cost.tableUnpricedTitle")
+                              }
+                            >
+                              {r.costUsd != null
+                                ? formatCostAmount(r.costUsd, currency, usdToCnyRate)
+                                : "—"}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
