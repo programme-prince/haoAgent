@@ -1056,7 +1056,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     embeddingConfig: envEmbeddingConfig,
   });
   const botRegistry = new BotRegistry(db, dataDir, memoryStore);
-  const runtimeManager = new RuntimeManager();
+  const runtimeManager = new RuntimeManager({ npmPrefix: path.resolve(dataDir, "runtime", "npm") });
   const aiAccountStore = new AiAccountStore({
     dataDir,
     db,

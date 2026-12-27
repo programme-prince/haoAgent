@@ -33,7 +33,7 @@ import { readClaudeContext } from "../context/claude-context.js";
 import { fetchManagedCustomApiModels } from "../shared/custom-api-models.js";
 import { TodoPlanTracker } from "../shared/plan-extract.js";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
-import { isTransientProbeError, probeCliBinary } from "../shared/process.js";
+import { isTransientProbeError, probeCliBinary, withoutElectronRunAsNode } from "../shared/process.js";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
@@ -93,7 +93,7 @@ async function resolveClaudeExecutable(bin: string, env?: NodeJS.ProcessEnv): Pr
   if (process.platform !== "win32") {
     return locateLocalExecutables(bin, { env: effectiveEnv })[0] ?? bin;
   }
-  const direct = locateLocalExecutables(bin, { env: effectiveEnv })[0];
+  const direct = locateLocalExecutables(bin, { env: effectiveEnv, extraWindowsExtensions: [".ps1"] })[0];
   let located = direct || (fs.existsSync(bin) ? bin : undefined);
   if (!located) {
     located = (await execFileAsync("where.exe", [bin], { timeout: 8000, env: effectiveEnv })).stdout
@@ -114,7 +114,7 @@ async function probeClaudeAutomatic(
   binary: string,
   env?: Record<string, string>
 ): Promise<NonNullable<RuntimeHealthInfo["automaticApproval"]>> {
-  const probeEnv = env && Object.keys(env).length > 0 ? { ...process.env, ...env } : process.env;
+  const probeEnv = withoutElectronRunAsNode({ ...process.env, ...env });
   let stdout = "";
   try {
     const res = await execFileAsync(binary, ["--help"], { timeout: 10_000, env: probeEnv });
@@ -225,9 +225,7 @@ class ClaudeCodeSession implements RuntimeSession {
         cwd: this.options.cwd,
         env: isRemoteTransport
           ? { ...(reviewSettings?.env ?? {}), ...(this.options.runtimeConfig.env ?? {}) }
-          : reviewSettings
-            ? { ...process.env, ...reviewSettings.env, ...this.options.runtimeConfig.env }
-            : { ...process.env, ...this.options.runtimeConfig.env },
+          : withoutElectronRunAsNode({ ...process.env, ...reviewSettings?.env, ...this.options.runtimeConfig.env }),
         pathToClaudeCodeExecutable: this.binary,
         ...(this.options.transport
           ? {
@@ -668,7 +666,7 @@ async function probeClaudeLiveModels(executable?: string, env?: Record<string, s
       prompt: "",
       options: {
         pathToClaudeCodeExecutable: executable,
-        ...(env && Object.keys(env).length > 0 ? { env: { ...process.env, ...env } } : {}),
+        env: withoutElectronRunAsNode({ ...process.env, ...env }),
         abortController: controller,
         persistSession: false,
         settingSources: ["user"],
@@ -983,9 +981,10 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
       const binary = options.runtimeConfig.binary?.trim() || "claude";
       return new ClaudeCodeSession(options, binary);
     }
-    const binary = await resolveClaudeExecutable(options.runtimeConfig.binary || "claude");
+    const env = withoutElectronRunAsNode({ ...process.env, ...options.runtimeConfig.env });
+    const binary = await resolveClaudeExecutable(options.runtimeConfig.binary || "claude", env);
     if (options.approvalPolicy === "auto-safe") {
-      const support = await probeClaudeAutomatic(binary);
+      const support = await probeClaudeAutomatic(binary, options.runtimeConfig.env);
       if (!support.available) throw new Error(support.reason);
     }
     return new ClaudeCodeSession(options, binary);

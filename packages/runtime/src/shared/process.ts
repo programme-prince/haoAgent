@@ -5,6 +5,15 @@ import { promisify } from "node:util";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 
 const execFileAsync = promisify(execFile);
+const powerShellShim = { extraWindowsExtensions: [".ps1"] };
+
+export function withoutElectronRunAsNode(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const keys = Object.keys(env).filter((key) => key.toUpperCase() === "ELECTRON_RUN_AS_NODE");
+  if (keys.length === 0) return env;
+  const result = { ...env };
+  for (const key of keys) delete result[key];
+  return result;
+}
 
 /**
  * Terminates a child process (and its process tree on Windows) without throwing.
@@ -42,7 +51,7 @@ function isFile(filename: string): boolean {
 }
 
 function directCliInvocation(binaryPath: string, env: NodeJS.ProcessEnv) {
-  if (process.platform !== "win32" || !/\.(cmd|bat)$/i.test(binaryPath)) {
+  if (process.platform !== "win32" || !/\.(cmd|bat|ps1)$/i.test(binaryPath)) {
     return { file: binaryPath, args: [], env };
   }
 
@@ -55,12 +64,17 @@ function directCliInvocation(binaryPath: string, env: NodeJS.ProcessEnv) {
   }
   // npm cmd-shim may prepend its endLocal trampoline to the final command.
   const commands = shim.replace(/^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & /gim, "");
-  const native = commands.match(/^\s*@?"(?:%dp0%|%~dp0)[\\/]([^"\r\n]+\.exe)"[ \t]+%\*[ \t]*\r?$/im)?.[1];
+  const ps1 = /\.ps1$/i.test(binaryPath);
+  const native = ps1
+    ? commands.match(/^\s*& "\$basedir\/([^"\r\n]+\.exe)"[ \t]+\$args[ \t]*\r?$/im)?.[1]
+    : commands.match(/^\s*@?"(?:%dp0%|%~dp0)[\\/]([^"\r\n]+\.exe)"[ \t]+%\*[ \t]*\r?$/im)?.[1];
   if (native) {
     const file = path.resolve(directory, native);
     if (isFile(file)) return { file, args: [], env };
   }
-  const script = commands.match(/^\s*@?(?:"%_prog%"|"(?:%dp0%|%~dp0)[\\/]node\.exe"|node(?:\.exe)?)[ \t]+"(?:%dp0%|%~dp0)[\\/]([^"\r\n]+\.(?:js|mjs|cjs))"[ \t]+%\*[ \t]*\r?$/im)?.[1];
+  const script = ps1
+    ? commands.match(/^\s*& "(?:\$basedir\/)?node\$exe"[ \t]+"\$basedir\/([^"\r\n]+\.(?:js|mjs|cjs))"[ \t]+\$args[ \t]*\r?$/im)?.[1]
+    : commands.match(/^\s*@?(?:"%_prog%"|"(?:%dp0%|%~dp0)[\\/]node\.exe"|node(?:\.exe)?)[ \t]+"(?:%dp0%|%~dp0)[\\/]([^"\r\n]+\.(?:js|mjs|cjs))"[ \t]+%\*[ \t]*\r?$/im)?.[1];
   if (script) {
     const entry = path.resolve(directory, script);
     if (isFile(entry)) {
@@ -76,7 +90,8 @@ function directCliInvocation(binaryPath: string, env: NodeJS.ProcessEnv) {
 }
 
 export function resolveDirectCli(binary: string, env: NodeJS.ProcessEnv, cwd?: string) {
-  const candidate = locateLocalExecutables(binary, { env, cwd })[0];
+  env = withoutElectronRunAsNode(env);
+  const candidate = locateLocalExecutables(binary, { env, cwd, ...powerShellShim })[0];
   if (!candidate) return { file: binary, args: [], env };
   const invocation = directCliInvocation(candidate, env);
   if (invocation) return invocation;
@@ -101,7 +116,8 @@ function resolveCliPlan(
   cwd?: string,
   options?: { directOnly?: boolean }
 ): CliExecutionPlan {
-  const located = locateLocalExecutables(binary, { env, cwd })[0];
+  env = withoutElectronRunAsNode(env);
+  const located = locateLocalExecutables(binary, { env, cwd, ...powerShellShim })[0];
   if (!located) {
     return {
       kind: "direct",
@@ -122,6 +138,7 @@ function resolveCliPlan(
   if (
     options?.directOnly ||
     process.platform !== "win32" ||
+    /\.ps1$/i.test(located) ||
     !path.isAbsolute(located) ||
     /[\0"\r\n%]/.test(located) ||
     args.some((arg) => /[\0"\r\n%]/.test(arg))
@@ -227,7 +244,7 @@ function versionProbePlan(
 ): CliExecutionPlan {
   const direct = directCliInvocation(binaryPath, env);
   if (direct) return { kind: "direct", ...direct, args: [...direct.args, "--version"] };
-  if (directOnly || !path.isAbsolute(binaryPath) || /[\0"\r\n]/.test(binaryPath)) {
+  if (directOnly || !path.isAbsolute(binaryPath) || /\.ps1$/i.test(binaryPath) || /[\0"\r\n]/.test(binaryPath)) {
     throw new Error(`Cannot launch Windows CLI wrapper directly: ${binaryPath}`);
   }
   // Some vendor launchers require setup in their batch file. This fallback is limited to the fixed probe.
@@ -284,8 +301,8 @@ export async function probeCliBinary(
     retryDelayMs?: number;
   }
 ): Promise<CliBinaryProbeResult> {
-  const env = options?.env ?? process.env;
-  const binaryPath = locateLocalExecutables(bin, { env })[0] ?? bin;
+  const env = withoutElectronRunAsNode(options?.env ?? process.env);
+  const binaryPath = locateLocalExecutables(bin, { env, ...powerShellShim })[0] ?? bin;
   const plan = versionProbePlan(binaryPath, env, options?.directOnly ?? false);
   const timeout = options?.versionTimeoutMs ?? DEFAULT_CLI_PROBE_TIMEOUT_MS;
   const maxRetries = options?.retries ?? 1;

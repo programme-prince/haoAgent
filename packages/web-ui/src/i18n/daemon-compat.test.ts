@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { formatMessage } from "@haoagent/shared";
 import { i18n } from "./index.js";
 import {
   formatMessageError,
@@ -23,6 +24,13 @@ afterEach(async () => {
 });
 
 describe("daemon compat localization", () => {
+  it.each(["zh-CN", "en-US"] as const)("localizes the npm installation guidance in %s", async (locale) => {
+    await i18n.changeLanguage(locale);
+    const code = "runtime.install.npmUnavailable";
+    const params = { packageName: "@openai/codex" };
+    expect(localizeCodedText(code, params, "fallback")).toBe(formatMessage(code, locale, params));
+  });
+
   it("localizes plan labels", async () => {
     expect(localizePlanLabel("自定义接口")).toBe("自定义接口");
     expect(localizePlanLabel("1 项凭证")).toBe("1 项凭证");

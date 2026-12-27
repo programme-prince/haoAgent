@@ -324,6 +324,9 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
       HAOAGENT_RUN_DAEMON: "1",
       HAOAGENT_HOST: DAEMON_HOST,
       HAOAGENT_PORT: String(DAEMON_PORT),
+      ...(app.isPackaged && !process.env.HAOAGENT_BUNDLED_NODE_DIR
+        ? { HAOAGENT_BUNDLED_NODE_DIR: path.join(process.resourcesPath, "node-runtime") }
+        : {}),
       ...(desktopKey ? { HAOAGENT_EXPECT_IPC_PRIVACY_KEY: "1" } : {}),
     },
     stdio: ["inherit", "inherit", "inherit", "ipc"],

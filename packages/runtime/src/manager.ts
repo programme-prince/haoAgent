@@ -1,11 +1,12 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
-import { execCli, spawnCli } from "./shared/process.js";
+import { killProcessTree, spawnCli, withoutElectronRunAsNode } from "./shared/process.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { formatMessage, getDataDir } from "@haoagent/shared";
 import type { RuntimeCapabilities, RuntimeContextUsage, RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { AcpAdapter } from "./adapters/acp.js";
 import { AntigravityAdapter, clearAntigravityModelsCache } from "./adapters/antigravity.js";
@@ -22,7 +23,7 @@ import type {
   RuntimeSession,
   StartSessionOptions,
 } from "./interface.js";
-import { killProcessTree } from "./shared/process.js";
+import { execNpm, resolveNpmCommand, withNpmAgentPath, type NpmCommand } from "./npm-runtime.js";
 import {
   findInstalledBinary,
   findNpmPrefix,
@@ -476,7 +477,7 @@ export async function launchLinuxVisibleTerminal(
       const child = spawn(resolved, candidate.buildArgs(title, command, args), {
         detached: true,
         stdio: "ignore",
-        env: { ...process.env, ...extraEnv },
+        env: withoutElectronRunAsNode({ ...process.env, ...extraEnv }),
       });
       await new Promise<void>((resolve, reject) => {
         child.once("spawn", resolve);
@@ -512,7 +513,7 @@ function launchWindowsVisibleTerminal(
       {
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, ...extraEnv },
+        env: withoutElectronRunAsNode({ ...process.env, ...extraEnv }),
       }
     );
     let stderr = "";
@@ -581,6 +582,7 @@ export class RuntimeManager {
   private readonly activeLogins = new Map<RuntimeType, ActiveLoginSession>();
   private runtimeEnvResolver?: (type: RuntimeType) => Record<string, string> | undefined;
   private beforeCreateSessionHook?: (type: RuntimeType) => Promise<void>;
+  private readonly npmPrefix: string;
 
   setRuntimeEnvResolver(resolver?: (type: RuntimeType) => Record<string, string> | undefined): void {
     this.runtimeEnvResolver = resolver;
@@ -615,11 +617,12 @@ export class RuntimeManager {
 
   private resolveRuntimeEnv(type: RuntimeType, explicitEnv?: Record<string, string>): Record<string, string> | undefined {
     const resolved = this.runtimeEnvResolver?.(type);
-    if (!resolved && !explicitEnv) return undefined;
-    return { ...resolved, ...explicitEnv };
+    const env = resolved || explicitEnv ? { ...resolved, ...explicitEnv } : undefined;
+    return NPM_INSTALLERS[type] ? withNpmAgentPath(env, this.npmPrefix) : env;
   }
 
-  constructor() {
+  constructor(options?: { npmPrefix?: string }) {
+    this.npmPrefix = options?.npmPrefix ?? path.resolve(getDataDir(), "runtime", "npm");
     this.register(new ClaudeSdkAdapter());
     this.register(new CodexAppServerAdapter());
     this.register(new AntigravityAdapter());
@@ -684,23 +687,23 @@ export class RuntimeManager {
    * while `npm install` follows the user's configured mirror (e.g. npmmirror) makes the
    * app advertise versions the mirror does not serve yet, so every update appears to fail.
    */
-  private async getNpmRegistryConfig(): Promise<{ registry: string; scoped: Record<string, string> }> {
-    if (this.npmRegistryCache && Date.now() - this.npmRegistryCache.checkedAt < LATEST_VERSION_TTL_MS) {
+  private async getNpmRegistryConfig(selectedNpm?: NpmCommand): Promise<{ registry: string; scoped: Record<string, string> }> {
+    if (!selectedNpm && this.npmRegistryCache && Date.now() - this.npmRegistryCache.checkedAt < LATEST_VERSION_TTL_MS) {
       return this.npmRegistryCache;
     }
     const result = { registry: DEFAULT_NPM_REGISTRY, scoped: {} as Record<string, string> };
     try {
-      const { stdout } = await execCli("npm", ["config", "list", "--json"], {
-        timeout: 4000,
-        maxBuffer: 1024 * 1024,
-      });
-      const parsed = JSON.parse(stdout) as Record<string, unknown>;
-      const registry = normalizeNpmRegistry(parsed.registry);
-      if (registry) result.registry = registry;
-      for (const [key, value] of Object.entries(parsed)) {
-        if (!key.startsWith("@") || !key.endsWith(":registry")) continue;
-        const scoped = normalizeNpmRegistry(value);
-        if (scoped) result.scoped[key.slice(0, -":registry".length)] = scoped;
+      const npm = selectedNpm ?? await resolveNpmCommand();
+      if (npm) {
+        const { stdout } = await execNpm(npm, ["config", "list", "--json"]);
+        const parsed = JSON.parse(stdout) as Record<string, unknown>;
+        const registry = normalizeNpmRegistry(parsed.registry);
+        if (registry) result.registry = registry;
+        for (const [key, value] of Object.entries(parsed)) {
+          if (!key.startsWith("@") || !key.endsWith(":registry")) continue;
+          const scoped = normalizeNpmRegistry(value);
+          if (scoped) result.scoped[key.slice(0, -":registry".length)] = scoped;
+        }
       }
     } catch {
       // Fall back to the public registry when npm config is unavailable.
@@ -736,13 +739,14 @@ export class RuntimeManager {
   private async getLatestNpmInfo(
     pkgName: string,
     forceRefresh = false,
-    tags: readonly string[] = ["latest"]
+    tags: readonly string[] = ["latest"],
+    npm?: NpmCommand,
   ): Promise<NpmLatestInfo> {
     const cached = this.latestVersionCache.get(pkgName);
     if (!forceRefresh && cached && Date.now() - cached.checkedAt < LATEST_VERSION_TTL_MS) {
       return cached;
     }
-    const registryConfig = await this.getNpmRegistryConfig();
+    const registryConfig = await this.getNpmRegistryConfig(npm);
     const scope = pkgName.startsWith("@") ? pkgName.slice(0, pkgName.indexOf("/")) : "";
     const configuredRegistry = (scope && registryConfig.scoped[scope]) || registryConfig.registry;
     const registries = configuredRegistry.toLowerCase() === DEFAULT_NPM_REGISTRY
@@ -1123,8 +1127,9 @@ export class RuntimeManager {
     const before = await this.checkHealth(type, binaryOverride);
     const isWin = process.platform === "win32";
     const packageName = npm ? `${npm.packageName}@latest` : script!.packageLabel;
+    const cliEnv = () => ({ ...process.env, ...this.resolveRuntimeEnv(type) });
     const beforePath = npm
-      ? await findInstalledBinary(before.binaryPath, binaryOverride?.trim() || npm.bin)
+      ? await findInstalledBinary(before.binaryPath, binaryOverride?.trim() || npm.bin, cliEnv())
       : before.binaryPath;
     let plan: InstallCommand;
     let usesNpm = false;
@@ -1156,7 +1161,21 @@ export class RuntimeManager {
           runtime: before,
         };
       } else {
-        const latestInfo = await this.getLatestNpmInfo(npm.packageName, true);
+        const npmCommand = await resolveNpmCommand();
+        if (!npmCommand) {
+          const failureHintCode = "runtime.install.npmUnavailable";
+          const failureHintParams = { packageName: npm.packageName };
+          return {
+            ok: false,
+            packageName,
+            command: "",
+            output: formatMessage(failureHintCode, "zh-CN", failureHintParams),
+            failureHintCode,
+            failureHintParams,
+            runtime: before,
+          };
+        }
+        const latestInfo = await this.getLatestNpmInfo(npm.packageName, true, ["latest"], npmCommand);
         const registryOverride = latestInfo.version &&
           latestInfo.registry.toLowerCase() !== latestInfo.configuredRegistry.toLowerCase()
           ? latestInfo.registry
@@ -1164,7 +1183,7 @@ export class RuntimeManager {
         if (registryOverride) {
           registryNotice = `已配置的 npm 源（${latestInfo.configuredRegistry}）尚未提供 ${latestInfo.version}，本次改用 ${registryOverride} 安装。`;
         }
-        plan = npmInstallCommand(packageName, prefix || undefined, registryOverride);
+        plan = npmInstallCommand(npmCommand, packageName, prefix || (npmCommand.bundled ? this.npmPrefix : undefined), registryOverride);
         usesNpm = true;
       }
     } else if (script?.updateArgs && before.available && before.binaryPath) {
@@ -1185,7 +1204,7 @@ export class RuntimeManager {
     const result = await runInstallCommand(plan);
     const runtime = await this.checkHealthWithUpdates(type, binaryOverride, { forceRefresh: true });
     const afterPath = npm && runtime.available
-      ? await findInstalledBinary(runtime.binaryPath, binaryOverride?.trim() || npm.bin)
+      ? await findInstalledBinary(runtime.binaryPath, binaryOverride?.trim() || npm.bin, cliEnv())
       : runtime.binaryPath;
     const pathChanged = Boolean(beforePath && afterPath &&
       (isWin ? beforePath.toLowerCase() !== afterPath.toLowerCase() : beforePath !== afterPath));
@@ -1316,7 +1335,8 @@ export class RuntimeManager {
           ? [...spec.args, "--standalone"]
           : [...spec.args];
     const fullCmd = [quoteForShell(resolvedBin), ...args.map(quoteForShell)].join(" ");
-    const extraEnv = options?.env ?? this.runtimeEnvResolver?.(type);
+    const loginEnv = options?.env ?? this.runtimeEnvResolver?.(type);
+    const extraEnv = NPM_INSTALLERS[type] ? withNpmAgentPath(loginEnv, this.npmPrefix) : loginEnv;
     const envEntries = Object.entries(extraEnv ?? {}).filter(([, value]) => typeof value === "string");
     const copyableCmd = formatCopyableLoginCommand(fullCmd, envEntries);
 

@@ -3,6 +3,7 @@ import { readFile, readlink, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { npmInvocation, type NpmCommand } from "./npm-runtime.js";
 
 const execFileAsync = promisify(execFile);
 const INSTALL_TIMEOUT_MS = 360_000;
@@ -23,14 +24,14 @@ export type InstallCommand =
       options?: Pick<SpawnOptions, "env" | "windowsVerbatimArguments">;
     };
 
-export async function findInstalledBinary(detectedPath: string | undefined, bin: string): Promise<string | undefined> {
+export async function findInstalledBinary(detectedPath: string | undefined, bin: string, env?: NodeJS.ProcessEnv): Promise<string | undefined> {
   if (detectedPath && path.isAbsolute(detectedPath)) {
     if (process.platform !== "win32" || (await stat(detectedPath).catch(() => undefined))?.isFile()) {
       return path.normalize(detectedPath);
     }
   }
-  return (detectedPath ? locateLocalExecutables(detectedPath)[0] : undefined)
-    ?? locateLocalExecutables(bin)[0];
+  return (detectedPath ? locateLocalExecutables(detectedPath, { env, extraWindowsExtensions: [".ps1"] })[0] : undefined)
+    ?? locateLocalExecutables(bin, { env, extraWindowsExtensions: [".ps1"] })[0];
 }
 
 export async function findNpmPrefix(binaryPath: string, packageName: string, bin: string): Promise<string | undefined> {
@@ -47,12 +48,15 @@ export async function findNpmPrefix(binaryPath: string, packageName: string, bin
   const prefix = packageIndex >= 0
     ? path.resolve(binaryPath.slice(0, packageIndex + 1))
     : isWin ? directory : path.dirname(await realpath(directory).catch(() => directory));
-  const shim = packageIndex >= 0
+  let shim = packageIndex >= 0
     ? path.join(prefix, isWin ? `${bin}.cmd` : path.join("bin", bin))
     : binaryPath;
 
   try {
     if (isWin) {
+      if (packageIndex >= 0 && !(await stat(shim).catch(() => undefined))?.isFile()) {
+        shim = path.join(prefix, `${bin}.ps1`);
+      }
       const extension = path.extname(shim).toLowerCase();
       if (extension && extension !== ".cmd" && extension !== ".ps1") return undefined;
       const contents = await readFile(shim, "utf8");
@@ -69,37 +73,21 @@ export async function findNpmPrefix(binaryPath: string, packageName: string, bin
   }
 }
 
-export function npmInstallCommand(packageName: string, prefix?: string, registry?: string): InstallCommand {
-  // The prefix is a filesystem path discovered by CLI probing. It is expanded by
-  // cmd.exe via %HAOAGENT_RUNTIME_NPM_PREFIX%, so a value containing quotes or
-  // newlines could escape the surrounding quotes and inject commands
-  // (CodeQL js/shell-command-injection-from-environment). Only plain absolute
-  // paths are accepted; anything else falls back to npm's default global prefix.
-  const safePrefix = prefix && path.isAbsolute(prefix) && !/["\r\n]/.test(prefix) ? prefix : undefined;
+export function npmInstallCommand(npm: NpmCommand, packageName: string, prefix?: string, registry?: string): InstallCommand {
   const args = [
     "install", "-g", packageName,
-    ...(safePrefix ? ["--prefix", safePrefix] : []),
+    ...(prefix ? ["--prefix", prefix] : []),
     ...(registry ? ["--registry", registry] : []),
   ];
-  const command = `npm ${args.slice(0, 3).join(" ")}${safePrefix ? ` --prefix "${safePrefix}"` : ""}${
+  const command = `npm ${args.slice(0, 3).join(" ")}${prefix ? ` --prefix "${prefix}"` : ""}${
     registry ? ` --registry ${registry}` : ""
   }`;
-  if (process.platform !== "win32") {
-    return { command, file: "npm", args };
-  }
-
-  // cmd runs npm.cmd. Expand the prefix once, inside quotes, so spaces and shell characters
-  // in the path are passed as part of the argument.
+  const invocation = npmInvocation(npm, args);
   return {
     command,
-    shell: "cmd.exe",
-    shellArgs: ["/d", "/v:off", "/s", "/c", "npm", ...args.slice(0, 3),
-      ...(safePrefix ? ["--prefix", '"%HAOAGENT_RUNTIME_NPM_PREFIX%"'] : []),
-      ...(registry ? ["--registry", registry] : [])],
-    options: {
-      windowsVerbatimArguments: true,
-      env: { ...process.env, HAOAGENT_RUNTIME_NPM_PREFIX: safePrefix?.endsWith(path.sep) ? safePrefix + "." : safePrefix },
-    },
+    file: invocation.file,
+    args: invocation.args,
+    options: { env: invocation.env, windowsVerbatimArguments: invocation.windowsVerbatimArguments },
   };
 }
 
@@ -113,12 +101,7 @@ async function runInstallAttempt(plan: InstallCommand, attempt: number) {
     stdio: ["ignore", "pipe", "pipe"],
   };
   const child = "shell" in plan
-    ? // The paths in `shellArgs` come from findInstalledBinary/findNpmPrefix
-      // (local CLI discovery, not network input), and npmInstallCommand already
-      // rejects quotes/newlines in the prefix. This spawn of a locally probed
-      // absolute path is the intended behavior.
-      // codeql[js/shell-command-injection-from-environment] — locally probed path, not attacker-controlled
-      spawn(plan.shell, plan.shellArgs, spawnOptions)
+    ? spawn(plan.shell, plan.shellArgs, spawnOptions)
     // codeql[js/shell-command-injection-from-environment] — locally probed path, not attacker-controlled
     : spawn(plan.file, plan.args, spawnOptions);
   let stdout = "";
