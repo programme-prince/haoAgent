@@ -311,7 +311,6 @@ body,
 .bot-row,
 .project-row,
 .project-session,
-.sg-line,
 .new-session-bot-row {
   border-radius: var(--radius-sm);
   transition: background var(--ct-motion-feedback) var(--ct-ease-settle),
@@ -343,7 +342,6 @@ body,
 .project-row:hover,
 .project-row:has(:focus-visible),
 .project-session:hover,
-.sg-line:hover,
 .new-session-bot-row:hover {
   background: var(--ct-hover-wash);
 }
@@ -363,14 +361,6 @@ body,
 .project-session.has-active-child:not(.active) {
   background: rgba(6, 6, 6, 0.03);
   box-shadow: inset 0 0 0 1px var(--border);
-}
-
-.sg-member[data-current="true"] {
-  background: var(--ct-active-wash);
-}
-
-.sg-member[data-current="true"] .sg-open {
-  color: var(--text);
 }
 
 .sidebar-search-bar {

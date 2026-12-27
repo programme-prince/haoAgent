@@ -1,9 +1,15 @@
 import type { BotConfig, ChannelRecord, ProjectRecord, WorkItemRecord } from "@haoagent/shared";
 import type { SettingsTab } from "./components/SettingsPage.js";
 import { i18n } from "./i18n/index.js";
+import { tr } from "./i18n/tr.js";
 import zhCNMisc from "./locales/zh-CN/misc.json";
 import { listProjectActions } from "./project-actions.js";
-import { sessionSource, visibleMembers, type SessionGroup } from "./session-groups.js";
+
+function sessionSource(channel: ChannelRecord, bots: ReadonlyMap<string, BotConfig>, projects: ReadonlyMap<string, ProjectRecord>) {
+  const bot = channel.type === "group" ? tr("projects:projectsLib.groupChat") : bots.get(channel.memberBotIds[0])?.name;
+  return [bot, projects.get(channel.projectId ?? "")?.name, channel.worktreeBranch,
+    channel.session?.parentSessionId && tr("projects:projectsLib.subsession"), channel.workspaceRoot].filter(Boolean).join(" · ");
+}
 
 function tPalette(key: string, vars?: Record<string, string | number>): string {
   if (i18n.isInitialized) {
@@ -37,17 +43,17 @@ export function isPaletteKey(event: KeyboardEvent, shortcut: string) {
   return !(event.target as Element | null)?.closest?.(".xterm, .term-screen, .monaco-editor, .monaco-diff-editor, [role=menu]");
 }
 
-export type Scope = { kind: "group" | "project"; id: string } | { kind: "action"; id: string; actionId: string };
+export type Scope = { kind: "project"; id: string } | { kind: "action"; id: string; actionId: string };
 export type Destination = Scope | { kind: "session" | "new" | "item"; id: string } |
   { kind: "settings"; id: SettingsTab } | { kind: "run"; id: string; actionId: string };
 export type Command = { title: string; detail: string; target: Destination; keywords?: string };
 export type Catalog = {
   channels: ReadonlyMap<string, ChannelRecord>; bots: ReadonlyMap<string, BotConfig>;
-  projects: ProjectRecord[]; groups: SessionGroup[];
+  projects: ProjectRecord[];
 };
 
 export function buildCommands(data: Catalog, tabs: Record<SettingsTab, string>, items: WorkItemRecord[], scope?: Scope) {
-  const { channels, bots, projects, groups } = data;
+  const { channels, bots, projects } = data;
   const projectMap = new Map(projects.map(p => [p.id, p]));
   const live = Array.from(channels.values()).filter(c => !c.archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const rows: Command[] = [];
@@ -56,23 +62,14 @@ export function buildCommands(data: Catalog, tabs: Record<SettingsTab, string>, 
     rows.push({ title: c.name, detail: sessionSource(c, bots, projectMap), target });
   };
   if (scope) {
-    if (scope.kind === "group") {
-      const group = groups.find(g => g.id === scope.id);
-      if (group) for (const c of visibleMembers(group, channels)) session(c);
-    } else {
-      const project = projectMap.get(scope.id);
-      if (project) {
-        for (const c of live) if (c.projectId === project.id) session(c, scope.kind === "action" ? scope.actionId : undefined);
-        if (scope.kind === "project" || !rows.length) {
-          rows.push({ title: tPalette("commandPalette.newProjectSession"), detail: project.root, target: { kind: "new", id: project.id } });
-        }
+    const project = projectMap.get(scope.id);
+    if (project) {
+      for (const c of live) if (c.projectId === project.id) session(c, scope.kind === "action" ? scope.actionId : undefined);
+      if (scope.kind === "project" || !rows.length) {
+        rows.push({ title: tPalette("commandPalette.newProjectSession"), detail: project.root, target: { kind: "new", id: project.id } });
       }
     }
     return rows;
-  }
-  for (const group of groups) {
-    const members = visibleMembers(group, channels);
-    if (members.length) rows.push({ title: group.name, detail: tPalette("commandPalette.sessionCount", { count: members.length }), target: { kind: "group", id: group.id } });
   }
   for (const p of projects) {
     rows.push({ title: p.name, detail: p.root, target: { kind: "project", id: p.id } });
@@ -90,7 +87,6 @@ export function buildCommands(data: Catalog, tabs: Record<SettingsTab, string>, 
 }
 
 export const commandLabels: Record<Destination["kind"], string> = {
-  get group() { return tPalette("commandPalette.kind.group"); },
   get project() { return tPalette("commandPalette.kind.project"); },
   get action() { return tPalette("commandPalette.kind.action"); },
   get new() { return tPalette("commandPalette.kind.new"); },

@@ -67,7 +67,6 @@
     "newWorktreeSession": "New session in Worktree",
     "collapseSessions": "Collapse sessions",
     "expandSessions": "Expand sessions ({{count}})",
-    "groupSession": "Add to or remove from session group",
     "closeSessionView": "Close session view",
     "pinSession": "Pin session",
     "unpin": "Unpin",

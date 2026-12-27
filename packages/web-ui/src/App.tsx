@@ -104,7 +104,6 @@ import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./compone
 import { InlineRenameInput, type InlineRenameTarget } from "./components/InlineRenameInput.js";
 import { ProjectSettings } from "./components/ProjectSettings.js";
 import { BotActions } from "./components/SidebarActions.js";
-import { SessionGroups, SessionGroupDialog, useSessionGroups } from "./components/SessionGroups.js";
 import { CommandPalette, useCommandPalette } from "./components/CommandPalette.js";
 import {
   getBrowserShortcutBindings,
@@ -4302,8 +4301,6 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     return next.every((id, i) => id === ids[i]) ? null : next;
   };
 
-  const sessionGroups = useSessionGroups(showToastMsg);
-  const groupProps = { model: sessionGroups, channels: channelMap, bots: botMap, projects };
   const q = searchQuery.trim().toLowerCase();
   const showGroupChats = isSidebarSectionOpen(groupChatsOpen, q);
   const showBots = isSidebarSectionOpen(botsOpen, q);
@@ -6023,8 +6020,6 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                   }}
                 />
               )}
-              <SessionGroups {...groupProps} activeId={activeChannelId} onOpen={jumpToSession} query={q} />
-              <div className="sec-divider" />
               <div className="sec-header">
                 <button type="button" className="sec-toggle" aria-expanded={showGroupChats} aria-controls="sidebar-group-chats"
                   onClick={() => setGroupChatsOpen(v => !v)}>
@@ -8877,7 +8872,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 
       {/* Modals */}
       {!child && palette.open && <CommandPalette palette={palette} initialQuery={paletteQuery} channels={channelMap} bots={botMap} projects={projects}
-        groups={sessionGroups.groups} onOpen={jumpToSession} toast={showToastMsg}
+        onOpen={jumpToSession} toast={showToastMsg}
         onSettings={openSettings} onNew={project => setWorkspaceTarget({ kind: "project", project })}
         onItem={item => {
           closeSettings();
@@ -8949,9 +8944,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         />
       )}
 
-      {sessionGroups.draft && <SessionGroupDialog {...groupProps} />}
       <SidebarContextMenu
-        onGroupSession={channel => sessionGroups.edit({ channel })}
         menu={sidebarContextMenu}
         onClose={() => setSidebarContextMenu(null)}
         onRenameBot={(bot) =>

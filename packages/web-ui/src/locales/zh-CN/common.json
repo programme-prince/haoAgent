@@ -67,7 +67,6 @@
     "newWorktreeSession": "在 Worktree 中新建会话",
     "collapseSessions": "收起会话",
     "expandSessions": "展开会话 ({{count}})",
-    "groupSession": "加入或移出会话组",
     "closeSessionView": "关闭会话视图",
     "pinSession": "置顶会话",
     "unpin": "取消置顶",

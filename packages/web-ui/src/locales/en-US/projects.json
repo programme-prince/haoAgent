@@ -283,32 +283,6 @@
     "botCount_one": "{{count}} Bot",
     "botCount_other": "{{count}} Bots"
   },
-  "sessionGroups": {
-    "storageError": "Unable to save session group. Check local storage space.",
-    "title": "Session groups",
-    "newGroup": "New session group",
-    "menuTitle": "Session group actions for {{name}}",
-    "unpin": "Unpin",
-    "pin": "Pin session group",
-    "editNameAndMembers": "Edit name and members",
-    "disband": "Disband session group",
-    "disbandConfirm": "Disband \"{{name}}\"? All sessions and chat history will be kept.",
-    "emptyAdd": "No available sessions · Add members",
-    "removeFromGroup": "Remove from group",
-    "removeFromGroupAria": "Remove {{name}} from session group",
-    "dialogAddOrRemove": "Add to or remove from session group",
-    "closeAria": "Close",
-    "newGroupOptional": "Also create a new session group (optional)",
-    "nameLabel": "Session group name",
-    "namePlaceholder": "e.g. Current release",
-    "duplicateError": "This name is already in use",
-    "filterAria": "Filter session group members",
-    "filterPlaceholder": "Search sessions, projects, Bots, or directories",
-    "noMatchingSessions": "No matching sessions",
-    "localOnlyHint": "Groups are saved locally only. Members keep their own permissions and chat context.",
-    "cancel": "Cancel",
-    "saveGroup": "Save session group"
-  },
   "permissions": {
     "choices": {
       "askAll": {
