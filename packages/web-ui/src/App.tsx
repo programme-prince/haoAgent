@@ -638,6 +638,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const canvasRef = useRef<HTMLElement>(null);
   const chatStageRef = useRef<HTMLDivElement>(null);
   const [settingsBotId, setSettingsBotId] = useState("");
+  const [groupChatsOpen, setGroupChatsOpen] = useState(true);
   const [botsOpen, setBotsOpen] = useState(true);
   const [paletteQuery, setPaletteQuery] = useState("");
   const sidebarSearchRef = useRef<HTMLInputElement>(null);
@@ -4294,6 +4295,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const sessionGroups = useSessionGroups(showToastMsg);
   const groupProps = { model: sessionGroups, channels: channelMap, bots: botMap, projects };
   const q = searchQuery.trim().toLowerCase();
+  const showGroupChats = groupChatsOpen || Boolean(q);
+  const showBots = botsOpen || Boolean(q);
   const dmChannels = channels.filter((c) => c.type === "dm" && !c.projectId);
   const filteredBots = bots.filter((b) => {
     if (hidePaused && !b.enabled && !q) return false;
@@ -6033,17 +6036,20 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               <SessionGroups {...groupProps} activeId={activeChannelId} onOpen={jumpToSession} query={q} />
               <div className="sec-divider" />
               <div className="sec-header">
-                <button type="button" className="sec-toggle" aria-expanded={botsOpen || !!q} onClick={() => setBotsOpen(v => !v)}>
-                  <IconChevronRight size={12} className={`disclosure-chevron ${botsOpen || q ? "open" : ""}`} />
-                  <span>{t("sidebar.bots", "Bots")}</span>
+                <button type="button" className="sec-toggle" aria-expanded={showGroupChats} aria-controls="sidebar-group-chats"
+                  onClick={() => setGroupChatsOpen(v => !v)}>
+                  <IconChevronRight size={12} className={`disclosure-chevron ${showGroupChats ? "open" : ""}`} />
+                  <span>{t("sidebar.groupChats")}</span>
                 </button>
-                <BotActions hidePaused={hidePaused} togglePaused={() => setHidePaused(!hidePaused)} sorted={sortBots} toggleSort={() => setSortBots(!sortBots)}
-                  collapsed={botsCollapsed} toggleAll={() => setCollapsedBotIds(prev => ({ ...prev, ...Object.fromEntries(filteredBots.map(b => [b.id, !botsCollapsed])) }))}
-                  addBot={() => setShowCreateBot(true)} addGroup={() => setShowCreateGroup(true)} />
+                <button type="button" className="icon-btn" title={t("sidebar.createGroup")} aria-label={t("sidebar.createGroup")}
+                  onClick={() => setShowCreateGroup(true)}><IconPlus /></button>
               </div>
-              <Collapsible open={botsOpen || !!q} className="sec-collapsible">
-                <div className="sec-list">
-                  {filteredGroups.map((ch) => {
+              <Collapsible open={showGroupChats} className="sec-collapsible">
+                <div id="sidebar-group-chats" className="sec-list">
+                  {filteredGroups.length === 0 ? (
+                    <div className="sidebar-quiet">{q ? t("sidebar.noMatchingGroupChats") : t("sidebar.noGroupChats")}</div>
+                  ) : (
+                    filteredGroups.map((ch) => {
                       const isActive = activeChannelId === ch.id;
                       const isRenamingGroup =
                         inlineRename?.kind === "channel" && inlineRename.id === ch.id;
@@ -6114,9 +6120,26 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                           ) : null}
                         </button>
                       );
-                    })}
+                    })
+                  )}
+                </div>
+              </Collapsible>
+              <div className="sec-header">
+                <button type="button" className="sec-toggle" aria-expanded={showBots} aria-controls="sidebar-bots"
+                  onClick={() => setBotsOpen(v => !v)}>
+                  <IconChevronRight size={12} className={`disclosure-chevron ${showBots ? "open" : ""}`} />
+                  <span>{t("sidebar.bots")}</span>
+                </button>
+                <BotActions hidePaused={hidePaused} togglePaused={() => setHidePaused(!hidePaused)} sorted={sortBots} toggleSort={() => setSortBots(!sortBots)}
+                  collapsed={botsCollapsed} toggleAll={() => setCollapsedBotIds(prev => ({ ...prev, ...Object.fromEntries(filteredBots.map(b => [b.id, !botsCollapsed])) }))}
+                  addBot={() => setShowCreateBot(true)} />
+              </div>
+              <Collapsible open={showBots} className="sec-collapsible">
+                <div id="sidebar-bots" className="sec-list">
                   {filteredBots.length === 0 ? (
-                    !filteredGroups.length && <div className="sidebar-quiet">{bots.length ? t("sidebar.noMatchingBots") : t("sidebar.noBots")}</div>
+                    <div className="sidebar-quiet">
+                      {!bots.length ? t("sidebar.noBots") : q ? t("sidebar.noMatchingBots") : t("sidebar.allBotsPaused")}
+                    </div>
                   ) : (
                     filteredBots.map((bot) => {
                       const dmId = `ch_dm_${bot.id}`;
