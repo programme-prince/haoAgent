@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
-import { IconBot, IconCheck, IconFilter, IconGroup, IconListTree, IconPause, IconPlus } from "../icons.js";
+import { IconBot, IconCheck, IconFilter, IconListTree, IconPause, IconPlus } from "../icons.js";
 
 type Entry = { label: string; icon: React.ReactNode; checked?: boolean; danger?: boolean; disabled?: boolean; run: () => void };
 
@@ -61,7 +61,7 @@ export function SidebarMenu({ title, icon, entries, className = "" }: {
 
 export function BotActions(props: {
   hidePaused: boolean; togglePaused: () => void; sorted: boolean; toggleSort: () => void;
-  collapsed: boolean; toggleAll: () => void; addBot: () => void; addGroup: () => void;
+  collapsed: boolean; toggleAll: () => void; addBot: () => void;
 }) {
   const { t } = useTranslation("common");
   return <div className="sec-actions">
@@ -70,9 +70,7 @@ export function BotActions(props: {
       { label: t("sidebar.hidePausedBots"), icon: <IconPause />, checked: props.hidePaused, run: props.togglePaused },
       { label: props.collapsed ? t("sidebar.expandAllSessions") : t("sidebar.collapseAllSessions"), icon: <IconBot />, run: props.toggleAll },
     ]} />
-    <SidebarMenu title={t("sidebar.createBotOrGroup")} icon={<IconPlus />} entries={[
-      { label: t("sidebar.createBot"), icon: <IconBot />, run: props.addBot },
-      { label: t("sidebar.createGroup"), icon: <IconGroup />, run: props.addGroup },
-    ]} />
+    <button type="button" className="sec-add-btn" title={t("sidebar.createBot")} aria-label={t("sidebar.createBot")}
+      onClick={props.addBot}><IconPlus /></button>
   </div>;
 }
