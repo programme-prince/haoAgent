@@ -13,6 +13,8 @@ asarUnpack:
   - dist/terminal-daemon.js
   - dist/terminal-redaction.js
   - node_modules/node-pty/**/*
+beforePack: scripts/bundle-node-runtime.mjs
+afterPack: scripts/bundle-node-runtime.mjs
 extraResources:
   - from: assets/haoagent.ico
     to: haoagent.ico
@@ -22,8 +24,14 @@ extraResources:
     to: daemon/node_modules
   - from: ../../packages/web-ui/dist
     to: web-ui
+  - from: ${env.HAOAGENT_NODE_STAGE}/${arch}
+    to: node-runtime
 win:
   icon: assets/haoagent.ico
+  extraResources:
+    # electron-builder skips a source directory's top-level node_modules.
+    - from: ${env.HAOAGENT_NODE_STAGE}/${arch}/node_modules
+      to: node-runtime/node_modules
   target:
     - nsis
 nsis:

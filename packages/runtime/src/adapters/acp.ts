@@ -11,7 +11,7 @@ export class AcpAdapter implements AgentRuntimeAdapter {
   readonly type = "acp" as const;
   readonly capabilities = RUNTIME_METADATA.acp.capabilities;
 
-  async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
+  async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "claude-agent-acp";
     const meta = {
       type: "acp" as const,
@@ -25,6 +25,7 @@ export class AcpAdapter implements AgentRuntimeAdapter {
     };
     try {
       const { version, binaryPath: resolvedPath } = await probeCliBinary(bin, {
+        env: { ...process.env, ...env },
         firstLineOnly: false,
       });
       return { ...meta, available: true, version, binaryPath: resolvedPath };

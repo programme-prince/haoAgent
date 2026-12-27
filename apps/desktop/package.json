@@ -16,7 +16,9 @@
     "test:terminal:t22": "node scripts/launch-electron.mjs scripts/test-terminal-t22.mjs",
     "test:terminal:t23": "node scripts/launch-electron.mjs scripts/test-terminal-t23.mjs",
     "build:icon": "node scripts/launch-electron.mjs scripts/build-icon.mjs",
-    "pack:win": "node scripts/pack-win.mjs"
+    "pack:win": "node scripts/pack.mjs win",
+    "pack:mac": "node scripts/pack.mjs mac",
+    "pack:linux": "node scripts/pack.mjs linux"
   },
   "dependencies": {
     "@haoagent/shared": "workspace:*",
