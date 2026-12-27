@@ -28,7 +28,7 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
   const railRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLButtonElement>(null);
   const tooltipId = useId();
-  const [previewId, setPreviewId] = useState("");
+  const [hoveredId, setHoveredId] = useState("");
   const [focusedId, setFocusedId] = useState("");
   const [previewY, setPreviewY] = useState<number | null>(null);
 
@@ -39,13 +39,12 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
       return { message, number, label: t("jumpRail.jumpTo", { index: number }) };
     });
   }, [userMessages, i18n.resolvedLanguage, t]);
-  const lastId = items.at(-1)?.message.id;
-  const effectiveActiveId = activeMessageId || lastId;
-  const tabStopId = items.find(({ message }) => message.id === focusedId)?.message.id
-    ?? items.find(({ message }) => message.id === effectiveActiveId)?.message.id
-    ?? lastId;
+  const requestedIndex = items.findIndex(({ message }) => message.id === activeMessageId);
+  const activeIndex = requestedIndex >= 0 ? requestedIndex : items.length - 1;
+  const effectiveActiveId = items[activeIndex]?.message.id;
+  const tabStopId = items.find(({ message }) => message.id === focusedId)?.message.id ?? effectiveActiveId;
   const hasItems = items.length > 0;
-  const previewItem = items.find(({ message }) => message.id === previewId);
+  const previewItem = items.find(({ message }) => message.id === (hoveredId || focusedId));
 
   const syncPreviewPosition = useCallback(() => {
     const rail = railRef.current;
@@ -58,22 +57,23 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
     setPreviewY(center > 0 && center < rail.clientHeight ? rail.offsetTop + center : null);
   }, []);
 
-  const syncActivePosition = useCallback(() => {
+  const syncRailPosition = useCallback(() => {
     const rail = railRef.current;
-    const active = rail?.querySelector<HTMLButtonElement>('[aria-current="true"]');
-    if (rail && active) revealTick(rail, active);
+    const target = rail?.querySelector<HTMLButtonElement>("button:focus-visible")
+      ?? rail?.querySelector<HTMLButtonElement>('[aria-current="true"]');
+    if (rail && target) revealTick(rail, target);
     syncPreviewPosition();
   }, [syncPreviewPosition]);
 
-  // A prepend moves the button even when the active message ID stays the same.
-  useLayoutEffect(syncActivePosition, [effectiveActiveId, userMessages, syncActivePosition]);
+  // Prepending moves the active button. Refreshing message content can keep the rail where the user left it.
+  useLayoutEffect(syncRailPosition, [effectiveActiveId, activeIndex, syncRailPosition]);
   useLayoutEffect(() => {
     const rail = railRef.current;
     if (!rail) return;
-    const observer = new ResizeObserver(syncActivePosition);
+    const observer = new ResizeObserver(syncRailPosition);
     observer.observe(rail);
     return () => observer.disconnect();
-  }, [hasItems, syncActivePosition]);
+  }, [hasItems, syncRailPosition]);
   useLayoutEffect(syncPreviewPosition, [previewItem, syncPreviewPosition]);
 
   if (!hasItems) return null;
@@ -102,11 +102,12 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
         role="toolbar"
         aria-orientation="vertical"
         aria-label={t("jumpRail.ariaLabel")}
-        onMouseLeave={() => setPreviewId("")}
+        onMouseLeave={() => setHoveredId("")}
         onScroll={syncPreviewPosition}
         onKeyDown={(event) => {
           const rail = event.currentTarget;
-          const button = event.target as HTMLButtonElement;
+          const button = event.target;
+          if (!(button instanceof HTMLButtonElement)) return;
           let target: Element | null;
           switch (event.key) {
             case "ArrowUp": target = button.previousElementSibling; break;
@@ -117,6 +118,7 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
           }
           event.preventDefault();
           if (target instanceof HTMLButtonElement) {
+            setHoveredId("");
             revealTick(rail, target);
             target.focus({ preventScroll: true });
           }
@@ -135,15 +137,9 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
               aria-label={label}
               aria-describedby={isPreview && previewVisible ? tooltipId : undefined}
               tabIndex={message.id === tabStopId ? 0 : -1}
-              onMouseEnter={() => setPreviewId(message.id)}
-              onFocus={() => {
-                setFocusedId(message.id);
-                setPreviewId(message.id);
-              }}
-              onBlur={() => {
-                setFocusedId("");
-                setPreviewId("");
-              }}
+              onMouseEnter={() => setHoveredId(message.id)}
+              onFocus={() => setFocusedId(message.id)}
+              onBlur={() => setFocusedId("")}
               onClick={() => onJump(message.id)}
             >
               <span className="msg-jump-tick-bar" />

@@ -36,6 +36,9 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
           import "./src/test-setup.ts";
           import { MessageJumpRail } from "./src/components/MessageJumpRail.tsx";
 
+          const report = document.querySelector("pre");
+          window.addEventListener("error", event => { report.textContent = JSON.stringify({ error: event.message }); });
+          window.addEventListener("unhandledrejection", event => { report.textContent = JSON.stringify({ error: String(event.reason) }); });
           const stage = document.querySelector(".chat-stage");
           const chat = stage.querySelector(".canvas-scroll");
           const root = createRoot(stage.querySelector("#rail-root"));
@@ -88,11 +91,17 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
           stage.style.setProperty("--color-surface-elevated", "#242321");
           stage.style.setProperty("--color-primary", "#faf9f5");
           await i18n.changeLanguage("en-US");
+          report.textContent = JSON.stringify({ error: "Waiting for short chat pane to resize" });
           await afterPaint();
           const shortPane = inspect();
           active = "m-430";
           render();
           const afterActiveChange = inspect();
+
+          rail.scrollTop = 0;
+          messages = messages.map(message => ({ ...message }));
+          render();
+          const scrollAfterRefresh = rail.scrollTop;
 
           const key = (button, key) => flushSync(() => button.dispatchEvent(
             new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
@@ -107,6 +116,10 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
           const keyboardReachedOldest = document.activeElement === oldest && fits(rail, oldest);
           const keyboardPreview = tooltip.getAttribute("aria-hidden") === "false" &&
             oldest.getAttribute("aria-describedby") === tooltip.id && tooltip.textContent.includes("Message -1200");
+          // The active marker moves on a history refresh while keyboard focus is elsewhere on the rail.
+          messages = [...makeMessages(-1201, 1), ...messages];
+          render();
+          const keyboardVisibleAfterPrepend = document.activeElement === oldest && fits(rail, oldest);
           oldest.click();
           if (keyboardReachedOldest) {
             key(oldest, "End");
@@ -116,17 +129,27 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
 
           // A pointer preview follows the button's scroll-relative position.
           rail.scrollTop = 0;
-          const second = oldest.nextElementSibling;
-          second.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          oldest.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
           await afterPaint();
           const tooltipCenter = tooltip.getBoundingClientRect().top + tooltip.offsetHeight / 2;
-          const tickCenter = second.getBoundingClientRect().top + second.offsetHeight / 2;
+          const tickCenter = oldest.getBoundingClientRect().top + oldest.offsetHeight / 2;
           const pointerPreview = { hidden: tooltip.getAttribute("aria-hidden"), text: tooltip.textContent };
-          document.querySelector("pre").textContent = JSON.stringify({
-            initial, pages, shortPane, afterActiveChange, keyboardReachedOldest, keyboardPreview, jumps,
-            pointerPreview, tooltipOffset: Math.abs(tooltipCenter - tickCenter), chatScrollTop: chat.scrollTop,
+          const tooltipColors = {
             tooltipBackground: getComputedStyle(tooltip).backgroundColor,
             tooltipText: getComputedStyle(tooltip.querySelector(".msg-jump-tooltip-text")).color,
+          };
+          document.activeElement.blur();
+          active = "previous-channel";
+          messages = makeMessages(2000, 1);
+          render();
+          const nextConversation = inspect();
+          messages = [];
+          render();
+          report.textContent = JSON.stringify({
+            initial, pages, shortPane, afterActiveChange, keyboardReachedOldest, keyboardPreview, jumps,
+            pointerPreview, tooltipOffset: Math.abs(tooltipCenter - tickCenter), chatScrollTop: chat.scrollTop,
+            scrollAfterRefresh, keyboardVisibleAfterPrepend, nextConversation,
+            emptyConversation: !stage.querySelector('[role="toolbar"]'), ...tooltipColors,
           });
         `;
       },
@@ -136,7 +159,7 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
   if (Array.isArray(output) || !("output" in output)) throw new Error("Expected a single browser bundle");
   const bundle = output.output.find(chunk => chunk.type === "chunk");
   if (!bundle) throw new Error("Missing browser bundle");
-  const styles = await Promise.all(["tokens.css", "styles.css"].map(file => readFile(join(root, "src", file), "utf8")));
+  const styles = await Promise.all(["tokens.css", "styles.css", "claude-theme.css"].map(file => readFile(join(root, "src", file), "utf8")));
   const html = '<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css>' +
     '<div class="chat-stage" style="width:640px"><div class="canvas-scroll"><div style="flex:0 0 1600px"></div></div>' +
     '<div id=rail-root></div></div><pre></pre><script type=module src=/app.js></script>';
@@ -155,12 +178,14 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Missing browser fixture port");
     const args = ["--headless=new", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
+      "--run-all-compositor-stages-before-draw",
       "--disable-background-networking", "--user-data-dir=" + profile, "--virtual-time-budget=5000"];
     if (process.getuid?.() === 0) args.push("--no-sandbox");
     args.push("--dump-dom", "http://127.0.0.1:" + address.port);
     const { stdout } = await promisify(execFile)(chrome, args, { timeout: 20_000, maxBuffer: 4_000_000, windowsHide: true });
     const result = JSON.parse(stdout.match(/<pre>([^<]+)<\/pre>/)?.[1] ?? "null");
-    expect(result).toBeTruthy();
+    expect(result, "Chromium did not finish the fixture").toBeTruthy();
+    expect(result.error).toBeUndefined();
     expect(result.initial).toMatchObject({ count: 12, scrollable: false, activeVisible: true, tabStops: 1 });
     expect(result.initial.activeLabel).toBe("\u8df3\u8f6c\u5230\u7b2c 9 \u6761\u6d88\u606f");
     for (const [index, page] of result.pages.entries()) {
@@ -170,14 +195,18 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
     expect(result.shortPane).toMatchObject({ count: 1212, activeVisible: true, activeLabel: "Jump to message 1,209" });
     expect(result.shortPane.railHeight).toBeLessThanOrEqual(119);
     expect(result.afterActiveChange).toMatchObject({ activeVisible: true, activeLabel: "Jump to message 771" });
+    expect(result.scrollAfterRefresh).toBe(0);
     expect(result.keyboardReachedOldest).toBe(true);
     expect(result.keyboardPreview).toBe(true);
+    expect(result.keyboardVisibleAfterPrepend).toBe(true);
     expect(result.jumps).toEqual(["m-1200", "m10"]);
-    expect(result.pointerPreview).toEqual({ hidden: "false", text: "#2Message -1199" });
+    expect(result.pointerPreview).toEqual({ hidden: "false", text: "#2Message -1200" });
     expect(result.tooltipOffset).toBeLessThan(2);
     expect(result.chatScrollTop).toBe(140);
     expect(result.tooltipBackground).toBe("rgb(36, 35, 33)");
     expect(result.tooltipText).toBe("rgb(250, 249, 245)");
+    expect(result.nextConversation).toMatchObject({ count: 1, activeVisible: true, activeLabel: "Jump to message 1", tabStops: 1 });
+    expect(result.emptyConversation).toBe(true);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true }).catch(() => {});
