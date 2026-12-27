@@ -35,11 +35,11 @@ function escapeSelectorAttr(value: string): string {
 export function captureChannelScrollSnapshot(
   container: ScrollableElementLike,
   autoFollow: boolean,
+  forceAnchor = false,
 ): ChannelScrollSnapshot {
   const scrollTop = Math.max(0, container.scrollTop);
-  const atBottom =
-    autoFollow ||
-    isNearBottom(container.scrollHeight, scrollTop, container.clientHeight);
+  const atBottom = !forceAnchor && (autoFollow ||
+    isNearBottom(container.scrollHeight, scrollTop, container.clientHeight));
   if (atBottom) {
     return { scrollTop, atBottom: true };
   }
@@ -63,6 +63,23 @@ export function captureChannelScrollSnapshot(
       ? { anchorMessageId, anchorOffsetTop }
       : {}),
   };
+}
+
+export function captureHistoryPrependScroll(container: ScrollableElementLike) {
+  return {
+    ...captureChannelScrollSnapshot(container, false, true),
+    scrollHeight: container.scrollHeight,
+  };
+}
+
+export function resolveHistoryPrependScrollTop(
+  container: ScrollableElementLike,
+  snapshot: ReturnType<typeof captureHistoryPrependScroll>,
+): number {
+  return resolveRestoredScrollTop(container, {
+    ...snapshot,
+    scrollTop: snapshot.scrollTop + container.scrollHeight - snapshot.scrollHeight,
+  }).targetTop;
 }
 
 export function resolveRestoredScrollTop(

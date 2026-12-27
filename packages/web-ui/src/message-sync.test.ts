@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { MessageRecord } from "@haoagent/shared";
-import { isHiddenNoReplyMessage, shouldKeepLocalOnlyMessage } from "./message-sync.js";
+import { ChannelStateLedger, reconcileChannelSnapshot, type MessageRecord } from "@haoagent/shared";
+import {
+  extendMessageHistoryRange,
+  isHiddenNoReplyMessage,
+  prependMessageHistory,
+  readLatestMessageHistory,
+  shouldKeepLocalOnlyMessage,
+} from "./message-sync.js";
 
 function makeMessage(overrides: Partial<MessageRecord> = {}): MessageRecord {
   return {
@@ -79,5 +85,64 @@ describe("shouldKeepLocalOnlyMessage", () => {
 
   it("keeps done bot messages older than the snapshot window (truncated, not deleted)", () => {
     expect(shouldKeepLocalOnlyMessage(makeMessage(), true, "msg_2")).toBe(true);
+  });
+});
+
+describe("message history", () => {
+  const page = (ids: string[], hasMore: boolean) => ({
+    messages: ids.map((id) => makeMessage({ id })), hasMore,
+  });
+
+  it("prepends older messages once, keeps live versions, and excludes suppressed rows", () => {
+    const current = [makeMessage({ id: "msg_4", content: "live update" }), makeMessage({ id: "msg_5" })];
+    const { messages } = page(["msg_1", "msg_2", "msg_2", "msg_4"], false);
+    expect(prependMessageHistory(current, messages, (id) => id === "msg_1"))
+      .toEqual([messages[1], ...current]);
+  });
+
+  it("keeps the earlier cursor and its exhaustion status when refreshing the latest snapshot", () => {
+    const latest = page(["msg_3", "msg_4"], true);
+    const earlier = page(["msg_1", "msg_2"], false);
+    const range = extendMessageHistoryRange(extendMessageHistoryRange(undefined, latest), earlier, "msg_3");
+    const refreshed = page(["msg_4", "msg_5"], true);
+    expect(extendMessageHistoryRange(range, refreshed))
+      .toEqual({ oldestId: "msg_1", newestId: "msg_5", hasMore: false });
+
+    const previous = [...earlier.messages, ...latest.messages];
+    const merged = reconcileChannelSnapshot(previous, refreshed.messages, {
+      channelId: "ch_1",
+      requestedAt: 0,
+      ledger: new ChannelStateLedger(),
+      existedBeforeSync: new Set(previous.map(({ id }) => id)),
+      snapshotOldestId: refreshed.messages[0].id,
+      shouldKeepLocalOnly: shouldKeepLocalOnlyMessage,
+    });
+    expect(merged.map(({ id }) => id)).toEqual(["msg_1", "msg_2", "msg_3", "msg_4", "msg_5"]);
+  });
+
+  it("stops after an empty cursor page and uses the new snapshot when switching sessions", () => {
+    const initial = extendMessageHistoryRange(undefined, page(["msg_3", "msg_4"], true));
+    expect(extendMessageHistoryRange(initial, page([], false), "msg_3"))
+      .toEqual({ oldestId: "msg_3", newestId: "msg_4", hasMore: false });
+    expect(extendMessageHistoryRange(undefined, page(["msg_other"], false)))
+      .toEqual({ oldestId: "msg_other", newestId: "msg_other", hasMore: false });
+  });
+
+  it("bridges reconnect gaps to the prior snapshot and stops when the request is stale", async () => {
+    const cursors: Array<string | undefined> = [];
+    const result = await readLatestMessageHistory(async (before) => {
+      cursors.push(before);
+      return before ? page(["msg_2", "msg_3"], true) : page(["msg_4", "msg_5"], true);
+    }, "msg_2", () => true);
+    expect(cursors).toEqual([undefined, "msg_4"]);
+    expect(result).toEqual(page(["msg_2", "msg_3", "msg_4", "msg_5"], true));
+
+    const staleCursors: Array<string | undefined> = [];
+    const stale = await readLatestMessageHistory(async (before) => {
+      staleCursors.push(before);
+      return page(["msg_4", "msg_5"], true);
+    }, "msg_2", () => false);
+    expect(staleCursors).toEqual([undefined]);
+    expect(stale).toBeUndefined();
   });
 });

@@ -400,6 +400,9 @@
     "manageGroupMembers": "管理群成员"
   },
   "message": {
+    "loadEarlier": "加载更早消息",
+    "loadingEarlier": "正在加载更早消息…",
+    "loadEarlierFailed": "加载更早消息失败，请重试。",
     "sideChatTitle": "从此消息开启旁聊",
     "senderMe": "我",
     "senderSystem": "系统",

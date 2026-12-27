@@ -2320,21 +2320,58 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   listMessages(channelId: string, limit = 100, includeGroupReplies = false): MessageRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT * FROM (
-           SELECT * FROM messages WHERE channel_id = ? ORDER BY id DESC LIMIT ?
-         ) ORDER BY id ASC`
-      )
-      .all(channelId, limit) as unknown as MessageRow[];
+    const rows = this.db.prepare(`SELECT * FROM (
+      SELECT * FROM messages WHERE channel_id = ? ORDER BY id DESC LIMIT ?
+    ) ORDER BY id ASC`).all(channelId, limit) as unknown as MessageRow[];
     const first = rows[0];
-    if (includeGroupReplies && first?.group_reply_mode && first.parent_message_id) {
-      const earlier = this.db.prepare(`SELECT * FROM messages
-        WHERE channel_id = ? AND id >= ? AND id < ? ORDER BY id ASC`)
-        .all(channelId, first.parent_message_id, first.id) as unknown as MessageRow[];
-      return earlier.concat(rows).map((row) => this.rowToMessage(row));
+    const expanded = includeGroupReplies && first?.group_reply_mode && first.parent_message_id
+      ? this.prependGroupReplyParents(channelId, rows, first.parent_message_id)
+      : rows;
+    return expanded.map((row) => this.rowToMessage(row));
+  }
+
+  listMessagesPage(
+    channelId: string,
+    { before, limit = 100, includeGroupReplies = false }: { before?: string; limit?: number; includeGroupReplies?: boolean } = {},
+  ): { messages: MessageRecord[]; hasMore: boolean } {
+    const pageSize = Number.isFinite(limit) ? Math.max(1, Math.min(200, Math.floor(limit))) : 100;
+    const descending = this.readMessageRows(channelId, pageSize + 1, before);
+    const lookahead = descending[pageSize];
+    const rows = descending.slice(0, pageSize).reverse();
+    const page = includeGroupReplies ? this.includeGroupReplyParents(channelId, rows) : rows;
+    // Group expansion can consume the lookahead and reach the start of the channel.
+    const hasMore = !!lookahead && (page === rows || !!this.db.prepare(
+      "SELECT 1 FROM messages WHERE channel_id = ? AND id < ? LIMIT 1",
+    ).get(channelId, page[0].id));
+    return { messages: page.map((row) => this.rowToMessage(row)), hasMore };
+  }
+
+  private readMessageRows(channelId: string, limit: number, before?: string): MessageRow[] {
+    if (before !== undefined) {
+      return this.db.prepare("SELECT * FROM messages WHERE channel_id = ? AND id < ? ORDER BY id DESC LIMIT ?")
+        .all(channelId, before, limit) as unknown as MessageRow[];
     }
-    return rows.map((r) => this.rowToMessage(r));
+    return this.db.prepare("SELECT * FROM messages WHERE channel_id = ? ORDER BY id DESC LIMIT ?")
+      .all(channelId, limit) as unknown as MessageRow[];
+  }
+
+  private includeGroupReplyParents(channelId: string, rows: MessageRow[]): MessageRow[] {
+    if (rows.length === 0) return rows;
+    const firstId = rows[0].id;
+    let startId = firstId;
+    for (const row of rows) {
+      if (row.group_reply_mode && row.parent_message_id && row.parent_message_id < startId) {
+        startId = row.parent_message_id;
+      }
+    }
+    return startId < firstId ? this.prependGroupReplyParents(channelId, rows, startId) : rows;
+  }
+
+  private prependGroupReplyParents(channelId: string, rows: MessageRow[], startId: string): MessageRow[] {
+    const earlier = this.db.prepare(`SELECT * FROM messages
+      WHERE channel_id = ? AND id >= ? AND id < ? ORDER BY id ASC`)
+      .all(channelId, startId, rows[0].id) as unknown as MessageRow[];
+    return earlier.concat(rows);
   }
 
   // ── 消息原位修订与局部追问 ─────────────────────────────────────

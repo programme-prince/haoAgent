@@ -48,7 +48,14 @@ import {
   type WsServerEnvelope,
 } from "@haoagent/shared";
 import { MENTION_ALL_TOKENS, parseGroupMentions } from "@haoagent/shared/mentions";
-import { isHiddenNoReplyMessage, shouldKeepLocalOnlyMessage } from "./message-sync.js";
+import {
+  extendMessageHistoryRange,
+  isHiddenNoReplyMessage,
+  prependMessageHistory,
+  readLatestMessageHistory,
+  shouldKeepLocalOnlyMessage,
+  type MessageHistoryRange,
+} from "./message-sync.js";
 import {
   api,
   ApiError,
@@ -134,7 +141,9 @@ import { useLiveList } from "./use-live-list.js";
 import { useIdleScrollbar } from "./use-idle-scrollbar.js";
 import {
   captureChannelScrollSnapshot,
+  captureHistoryPrependScroll,
   isNearBottom,
+  resolveHistoryPrependScrollTop,
   resolveRestoredScrollTop,
   type ChannelScrollSnapshot,
 } from "./channel-scroll.js";
@@ -699,6 +708,15 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const [loadedChannelId, setLoadedChannelId] = useState("");
   const loadedChannelIdRef = useRef(loadedChannelId);
   loadedChannelIdRef.current = loadedChannelId;
+  const channelHistoryRef = useRef<{
+    channelId: string;
+    syncVersion: number;
+    range?: MessageHistoryRange;
+    loadingOlder?: boolean;
+  } | null>(null);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const hasMoreOlder = loadedChannelId === activeChannelId && historyHasMore;
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [subsessionOverrides, setSubsessionOverrides] = useState<Record<string, boolean>>({});
   useEffect(() => {
@@ -1133,6 +1151,12 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const bellBtnRef = useRef<HTMLButtonElement>(null);
   const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const historyPrependScrollRef = useRef<{
+    channelId: string;
+    element: HTMLDivElement;
+    snapshot: ReturnType<typeof captureHistoryPrependScroll>;
+  } | null>(null);
+  const skipAutoFollowRowsRef = useRef<MessageRecord[] | null>(null);
   const bindChatScroll = useIdleScrollbar(chatScrollRef);
   const bindSidebarScroll = useIdleScrollbar();
   const scrollRafRef = useRef<number | null>(null);
@@ -2982,8 +3006,13 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 
   const syncChannelState = async (
     channelId: string,
-    options?: { markLoaded?: boolean; notifyOnError?: boolean }
+    options?: { notifyOnError?: boolean }
   ) => {
+    const history = channelHistoryRef.current;
+    if (history?.channelId !== channelId) return;
+    const syncVersion = ++history.syncVersion;
+    const isCurrent = () => channelHistoryRef.current === history &&
+      activeChannelRef.current === channelId && history.syncVersion === syncVersion;
     // 记录请求发起时间戳与本地已有消息 id，交给 ChannelStateLedger 做单调快照合并，
     // 确保迟到快照不会覆写新到达的流式增量、不会回退终态消息、也不会复活已抑制消息。
     const requestedAt = Date.now();
@@ -2994,12 +3023,16 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     );
     try {
       const [msgRes, queueRes, statsRes] = await Promise.all([
-        api.listMessages(channelId),
+        readLatestMessageHistory(
+          (before) => api.listMessages(channelId, { before }),
+          history.range?.newestId,
+          isCurrent,
+        ),
         api.listChannelQueue(channelId).catch(() => null),
         api.getChannelStats(channelId).catch(() => null),
         toolOutputsRef.current?.syncChannel(channelId),
       ]);
-      if (activeChannelRef.current !== channelId) return;
+      if (!isCurrent() || !msgRes) return;
       if (statsRes?.stats) {
         setChannelStats(statsRes.stats);
       }
@@ -3014,16 +3047,45 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
           blocksCompleteness,
         })
       );
+      history.range = extendMessageHistoryRange(history.range, msgRes);
+      setHistoryHasMore(history.range.hasMore);
       if (queueRes) {
         setChannelQueues((prev) => ({ ...prev, [channelId]: queueRes.queue }));
       }
-      if (options?.markLoaded) {
-        loadedChannelIdRef.current = channelId;
-        setLoadedChannelId(channelId);
-      }
+      setLoadedChannelId(channelId);
     } catch (err) {
-      if (options?.notifyOnError) {
+      if (isCurrent() && options?.notifyOnError) {
         showToastMsg(tc("toast.refreshProgressFailed", { error: err instanceof Error ? err.message : String(err) }));
+      }
+    }
+  };
+
+  const loadEarlierMessages = async () => {
+    const history = channelHistoryRef.current;
+    const channelId = activeChannelRef.current;
+    const before = history?.range?.oldestId;
+    if (!before || history?.channelId !== channelId || !history.range?.hasMore || history.loadingOlder) return;
+    const isCurrent = () => channelHistoryRef.current === history && activeChannelRef.current === channelId;
+    history.loadingOlder = true;
+    setLoadingOlder(true);
+    try {
+      const page = await api.listMessages(channelId, { before });
+      if (!isCurrent()) return;
+      const element = chatScrollRef.current;
+      if (element && visibleChatIdRef.current === channelId) {
+        cancelScrollAnimation(element);
+        autoFollowRef.current = false;
+        historyPrependScrollRef.current = { channelId, element, snapshot: captureHistoryPrependScroll(element) };
+      }
+      setMessages((previous) => prependMessageHistory(previous, page.messages, (id) => channelLedgerRef.current.isTombstoned(id)));
+      history.range = extendMessageHistoryRange(history.range, page, before);
+      setHistoryHasMore(history.range.hasMore);
+    } catch {
+      if (isCurrent()) showToastMsg(tc("message.loadEarlierFailed"));
+    } finally {
+      if (isCurrent()) {
+        history.loadingOlder = false;
+        setLoadingOlder(false);
       }
     }
   };
@@ -3082,6 +3144,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 
   useEffect(() => {
     setHistoryContext([]);
+    setHistoryHasMore(false);
+    setLoadingOlder(false);
     loadedChannelIdRef.current = "";
     setLoadedChannelId("");
     if (!activeChannelId) {
@@ -3089,7 +3153,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       setShowScrollBottom(false);
       return;
     }
-    void syncChannelState(activeChannelId, { markLoaded: true });
+    channelHistoryRef.current = { channelId: activeChannelId, syncVersion: 0 };
+    void syncChannelState(activeChannelId);
+    return () => { channelHistoryRef.current = null; };
   }, [activeChannelId]);
 
   useLayoutEffect(() => {
@@ -3204,7 +3270,24 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     };
   }, [visibleChatId, loadedChannelId]);
 
+  useLayoutEffect(() => {
+    const pending = historyPrependScrollRef.current;
+    if (!pending) return;
+    historyPrependScrollRef.current = null;
+    const { channelId, element, snapshot } = pending;
+    if (channelId !== visibleChatId || element !== chatScrollRef.current) return;
+    skipAutoFollowRowsRef.current = messageRows;
+    element.scrollTop = resolveHistoryPrependScrollTop(element, snapshot);
+    const nearBottom = isNearBottom(element.scrollHeight, element.scrollTop, element.clientHeight);
+    setShowScrollBottom(!nearBottom);
+    saveVisibleChatScroll(element);
+  }, [messageRows, loadingOlder, visibleChatId]);
+
   useEffect(() => {
+    if (skipAutoFollowRowsRef.current === messageRows) {
+      skipAutoFollowRowsRef.current = null;
+      return;
+    }
     if (
       !visibleChatId ||
       loadedChannelId !== visibleChatId ||
@@ -3231,7 +3314,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [messageRows, visibleChatId, loadedChannelId]);
+  }, [messageRows, visibleChatId, loadedChannelId, loadingOlder]);
 
   const userMessages = useMemo(
     () => messages.filter((m) => m.senderType === "user"),
@@ -7224,7 +7307,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                   className="canvas-scroll"
                   onScroll={handleChatScroll}
                 >
-                {visibleMessages.length === 0 && !olderMessages.length && !activeChannel.session?.linkedHistory ? (
+                {visibleMessages.length === 0 && !olderMessages.length && !hasMoreOlder && !activeChannel.session?.linkedHistory ? (
                   <div className="welcome-center">
                     {activeChannel.type === "group" ? (
                       <GroupAvatar members={activeGroupBots} size="lg" />
@@ -7289,6 +7372,12 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                         hasLocalMessages={visibleMessages.length > 0 || olderMessages.length > 0}
                         firstLocalMessageAt={messages.find((m) => m.createdAt)?.createdAt}
                       />
+                    )}
+                    {hasMoreOlder && (
+                      <button type="button" className="btn xs chat-load-earlier" disabled={loadingOlder}
+                        onClick={() => void loadEarlierMessages()}>
+                        {loadingOlder ? tc("message.loadingEarlier") : tc("message.loadEarlier")}
+                      </button>
                     )}
                     {olderMessages.length > 0 && <>
                       {olderMessages.map(m =>
@@ -7813,6 +7902,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                     ))}
                     {!isStreaming && loadedChannelId === activeChannel.id && (
                       <SessionReview key={JSON.stringify([activeChannel.id, chatWorkspace])} messages={messages}
+                        hasMoreHistory={hasMoreOlder} loadingHistory={loadingOlder} onLoadEarlier={() => void loadEarlierMessages()}
                         checkpoints={activeChannel.type === "dm" && !!(activeChannel.projectId || activeChannel.worktreeBranch)}
                         onFork={message => void handleForkFromMessage(message)}
                         onRecovered={paths => {

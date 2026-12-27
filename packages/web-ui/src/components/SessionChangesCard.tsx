@@ -17,7 +17,6 @@ import { reviewKey, reviewVersion, useReviewProgress } from "../review-progress.
 import { CheckpointButton } from "./CheckpointPreview.js";
 import { FormSelect } from "./InspectorSelect.js";
 import { ReviewRead } from "./ReviewRead.js";
-import { api } from "../api.js";
 import { collectSessionChanges, reviewCoverage, reviewTurns, type SessionFileChange } from "../session-changes.js";
 import { formatDiffCount, splitFilePath } from "./git-utils.js";
 
@@ -107,13 +106,16 @@ function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAn
   );
 }
 
-export function SessionReview({ checkpoints, onFork, onRecovered, dirty, terminal, messages, channelId, workspace, onOpenChange, onAnnotate, onNet }: {
+export function SessionReview({ checkpoints, onFork, onRecovered, dirty, terminal, messages, hasMoreHistory, loadingHistory, onLoadEarlier, channelId, workspace, onOpenChange, onAnnotate, onNet }: {
   checkpoints?: boolean;
   onFork?: (message: MessageRecord) => void;
   onRecovered?: (paths: string[]) => void;
   dirty?: boolean;
   terminal?: boolean;
   messages: MessageRecord[];
+  hasMoreHistory: boolean;
+  loadingHistory: boolean;
+  onLoadEarlier: () => void;
   channelId: string;
   workspace: string;
   onOpenChange: (change: SessionFileChange) => void;
@@ -122,37 +124,17 @@ export function SessionReview({ checkpoints, onFork, onRecovered, dirty, termina
 }) {
   const { t } = useTranslation("git");
   const [scope, setScope] = useState("all");
-  const [older, setOlder] = useState<MessageRecord[]>([]);
-  const [limit, setLimit] = useState(100);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(false);
-  const all = useMemo(() => {
-    const merged = new Map([...older, ...messages].map(m => [m.id, m]));
-    return [...merged.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  }, [older, messages]);
+  const all = useMemo(() => [...messages].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0), [messages]);
   const { turns, detached } = useMemo(() => reviewTurns(all), [all]);
   const selected = scope === "latest" ? turns.at(-1) : turns.find(turn => turn.user.id === scope);
   const replies = useMemo(() => selected?.replies ?? (scope === "all" ? all.filter(m => m.senderType === "bot") : []),
     [all, selected, scope]);
   const changes = useMemo(() => collectSessionChanges(replies, workspace), [replies, workspace]);
   const info = useMemo(() => reviewCoverage(replies), [replies]);
-  const incomplete = all.length >= limit;
   const key = reviewKey(workspace, channelId, "log", selected?.user.id ?? scope);
   if (!turns.length && !changes.length && !detached.length) return null;
-  if (!checkpoints && !incomplete && scope === "all" && !changes.length && !info.missing &&
+  if (!checkpoints && !hasMoreHistory && scope === "all" && !changes.length && !info.missing &&
     !replies.some(m => m.toolCalls?.length)) return null;
-
-  async function loadMore() {
-    setLoading(true);
-    setError(false);
-    try {
-      const next = Math.max(1000, all.length + 500);
-      setOlder((await api.listMessages(channelId, next)).messages);
-      setLimit(next);
-    }
-    catch { setError(true); }
-    finally { setLoading(false); }
-  }
 
   return <SessionChangesCard key={key} channelId={channelId} progressKey={key} changes={changes} onOpenChange={onOpenChange}
     onAnnotate={onAnnotate} scopeLabel={scope === "all" ? t("sessionChanges.scopeSession") : scope === "latest" ? t("sessionChanges.scopeLatest") : t("sessionChanges.scopeTurn")}
@@ -179,14 +161,14 @@ export function SessionReview({ checkpoints, onFork, onRecovered, dirty, termina
         {selected && <CheckpointButton key={selected.user.id} channelId={channelId} turnId={selected.user.id} dirty={dirty}
           turnLabel={t("sessionChanges.turnLabel", { turn: turns.indexOf(selected) + 1, preview: selected.user.content.trim().slice(0, 64) || t("sessionChanges.attachmentMessage") })}
           onFork={onFork && (() => onFork(selected.user))} onRecovered={onRecovered} terminal={terminal} />}
-        {incomplete && <button type="button" className="btn xs" disabled={loading}
-          onClick={loadMore}>{loading ? t("sessionChanges.loading") : error ? t("sessionChanges.retryLoad") : t("sessionChanges.loadEarlier")}</button>}
+        {hasMoreHistory && <button type="button" className="btn xs" disabled={loadingHistory}
+          onClick={onLoadEarlier}>{loadingHistory ? t("sessionChanges.loading") : t("sessionChanges.loadEarlier")}</button>}
       </div>
       <div className="review-note">
         {t("sessionChanges.reviewNotePrefix", { messages: all.length, replies: replies.length })}
         {info.bots.length > 0 && ` · ${info.bots.join(t("common.listSep"))}`}{t("sessionChanges.reviewNoteSuffix")}
         <span className="review-warning">
-          {incomplete && ` ${t("sessionChanges.warnIncomplete")}`}
+          {hasMoreHistory && ` ${t("sessionChanges.warnIncomplete")}`}
           {detached.length > 0 && ` ${t("sessionChanges.warnDetached", { count: detached.length })}`}
           {info.missing > 0 && ` ${t("sessionChanges.warnMissing", { count: info.missing })}`}
           {info.skipped > 0 && ` ${t("sessionChanges.warnSkipped", { count: info.skipped })}`}

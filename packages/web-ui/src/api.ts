@@ -1222,8 +1222,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ title }),
     }),
-  listMessages: (channelId: string, limit = 100) =>
-    request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages?includeGroupReplies=1&limit=${limit}`),
+  listMessages: (channelId: string, options?: { limit?: number; before?: string }) => {
+    const params = new URLSearchParams({ includeGroupReplies: "1" });
+    if (options?.limit !== undefined) params.set("limit", String(options.limit));
+    if (options?.before !== undefined) params.set("before", options.before);
+    return request<{ messages: MessageRecord[]; hasMore: boolean }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/messages?${params}`,
+    );
+  },
   sendMessage: (
     channelId: string,
     content: string,
