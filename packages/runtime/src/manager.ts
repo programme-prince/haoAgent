@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { isCodexStoreManagedPath } from "@haoagent/shared/codex-store";
 import { killProcessTree, spawnCli, withoutElectronRunAsNode } from "./shared/process.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -11,7 +12,7 @@ import type { RuntimeCapabilities, RuntimeContextUsage, RuntimeHealthInfo, Runti
 import { AcpAdapter } from "./adapters/acp.js";
 import { AntigravityAdapter, clearAntigravityModelsCache } from "./adapters/antigravity.js";
 import { ClaudeSdkAdapter } from "./adapters/claude-sdk.js";
-import { CodexAppServerAdapter } from "./adapters/codex-app.js";
+import { CodexAppServerAdapter, resolveCodexBinary } from "./adapters/codex-app.js";
 import { DshAdapter, clearDshModelsCache } from "./adapters/dsh.js";
 import { MockRuntimeAdapter } from "./adapters/mock.js";
 import { OpenCodeAdapter } from "./adapters/opencode.js";
@@ -1139,12 +1140,40 @@ export class RuntimeManager {
       const prefix = beforePath && await findNpmPrefix(beforePath, npm.packageName, npm.bin);
       const nativeClaude = type === "claude-sdk" && before.available && beforePath && !prefix &&
         !/[/\\]node_modules[/\\]/i.test(beforePath) && (!isWin || /\.exe$/i.test(beforePath));
+      const codexInstallKind =
+        type === "codex-app" && beforePath && isWin
+          ? isCodexStoreManagedPath(beforePath, cliEnv())
+          : undefined;
       if (!prefix && beforePath && isWin && /[/\\]WindowsApps[/\\]/i.test(beforePath)) {
         return {
           ok: false,
           packageName,
           command: "",
           output: `检测到 ${beforePath} 来自 Microsoft Store（MSIX 应用包），haoAgent 无法代为更新。请在 Microsoft Store 中更新该应用，或卸载后改用 npm 安装（npm install -g ${npm.packageName}）以便 haoAgent 管理更新。`,
+          runtime: before,
+        };
+      } else if (!prefix && beforePath && isWin && codexInstallKind === "store-relocated") {
+        const failureHintCode = "runtime.install.codexStoreManaged";
+        const failureHintParams = { bin: beforePath, packageName: npm.packageName };
+        return {
+          ok: false,
+          packageName,
+          command: "",
+          output: formatMessage(failureHintCode, "zh-CN", failureHintParams),
+          failureHintCode,
+          failureHintParams,
+          runtime: before,
+        };
+      } else if (!prefix && beforePath && isWin && codexInstallKind === "standalone") {
+        const failureHintCode = "runtime.install.codexStandaloneManaged";
+        const failureHintParams = { bin: beforePath, packageName: npm.packageName };
+        return {
+          ok: false,
+          packageName,
+          command: "",
+          output: formatMessage(failureHintCode, "zh-CN", failureHintParams),
+          failureHintCode,
+          failureHintParams,
           runtime: before,
         };
       } else if (nativeClaude) {
@@ -1324,10 +1353,17 @@ export class RuntimeManager {
     }
     const mode: RuntimeLoginMode =
       options?.mode ?? (spec.preferTerminal ? "terminal" : "link");
+    const loginEnv = options?.env ?? this.runtimeEnvResolver?.(type);
     const resolvedBin =
       binaryOverride?.trim() ||
       this.lastHealthCache.get(type)?.binaryPath?.trim() ||
-      spec.defaultBin;
+      (type === "codex-app"
+        ? resolveCodexBinary(
+            undefined,
+            loginEnv ? { ...process.env, ...loginEnv } : process.env,
+            { skipAppxProbe: true },
+          ).binaryPath
+        : spec.defaultBin);
     const args =
       mode === "device" && type === "codex-app"
         ? [...spec.args, "--device-auth"]
@@ -1335,7 +1371,6 @@ export class RuntimeManager {
           ? [...spec.args, "--standalone"]
           : [...spec.args];
     const fullCmd = [quoteForShell(resolvedBin), ...args.map(quoteForShell)].join(" ");
-    const loginEnv = options?.env ?? this.runtimeEnvResolver?.(type);
     const extraEnv = NPM_INSTALLERS[type] ? withNpmAgentPath(loginEnv, this.npmPrefix) : loginEnv;
     const envEntries = Object.entries(extraEnv ?? {}).filter(([, value]) => typeof value === "string");
     const copyableCmd = formatCopyableLoginCommand(fullCmd, envEntries);

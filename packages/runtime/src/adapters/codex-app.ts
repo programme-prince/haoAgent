@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { truncateToolPreview } from "../preview.js";
 import {
   CODEX_THREAD_BUSY_NOTICE,
+  formatMessage,
   normalizeReasoningEffort,
   RUNTIME_METADATA,
 } from "@haoagent/shared";
@@ -30,6 +31,11 @@ import {
 } from "../shared/command-output.js";
 import { isTransientProbeError, probeCliBinary } from "../shared/process.js";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import {
+  discoverCodexInstall,
+  type CodexInstallDiscovery,
+  type DiscoverCodexInstallOptions,
+} from "@haoagent/shared/codex-store";
 import { fetchManagedCustomApiModels } from "../shared/custom-api-models.js";
 import {
   AsyncEventQueue,
@@ -275,10 +281,106 @@ export async function fetchCodexCustomApiModels(
   });
 }
 
-async function fetchCodexLiveModels(bin: string, env?: Record<string, string>): Promise<RuntimeModelOption[]> {
+export type CodexBinarySource =
+  | "override"
+  | "env"
+  | "path-or-global"
+  | "standalone"
+  | "store-relocated"
+  | "missing";
+
+export interface ResolvedCodexBinary {
+  /** Executable path to invoke (falls back to bare "codex" when not found). */
+  binaryPath: string;
+  /** Present only when an executable file was actually located on disk. */
+  locatedPath?: string;
+  source: CodexBinarySource;
+  discovery: CodexInstallDiscovery;
+}
+
+function sameExecutablePath(a: string | undefined, b: string | undefined, platform: NodeJS.Platform): boolean {
+  if (!a || !b) return false;
+  const na = path.resolve(a);
+  const nb = path.resolve(b);
+  return platform === "win32" ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+/**
+ * Unified Codex executable resolution shared by health probes, session spawn, model discovery, and login.
+ * Priority: explicit binaryOverride > CODEX_CLI_PATH > PATH/npm/global dirs > standalone installer > Store relocated CLI.
+ */
+export function resolveCodexBinary(
+  binaryOverride?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: DiscoverCodexInstallOptions = {},
+): ResolvedCodexBinary {
+  const platform = options.platform ?? process.platform;
+  const discovery = discoverCodexInstall({ ...options, env, platform });
+  const override = binaryOverride?.trim();
+  if (override) {
+    const located = locateLocalExecutables(override, {
+      env,
+      platform,
+      home: options.home,
+    })[0];
+    return {
+      binaryPath: located ?? override,
+      locatedPath: located,
+      source: "override",
+      discovery,
+    };
+  }
+  if (discovery.envCliPath) {
+    return {
+      binaryPath: discovery.envCliPath,
+      locatedPath: discovery.envCliPath,
+      source: "env",
+      discovery,
+    };
+  }
+  const located = locateLocalExecutables("codex", {
+    env,
+    platform,
+    home: options.home,
+  })[0];
+  if (located) {
+    let source: CodexBinarySource = "path-or-global";
+    if (sameExecutablePath(located, discovery.standaloneCliPath, platform)) {
+      source = "standalone";
+    } else if (sameExecutablePath(located, discovery.storeRelocatedCliPath, platform)) {
+      source = "store-relocated";
+    }
+    return {
+      binaryPath: located,
+      locatedPath: located,
+      source,
+      discovery,
+    };
+  }
+  return {
+    binaryPath: "codex",
+    locatedPath: undefined,
+    source: "missing",
+    discovery,
+  };
+}
+
+export async function fetchCodexLiveModels(
+  bin: string,
+  env?: Record<string, string>,
+  options?: { discoveryEnv?: NodeJS.ProcessEnv; discovery?: CodexInstallDiscovery; platform?: NodeJS.Platform; home?: string },
+): Promise<RuntimeModelOption[]> {
   // Probe the account actually in use: a managed account overrides CODEX_HOME, so reading
   // ~/.codex here would report the system default's model/provider instead of the active one.
-  const codexHomeDir = env?.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
+  const codexHomeDir = env?.CODEX_HOME?.trim() || path.join(options?.home ?? os.homedir(), ".codex");
+  const discoveryEnv = options?.discoveryEnv ?? (env && Object.keys(env).length > 0 ? { ...process.env, ...env } : process.env);
+  const platform = options?.platform ?? process.platform;
+  const discovery = options?.discovery ?? discoverCodexInstall({
+    env: discoveryEnv,
+    home: options?.home,
+    platform,
+    skipAppxProbe: true,
+  });
   const { defaultModel, defaultEffort, catalogPath, providerBaseUrl } = readCodexConfigInfo(codexHomeDir);
   const customModels = await fetchCodexCustomApiModels(codexHomeDir, defaultModel);
   if (customModels !== null) return customModels;
@@ -311,11 +413,25 @@ async function fetchCodexLiveModels(bin: string, env?: Record<string, string>): 
     rpc.close();
   }
 
-  // 2. 若 app-server 不可用，降级读取 config.toml 指向的 model_catalog_json 或 ~/.codex/models_cache.json
-  const fallbackCatalogPaths = [
+  // 2. 若 app-server 不可用，降级读取 config.toml 指向的 model_catalog_json、~/.codex/models_cache.json
+  // 以及 Store 桌面端 / 沙盒数据目录下的 models_cache.json（有限深度、失败静默）。
+  const rawFallbackCatalogPaths = [
     catalogPath,
     path.join(codexHomeDir, "models_cache.json"),
+    ...discovery.storeDataDirs.flatMap((dir) => [
+      path.join(dir, "models_cache.json"),
+      path.join(dir, ".codex", "models_cache.json"),
+    ]),
   ].filter((p): p is string => Boolean(p));
+  const seenCatalogPaths = new Set<string>();
+  const fallbackCatalogPaths: string[] = [];
+  for (const p of rawFallbackCatalogPaths) {
+    const resolvedCatalog = path.resolve(p);
+    const key = platform === "win32" ? resolvedCatalog.toLowerCase() : resolvedCatalog;
+    if (seenCatalogPaths.has(key)) continue;
+    seenCatalogPaths.add(key);
+    fallbackCatalogPaths.push(resolvedCatalog);
+  }
   for (const fallbackPath of fallbackCatalogPaths) {
     if (items.length > 0) break;
     if (!fs.existsSync(fallbackPath)) continue;
@@ -417,7 +533,12 @@ class CodexAppSession implements RuntimeSession {
   >();
 
   constructor(private readonly options: StartSessionOptions) {
-    const binary = options.runtimeConfig.binary || "codex";
+    const effectiveEnv = options.runtimeConfig.env && Object.keys(options.runtimeConfig.env).length > 0
+      ? { ...process.env, ...options.runtimeConfig.env }
+      : process.env;
+    const binary = resolveCodexBinary(options.runtimeConfig.binary, effectiveEnv, {
+      skipAppxProbe: true,
+    }).binaryPath;
     const args = options.runtimeConfig.args?.length ? options.runtimeConfig.args : ["app-server"];
     const { config, hubToken } = buildCodexMcpConfig(options.reviewOnly ? [] : options.mcpServers);
     this.mcpConfig = config;
@@ -774,8 +895,9 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
   readonly capabilities = RUNTIME_METADATA["codex-app"].capabilities;
 
   async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
-    const bin = binaryOverride?.trim() || "codex";
     const probeEnv = env && Object.keys(env).length > 0 ? { ...process.env, ...env } : process.env;
+    const resolved = resolveCodexBinary(binaryOverride, probeEnv, { skipAppxProbe: true });
+    const bin = resolved.binaryPath;
     const meta = {
       type: "codex-app" as const,
       displayName: "OpenAI Codex",
@@ -792,8 +914,11 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
         env: probeEnv,
       });
       const [models, auth] = await Promise.all([
-        fetchCodexLiveModels(bin, env).catch(() => []),
-        probeCodexAuthStatus(bin, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
+        fetchCodexLiveModels(resolvedPath, env, {
+          discoveryEnv: probeEnv,
+          discovery: resolved.discovery,
+        }).catch(() => []),
+        probeCodexAuthStatus(resolvedPath, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
       ]);
       const parts = stdout.match(/(\d+)\.(\d+)\.(\d+)/);
       const automatic = Boolean(parts && (Number(parts[1]) > 0 || Number(parts[2]) >= 174));
@@ -812,8 +937,9 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
             },
       };
     } catch (error) {
-      const located = locateLocalExecutables(bin, { env: probeEnv })[0];
-      const existingPath = located && fs.existsSync(located) ? located : undefined;
+      const existingPath = resolved.locatedPath && fs.existsSync(resolved.locatedPath)
+        ? resolved.locatedPath
+        : undefined;
       if (existingPath && isTransientProbeError(error)) {
         const detail = error instanceof Error ? error.message : String(error);
         console.warn(`[codex-app] health probe timed out for ${existingPath}: ${detail}`);
@@ -826,6 +952,19 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
           hintCode: "runtime.hint.codexProbeTimeout",
           hintParams: { bin: existingPath },
         };
+      }
+      if (!binaryOverride?.trim()) {
+        const storeDetected = resolved.discovery.storeAppInstalled
+          || discoverCodexInstall({ env: probeEnv }).storeAppInstalled;
+        if (storeDetected) {
+          return {
+            ...meta,
+            available: false,
+            models: [],
+            hint: formatMessage("runtime.hint.codexStoreCliMissing", "zh-CN"),
+            hintCode: "runtime.hint.codexStoreCliMissing",
+          };
+        }
       }
       return {
         ...meta,

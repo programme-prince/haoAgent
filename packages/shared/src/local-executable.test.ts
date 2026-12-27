@@ -68,4 +68,65 @@ describe("local CLI discovery", () => {
     const bin = executable(extra, process.platform === "win32" ? "hao-extra.exe" : "hao-extra");
     expect(locateLocalExecutables("hao-extra", { home, env: { PATH: "" }, extraDirs: [extra] })).toEqual([bin]);
   });
+
+  it("finds Windows Codex standalone and Store relocated dirs with PATH/npm priority", () => {
+    const localData = path.join(home, "LocalApp");
+    const appData = path.join(home, "Roaming");
+    const pathDir = path.join(home, "path-bin");
+    const pathBin = executable(pathDir, "codex.exe");
+    const npmBin = executable(path.join(appData, "npm"), "codex.cmd");
+    const standaloneBin = executable(path.join(localData, "Programs", "OpenAI", "Codex", "bin"), "codex.exe");
+    const relocatedBin = executable(path.join(localData, "OpenAI", "Codex", "bin"), "codex.exe");
+
+    const allEnv = { PATH: pathDir, APPDATA: appData, LOCALAPPDATA: localData, PATHEXT: ".CMD;.EXE" };
+    expect(locateLocalExecutables("codex", { platform: "win32", home, env: allEnv })).toEqual([
+      pathBin,
+      npmBin,
+      standaloneBin,
+      relocatedBin,
+    ]);
+
+    const storeOnlyEnv = { PATH: "", APPDATA: appData, LOCALAPPDATA: localData, PATHEXT: ".CMD;.EXE" };
+    rmSync(npmBin);
+    rmSync(standaloneBin);
+    expect(locateLocalExecutables("codex", { platform: "win32", home, env: storeOnlyEnv })).toEqual([relocatedBin]);
+  });
+
+  it("falls back to home/AppData/Local when LOCALAPPDATA is unset on Windows", () => {
+    const relocatedBin = executable(path.join(home, "AppData", "Local", "OpenAI", "Codex", "bin"), "codex.exe");
+    expect(locateLocalExecutables("codex", { platform: "win32", home, env: { PATH: "", PATHEXT: ".EXE" } })).toEqual([
+      relocatedBin,
+    ]);
+  });
+
+  it("ignores 0-byte WindowsApps App Execution Alias stubs without filtering normal empty files", () => {
+    const aliasDir = path.join(home, "Microsoft", "WindowsApps");
+    mkdirSync(aliasDir, { recursive: true });
+    const stubPath = path.join(aliasDir, "codex.exe");
+    writeFileSync(stubPath, "");
+
+    const normalDir = path.join(home, "normal-bin");
+    mkdirSync(normalDir, { recursive: true });
+    const emptyNormal = path.join(normalDir, "codex.exe");
+    writeFileSync(emptyNormal, "");
+
+    const realAlias = path.join(aliasDir, "real-codex.exe");
+    writeFileSync(realAlias, "non-empty");
+
+    const env = { PATH: `${aliasDir};${normalDir}`, PATHEXT: ".EXE" };
+    expect(locateLocalExecutables("codex", { platform: "win32", home, env })).toEqual([emptyNormal]);
+    expect(locateLocalExecutables("real-codex", { platform: "win32", home, env })).toEqual([realAlias]);
+  });
+
+  it.skipIf(process.platform === "win32")("does not search Windows Codex dirs or filter WindowsApps stubs on non-Windows", () => {
+    const localData = path.join(home, "LocalApp");
+    executable(path.join(localData, "Programs", "OpenAI", "Codex", "bin"), "codex");
+    executable(path.join(localData, "OpenAI", "Codex", "bin"), "codex");
+    expect(locateLocalExecutables("codex", { platform: "linux", home, env: { PATH: "", LOCALAPPDATA: localData } })).toEqual([]);
+
+    const aliasDir = path.join(home, "Microsoft", "WindowsApps");
+    const emptyStub = executable(aliasDir, "codex");
+    writeFileSync(emptyStub, "", { mode: 0o755 });
+    expect(locateLocalExecutables("codex", { platform: "linux", home, env: { PATH: aliasDir } })).toEqual([emptyStub]);
+  });
 });

@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RUNTIME_METADATA, type RuntimeHealthInfo, type RuntimeType } from "@haoagent/shared";
 import { runInstallCommand } from "./installer.js";
+import * as processTools from "./shared/process.js";
 import {
   buildWindowsLoginScript,
   extractDeviceCode,
@@ -220,6 +221,73 @@ describe("RuntimeManager CLI install/update", () => {
     expect(result.output).toContain("Microsoft Store");
     expect(result.output).toContain("npm install -g @openai/codex");
     expect(existsSync(npmLog)).toBe(false);
+  });
+
+  it.skipIf(!isWin)("does not run npm for a Store relocated Codex CLI path", async () => {
+    vi.stubEnv("LOCALAPPDATA", root);
+    const relocatedDir = path.join(root, "OpenAI", "Codex", "bin");
+    await mkdir(relocatedDir, { recursive: true });
+    const relocatedPath = path.join(relocatedDir, "codex.exe");
+    await writeFile(relocatedPath, "fixture", { mode: 0o755 });
+    const manager = withHealth("codex-app",
+      { available: true, binaryPath: relocatedPath, version: "0.180.0" },
+    );
+    const result = await manager.installOrUpdate("codex-app");
+    expect(result).toMatchObject({
+      ok: false,
+      command: "",
+      failureHintCode: "runtime.install.codexStoreManaged",
+      failureHintParams: { bin: relocatedPath, packageName: "@openai/codex" },
+    });
+    expect(result.output).toContain("Microsoft Store");
+    expect(existsSync(npmLog)).toBe(false);
+  });
+
+  it.skipIf(!isWin)("does not run npm for an official standalone installer Codex CLI path", async () => {
+    vi.stubEnv("LOCALAPPDATA", root);
+    const standaloneDir = path.join(root, "Programs", "OpenAI", "Codex", "bin");
+    await mkdir(standaloneDir, { recursive: true });
+    const standalonePath = path.join(standaloneDir, "codex.exe");
+    await writeFile(standalonePath, "fixture", { mode: 0o755 });
+    const manager = withHealth("codex-app",
+      { available: true, binaryPath: standalonePath, version: "0.180.0" },
+    );
+    const result = await manager.installOrUpdate("codex-app");
+    expect(result).toMatchObject({
+      ok: false,
+      command: "",
+      failureHintCode: "runtime.install.codexStandaloneManaged",
+      failureHintParams: { bin: standalonePath, packageName: "@openai/codex" },
+    });
+    expect(result.output).toContain("独立安装器");
+    expect(existsSync(npmLog)).toBe(false);
+  });
+
+  it.skipIf(!isWin)("resolves Store relocated Codex binary in launchLogin when health cache is empty", async () => {
+    const relocatedDir = path.join(root, "OpenAI", "Codex", "bin");
+    await mkdir(relocatedDir, { recursive: true });
+    const relocatedPath = path.join(relocatedDir, "codex.exe");
+    await writeFile(relocatedPath, "fixture", { mode: 0o755 });
+    const fakeChild = {
+      stdout: { on: vi.fn() },
+      stderr: { on: vi.fn() },
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        if (event === "close") queueMicrotask(() => cb(0));
+        return fakeChild;
+      }),
+      kill: vi.fn(),
+      pid: 999999,
+    };
+    const spawnSpy = vi.spyOn(processTools, "spawnCli").mockReturnValue(fakeChild as unknown as ReturnType<typeof processTools.spawnCli>);
+    const manager = new RuntimeManager();
+    const res = await manager.launchLogin("codex-app", undefined, {
+      mode: "link",
+      env: { PATH: "", LOCALAPPDATA: root, PATHEXT: ".EXE" },
+    });
+    expect(spawnSpy).toHaveBeenCalledWith(relocatedPath, ["login"], expect.anything());
+    expect(res.command).toContain(relocatedPath);
+    manager.cancelLogin("codex-app");
+    spawnSpy.mockRestore();
   });
 
   it("updates the detected global prefix using npm from another PATH entry and keeps both attempts", async () => {

@@ -17,6 +17,10 @@
       "types": "./dist/local-executable.d.ts",
       "import": "./dist/local-executable.js"
     },
+    "./codex-store": {
+      "types": "./dist/codex-store.d.ts",
+      "import": "./dist/codex-store.js"
+    },
     "./agent-paths": {
       "types": "./dist/agent-paths.d.ts",
       "import": "./dist/agent-paths.js"
