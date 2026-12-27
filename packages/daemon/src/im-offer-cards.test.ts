@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CreateBotInputSchema, formatMessage, type ImGatewayPreferencesPatch, type OfferKind } from "@haoagent/shared";
 import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
+import { parseImOfferAction, renderImOfferCard } from "./gateways/im-offer-card.js";
 import { TelegramGatewayAdapter } from "./gateways/telegram-adapter.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
@@ -268,5 +269,64 @@ describe("IM proposal cards through the daemon", () => {
     expect(feishuEdits[0].card.elements.some(({ tag }) => tag === "action")).toBe(false);
     expect((await clickFeishu(feishuButtons()[0].value.offerAction)).toast?.content).toBe("This proposal has already been handled.");
     expect(daemon.offerHub.getOffer(proposal.id)?.result).toEqual({ submissionStatus: "unverified" });
+  });
+
+  it("redacts create_bot runtimeConfig secrets, decoded URL credentials, path segments, bearer tokens, and relay token", async () => {
+    const relayToken = daemon.settingsStore.getSettings().browser?.chromeRelayToken;
+    expect(relayToken).toBeTruthy();
+
+    const botWithSummary = daemon.offerHub.createOffer({
+      channelId, botId: "offer_owner", kind: "create_bot",
+      title: `Create -y bot env_secret_value ${relayToken}`,
+      summary: "Args cli_secret_value Bearer opaque_bearer_value_99999",
+      payload: {
+        id: "secret_bot_2", name: "Secret Bot 2", runtimeType: "mock",
+        runtimeConfig: { args: ["-y", "--api-key=cli_secret_value"], env: { API_TOKEN: "env_secret_value" } },
+      },
+    });
+    await waitForCopies(botWithSummary.id);
+    const botOutbound = JSON.stringify([feishuSends[0], telegramSends[0]]);
+    expect(botOutbound).toContain("Create -y bot");
+    expect(botOutbound).not.toContain(relayToken!);
+    expect(botOutbound).not.toContain("env_secret_value");
+    expect(botOutbound).not.toContain("cli_secret_value");
+    expect(botOutbound).not.toContain("opaque_bearer_value_99999");
+
+    const urlProposal = daemon.offerHub.createOffer({
+      channelId, botId: "offer_owner", kind: "add_mcp_server",
+      title: "MCP p@ss path_secret_token_99",
+      summary: "Using p%40ss and https://example.invalid/v1/path_secret_token_99",
+      payload: {
+        transport: "http", name: "url_secret_mcp",
+        url: "https://user:p%40ss@example.invalid/v1/path_secret_token_99",
+      },
+    });
+    await waitForCopies(urlProposal.id);
+    const urlOutbound = JSON.stringify([feishuSends[1], telegramSends[1]]);
+    for (const secret of ["p@ss", "p%40ss", "path_secret_token_99"]) {
+      expect(urlOutbound).not.toContain(secret);
+    }
+
+    const malformed = offer("add_mcp_server", {});
+    await setImmediate();
+    expect(daemon.imGatewayManager.listSentMessagesForRef("offer", malformed.id)).toHaveLength(0);
+    expect(feishuSends).toHaveLength(2);
+    expect(telegramSends).toHaveLength(2);
+  });
+
+  it("rejects leading-zero option indexes and preserves emoji at truncation boundaries", () => {
+    expect(parseImOfferAction("ofr:ofr_abc123_deadbeef:im_0123456789ab:01")).toBeNull();
+    expect(parseImOfferAction("ofr:ofr_abc123_deadbeef:im_0123456789ab:0")).toEqual({
+      offerId: "ofr_abc123_deadbeef", mappingId: "im_0123456789ab", decision: "accept", optionIndex: 0,
+    });
+    const emojiTitle = `${"a".repeat(198)}🚀tail`;
+    const card = renderImOfferCard({
+      id: "ofr_abc123_deadbeef", channelId, botId: "offer_owner", kind: "create_automation",
+      title: emojiTitle, summary: "", payload: {}, status: "pending", decisionNote: "", result: {},
+      createdAt: new Date().toISOString(), decidedAt: "",
+    }, "im_0123456789ab", "en-US", (text) => text);
+    expect(card.title).not.toContain("\uFFFD");
+    expect(card.title.endsWith("…")).toBe(true);
+    expect(card.title.length).toBeLessThanOrEqual(200);
   });
 });

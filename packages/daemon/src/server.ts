@@ -1215,10 +1215,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const rearviewLedger = new RearviewLedger(path.join(dataDir, "rearview"));
   const outboundSecretGuard = new OutboundSecretGuard({
     getConfiguredSecrets: () => {
-      const prefs = settingsStore.getSettings().imGateways;
-      return prefs ? [prefs.telegram.botToken, ...prefs.feishuApps.map((app) => app.appSecret)].filter(
-        (secret): secret is string => Boolean(secret)
-      ) : [];
+      const settings = settingsStore.getSettings();
+      const prefs = settings.imGateways;
+      return [
+        settings.browser?.chromeRelayToken,
+        prefs?.telegram.botToken,
+        ...(prefs?.feishuApps.map((app) => app.appSecret) ?? []),
+      ].filter((secret): secret is string => Boolean(secret));
     },
   });
   const mcpOAuthManager = new McpOAuthManager(db);

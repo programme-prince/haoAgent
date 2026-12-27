@@ -15,6 +15,7 @@ const SECRET_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   { label: "telegram_bot_token", regex: /(?<![A-Za-z0-9])\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g },
   { label: "url_basic_auth", regex: /https?:\/\/[^/\s:@]+:[^/\s:@]+@[^/\s]+/g },
   { label: "private_key_pem", regex: /-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g },
+  { label: "auth_header_token", regex: /(?<![A-Za-z0-9])(?:Bearer|Basic)\s+[A-Za-z0-9._~+\/-]{16,}=*(?![A-Za-z0-9._~+\/-])/gi },
 ];
 
 export interface OutboundSecretGuardOptions {

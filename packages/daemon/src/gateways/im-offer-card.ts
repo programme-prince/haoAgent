@@ -3,6 +3,7 @@ import {
   formatMessage,
   McpServerConfigSchema,
   normalizeMcpServerPayload,
+  RuntimeConfigSchema,
   type ImOfferAction,
   type ImOfferCardPayload,
   type OfferRecord,
@@ -17,7 +18,7 @@ const MAX_IM_OPTION_LENGTH = 80;
 export const IM_OFFER_ACTION_PREFIX = "ofr:";
 
 export function parseImOfferAction(data: string): ImOfferAction | null {
-  const match = /^ofr:(ofr_[a-z0-9_]+):(im_[a-f0-9]+):(a|r|[0-9]+)$/.exec(data);
+  const match = /^ofr:(ofr_[a-z0-9_]+):(im_[a-f0-9]+):(a|r|0|[1-9][0-9]*)$/.exec(data);
   if (!match || Buffer.byteLength(data) > 64) return null;
   const [, offerId, mappingId, action] = match;
   if (action === "r") return { offerId, mappingId, decision: "reject" };
@@ -43,47 +44,87 @@ export function canShowImOfferOption(option: string, index: number): boolean {
   return index < MAX_IM_OPTIONS && option.length <= MAX_IM_OPTION_LENGTH;
 }
 
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function addArgSecrets(secrets: Set<string>, args: readonly string[] | undefined): void {
+  for (const arg of args ?? []) {
+    const assignment = arg.indexOf("=");
+    if (assignment >= 0) {
+      secrets.add(arg);
+      secrets.add(arg.slice(assignment + 1));
+    } else if (!/^-[a-zA-Z]$|^--[a-zA-Z][a-zA-Z0-9-]*$/.test(arg)) {
+      secrets.add(arg);
+    }
+  }
+}
+
 /** Payload fields never go into a card. Also redact credential values repeated in its free text. */
 export function readImOfferSecrets(offer: OfferRecord): string[] | null {
   let servers: McpServerConfig[] = [];
+  const secrets = new Set<string>();
   if (offer.kind === "add_mcp_server") {
     try {
       servers = normalizeMcpServerPayload(offer.payload);
     } catch {
       return null;
     }
-  } else if (offer.kind === "create_bot" && Array.isArray(offer.payload.extraMcpServers)) {
-    const parsed = McpServerConfigSchema.array().safeParse(offer.payload.extraMcpServers);
-    if (!parsed.success) return null;
-    servers = parsed.data;
+  } else if (offer.kind === "create_bot") {
+    if (Array.isArray(offer.payload.extraMcpServers)) {
+      const parsed = McpServerConfigSchema.array().safeParse(offer.payload.extraMcpServers);
+      if (!parsed.success) return null;
+      servers = parsed.data;
+    }
+    if (offer.payload.runtimeConfig !== undefined) {
+      const parsedRuntime = RuntimeConfigSchema.safeParse(offer.payload.runtimeConfig);
+      if (!parsedRuntime.success) return null;
+      for (const value of Object.values(parsedRuntime.data.env ?? {})) {
+        secrets.add(value.trim());
+        secrets.add(value.replace(/^\s*(?:Bearer|Basic)\s+/i, "").trim());
+      }
+      addArgSecrets(secrets, parsedRuntime.data.args);
+    }
   }
-  const secrets = new Set<string>();
   for (const server of servers) {
     for (const value of [...Object.values(server.env ?? {}), ...Object.values(server.headers ?? {})]) {
       secrets.add(value.trim());
       secrets.add(value.replace(/^\s*(?:Bearer|Basic)\s+/i, "").trim());
     }
     if (server.oauth?.clientSecret) secrets.add(server.oauth.clientSecret);
-    for (const arg of server.args ?? []) {
-      secrets.add(arg);
-      const assignment = arg.indexOf("=");
-      if (assignment >= 0) secrets.add(arg.slice(assignment + 1));
-    }
+    addArgSecrets(secrets, server.args);
     const url = server.url && URL.parse(server.url);
     if (url) {
       for (const value of url.searchParams.values()) secrets.add(value);
-      if (url.password) secrets.add(url.password);
-      if (url.username) secrets.add(url.username);
-      if (url.hash) secrets.add(url.hash.slice(1));
+      for (const part of [url.password, url.username, url.hash ? url.hash.slice(1) : ""]) {
+        if (!part) continue;
+        secrets.add(part);
+        secrets.add(safeDecodeURIComponent(part));
+      }
       // Some MCP providers embed access tokens in their endpoint path.
-      if (url.pathname !== "/") secrets.add(url.pathname);
+      if (url.pathname !== "/") {
+        secrets.add(url.pathname);
+        const decodedPath = safeDecodeURIComponent(url.pathname);
+        secrets.add(decodedPath);
+        for (const segment of decodedPath.split("/")) {
+          if (segment.length >= 8) secrets.add(segment);
+        }
+      }
     }
   }
   return [...secrets].filter(Boolean).flatMap((secret) => [secret, encodeURIComponent(toUSVString(secret))]);
 }
 
 function limitText(text: string, maxLength: number): string {
-  return text.length <= maxLength ? text : `${toUSVString(text.slice(0, maxLength - 1))}…`;
+  if (text.length <= maxLength) return text;
+  let cut = maxLength - 1;
+  const prev = text.charCodeAt(cut - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+  return `${toUSVString(text.slice(0, cut))}…`;
 }
 
 export function renderImOfferCard(

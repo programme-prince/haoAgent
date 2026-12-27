@@ -915,6 +915,10 @@ export class ImGatewayManager {
     if (!adapter?.sendOfferCard || this.hasSentMessage(receipt, accountId)) return;
     const current = store.getOffer(offer.id);
     if (!current || getImOfferStatus(current) !== "pending") return;
+    if (readImOfferSecrets(current) === null) {
+      console.warn(`[ImGatewayManager] Skipping ${platform} proposal card with unparseable credential fields`);
+      return;
+    }
     try {
       const card = this.renderOffer(current, mapping.id, locale);
       const { messageId } = await adapter.sendOfferCard(externalId, card);
