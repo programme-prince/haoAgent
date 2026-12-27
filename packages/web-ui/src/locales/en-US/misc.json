@@ -133,13 +133,18 @@
     }
   },
   "modelPicker": {
+    "scope": {
+      "bot": "Changes apply from the next message and also update this Bot’s default model.",
+      "botAndOrchestrator": "Changes apply from the next message. Standard models also update the Bot default. Orchestrator pairs affect this session only.",
+      "session": "Changes apply to this session from its next message."
+    },
     "display": {
       "remoteLoading": "Probing remote CLI…",
       "remoteUnavailable": "Remote CLI unavailable",
       "remoteStale": "Reselect remote model",
       "remotePrefix": "Remote · {{label}}",
       "remoteDefault": "Remote CLI default",
-      "cliDefault": "CLI default model"
+      "cliDefault": "Account or CLI default"
     },
     "badge": {
       "plannerExecutor": "Plan + Exec",
@@ -178,9 +183,8 @@
       "refreshRemote": "Refresh remote CLI",
       "probing": "Probing…",
       "reprobe": "Re-probe",
-      "resetBotTitle": "Clear pinned model and let the local CLI choose",
-      "resetBot": "Follow Bot default",
-      "resetLocalCli": "Follow local CLI default"
+      "resetBot": "Use Bot default",
+      "resetEngineDefault": "Use account or CLI default"
     },
     "trigger": {
       "customSuffix": " (not in current model list)",

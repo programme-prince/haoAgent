@@ -77,6 +77,7 @@
       "openCodeOpenai": "OpenAI-compatible",
       "openCodeAnthropic": "Anthropic-compatible",
       "defaultModelLabel": "Default model (optional)",
+      "defaultModelHint": "For messages using this account, the saved default applies from the next message. A session model takes priority, followed by the Bot model.",
       "modelsLabel": "Available models (optional, comma or newline separated)",
       "selectAfterSave": "Switch to this account immediately after saving"
     },
@@ -95,7 +96,7 @@
   },
   "panel": {
     "title": "AI Accounts",
-    "description": "Sign in to multiple OpenAI Codex, Claude Code, Antigravity (Google/Gemini), or OpenCode accounts with one-click switching and automatic failover when hitting limits.",
+    "description": "For local engines, account changes apply from the next message without restarting. Running tasks keep their account. If you can't resume a conversation after switching, switch back or start a new conversation.",
     "authBadge": {
       "authenticated": "Signed in",
       "configured": "Configured",
@@ -218,7 +219,7 @@
       "updateSettingsFailed": "Failed to update settings: {{error}}",
       "savedAntigravity": "Saved current Antigravity account: {{label}}",
       "importedManaged": "Imported system account as managed profile: {{label}}",
-      "switchedAccount": "Switched {{provider}} to \"{{label}}\"",
+      "switchedAccount": "{{provider}} will use “{{label}}” from its next message.",
       "switchFailed": "Failed to switch account: {{error}}",
       "testResult": "\"{{label}}\" {{message}}",
       "testFailed": "Connection test failed: {{error}}",
@@ -235,7 +236,8 @@
       "copied": "Copied {{label}}",
       "copyFailed": "Failed to copy {{label}}",
       "customApiUpdated": "Updated third-party API account \"{{label}}\"",
-      "customApiCreated": "Connected third-party API account \"{{label}}\""
+      "customApiCreated": "Connected third-party API account \"{{label}}\"",
+      "customApiActive": "{{base}}. Applies from this engine’s next message."
     }
   },
   "remoteHosts": {

@@ -133,13 +133,18 @@
     }
   },
   "modelPicker": {
+    "scope": {
+      "bot": "更改从下一条消息起生效，并同步更新此 Bot 的默认模型。",
+      "botAndOrchestrator": "更改从下一条消息起生效。选择普通模型会同步更新 Bot 默认模型，Orchestrator 组合仅影响当前会话。",
+      "session": "更改仅对当前会话生效，从下一条消息开始使用。"
+    },
     "display": {
       "remoteLoading": "探测远端 CLI…",
       "remoteUnavailable": "远端 CLI 不可用",
       "remoteStale": "远端模型待重选",
       "remotePrefix": "远端 · {{label}}",
       "remoteDefault": "远端 CLI 默认",
-      "cliDefault": "CLI 默认模型"
+      "cliDefault": "账户或 CLI 默认模型"
     },
     "badge": {
       "plannerExecutor": "规划 + 执行",
@@ -178,9 +183,8 @@
       "refreshRemote": "刷新远端 CLI",
       "probing": "探测中…",
       "reprobe": "重新探测",
-      "resetBotTitle": "清除固定的模型，改由本机 CLI 自己决定用哪个模型",
-      "resetBot": "恢复跟随 Bot 默认",
-      "resetLocalCli": "恢复跟随本机 CLI 默认"
+      "resetBot": "使用 Bot 默认模型",
+      "resetEngineDefault": "使用账户或 CLI 默认模型"
     },
     "trigger": {
       "customSuffix": "（不在当前模型列表中）",

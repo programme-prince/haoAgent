@@ -240,7 +240,7 @@ export class OpenCodeServerSession implements RuntimeSession {
   }
 
   async init(): Promise<void> {
-    const meta = readOpenCodeLocalMetadata();
+    const meta = readOpenCodeLocalMetadata(undefined, { ...process.env, ...this.options.runtimeConfig.env });
     const configuredModel = this.options.runtimeConfig.model?.trim();
     const effectiveModel = configuredModel || meta.defaultModel;
     const effectiveEffort =

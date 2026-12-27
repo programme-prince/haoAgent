@@ -1276,15 +1276,16 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
           account={customApiModal.account}
           onClose={() => setCustomApiModal(null)}
           onSaved={(nextSnapshot, savedAccount, isEdit) => {
+            const isActive = nextSnapshot.providers.find((group) => group.provider === savedAccount.provider)
+              ?.activeAccountId === savedAccount.id;
+            const base = t(isEdit ? "panel.toasts.customApiUpdated" : "panel.toasts.customApiCreated", {
+              label: accountPrimaryLabel(savedAccount),
+            });
             setSnapshot(nextSnapshot);
             setExpanded((prev) => ({ ...prev, [customApiModal.provider]: true }));
             setCustomApiModal(null);
             void onRefreshRuntimes(true);
-            onToast(
-              isEdit
-                ? t("panel.toasts.customApiUpdated", { label: accountPrimaryLabel(savedAccount) })
-                : t("panel.toasts.customApiCreated", { label: accountPrimaryLabel(savedAccount) })
-            );
+            onToast(isActive ? t("panel.toasts.customApiActive", { base }) : base);
           }}
         />
       )}

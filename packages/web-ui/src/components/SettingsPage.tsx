@@ -2260,8 +2260,7 @@ export function SettingsPage(props: {
               };
             });
 
-            const defaultRuntimeModel =
-              selectedRuntimeModels.find((m) => m.isDefault) ?? selectedRuntimeModels[0];
+            const defaultRuntimeModel = selectedRuntimeModels.find((m) => m.isDefault);
             const configuredModel = selectedBot.runtimeConfig.model;
             const configuredModelOption = configuredModel
               ? selectedRuntimeModels.find((m) => m.id === configuredModel)
@@ -2306,7 +2305,10 @@ export function SettingsPage(props: {
                   toast = ts("bots.agent.modelEffortResetToast", { base: baseToast });
                 }
               }
-              return { runtimeConfig: nextRuntimeConfig, toast };
+              return {
+                runtimeConfig: nextRuntimeConfig,
+                toast: ts("bots.agent.modelScopeToast", { base: toast }),
+              };
             };
 
             const modelChoices: InspectorSelectOption[] = [

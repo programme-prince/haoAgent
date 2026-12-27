@@ -74,6 +74,7 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
             import "./src/test-setup.ts";
             import { i18n } from "./src/i18n/index.ts";
             import { SettingsPage } from "./src/components/SettingsPage.tsx";
+            import { ModelPicker } from "./src/components/ModelPicker.tsx";
             import { TerminalCheatsheet } from "./src/components/TerminalCheatsheet.tsx";
             import { NotificationCenter } from "./src/components/NotificationCenter.tsx";
             import { BrowserDataImportModal } from "./src/components/BrowserDataImportModal.tsx";
@@ -85,10 +86,56 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
             const asyncNoop = async () => {};
             const host = document.querySelector("#app");
             const reactRoot = createRoot(host);
+            const fixtureAccount = {
+              id: "acc_scope", provider: "claude-sdk", displayName: "Work API",
+              authState: "authenticated", authMethod: "oauth", paused: false,
+            };
+            const sampleBot = {
+              id: "bot_scope", name: "Scope Bot", runtimeType: "claude-sdk", runtimeConfig: {}, enabled: true,
+            };
+            let activeAccountId = null;
+            let customAccount;
+            let botRuntimeConfig = {};
+            const toasts = [];
+            const onToast = message => toasts.push(message);
+            const json = data => new Response(JSON.stringify(data), {
+              status: 200, headers: { "Content-Type": "application/json" },
+            });
+            const accountSnapshot = () => ({
+              autoSwitchEnabled: false, shareCodexHistory: false, providers: [{
+                provider: "claude-sdk", displayName: "Claude Code", isolationMode: "env-home",
+                supportsCustomApi: true, activeAccountId,
+                accounts: customAccount ? [fixtureAccount, customAccount] : [fixtureAccount],
+              }],
+            });
 
             // Stub fetch so AgentHistoryPanel / SettingsPage stay deterministic offline.
-            window.fetch = async (input) => {
-              const url = String(input);
+            window.fetch = async (input, init) => {
+              const url = new URL(String(input), location.href).pathname;
+              if (url === "/api/v1/ai-accounts" && (!init?.method || init.method === "GET")) {
+                return json(accountSnapshot());
+              }
+              if (url === "/api/v1/ai-accounts/claude-sdk/select" && init?.method === "POST") {
+                activeAccountId = JSON.parse(init.body).accountId;
+                return json(accountSnapshot());
+              }
+              if (url === "/api/v1/ai-accounts/claude-sdk/custom-api" && init?.method === "POST") {
+                const { displayName, baseUrl, defaultModel, selectAfterSave } = JSON.parse(init.body);
+                customAccount = {
+                  ...fixtureAccount, id: "acc_custom", displayName, accountKind: "custom-api",
+                  authState: "configured", authMethod: "custom-api",
+                  customApi: { baseUrl, defaultModel, hasApiKey: true, apiKeyMask: "••••" },
+                };
+                if (selectAfterSave) activeAccountId = customAccount.id;
+                return json({ account: customAccount, snapshot: accountSnapshot() });
+              }
+              if (url.startsWith("/api/v1/ai-accounts")) {
+                throw new Error("Unexpected AI accounts request: " + url);
+              }
+              if (url.endsWith("/api/v1/bots/bot_scope") && init?.method === "PATCH") {
+                botRuntimeConfig = JSON.parse(init.body).runtimeConfig;
+                return json({ bot: { ...sampleBot, runtimeConfig: botRuntimeConfig } });
+              }
               if (url.includes("/agent-history")) {
                 return new Response(JSON.stringify({
                   sessions: [
@@ -111,7 +158,7 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
                   remote: false,
                 }), { status: 200, headers: { "Content-Type": "application/json" } });
               }
-              return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+              return json({ automations: [], items: [], skills: [] });
             };
 
             window.__HAOAGENT_BROWSER__ = {
@@ -150,7 +197,7 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
                 authDetail: "官方账号已登录（dev@example.com）",
                 authDetailCode: "runtime.auth.detail.officialSignedInWith",
                 authDetailParams: { account: "dev@example.com" },
-                models: [],
+                models: [{ id: "fixture-model", label: "Fixture Model" }],
               },
               {
                 type: "opencode",
@@ -219,6 +266,126 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
               return match ? match.slice(0, 5) : [];
             }
 
+            function renderSettings(tab, props = {}) {
+              flushSync(() => reactRoot.render(h(SettingsPage, {
+                activeTab: tab, onTabChange: noop, onClose: noop, onToast,
+                systemInfo: null, runtimes: sampleRuntimes, mcpServers: [], remoteHosts: [],
+                onRemoteHostsChange: asyncNoop, remoteReady: false, onRemoteRetry: noop,
+                bots: [], channels: [], milestones: null, onRefresh: asyncNoop, onOpenCreateBot: noop,
+                ...props,
+              })));
+            }
+
+            async function waitFor(read, label) {
+              for (let attempt = 0; attempt < 50; attempt++) {
+                const value = read();
+                if (value) return value;
+                await new Promise(resolve => setTimeout(resolve, 10));
+              }
+              throw new Error("Missing " + label);
+            }
+
+            async function inspectModelScope() {
+              activeAccountId = null;
+              customAccount = undefined;
+              botRuntimeConfig = {};
+              toasts.length = 0;
+              host.style.width = "620px";
+              host.style.height = "700px";
+              renderSettings("accounts");
+              const header = await waitFor(() => document.querySelector(".ai-provider-header"), "AI account provider");
+              const accountDescription = document.querySelector(".ai-accounts-panel .settings-section-head p").textContent;
+              flushSync(() => header.click());
+              const buttons = selector => Array.from(document.querySelectorAll(selector));
+              const switchLabel = i18n.t("accounts:panel.account.switchTo");
+              const switchAccount = buttons(".ai-account-actions button").find(button => button.textContent.trim() === switchLabel);
+              flushSync(() => switchAccount.click());
+              const accountToast = await waitFor(() => toasts.at(-1), "account switch toast");
+
+              const connectLabel = i18n.t("accounts:panel.footer.connectCustomApi");
+              const connect = buttons(".ai-account-footer-actions button").find(button => button.textContent.trim() === connectLabel);
+              flushSync(() => connect.click());
+              const modelField = document.querySelector("#custom-api-model");
+              const hint = document.getElementById(modelField.getAttribute("aria-describedby"));
+              const modelHint = hint?.textContent ?? "";
+              const hintOverflow = hint ? hint.scrollWidth - hint.clientWidth : null;
+              const modalOverflow = measureOverflow(".ai-custom-api-form").overflowX;
+              const form = modelField.form;
+              const submit = form.querySelector("button[type=submit]");
+              submit.focus();
+              submit.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+              const modalTrapsFocus = document.activeElement === form.closest("[role=dialog]").querySelector("button");
+              const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+              for (const [id, value] of [
+                ["custom-api-name", "Relay fixture"], ["custom-api-url", "https://fixture.example/v1"],
+                ["custom-api-key", "fixture-key"], ["custom-api-model", "relay-model"],
+              ]) {
+                const input = document.getElementById(id);
+                flushSync(() => {
+                  setValue.call(input, value);
+                  input.dispatchEvent(new Event("input", { bubbles: true }));
+                });
+              }
+              flushSync(() => submit.click());
+              const apiToast = await waitFor(() => toasts.length === 2 && toasts.at(-1), "custom API save toast");
+              const apiModel = customAccount.customApi.defaultModel;
+              const apiAccountActive = activeAccountId === customAccount.id;
+
+              const renderBot = () => renderSettings("bots", {
+                initialBotId: sampleBot.id,
+                bots: [{ ...sampleBot, runtimeConfig: botRuntimeConfig }],
+              });
+              renderBot();
+              const modelLabel = i18n.t("settings:bots.agent.modelLabel");
+              async function pickModel(label) {
+                const toastCount = toasts.length;
+                const trigger = await waitFor(() => buttons("button[aria-haspopup=listbox]").find(button =>
+                  button.querySelector(".ins-group-row-label")?.textContent === modelLabel
+                ), modelLabel + " trigger");
+                flushSync(() => trigger.click());
+                const option = await waitFor(() => buttons("[role=option]").find(button =>
+                  button.querySelector(".ins-pop-opt-label")?.textContent === label
+                ), label + " option");
+                flushSync(() => option.click());
+                return waitFor(() => toasts.length > toastCount && toasts.at(-1), "default model toast");
+              }
+              const setToast = await pickModel("Fixture Model");
+              const savedModel = botRuntimeConfig.model;
+              renderBot();
+              const resetToast = await pickModel(i18n.t("settings:bots.agent.modelCliDefault"));
+              const resetModel = botRuntimeConfig.model ?? null;
+
+              const toast = document.createElement("div");
+              toast.className = "toast";
+              toast.textContent = accountToast.replace("Work API", "W".repeat(150));
+              document.body.append(toast);
+              const toastRect = toast.getBoundingClientRect();
+              const toastFits = toastRect.left >= 0 && toastRect.right <= innerWidth && toast.scrollWidth <= toast.clientWidth;
+              toast.remove();
+
+              const pickerBot = { ...sampleBot, runtimeConfig: { model: "bot-model" } };
+              const pickerCases = [true, false].map(syncBotDefault => {
+                let selected;
+                flushSync(() => reactRoot.render(h(ModelPicker, {
+                  key: String(syncBotDefault), bot: pickerBot, selectedModel: "pinned-model",
+                  runtime: sampleRuntimes.find(runtime => runtime.type === pickerBot.runtimeType),
+                  syncBotDefault, align: "left", defaultOpen: true,
+                  onSelect: async patch => { selected = patch; },
+                })));
+                const popover = document.querySelector(".ag-model-popover");
+                const description = document.getElementById(popover.getAttribute("aria-describedby"));
+                const reset = popover.querySelector(".ag-model-foot-row");
+                const resetLabel = reset.firstElementChild.textContent;
+                const overflow = measureOverflow(".ag-model-popover").overflowX;
+                flushSync(() => reset.click());
+                const resetPreview = document.querySelector(".ag-trigger-name").textContent;
+                return { hint: description.textContent, resetLabel, overflow, resetPreview, resetClearedModel: !!selected && selected.model === undefined };
+              });
+
+              return { accountDescription, accountToast, modelHint, hintOverflow, modalOverflow, modalTrapsFocus,
+                apiToast, apiModel, apiAccountActive, setToast, resetToast, savedModel, resetModel, toastFits, pickerCases };
+            }
+
             async function run() {
               const report = {};
               const anchorBtn = document.createElement("button");
@@ -229,32 +396,13 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
               for (const locale of ["zh-CN", "en-US"]) {
                 await i18n.changeLanguage(locale);
                 const locReport = {};
+                locReport.modelScope = await inspectModelScope();
 
                 // 1. SettingsPage (medium 900px & wide 1280px) across runtimes & appearance tabs
                 for (const width of [900, 1280]) {
                   host.style.width = width + "px";
                   host.style.height = "700px";
-                  flushSync(() =>
-                    reactRoot.render(
-                      h(SettingsPage, {
-                        activeTab: "runtimes",
-                        onTabChange: noop,
-                        onClose: noop,
-                        systemInfo: null,
-                        runtimes: sampleRuntimes,
-                        mcpServers: [],
-                        remoteHosts: [],
-                        onRemoteHostsChange: asyncNoop,
-                        remoteReady: false,
-                        onRemoteRetry: noop,
-                        bots: [],
-                        channels: [],
-                        milestones: null,
-                        onRefresh: asyncNoop,
-                        onOpenCreateBot: noop,
-                      })
-                    )
-                  );
+                  renderSettings("runtimes");
                   const bar = document.querySelector(".settings-topbar");
                   const closeBtn = bar?.querySelector(".icon-btn");
                   const barRect = bar?.getBoundingClientRect();
@@ -406,7 +554,7 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
   if (!bundle) throw new Error("Missing browser bundle");
 
   const styles = await Promise.all(
-    ["tokens.css", "styles.css", "components/agent-history.css"].map((file) =>
+    ["tokens.css", "styles.css", "components/agent-history.css", "components/ai-accounts.css"].map((file) =>
       readFile(join(root, "src", file), "utf8")
     )
   );
@@ -478,6 +626,34 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
     for (const locale of ["zh-CN", "en-US"] as const) {
       const r = result[locale];
       expect(r, `Missing report for ${locale}`).toBeTruthy();
+      const zh = locale === "zh-CN";
+      const scope = r.modelScope;
+      expect(scope.accountDescription).toMatch(zh ? /本机引擎.*无需重启.*进行中的任务.*切回原账户.*新建对话/ : /local engines.*without restarting.*Running tasks.*switch back.*new conversation/);
+      expect(scope.accountToast).toContain("Work API");
+      expect(scope.accountToast).toMatch(zh ? /下一条消息/ : /next message/);
+      expect(scope.modelHint).toMatch(zh ? /下一条消息.*会话.*优先.*Bot/ : /next message.*session model takes priority.*Bot/);
+      expect(scope.hintOverflow).toBeLessThanOrEqual(2);
+      expect(scope.modalOverflow).toBeLessThanOrEqual(2);
+      expect(scope.modalTrapsFocus).toBe(true);
+      expect(scope.apiModel).toBe("relay-model");
+      expect(scope.apiAccountActive).toBe(true);
+      expect(scope.apiToast).toMatch(zh ? /Relay fixture.*下一条消息/ : /Relay fixture.*next message/);
+      expect(scope.toastFits).toBe(true);
+      expect(scope.savedModel).toBe("fixture-model");
+      expect(scope.resetModel).toBeNull();
+      for (const toast of [scope.setToast, scope.resetToast]) {
+        expect(toast).toMatch(zh ? /下一条消息.*会话指定的模型优先/ : /next message.*Session-specific models take priority/);
+      }
+      const [primary, regular] = scope.pickerCases;
+      expect(primary.hint).toMatch(zh ? /下一条消息.*Bot 的默认模型/ : /next message.*Bot’s default model/);
+      expect(primary.resetLabel).toMatch(zh ? /账户或 CLI/ : /account or CLI/);
+      expect(regular.hint).toMatch(zh ? /仅对当前会话.*下一条消息/ : /this session.*next message/);
+      expect(regular.resetLabel).toMatch(zh ? /Bot 默认模型/ : /Bot default/);
+      expect(regular.resetPreview).toBe("bot-model");
+      for (const picker of scope.pickerCases) {
+        expect(picker.overflow).toBeLessThanOrEqual(2);
+        expect(picker.resetClearedModel).toBe(true);
+      }
 
       for (const width of [900, 1280]) {
         const s = r[`settingsRuntimes_${width}`];
