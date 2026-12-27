@@ -205,9 +205,9 @@ export function useComposerAssist({ channelId, draft, historyLoaded, isStreaming
 
   const refreshSuggestions = useCallback(() => {
     if (!channelId || !prefs.suggestions || isStreaming) return;
-    dismissUnpickedSuggestions(channelId, batch);
+    // 刷新只是换一批，不把旧候选记为 dismissed；只有「×」和发送才算明确忽略。
     void loadSuggestions(channelId, true);
-  }, [channelId, prefs.suggestions, isStreaming, batch, dismissUnpickedSuggestions, loadSuggestions]);
+  }, [channelId, prefs.suggestions, isStreaming, loadSuggestions]);
 
   const requestEnhance = useCallback(async () => {
     if (!channelId) return;

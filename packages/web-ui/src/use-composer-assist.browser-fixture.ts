@@ -129,22 +129,30 @@ async function run() {
       "A later pick should append after manual edits");
   }
 
-  for (const reset of ["dismiss", "refresh", "send"]) {
+  for (const reset of ["dismiss", "send"]) {
     await startBatch();
     click(chips()[0]);
     click(chips()[0]);
     click(chips()[0]);
     click(chips()[0]);
-    if (reset === "send") {
-      appendMessage("user");
-    } else {
-      click(action(reset === "refresh" ? 0 : 1));
-    }
+    if (reset === "send") appendMessage("user");
+    else click(action(1));
     checkFeedback();
-    if (reset === "refresh") await finishRequest();
-    else await waitForChips(0);
+    await waitForChips(0);
     assert([...chips()].every((chip) => chip.getAttribute("aria-pressed") === "false"), "Reset should clear selection");
   }
+
+  await startBatch();
+  click(chips()[0]);
+  click(chips()[0]);
+  click(chips()[0]);
+  click(chips()[0]);
+  click(action(0));
+  assert(readFeedback()[candidates[0]]?.accepted === 1, "Refreshing should keep the earlier acceptance");
+  assert(readFeedback()[candidates[1]] === undefined && readFeedback()[candidates[2]] === undefined,
+    "Refreshing should not record unpicked candidates as dismissed");
+  await finishRequest();
+  assert([...chips()].every((chip) => chip.getAttribute("aria-pressed") === "false"), "Refreshing should clear selection");
 
   await startBatch();
   click(chips()[0]);
@@ -165,7 +173,7 @@ async function run() {
   writeDraft("Typed before suggestions arrived");
   await finishRequest(requests.at(-1), 0);
   appendMessage("user");
-  assert(readFeedback()[candidates[0]]?.dismissed === 1, "Sending should skip a batch that was never shown");
+  assert(readFeedback()[candidates[0]] === undefined, "Sending should skip a batch that was never shown");
 
   await startBatch();
   click(chips()[0]);
