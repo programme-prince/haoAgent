@@ -259,4 +259,36 @@ describe("usage milestones", () => {
       db.close();
     }
   });
+
+  it("handles jump from 40亿 (40y) to 108.9亿 (105y) monotonically", () => {
+    const db = createTestDb(true);
+    try {
+      db.prepare(
+        `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, at)
+         VALUES ('m1', 'e1', 'ch1', 'b1', 'claude-sdk', 'm1', 3_200_000_000, 800_000_000, NULL, '2026-03-01T10:00:00.000Z')`
+      ).run();
+      markTokenMilestoneCelebrated(db, "40y");
+
+      db.prepare(
+        `INSERT INTO usage_external (source, session_id, cwd, project_key, model, input, output, cached, cache_write, reported_cost_usd, at, day, event_key, meta)
+         VALUES ('dsh', 'dsh:daily', '', '', 'deepseek', 6_000_000_000, 890_000_000, NULL, 0, NULL, '2026-03-06T12:00:00.000Z', '2026-03-06', 'k1', 'fold')`
+      ).run();
+
+      const res = getTokenMilestones(db);
+      expect(res.totalTokens).toBe(10_890_000_000);
+      expect(res.highestUnlockedId).toBe("105y");
+      expect(res.celebratedId).toBe("40y");
+      const byId = Object.fromEntries(res.milestones.map((m) => [m.id, m]));
+      expect(byId["10b"]).toMatchObject({ unlocked: true, achievedAt: "2026-03-06T12:00:00.000Z" });
+      expect(byId["105y"]).toMatchObject({ unlocked: true, achievedAt: "2026-03-06T12:00:00.000Z" });
+      expect(byId["110y"]).toMatchObject({ unlocked: false, achievedAt: null });
+
+      expect(markTokenMilestoneCelebrated(db, "105y")).toBe("105y");
+      expect(markTokenMilestoneCelebrated(db, "10b")).toBe("105y");
+      expect(markTokenMilestoneCelebrated(db, "40y")).toBe("105y");
+      expect(getTokenMilestones(db).celebratedId).toBe("105y");
+    } finally {
+      db.close();
+    }
+  });
 });

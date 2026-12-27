@@ -365,9 +365,10 @@ export function loadExternalUsageDetailRows(params: {
   projectFilter?: string;
 }): RawExternalDetailRow[] {
   const { db, from, to, attribute, sourceFilter, modelFilter, projectFilter } = params;
+  if (sourceFilter === "haoagent") return [];
   const clauses = ["at >= ?", "at < ?"];
   const args: Array<string | number> = [from, to];
-  if (sourceFilter && sourceFilter !== "haoagent") {
+  if (sourceFilter) {
     clauses.push("source = ?");
     args.push(sourceFilter);
   }

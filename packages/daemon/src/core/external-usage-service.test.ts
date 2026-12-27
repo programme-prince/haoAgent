@@ -386,6 +386,18 @@ describe("/api/v1/usage scope & facets integration", () => {
         hasDailyAggregates: true,
       });
 
+      // source=haoagent with scope=all must exclude external rows, details, sessions, and daily aggregates
+      const haoOnly = await (await fetch(`${daemon.baseUrl}/api/v1/usage?scope=all&source=haoagent&page=0`)).json();
+      expect(haoOnly.total).toBe(1);
+      expect(haoOnly.rows).toHaveLength(1);
+      expect(haoOnly.details).toHaveLength(1);
+      expect(haoOnly.details[0].origin).toBe("internal");
+      expect(haoOnly.sessionCounts).toEqual({
+        internal: 1,
+        external: 0,
+        sources: 1,
+      });
+
       // invalid scope returns 400
       expect((await fetch(`${daemon.baseUrl}/api/v1/usage?scope=bogus`)).status).toBe(400);
 
@@ -398,6 +410,26 @@ describe("/api/v1/usage scope & facets integration", () => {
         ["dsh", "DeepSeek Harness", 6000],
         ["claude-sdk", "Claude", 800],
       ]);
+
+      // celebrate accepts stepped IDs beyond 10b (e.g. 105y) and persists monotonically
+      const cel105 = await (
+        await fetch(`${daemon.baseUrl}/api/v1/usage/milestones/celebrate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ milestoneId: "105y" }),
+        })
+      ).json();
+      expect(cel105).toEqual({ celebratedId: "105y" });
+      const cel40 = await (
+        await fetch(`${daemon.baseUrl}/api/v1/usage/milestones/celebrate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ milestoneId: "40y" }),
+        })
+      ).json();
+      expect(cel40).toEqual({ celebratedId: "105y" });
+      const afterCel = await (await fetch(`${daemon.baseUrl}/api/v1/usage/milestones`)).json();
+      expect(afterCel.celebratedId).toBe("105y");
     } finally {
       await daemon.close();
     }

@@ -2453,7 +2453,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                 combinedRefs.push({ kind: "internal", at: r.at, row: r });
               }
             }
-            if (includeExternal && !botFilter && attributeProject) {
+            if (includeExternal && !botFilter && attributeProject && sourceFilter !== "haoagent") {
               const extRows = loadExternalUsageDetailRows({
                 db,
                 from,
@@ -2489,10 +2489,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           ).size;
           let externalSessionCount = 0;
           let hasDailyAggregates = false;
-          if (includeExternal && !botFilter && attributeProject) {
+          if (includeExternal && !botFilter && attributeProject && sourceFilter !== "haoagent") {
             const extClauses = ["at >= ?", "at < ?"];
             const extArgs: Array<string | number> = [from, to];
-            if (sourceFilter && sourceFilter !== "haoagent") {
+            if (sourceFilter) {
               extClauses.push("source = ?");
               extArgs.push(sourceFilter);
             }
