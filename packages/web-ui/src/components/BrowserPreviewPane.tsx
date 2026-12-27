@@ -255,6 +255,8 @@ export const BrowserPreviewPane = forwardRef<
   pageTitleRef.current = pageTitle;
   const editingAddressRef = useRef(editingAddress);
   editingAddressRef.current = editingAddress;
+  const syncDisplayAddressRef = useRef(syncDisplayAddress);
+  syncDisplayAddressRef.current = syncDisplayAddress;
   const onHistoryRecordRef = useRef(props.onHistoryRecord);
   onHistoryRecordRef.current = props.onHistoryRecord;
   const onMetaChangeRef = useRef(props.onMetaChange);
@@ -425,7 +427,7 @@ export const BrowserPreviewPane = forwardRef<
     const onNavigate = (event: Event) => {
       const url = (event as Event & { url?: string }).url;
       if (url && url !== "about:blank") {
-        syncDisplayAddress(url);
+        syncDisplayAddressRef.current(url);
         recordHistory(url, pageTitleRef.current);
         onHistoryRecordRef.current?.(url, pageTitleRef.current);
       }
@@ -507,7 +509,7 @@ export const BrowserPreviewPane = forwardRef<
       wv.removeEventListener("found-in-page", onFoundInPage);
       wv.removeEventListener("console-message", onConsoleMessage);
     };
-  }, [isElectron, webviewSrc, activePartition, syncDisplayAddress, recordHistory, resolveReadyWaiters]);
+  }, [isElectron, webviewSrc, activePartition, recordHistory, resolveReadyWaiters]);
 
   // Listen for iframe postMessage grabber results (web fallback)
   useEffect(() => {
@@ -1708,6 +1710,7 @@ export const BrowserPreviewPane = forwardRef<
               ref: webviewRef as unknown as React.Ref<HTMLElement>,
               src: webviewSrc,
               partition: activePartition,
+              allowpopups: "",
               className: "browser-webview",
             })
           ) : (

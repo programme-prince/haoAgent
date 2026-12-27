@@ -184,6 +184,40 @@ export function resolveExternalTarget(raw: string):
   return { kind: "url", url: parsed.href };
 }
 
+export interface GuestWindowOpenTarget {
+  id: number;
+  hostWebContents?: {
+    isDestroyed: () => boolean;
+    send: (channel: string, payload: unknown) => void;
+  } | null;
+  loadURL: (url: string) => Promise<void>;
+}
+
+/**
+ * Route guest <webview> window-open requests (target="_blank", window.open,
+ * middle/Ctrl-click) into an in-app browser tab while always denying native
+ * Electron popup windows.
+ */
+export function handleGuestWindowOpen(
+  contents: GuestWindowOpenTarget,
+  url: string,
+  disposition?: string
+): { action: "deny" } {
+  if (isAllowedBrowserExternalUrl(url)) {
+    const host = contents.hostWebContents;
+    if (host && !host.isDestroyed()) {
+      host.send("haoagent:browser-new-tab", {
+        guestId: contents.id,
+        url,
+        ...(disposition === "background-tab" ? { background: true } : {}),
+      });
+    } else {
+      void contents.loadURL(url).catch(() => {});
+    }
+  }
+  return { action: "deny" };
+}
+
 export function buildStandardBrowserUserAgent(rawUa: string): string {
   return rawUa
     .replace(/\s+haoAgent\/\S+/gi, "")
@@ -321,17 +355,9 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
         if (cleanWebContentsUa) contents.setUserAgent(cleanWebContentsUa);
       }
       contents.once("destroyed", () => disposeCdpSession(contents.id));
-      contents.setWindowOpenHandler(({ url }) => {
-        if (isAllowedBrowserExternalUrl(url)) {
-          const host = contents.hostWebContents;
-          if (host && !host.isDestroyed()) {
-            host.send("haoagent:browser-new-tab", { guestId: contents.id, url });
-          } else {
-            void contents.loadURL(url).catch(() => {});
-          }
-        }
-        return { action: "deny" };
-      });
+      contents.setWindowOpenHandler(({ url, disposition }) =>
+        handleGuestWindowOpen(contents, url, disposition)
+      );
       // Forward browser-chrome shortcuts while focus is inside the embedded guest <webview>.
       contents.on("before-input-event", (event, input) => {
         const action = matchWebviewShortcut(input);

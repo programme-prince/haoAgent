@@ -8622,13 +8622,13 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
           onDismissAuthNotice={(tabId) =>
             setBrowserAuthNoticeByTab((prev) => ({ ...prev, [tabId]: null }))
           }
-          onNewTab={(url, profileId) =>
+          onNewTab={(url, profileId, options) =>
             openBrowserTab(
               url || "",
               profileId || "default",
-              undefined,
+              options?.channelId,
               activeBrowserTabIdRef.current ? browserLayoutModeRef.current : "full",
-              { applyHomepage: !url }
+              { applyHomepage: !url, background: options?.background }
             )
           }
           onCloseTab={(tabId) => closeBrowserTab(tabId)}

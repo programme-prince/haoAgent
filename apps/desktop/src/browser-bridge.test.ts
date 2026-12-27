@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildStandardBrowserUserAgent,
+  handleGuestWindowOpen,
   isAllowedBrowserExternalUrl,
   isAllowedWebviewAttachUrl,
   matchWebviewShortcut,
@@ -71,5 +72,69 @@ describe("browser-bridge security helpers", () => {
     );
     expect(clean).not.toContain("Electron");
     expect(clean).not.toContain("haoAgent");
+  });
+
+  it("routes allowed guest window-open requests to in-app tabs while always denying native popups", () => {
+    const send = vi.fn();
+    const loadURL = vi.fn(async () => {});
+    const host = { isDestroyed: () => false, send };
+
+    expect(
+      handleGuestWindowOpen({ id: 42, hostWebContents: host, loadURL }, "https://example.com/a", "foreground-tab")
+    ).toEqual({ action: "deny" });
+    expect(send).toHaveBeenLastCalledWith("haoagent:browser-new-tab", {
+      guestId: 42,
+      url: "https://example.com/a",
+    });
+
+    expect(
+      handleGuestWindowOpen({ id: 42, hostWebContents: host, loadURL }, "http://127.0.0.1:5173/", "background-tab")
+    ).toEqual({ action: "deny" });
+    expect(send).toHaveBeenLastCalledWith("haoagent:browser-new-tab", {
+      guestId: 42,
+      url: "http://127.0.0.1:5173/",
+      background: true,
+    });
+
+    expect(
+      handleGuestWindowOpen({ id: 42, hostWebContents: host, loadURL }, "file:///D:/report.html", "new-window")
+    ).toEqual({ action: "deny" });
+    expect(send).toHaveBeenLastCalledWith("haoagent:browser-new-tab", {
+      guestId: 42,
+      url: "file:///D:/report.html",
+    });
+    expect(loadURL).not.toHaveBeenCalled();
+  });
+
+  it("falls back to same-webview loadURL if hostWebContents is missing or destroyed", () => {
+    const send = vi.fn();
+    const loadURL = vi.fn(async () => {});
+    expect(
+      handleGuestWindowOpen({ id: 7, hostWebContents: null, loadURL }, "https://example.com/fallback")
+    ).toEqual({ action: "deny" });
+    expect(loadURL).toHaveBeenCalledWith("https://example.com/fallback");
+
+    loadURL.mockClear();
+    expect(
+      handleGuestWindowOpen(
+        { id: 7, hostWebContents: { isDestroyed: () => true, send }, loadURL },
+        "https://example.com/destroyed"
+      )
+    ).toEqual({ action: "deny" });
+    expect(send).not.toHaveBeenCalled();
+    expect(loadURL).toHaveBeenCalledWith("https://example.com/destroyed");
+  });
+
+  it("blocks disallowed URLs in guest window-open requests without sending IPC or navigating", () => {
+    const send = vi.fn();
+    const loadURL = vi.fn(async () => {});
+    const host = { isDestroyed: () => false, send };
+    for (const bad of ["javascript:alert(1)", "data:text/html,<h1>x</h1>", "cmd://calc", "about:blank", ""]) {
+      expect(handleGuestWindowOpen({ id: 9, hostWebContents: host, loadURL }, bad, "foreground-tab")).toEqual({
+        action: "deny",
+      });
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(loadURL).not.toHaveBeenCalled();
   });
 });
