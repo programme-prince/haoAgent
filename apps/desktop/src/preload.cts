@@ -146,8 +146,13 @@ contextBridge.exposeInMainWorld(
 );
 
 // Expose synchronous boot context on trusted main frames (packaged file:// or local dev http://).
+// Detached session child windows never expose boot context and MUST NOT call sendSync here:
+// they have no "haoagent:boot-init" handler on their webContents, so a sync IPC would block the
+// preload forever and leave the window blank.
+const isChildWindow = process.argv.includes("--hao-child-window");
 if (
   process.isMainFrame &&
+  !isChildWindow &&
   (location.protocol === "file:" ||
     ((location.protocol === "http:" || location.protocol === "https:") &&
       (location.hostname === "127.0.0.1" || location.hostname === "localhost")))
@@ -156,7 +161,6 @@ if (
     | import("@haoagent/shared").DesktopBootInitPayload
     | null;
   if (bootInit) {
-    const isChildWindow = process.argv.includes("--hao-child-window");
     contextBridge.exposeInMainWorld("__HAOAGENT_BOOT__", {
       ...bootInit,
       isChildWindow,
