@@ -25,6 +25,7 @@ export const ZH_CN_RUNTIME_MESSAGES = {
   "runtime.modelDesc.mockDefault": "本地回显模拟器",
 
   // Install / login messages
+  "runtime.install.npmUnavailable": "未检测到可用的 npm。请安装 Node.js LTS 并重新启动 haoAgent 后重试，或在 npm 可用的终端中手动运行 npm install -g {{packageName}}。",
   "runtime.install.requiresProxy": "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
   "runtime.install.lockBusy": "检测到 CLI 自身已有更新任务正在进行（或上次更新异常中断留下了锁）。请稍候片刻重试，或在任务管理器中确认没有残留的更新进程。",
   "runtime.login.titleClaude": "Claude Code 登录",
@@ -68,6 +69,7 @@ export const EN_US_RUNTIME_MESSAGES: Record<keyof typeof ZH_CN_RUNTIME_MESSAGES,
   "runtime.modelDesc.mockDefault": "Local echo simulator",
 
   // Install / login messages
+  "runtime.install.npmUnavailable": "No working npm installation was found. Install Node.js LTS and restart haoAgent, or run npm install -g {{packageName}} manually in a terminal where npm is available.",
   "runtime.install.requiresProxy": "Verify your network or proxy (VPN) can reach Google services and try again.",
   "runtime.install.lockBusy": "Another CLI update appears to be in progress (or left a stale lock file). Wait a moment and retry, or check that no update process is still running.",
   "runtime.login.titleClaude": "Claude Code Sign-in",

@@ -46,6 +46,17 @@ describe("resolveCliCommand", () => {
     expect(res.windowsVerbatimArguments).toBeUndefined();
   });
 
+  it.skipIf(process.platform !== "win32")("unwraps a Windows npm PowerShell shim with Node on PATH", async () => {
+    const script = path.join(tmp, "cli.mjs");
+    const shim = path.join(tmp, "fixture.ps1");
+    fs.writeFileSync(script, 'console.log(process.env.ELECTRON_RUN_AS_NODE || "fixture-1.0");');
+    fs.writeFileSync(shim, '    & "$basedir/node$exe" "$basedir/cli.mjs" $args\r\n');
+    await expect(probeCliBinary("fixture", {
+      env: { ...process.env, PATH: [tmp, path.dirname(process.execPath)].join(path.delimiter), ELECTRON_RUN_AS_NODE: "1" },
+      directOnly: true,
+    })).resolves.toMatchObject({ binaryPath: shim, version: "fixture-1.0" });
+  });
+
   it("uses env-var indirection for opaque Windows wrappers and rejects dangerous characters", () => {
     if (process.platform !== "win32") return;
     const binDir = path.join(tmp, "opaque dir & more");

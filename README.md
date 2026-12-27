@@ -12,7 +12,7 @@
 
 ## 快速开始
 
-桌面端需要 Node.js 22.12.0 或更新版本，以及 pnpm 10。如果当前使用 Node.js 20，请先升级 Node.js。缺少 pnpm 或 Corepack 报 `Cannot find matching keyid` 时，运行 `npm install --global pnpm@10`。如果 npm 提示 Corepack 创建的 pnpm 命令已存在，先运行 `corepack disable pnpm`，再重试安装。
+从源码启动需要 Node.js 22.12.0 或更新版本，以及 pnpm 10。如果当前使用 Node.js 20，请先升级 Node.js。缺少 pnpm 或 Corepack 报 `Cannot find matching keyid` 时，运行 `npm install --global pnpm@10`。如果 npm 提示 Corepack 创建的 pnpm 命令已存在，先运行 `corepack disable pnpm`，再重试安装。
 
 ```bash
 # 安装依赖
@@ -53,3 +53,17 @@ pnpm dev:desktop
 # Bash / Zsh
 env -u ELECTRON_RUN_AS_NODE pnpm dev:desktop
 ```
+
+### 打包桌面端
+
+在对应系统和架构上构建。分别为 x64 和 arm64 打包，安装包会附带该目标的官方 Node.js 和 npm。
+
+```bash
+pnpm --filter @haoagent/desktop pack:win --x64
+pnpm --filter @haoagent/desktop pack:mac --arm64
+pnpm --filter @haoagent/desktop pack:linux --x64
+```
+
+已打包的桌面端可以直接安装和运行 Claude Code、Codex、OpenCode、Pi 和 ACP，无需预装系统 Node.js。使用随包 npm 新装的 CLI 位于 haoAgent 数据目录下的 `runtime/npm`。已有 npm 安装按其全局目录更新，CLI 的下载和更新仍遵循 npm 源设置。
+
+打包脚本从 Node.js 官方发布目录下载固定版本的归档，校验 SHA-256，并保留 Node.js 及 npm 的许可证。打包环境可用 `HAOAGENT_NODE_DIST_URL` 指定保留相同目录结构的镜像，或用 `HAOAGENT_NODE_ARCHIVE_DIR` 指定原版归档所在的本地目录。更新版本时同步更新 `apps/desktop/scripts/bundle-node-runtime.mjs` 中的版本和六个归档的校验和。

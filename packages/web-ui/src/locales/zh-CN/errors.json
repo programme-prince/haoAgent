@@ -168,6 +168,7 @@
     "translationUnavailable": "翻译服务暂不可用或请求受限",
     "invalidTimeRange": "时间范围无效",
     "invalidPage": "页码无效",
+    "invalidUsageScope": "用量统计范围无效",
     "dispatchPrimaryRequired": "请选择派发任务的主会话",
     "dispatchCredentialRequired": "需要当前主会话的凭据",
     "remoteProjectDesktopOnly": "请通过本机桌面主窗口添加远程项目",
@@ -577,6 +578,7 @@
       "mockDefault": "本地回显模拟器"
     },
     "install": {
+      "npmUnavailable": "未检测到可用的 npm。请安装 Node.js LTS 并重新启动 haoAgent 后重试，或在 npm 可用的终端中手动运行 npm install -g {{packageName}}。",
       "requiresProxy": "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
       "lockBusy": "检测到 CLI 自身已有更新任务正在进行（或上次更新异常中断留下了锁）。请稍候片刻重试，或在任务管理器中确认没有残留的更新进程。",
       "npmPrefixUnknown": "无法确认 CLI 路径 {{bin}} 所属的 npm 全局目录。请使用原安装方式更新，或在设置中指定由 npm 安装的 CLI 路径后重试。"

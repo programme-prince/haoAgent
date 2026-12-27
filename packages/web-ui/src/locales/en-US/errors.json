@@ -168,6 +168,7 @@
     "translationUnavailable": "Translation service is temporarily unavailable or rate-limited",
     "invalidTimeRange": "Invalid time range",
     "invalidPage": "Invalid page number",
+    "invalidUsageScope": "Invalid usage scope",
     "dispatchPrimaryRequired": "Select a primary session to dispatch tasks",
     "dispatchCredentialRequired": "Credentials from the current primary session are required",
     "remoteProjectDesktopOnly": "Add remote projects from the main desktop window",
@@ -577,6 +578,7 @@
       "mockDefault": "Local echo simulator"
     },
     "install": {
+      "npmUnavailable": "No working npm installation was found. Install Node.js LTS and restart haoAgent, or run npm install -g {{packageName}} manually in a terminal where npm is available.",
       "requiresProxy": "Verify your network or proxy (VPN) can reach Google services and try again.",
       "lockBusy": "Another CLI update appears to be in progress (or left a stale lock file). Wait a moment and retry, or check that no update process is still running.",
       "npmPrefixUnknown": "Could not determine the global npm directory for {{bin}}. Update it using its original installation method, or specify an npm-installed CLI path in settings and retry."

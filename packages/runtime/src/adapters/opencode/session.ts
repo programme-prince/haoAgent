@@ -90,10 +90,11 @@ async function spawnOpenCodeServer(params: {
   env?: Record<string, string>;
   timeoutMs?: number;
 }): Promise<OpenCodeServerConnection> {
-  const { executable } = await resolveOpenCodeExecutable(params.binary);
+  const env = { ...process.env, ...params.env };
+  const { executable } = await resolveOpenCodeExecutable(params.binary, env);
   const child = spawnCli(executable, ["serve", "--hostname", "127.0.0.1", "--port", "0"], {
     cwd: params.cwd || process.cwd(),
-    env: { ...process.env, ...params.env },
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   });
 

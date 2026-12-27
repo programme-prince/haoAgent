@@ -255,6 +255,28 @@ CREATE TABLE IF NOT EXISTS token_usage (
 CREATE INDEX IF NOT EXISTS idx_usage_at ON token_usage(at);
 CREATE INDEX IF NOT EXISTS idx_usage_channel ON token_usage(channel_id, at);
 
+CREATE TABLE IF NOT EXISTS usage_external (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    source            TEXT NOT NULL,
+    session_id        TEXT NOT NULL,
+    cwd               TEXT NOT NULL DEFAULT '',
+    project_key       TEXT NOT NULL DEFAULT '',
+    model             TEXT NOT NULL,
+    input             INTEGER NOT NULL,
+    output            INTEGER NOT NULL,
+    cached            INTEGER,
+    cache_write       INTEGER,
+    reported_cost_usd REAL,
+    at                TEXT NOT NULL,
+    day               TEXT,
+    event_key         TEXT NOT NULL,
+    meta              TEXT,
+    UNIQUE(source, session_id, event_key)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_external_at ON usage_external(at);
+CREATE INDEX IF NOT EXISTS idx_usage_external_source_at ON usage_external(source, at);
+CREATE INDEX IF NOT EXISTS idx_usage_external_project_at ON usage_external(project_key, at);
+
 CREATE TABLE IF NOT EXISTS turn_metrics (
     message_id        TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     channel_id        TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,

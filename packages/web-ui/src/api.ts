@@ -538,6 +538,12 @@ export const api = {
       method: "POST", body: JSON.stringify({ provider, target, text }), signal,
     }),
   usage: (params: URLSearchParams) => request<import("@haoagent/shared").UsageResponse>(`/api/v1/usage?${params}`),
+  usageExternalStatus: () =>
+    request<import("@haoagent/shared").ExternalUsageScanStatus>("/api/v1/usage/external/status"),
+  scanExternalUsage: () =>
+    request<import("@haoagent/shared").ExternalUsageScanStatus>("/api/v1/usage/scan", {
+      method: "POST",
+    }),
   getChannelStats: (channelId: string) =>
     request<{ stats: import("@haoagent/shared").ChannelSessionStats }>(`/api/v1/channels/${encodeURIComponent(channelId)}/stats`),
   usageMilestones: () => request<import("@haoagent/shared").TokenMilestonesResponse>("/api/v1/usage/milestones"),
