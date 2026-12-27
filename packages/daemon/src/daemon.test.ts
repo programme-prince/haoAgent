@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { setImmediate as flushImmediate } from "node:timers/promises";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
-import { parseMcpServerInput } from "@haoagent/shared";
+import { buildSharedSystemPrompt, parseMcpServerInput, USER_MEMORY_SCOPE } from "@haoagent/shared";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { ModelPricingService } from "./core/model-pricing.js";
 import { MagpieUsageResolver } from "./core/magpie-usage.js";
@@ -35,6 +35,86 @@ describe("haoAgent Daemon end-to-end", () => {
   afterEach(async () => {
     await daemon.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each(["zh-CN", "en-US"] as const)("keeps the stable system prompt prefix ahead of dynamic context in %s", async (locale) => {
+    const engine = daemon.collabEngine;
+    const bot = daemon.botRegistry.createBot({
+      id: "prefix_bot", name: "Prefix Bot", role: "Prompt tester", persona: "Stable persona fixture", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all",
+    });
+    const projectId = "proj_prefix";
+    const isolatedRoot = path.join(tmpDir, "isolated");
+    fs.mkdirSync(isolatedRoot);
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      db.prepare("INSERT INTO projects (id, name, root, preferences, sort_order) VALUES (?, 'Prefix Project', ?, '{}', 0)")
+        .run(projectId, tmpDir);
+      db.prepare("INSERT INTO projects (id, name, root, preferences, sort_order) VALUES ('proj_isolated', 'Isolated Project', ?, '{}', 1)")
+        .run(isolatedRoot);
+    } finally {
+      db.close();
+    }
+    const group = engine.createChannel({ type: "group", name: "Prompt Group", memberBotIds: [bot.id], projectId });
+    const primary = engine.createBotSession(bot.id, { runtimeType: "codex-app", projectId });
+    const child = engine.createBotSession(bot.id, { runtimeType: "codex-app", parentSessionId: primary.id });
+    const other = engine.createChannel({ type: "group", name: "Other Channel", memberBotIds: [bot.id], projectId });
+    const isolated = engine.createChannel({ type: "group", name: "Isolated Group", memberBotIds: [bot.id], projectId: "proj_isolated" });
+    const isEn = locale === "en-US";
+    const cases = [
+      { channel: group, heading: isEn ? "## Current Group Chat Context" : "## 当前协作群聊上下文", detail: "Prefix Project" },
+      { channel: primary, heading: isEn ? "## Primary Session Orchestration" : "## 主会话编排能力", detail: "dispatch_subsession" },
+      { channel: child, heading: isEn ? "## Current Session Role" : "## 当前会话角色", detail: child.name },
+    ];
+    const otherHeading = isEn ? "[Other channels active in the last 48h" : "[最近 48 小时活跃的其他频道摘要";
+    const notice = isEn
+      ? "[Hot-reload notice: long-term memory changed outside this session. Use the persona above and any long-term memory injected in this turn.]"
+      : "[增量更新通知：长期记忆 在本会话外已被更新，请以上文的人设和本轮实际注入的长期记忆为准。]";
+    const mcpHeading = isEn ? "## Self-Service Platform Configuration" : "## 平台自助配置能力";
+    const mcpEnding = isEn
+      ? "empty resource/template lists do not prove tools failed to load or that the user did not confirm."
+      : "资源或模板列表为空不能证明工具未加载，也不能据此推断用户未确认。";
+    const memoryText = "Remember the prompt fixture marker";
+    const preview = "Other channel preview fixture";
+    const assemble = (channel: typeof group) => engine["assembleSystemPrompt"](bot, channel, "Fixture query", 0, undefined, undefined, locale);
+    const before = await Promise.all(cases.map(({ channel }) => assemble(channel)));
+    const emptyPrompt = await assemble(isolated);
+    expect(emptyPrompt.split("\n\n").at(-1)).toContain(mcpEnding);
+
+    const fact = await daemon.memoryStore.saveFact(USER_MEMORY_SCOPE, {
+      text: memoryText, category: "identity", importance: 0.9, confidence: 1,
+      source: "manual", tags: [], proactive: true, alwaysInject: true,
+    });
+    await engine.postToChannel({ botId: bot.id, channelId: other.id, traceId: "trace_prefix", hopDepth: 0, issuedAt: Date.now() }, {
+      content: preview, mentions: [],
+    });
+
+    for (const [index, { channel, heading, detail }] of cases.entries()) {
+      const item = daemon.workItemStore.createItem({
+        channelId: channel.id, ownerBotId: bot.id, title: "Prompt work item", description: "", doneMeans: "Prefix is stable", linkedUrls: [],
+      });
+      const waiting = daemon.workItemStore.updateItem(item.id, { status: "waiting", waitingNote: "Fixture wait" });
+      const itemLine = `- ${item.id} (v${waiting.version}) [waiting] ${item.title}` +
+        (isEn ? " | done_means: Prefix is stable | waiting: Fixture wait" : " | 验收: Prefix is stable | 等待: Fixture wait");
+      const after = await assemble(channel);
+      expect(after.startsWith(`${buildSharedSystemPrompt(locale)}\n\n`)).toBe(true);
+      let previous = -1;
+      const markers = [
+        bot.persona, JSON.stringify(tmpDir), heading, detail, mcpHeading,
+        notice, memoryText, isEn ? "[Open work items in this channel" : "[当前频道活跃工作项", itemLine, otherHeading, preview,
+      ];
+      for (const marker of markers) {
+        const position = after.indexOf(marker, previous + 1);
+        expect(position, `${channel.type} prompt marker: ${marker}`).toBeGreaterThan(previous);
+        previous = position;
+      }
+      expect(after.split(`\n\n${notice}`)[0]).toBe(before[index].split(`\n\n${otherHeading}`)[0]);
+    }
+
+    expect(await assemble(isolated)).toContain(memoryText);
+    expect(daemon.memoryStore.deleteFact(USER_MEMORY_SCOPE, { id: fact.id })?.id).toBe(fact.id);
+    expect(await assemble(isolated)).toBe(`${emptyPrompt}\n\n${notice}`);
+    expect(await assemble(isolated)).toBe(emptyPrompt);
   });
 
   it("paginates message history by an exclusive cursor and bounds the page size", async () => {
