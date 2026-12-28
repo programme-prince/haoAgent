@@ -4,7 +4,10 @@
 export const ZH_CN_AGENT_HISTORY_ERRORS = {
   "agentHistory.desktopOnly": "请在本机桌面主窗口查看智能体会话历史。",
   "agentHistory.projectRemoved": "项目已移除，请刷新。",
-  "agentHistory.localScanOnly": "当前版本只能扫描本机项目的历史。",
+  "agentHistory.remoteHostOffline": "远程主机当前离线或未连接。连接主机后请重试。",
+  "agentHistory.remoteReadFailed": "无法读取远程会话历史。请检查连接和原始记录的访问权限后重试。",
+  "agentHistory.remoteTranscriptUnavailable": "此远程会话仅提供元数据。",
+  "agentHistory.remoteTranscriptTooLarge": "远程会话记录超过 {{limit}} MiB，无法预览。",
   "agentHistory.stopping": "会话历史服务正在关闭。",
   "agentHistory.invalidCursor": "历史分页游标无效。",
   "agentHistory.sessionMissing": "找不到这条历史会话，请刷新。",
@@ -30,7 +33,10 @@ export const ZH_CN_AGENT_HISTORY_ERRORS = {
 export const EN_US_AGENT_HISTORY_ERRORS: Record<keyof typeof ZH_CN_AGENT_HISTORY_ERRORS, string> = {
   "agentHistory.desktopOnly": "Open the main desktop window to view agent session history.",
   "agentHistory.projectRemoved": "The project was removed. Refresh this view.",
-  "agentHistory.localScanOnly": "Only local project history can be scanned.",
+  "agentHistory.remoteHostOffline": "The remote host is offline or disconnected. Connect and try again.",
+  "agentHistory.remoteReadFailed": "Could not read remote session history. Check the connection and access to the original transcript, then try again.",
+  "agentHistory.remoteTranscriptUnavailable": "This remote session only provides metadata.",
+  "agentHistory.remoteTranscriptTooLarge": "The remote transcript exceeds the {{limit}} MiB preview limit.",
   "agentHistory.stopping": "The session history service is shutting down.",
   "agentHistory.invalidCursor": "This page reference has expired. Refresh session history.",
   "agentHistory.sessionMissing": "This history session could not be found. Refresh this view.",

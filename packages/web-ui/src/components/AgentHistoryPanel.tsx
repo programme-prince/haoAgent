@@ -206,12 +206,13 @@ export function AgentHistoryPanel(props: Props) {
           className="ins-icon-btn agent-history-refresh"
           aria-label={t("agentHistory.refresh")}
           title={t("agentHistory.refresh")}
-          disabled={refreshing || (scanning && !current?.error) || remoteOffline}
+          disabled={refreshing || (scanning && !current?.error)}
           onClick={() => void refresh()}
         >
           <IconRefresh size={15} />
         </button>
       </header>
+      {refreshError && <p className="agent-history-error" role="alert">{refreshError}</p>}
       {remoteOffline ? (
         <div className="agent-history-note" role="status">
           <p>{t("agentHistory.remoteOffline")}</p>
@@ -292,7 +293,6 @@ export function AgentHistoryPanel(props: Props) {
             {!data && !current?.error && <p>{t("agentHistory.loading")}</p>}
             {data && loading && <p>{t("agentHistory.searching")}</p>}
           </div>
-          {refreshError && <p className="agent-history-error" role="alert">{refreshError}</p>}
           {current?.error && <p className="agent-history-error" role="alert">{current.error}</p>}
           {!loading && data && (
             <div className="agent-history-results" aria-busy={loadingMore}>
@@ -424,7 +424,7 @@ function SessionCard({ session, props, remoteProject, expanded, onToggle, onCach
     setActionError("");
     setAction("cache");
     try {
-      await api.clearAgentHistoryCache(session.id, signal);
+      await api.clearAgentHistoryCache(session.id, signal, props.project.id);
       if (!signal.aborted) {
         props.onToast(t("agentHistory.cacheCleared"));
         onCacheCleared();
@@ -553,7 +553,7 @@ function SessionCard({ session, props, remoteProject, expanded, onToggle, onCach
         </button>
       </div>
       {actionError && <p className="agent-history-error agent-history-card-error" role="alert">{actionError}</p>}
-      {expanded && <SessionDetails id={id} session={session} props={props} />}
+      {expanded && <SessionDetails key={session.remote ? session.updatedAt : undefined} id={id} session={session} props={props} />}
       {menuOpen && createPortal(
         <div
           ref={menuRef}
@@ -680,6 +680,7 @@ function SessionDetails({ id, session, props }: {
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState("");
   const lifetime = useRequestLifetime();
+  const projectId = props.project.id;
   const sourceAvailable = session.sourceState === "indexed";
   const resumeOnly = session.transcriptAvailable === false;
   const before = pages[0]?.nextBefore;
@@ -691,14 +692,14 @@ function SessionDetails({ id, session, props }: {
     setPages([]);
     setReading(true);
     setReadError("");
-    void api.agentHistoryMessages(session.id, signal)
+    void api.agentHistoryMessages(session.id, signal, undefined, projectId)
       .then((page) => { if (!signal.aborted) setPages([page]); })
       .catch((error) => {
         if (!signal.aborted) setReadError(errorMessage(error, t("agentHistory.transcriptError")));
       })
       .finally(() => { if (!signal.aborted) setReading(false); });
     return () => controller.abort();
-  }, [session.id, sourceAvailable, resumeOnly, t]);
+  }, [session.id, projectId, sourceAvailable, resumeOnly, t]);
 
   async function loadEarlier() {
     const signal = lifetime.current?.signal;
@@ -706,7 +707,7 @@ function SessionDetails({ id, session, props }: {
     setReading(true);
     setReadError("");
     try {
-      const page = await api.agentHistoryMessages(session.id, signal, before);
+      const page = await api.agentHistoryMessages(session.id, signal, before, projectId);
       if (!signal.aborted) setPages((current) => [page, ...current]);
     } catch (error) {
       if (!signal.aborted) setReadError(errorMessage(error, t("agentHistory.transcriptError")));
@@ -724,7 +725,7 @@ function SessionDetails({ id, session, props }: {
         <p className="agent-history-warning">{t(`agentHistory.source.${session.sourceState}`)}</p>
       )}
       {sourceAvailable && resumeOnly && (
-        <p className="agent-history-muted">{t("agentHistory.resumeOnly")}</p>
+        <p className="agent-history-muted">{t(session.remote ? "agentHistory.remoteMetadataOnly" : "agentHistory.resumeOnly")}</p>
       )}
       {session.firstPrompt && (
         <div className="agent-history-first-prompt">

@@ -3335,13 +3335,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             if (input?.freshness === "wait-until-current") {
               return sendJson(res, 200, { scan: await agentHistory.waitForCurrent(projectId) });
             }
-            return sendJson(res, 202, { scan: agentHistory.start(projectId) });
+            const scan = await agentHistory.start(projectId);
+            return sendJson(res, scan.remoteStatus ? 200 : 202, { scan });
           }
           if (historySession && !historySession[2] && req.method === "GET") {
-            return sendJson(res, 200, { session: agentHistory.detail(historySession[1]) });
+            return sendJson(res, 200, { session: await agentHistory.detail(historySession[1], param("projectId", 256)) });
           }
           if (historySession?.[2] === "/messages" && req.method === "GET") {
-            return sendJson(res, 200, await agentHistory.messages(historySession[1], integer("before", 1e9), integer("limit", 100) ?? 40));
+            return sendJson(res, 200, await agentHistory.messages(
+              historySession[1], integer("before", 1e9), integer("limit", 100) ?? 40, param("projectId", 256),
+            ));
           }
           if (historySession?.[2] === "/restore" && req.method === "POST") {
             const input = await readJsonBody(req) as Record<string, unknown> | null;
@@ -3359,7 +3362,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             }
           }
           if (historyCache && req.method === "DELETE") {
-            agentHistory.clear(historyCache[1]);
+            await agentHistory.clear(historyCache[1], param("projectId", 256));
             return sendJson(res, 200, { deleted: true });
           }
           return sendError(res, req, 405, "agentHistory.invalidOperation", undefined, resolveRequestLocale(req));

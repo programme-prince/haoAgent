@@ -432,17 +432,21 @@ export const api = {
     request<{ scan: AgentHistoryScan }>(`/api/v1/projects/${encodeURIComponent(projectId)}/agent-history/scan`, {
       method: "POST", body: JSON.stringify(input), signal,
     }),
-  agentHistoryMessages: (sessionId: string, signal: AbortSignal, before?: number) => {
+  agentHistoryMessages: (sessionId: string, signal: AbortSignal, before?: number, projectId?: string) => {
     const params = new URLSearchParams({ limit: "40" });
     if (before !== undefined) params.set("before", String(before));
+    if (projectId) params.set("projectId", projectId);
     return request<AgentHistoryTranscript>(`/api/v1/agent-history/${encodeURIComponent(sessionId)}/messages?${params}`, { signal });
   },
   restoreAgentHistory: (sessionId: string, input: { projectId: string; botId: string; worktreePath?: string }, signal: AbortSignal) =>
     request<{ channel: ChannelRecord }>(`/api/v1/agent-history/${encodeURIComponent(sessionId)}/restore`, {
       method: "POST", body: JSON.stringify(input), signal,
     }),
-  clearAgentHistoryCache: (sessionId: string, signal: AbortSignal) =>
-    request<unknown>(`/api/v1/agent-history/cache/${encodeURIComponent(sessionId)}`, { method: "DELETE", signal }),
+  clearAgentHistoryCache: (sessionId: string, signal: AbortSignal, projectId: string) =>
+    request<unknown>(
+      `/api/v1/agent-history/cache/${encodeURIComponent(sessionId)}?${new URLSearchParams({ projectId })}`,
+      { method: "DELETE", signal },
+    ),
   searchMessages: (input: MessageSearch, signal: AbortSignal) => request<{ hits: MessageHit[]; more: boolean }>("/api/v1/messages/search", {
     method: "POST", body: JSON.stringify(input), signal,
   }),

@@ -54,7 +54,10 @@
   "agentHistory": {
     "desktopOnly": "Open the main desktop window to view agent session history.",
     "projectRemoved": "The project was removed. Refresh this view.",
-    "localScanOnly": "Only local project history can be scanned.",
+    "remoteHostOffline": "The remote host is offline or disconnected. Connect and try again.",
+    "remoteReadFailed": "Could not read remote session history. Check the connection and access to the original transcript, then try again.",
+    "remoteTranscriptUnavailable": "This remote session only provides metadata.",
+    "remoteTranscriptTooLarge": "The remote transcript exceeds the {{limit}} MiB preview limit.",
     "stopping": "The session history service is shutting down.",
     "invalidCursor": "This page reference has expired. Refresh session history.",
     "sessionMissing": "This history session could not be found. Refresh this view.",

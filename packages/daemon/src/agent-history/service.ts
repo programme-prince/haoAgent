@@ -13,7 +13,9 @@ import {
 import { listRegisteredWorktrees } from "../core/git-workspace.js";
 import { canonicalDirectory, includesDirectory } from "./paths.js";
 import { HistoryReadError, withHistoryReader } from "./reader.js";
-import { RemoteHistoryScanner, type RemoteHistoryGateway } from "./remote-scanner.js";
+import {
+  REMOTE_TRANSCRIPT_LIMIT_MIB, RemoteHistoryScanner, RemoteTranscriptError, type RemoteHistoryGateway,
+} from "./remote-scanner.js";
 import { resolveHistoryHome, type HistorySource, type SourceSession } from "./sources.js";
 
 const NATIVE_RUNTIMES = {
@@ -169,7 +171,7 @@ export class AgentHistoryService {
     return this.remoteScannerInstance.scanner;
   }
 
-  private async listRemote(project: Project, options: ListQuery, force = false): Promise<AgentHistoryList> {
+  private async listRemote(project: Project, options: ListQuery): Promise<AgentHistoryList> {
     const hostId = project.host_id!;
     const scanner = this.getRemoteScanner();
     if (!scanner) {
@@ -181,7 +183,7 @@ export class AgentHistoryService {
         hostId,
       };
     }
-    const result = await scanner.scan(hostId, project.id, { force });
+    const result = await scanner.scan(hostId);
     if (result.status === "host_offline" || result.status === "remote_offline") {
       return {
         sessions: [],
@@ -231,7 +233,7 @@ export class AgentHistoryService {
     const page = items.slice(0, options.limit);
     const tail = page.at(-1);
     return {
-      sessions: page,
+      sessions: page.map(session => ({ ...session, projectId: project.id })),
       nextCursor: tail && items.length > page.length ? encodeHistoryCursor(tail.updatedAt, tail.id) : undefined,
       scan: result.scan,
       remote: true,
@@ -267,8 +269,19 @@ export class AgentHistoryService {
     };
   }
 
-  start(projectId: string): AgentHistoryScan {
-    if (this.project(projectId).host_id) throw AgentHistoryError.coded(409, "agentHistory.localScanOnly");
+  async start(projectId: string): Promise<AgentHistoryScan> {
+    const project = this.project(projectId);
+    if (project.host_id) return this.refreshRemote(project.host_id);
+    return this.startLocal();
+  }
+
+  private async refreshRemote(hostId: string): Promise<AgentHistoryScan> {
+    const result = await this.getRemoteScanner()?.scan(hostId, { force: true });
+    if (!result) return { ...IDLE, status: "partial", errors: 1, remoteOffline: true, remoteStatus: "host_offline" };
+    return { ...result.scan, remoteStatus: result.status };
+  }
+
+  private startLocal(): AgentHistoryScan {
     if (this.active) return this.scanStatus();
     const startedAt = new Date().toISOString();
     const finishedAt = this.scanStatus().finishedAt;
@@ -296,12 +309,8 @@ export class AgentHistoryService {
 
   async waitForCurrent(projectId: string) {
     const project = this.project(projectId);
-    if (project.host_id) {
-      const scanner = this.getRemoteScanner();
-      if (!scanner) return IDLE;
-      return (await scanner.scan(project.host_id, project.id, { force: true })).scan;
-    }
-    this.start(projectId);
+    if (project.host_id) return this.refreshRemote(project.host_id);
+    this.startLocal();
     const timer = new AbortController();
     try {
       await Promise.race([this.active, delay(12_000, undefined, { signal: timer.signal, ref: false })]);
@@ -557,16 +566,46 @@ export class AgentHistoryService {
     };
   }
 
-  private session(id: string): SessionRow {
+  private session(id: string): SessionRow | undefined {
     this.assertOpen();
-    const row = this.db.prepare(`SELECT ${sessionColumns},
+    return this.db.prepare(`SELECT ${sessionColumns},
       COALESCE((SELECT c.archived FROM channels c WHERE c.id = ${resolvedChannelId}), 0) AS channel_archived
       ${sessionFrom} WHERE s.id=? ORDER BY ${sessionOrder} LIMIT 1`).get(id) as SessionRow | undefined;
-    if (!row) throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
-    return row;
   }
 
-  detail(id: string) { return record(this.session(id)); }
+  private async remoteSession(id: string, projectId?: string) {
+    const project = projectId ? this.project(projectId) : undefined;
+    const hosts = project
+      ? (project.host_id ? [project.host_id] : [])
+      : this.db.prepare("SELECT DISTINCT host_id FROM projects WHERE host_id IS NOT NULL ORDER BY host_id")
+        .all().map(row => String(row.host_id));
+    const scanner = this.getRemoteScanner();
+    if (scanner) {
+      for (const hostId of hosts) {
+        const session = scanner.find(hostId, id);
+        if (session) return { hostId, scanner, session: { ...session, projectId } };
+      }
+      // IDs are host-scoped hashes. A project narrows a cold lookup to its host.
+      for (const hostId of hosts) {
+        const result = await scanner.scan(hostId);
+        this.assertOpen();
+        const session = scanner.find(hostId, id);
+        if (session) return { hostId, scanner, session: { ...session, projectId } };
+        if (project && result.status !== "available") {
+          if (result.status === "error") throw AgentHistoryError.coded(502, "agentHistory.remoteReadFailed");
+          throw AgentHistoryError.coded(503, "agentHistory.remoteHostOffline");
+        }
+      }
+    } else if (project?.host_id) {
+      throw AgentHistoryError.coded(503, "agentHistory.remoteHostOffline");
+    }
+    throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
+  }
+
+  async detail(id: string, projectId?: string) {
+    const local = this.session(id);
+    return local ? record(local) : (await this.remoteSession(id, projectId)).session;
+  }
 
   private async read(row: SessionRow, before: number | undefined, limit: number): Promise<AgentHistoryTranscript> {
     if (row.state === "missing") throw AgentHistoryError.coded(409, "agentHistory.transcriptMissing");
@@ -596,14 +635,44 @@ export class AgentHistoryService {
     }
   }
 
-  async messages(id: string, before: number | undefined, limit: number): Promise<AgentHistoryTranscript> {
-    const page = await this.read(this.session(id), before, limit);
+  private async readRemote(id: string, before: number | undefined, limit: number, projectId?: string) {
+    if (this.previewReaders >= 4 || this.stopping) throw AgentHistoryError.coded(429, "agentHistory.transcriptBusy");
+    this.previewReaders++;
+    try {
+      const { hostId, scanner, session } = await this.remoteSession(id, projectId);
+      const source = await scanner.readTranscript(hostId, id, this.shutdown.signal);
+      return await withHistoryReader(call => call<AgentHistoryTranscript>({
+        type: "readRemote", ...source, providerSessionId: session.providerSessionId, before, limit,
+      }), this.shutdown.signal);
+    } catch (error) {
+      if (error instanceof AgentHistoryError) throw error;
+      if (error instanceof RemoteTranscriptError) {
+        switch (error.reason) {
+          case "unavailable": throw AgentHistoryError.coded(409, "agentHistory.remoteTranscriptUnavailable");
+          case "offline": throw AgentHistoryError.coded(503, "agentHistory.remoteHostOffline");
+          case "missing": throw AgentHistoryError.coded(409, "agentHistory.transcriptMissing");
+          case "tooLarge": throw AgentHistoryError.coded(413, "agentHistory.remoteTranscriptTooLarge", { limit: REMOTE_TRANSCRIPT_LIMIT_MIB });
+        }
+      }
+      throw AgentHistoryError.coded(502, "agentHistory.remoteReadFailed");
+    } finally {
+      this.previewReaders--;
+    }
+  }
+
+  async messages(id: string, before: number | undefined, limit: number, projectId?: string): Promise<AgentHistoryTranscript> {
+    const local = this.session(id);
+    const page = local ? await this.read(local, before, limit) : await this.readRemote(id, before, limit, projectId);
     return { ...page, messages: page.messages.map(message => ({ ...message, content: publicText(message.content, 8_000) ?? "" })) };
   }
 
-  clear(id: string) {
+  async clear(id: string, projectId?: string) {
+    if (!this.session(id)) {
+      const { hostId, scanner } = await this.remoteSession(id, projectId);
+      scanner.invalidate(hostId);
+      return;
+    }
     if (this.active) throw AgentHistoryError.coded(409, "agentHistory.scanInProgress");
-    this.session(id);
     this.db.prepare(`UPDATE external_agent_sources SET fingerprint='' WHERE path IN
       (SELECT source_path FROM external_agent_sessions WHERE id=?)`).run(id);
     this.db.prepare("DELETE FROM external_agent_sessions WHERE id=?").run(id);
@@ -613,6 +682,7 @@ export class AgentHistoryService {
     const project = this.project(projectId);
     if (project.host_id) throw AgentHistoryError.coded(409, "agentHistory.localRestoreOnly");
     const row = this.session(id);
+    if (!row) throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
     if (row.project_id !== projectId || !row.cwd || !row.canonical_cwd) {
       throw AgentHistoryError.coded(409, "agentHistory.cwdUnavailable");
     }

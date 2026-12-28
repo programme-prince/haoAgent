@@ -1,14 +1,15 @@
 import { parentPort } from "node:worker_threads";
 import {
-  discoverHistorySources, readHistoryMessages, scanHistorySource,
-  type HistorySource, type SourceAgent,
+  discoverHistorySources, readHistoryMessages, readRemoteJsonlMessages, scanHistorySource,
+  type HistorySource, type JsonlHistoryAgent, type SourceAgent,
 } from "./sources.js";
 
 export type HistoryWorkerRequest =
   | { type: "discover"; agent: SourceAgent; env?: NodeJS.ProcessEnv }
   | { type: "next" }
   | { type: "scan"; source: HistorySource; env?: NodeJS.ProcessEnv }
-  | { type: "read"; source: HistorySource; providerSessionId: string; before?: number; limit: number; env?: NodeJS.ProcessEnv };
+  | { type: "read"; source: HistorySource; providerSessionId: string; before?: number; limit: number; env?: NodeJS.ProcessEnv }
+  | { type: "readRemote"; agent: JsonlHistoryAgent; basename: string; content: Uint8Array; providerSessionId: string; before?: number; limit: number };
 
 let discovery: AsyncIterator<HistorySource> | undefined;
 
@@ -24,6 +25,8 @@ async function handle(request: HistoryWorkerRequest) {
       return scanHistorySource(request.source, request.env);
     case "read":
       return readHistoryMessages(request.source, request.providerSessionId, request.before, request.limit, request.env);
+    case "readRemote":
+      return readRemoteJsonlMessages(request.agent, request.basename, request.content, request.providerSessionId, request.before, request.limit);
   }
 }
 

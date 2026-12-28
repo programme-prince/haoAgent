@@ -20,7 +20,7 @@ export interface ExternalAgentSessionRecord {
   totalTokens?: number;
   sourceState: "indexed" | "missing" | "unreadable";
   supportsNativeResume: boolean;
-  /** False when the adapter only exposes session metadata (resume-only, no readable transcript). */
+  /** False when the adapter only exposes session metadata. */
   transcriptAvailable?: boolean;
   /** Local desktop-only path to the backing session file/log. Omitted for remote sessions. */
   sourcePath?: string;
@@ -38,6 +38,7 @@ export interface AgentHistoryScan {
   agentErrors?: Array<{ agent: ExternalAgentName; errors: number }>;
   finishedAt?: string;
   remoteOffline?: boolean;
+  remoteStatus?: AgentHistoryRemoteStatus;
 }
 
 export interface AgentHistoryList {
