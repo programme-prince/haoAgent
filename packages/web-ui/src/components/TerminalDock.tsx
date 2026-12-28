@@ -51,6 +51,16 @@ import { matchShortcutEvent, resolveShortcutChord } from "../shortcuts/registry.
 import { IconBook, IconBot, IconChat, IconZap, IconSettings, IconShield, IconColumns, IconChevronUp, IconChevronDown, IconClose, IconMinus, IconPlus, IconSearch, IconTerminal, IconTrash, ShellBrandIcon } from "../icons.js";
 import "./terminal.css";
 
+export function terminalSelectionTheme(dark: boolean, color: (name: string) => string) {
+  return dark
+    ? {
+        selectionBackground: color("accent-soft"),
+        selectionForeground: color("primary"),
+        selectionInactiveBackground: color("accent-soft"),
+      }
+    : { selectionBackground: color("accent-ring") };
+}
+
 function appearance(node: HTMLElement, { dark, font, size }: TerminalPreferences["value"]) {
   const styles = getComputedStyle(node);
   const color = (name: string) => styles.getPropertyValue(`--color-${name}`).trim();
@@ -60,7 +70,7 @@ function appearance(node: HTMLElement, { dark, font, size }: TerminalPreferences
     fontSize: size,
     theme: {
       background: color(dark ? "primary" : "surface"), foreground: color(dark ? "surface" : "primary"),
-      cursor: color(dark ? "usage-jade" : "accent"), selectionBackground: color(dark ? "glass-border-subtle" : "accent-ring"),
+      cursor: color(dark ? "usage-jade" : "accent"), ...terminalSelectionTheme(dark, color),
       black: color("primary"), red: color(dark ? "error-border" : "error"), green: color(dark ? "usage-leaf" : "success"),
       yellow: color(dark ? "revision-border" : "warning"), blue: color("unread"), magenta: color("effort-purple"),
       cyan: color(dark ? "usage-jade" : "accent"), white: color("surface-active"), brightBlack: color("secondary"),
