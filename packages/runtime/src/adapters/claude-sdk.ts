@@ -722,7 +722,7 @@ async function probeClaudeLiveModels(executable?: string, env?: Record<string, s
   }
 }
 
-async function readClaudeLocalModels(executable?: string, env?: Record<string, string>): Promise<RuntimeModelOption[]> {
+export async function readClaudeLocalModels(executable?: string, env?: Record<string, string>): Promise<RuntimeModelOption[]> {
   const claudeConfigDir = env?.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
   const customModels = await fetchManagedCustomApiModels("claude-sdk", claudeConfigDir, {
     fallbackDefaultModel: env?.ANTHROPIC_MODEL,
@@ -790,7 +790,9 @@ async function readClaudeLocalModels(executable?: string, env?: Record<string, s
         env?: Record<string, string>;
       };
 
-      defaultModel = typeof cfg.model === "string" ? cfg.model.trim() : "";
+      const cfgEnvModel =
+        typeof cfg.env?.ANTHROPIC_MODEL === "string" ? cfg.env.ANTHROPIC_MODEL.trim() : "";
+      defaultModel = cfgEnvModel || (typeof cfg.model === "string" ? cfg.model.trim() : "");
       defaultEffort = normalizeReasoningEffort(cfg.effortLevel, { canonicalizeAliases: true });
       gatewayBaseUrl = cfg.env?.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_BASE_URL;
 

@@ -40,8 +40,6 @@ import { WebSocketServer, type WebSocket } from "ws";
 import {
   AI_ACCOUNT_PROVIDERS,
   AiAccountProviderSchema,
-  ConfirmAiSystemWriteInputSchema,
-  ImportCcSwitchProviderInputSchema,
   AnswerWorkItemInputSchema,
   BatchPrivatizeInputSchema,
   CelebrateTokenMilestoneInputSchema,
@@ -58,19 +56,12 @@ import {
   DispatchTaskSchema,
   EditFactInputSchema,
   GrantPrivateMemoryInputSchema,
-  ReorderAiAccountsInputSchema,
   ResolveCandidateInputSchema,
   RevokePrivacyGrantsInputSchema,
   SaveExperienceInputSchema,
   SaveFactInputSchema,
   SearchMemoriesInputSchema,
-  SelectAiAccountInputSchema,
   SetFactPrivacyInputSchema,
-  StartAiAccountLoginInputSchema,
-  TestCustomApiConnectionInputSchema,
-  UpdateAiAccountInputSchema,
-  UpsertCustomApiAccountInputSchema,
-  UpdateAiAccountsSettingsInputSchema,
   UpdateFactQualityInputSchema,
   USER_MEMORY_SCOPE,
   botMemoryScope,
@@ -111,7 +102,6 @@ import {
   UpdateChannelInputSchema,
   UpdateGlobalMcpInputSchema,
   UpdateWorkItemInputSchema,
-  type AiAccountModelSyncSummary,
   type AiAccountProvider,
   type AiAccountsSnapshot,
   type AiProviderAccountGroup,
@@ -1223,12 +1213,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   let sshGatewayRef: SshGateway | undefined;
   const agentHistory = new AgentHistoryService(
     db,
-    type => aiAccountStore.getLaunchEnvForRuntime(type),
+    () => undefined,
     { remoteSsh: () => sshGatewayRef },
   );
-  runtimeManager.setRuntimeEnvResolver((type) => aiAccountStore.getLaunchEnvForRuntime(type));
-  runtimeManager.setBeforeCreateSession((type) => aiAccountStore.ensureActiveAccountReady(type));
-  const pendingAccountLogins = new Map<string, { accountId?: string; isNew: boolean; finalized?: boolean }>();
   const reviewing = new Set<string>();
   /** 建议与增强分开计数，避免自动生成的建议挡住用户手动触发的 Ctrl+J。 */
   const assistingSuggestions = new Set<string>();
@@ -1286,141 +1273,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     aiAccountStore,
     antigravityUsage
   );
-  aiAccountStore.setActiveRuntimeChecker((provider) => collabEngine.hasActiveTurnsForRuntime(provider));
-  const runtimeCatalogCache = new Map<string, RuntimeModelOption[]>();
-  const RUNTIME_CATALOG_CACHE_MAX = 64;
-  const setCachedCatalog = (key: string, models: RuntimeModelOption[]) => {
-    if (runtimeCatalogCache.has(key)) runtimeCatalogCache.delete(key);
-    runtimeCatalogCache.set(key, models);
-    while (runtimeCatalogCache.size > RUNTIME_CATALOG_CACHE_MAX) {
-      const oldest = runtimeCatalogCache.keys().next().value;
-      if (oldest === undefined) break;
-      runtimeCatalogCache.delete(oldest);
-    }
-  };
-  const previousAccountState = new Map<
-    AiAccountProvider,
-    { fingerprint: string; isCustomApi: boolean; endpointHost?: string }
-  >();
+  const previousAccountFingerprints = new Map<AiAccountProvider, string>();
   for (const p of AI_ACCOUNT_PROVIDERS) {
-    const h = aiAccountStore.getActiveAccountModelHint(p);
-    previousAccountState.set(p, {
-      fingerprint: h.fingerprint,
-      isCustomApi: h.isCustomApi,
-      endpointHost: h.endpointHost,
-    });
+    previousAccountFingerprints.set(p, aiAccountStore.getActiveAccountModelHint(p).fingerprint);
   }
-  const inFlightAccountModelRefreshes = new Map<
-    AiAccountProvider,
-    { epoch: number; fingerprint: string; promise: Promise<RuntimeModelOption[] | null> }
-  >();
-  const scheduleTargetedRuntimeRefresh = (
-    provider: AiAccountProvider,
-    fingerprint: string
-  ): Promise<RuntimeModelOption[] | null> => {
-    const epoch = runtimeManager.getRuntimeEpoch(provider);
-    const existing = inFlightAccountModelRefreshes.get(provider);
-    if (existing && existing.epoch === epoch && existing.fingerprint === fingerprint) {
-      return existing.promise;
-    }
-    const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
-    const promise = runtimeManager
-      .refreshRuntimeHealth(provider, overrides[provider], {
-        forceRefresh: true,
-        checkUpdates: false,
-      })
-      .then(({ info, stale }) => {
-        if (daemonClosing || stale) return null;
-        if (runtimeManager.getRuntimeEpoch(provider) !== epoch) return null;
-        if (aiAccountStore.getActiveAccountModelHint(provider).fingerprint !== fingerprint) {
-          return null;
-        }
-        const models = info.available && Array.isArray(info.models) ? info.models : [];
-        if (models.length > 0) {
-          setCachedCatalog(`${provider}:${fingerprint}`, models);
-          collabEngine.clearAccountModelsPending(provider);
-          collabEngine.reconcileModelsForProvider(provider, {
-            knownModelIds: models.map((m) => m.id),
-            quickModels: models,
-            forceReset: false,
-            catalogReady: true,
-          });
-        }
-        eventBus.emit("*", "runtimes", {
-          type: "runtimes.updated",
-          reason: "account-switch",
-          types: [provider],
-        });
-        return models.length > 0 ? models : null;
-      })
-      .catch(() => null)
-      .finally(() => {
-        if (inFlightAccountModelRefreshes.get(provider)?.promise === promise) {
-          inFlightAccountModelRefreshes.delete(provider);
-        }
-      });
-    inFlightAccountModelRefreshes.set(provider, { epoch, fingerprint, promise });
-    return promise;
-  };
-  const handleProviderAccountChanged = (
-    provider: AiAccountProvider,
-    _reason: string
-  ): AiAccountModelSyncSummary => {
-    const prev = previousAccountState.get(provider);
-    const hint = aiAccountStore.getActiveAccountModelHint(provider);
-    previousAccountState.set(provider, {
-      fingerprint: hint.fingerprint,
-      isCustomApi: hint.isCustomApi,
-      endpointHost: hint.endpointHost,
-    });
-    const cachedModels = runtimeCatalogCache.get(`${provider}:${hint.fingerprint}`);
-    const hasCachedCatalog = Boolean(cachedModels && cachedModels.length > 0);
-    const effectiveQuickModels = hasCachedCatalog ? cachedModels! : hint.quickModels;
-    const kindChanged = Boolean(prev && prev.isCustomApi !== hint.isCustomApi);
-    const endpointChanged = Boolean(
-      prev && prev.endpointHost !== hint.endpointHost && (prev.endpointHost || hint.endpointHost)
-    );
-    const forceReset = effectiveQuickModels.length === 0 && (kindChanged || endpointChanged);
-
-    runtimeManager.prepareForAccountSwitch(provider, {
-      quickModels: effectiveQuickModels,
-      clearAuth: true,
-      authStatus: hint.isCustomApi ? "configured" : "unknown",
-    });
-    const modelSync = collabEngine.reconcileModelsForProvider(provider, {
-      knownModelIds: effectiveQuickModels.map((m) => m.id),
-      quickModels: effectiveQuickModels,
-      forceReset,
-      catalogReady: hasCachedCatalog || hint.knownModelIds.length > 0,
-      fallbackDefaultModel: hint.defaultModel,
-    });
-    if (hasCachedCatalog) {
-      collabEngine.clearAccountModelsPending(provider);
-    } else {
-      collabEngine.markAccountModelsPending(provider);
-    }
-    if (!daemonClosing) {
-      void scheduleTargetedRuntimeRefresh(provider, hint.fingerprint);
-    }
-    return modelSync;
-  };
-  collabEngine.setAccountChangeHandler(handleProviderAccountChanged);
-  collabEngine.setAccountModelsVerifier(async (provider, timeoutMs) => {
-    const hint = aiAccountStore.getActiveAccountModelHint(provider);
-    const refreshPromise = scheduleTargetedRuntimeRefresh(provider, hint.fingerprint);
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      return await Promise.race([
-        refreshPromise,
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), timeoutMs);
-          timer.unref?.();
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  });
   collabEngine.conversationSearch.startBackgroundBackfill();
   externalUsage.warmInBackground();
   const githubReader = options.githubReader ?? readGitHub;
@@ -3174,38 +3030,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return;
       }
 
-      // ── AI 账户多账号管理 API ──
+      // ── AI 账户只读查询与额度刷新 API（应用内切换/管理已禁用，统一由 cc-switch / magpie 切换）──
       if (pathname === "/api/v1/ai-accounts" && req.method === "GET") {
         const snapshot = await aiAccountStore.getSnapshot({ useCachedNative: url.searchParams.get("refresh") === "external" });
         sendJson(res, 200, snapshot);
-        return;
-      }
-
-      if (pathname === "/api/v1/ai-accounts/cc-switch" && req.method === "GET") {
-        sendJson(res, 200, { providers: aiAccountStore.listCcSwitchProviders() });
-        return;
-      }
-
-      if (pathname === "/api/v1/ai-accounts/cc-switch/import" && req.method === "POST") {
-        const input = ImportCcSwitchProviderInputSchema.parse(await readJsonBody(req));
-        const account = await aiAccountStore.importCcSwitchProvider(input);
-        eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider: account.provider, reason: "cc-switch-import" });
-        sendJson(res, 201, { accountId: account.id });
-        return;
-      }
-
-      const systemWriteMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/([^/]+)\/system-write(\/preview)?$/);
-      if (systemWriteMatch && req.method === "POST") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(systemWriteMatch[1]));
-        const accountId = decodeURIComponent(systemWriteMatch[2]);
-        if (systemWriteMatch[3]) {
-          sendJson(res, 200, aiAccountStore.prepareSystemWrite(provider, accountId));
-          return;
-        }
-        const { confirmation } = ConfirmAiSystemWriteInputSchema.parse(await readJsonBody(req));
-        const result = aiAccountStore.writeSystemDefault(provider, accountId, confirmation);
-        aiAccountWatcher?.systemConfigWritten();
-        sendJson(res, 200, result);
         return;
       }
 
@@ -3221,281 +3049,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return;
       }
 
-      if (pathname === "/api/v1/ai-accounts/settings" && req.method === "PATCH") {
-        const patch = UpdateAiAccountsSettingsInputSchema.parse(await readJsonBody(req));
-        aiAccountStore.updateSettings(patch);
-        const snapshot = await aiAccountStore.getSnapshot();
-        eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "settings" });
+      const accQuotaMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/quota$/);
+      if (accQuotaMatch && req.method === "POST") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accQuotaMatch[1]));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const parsedBody = (body && typeof body === "object" ? body : {}) as {
+          accountId?: string | null;
+          force?: boolean;
+        };
+        const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+        const snapshot = await aiAccountStore.refreshQuota(provider, {
+          accountId: parsedBody.accountId,
+          force: parsedBody.force !== false,
+          binaryOverrides: overrides,
+        });
+        eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "quota" });
         sendJson(res, 200, snapshot);
         return;
       }
 
-      const accLoginStatusMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/login\/status$/);
-      if (accLoginStatusMatch && req.method === "GET") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accLoginStatusMatch[1]));
-        const login = runtimeManager.getLoginStatus(provider);
-        const pending = pendingAccountLogins.get(provider);
-        let finalizedAccount = null;
-        if (login?.status === "success" && pending && !pending.finalized) {
-          pending.finalized = true;
-          try {
-            finalizedAccount = await aiAccountStore.finalizeAccountLogin(provider, pending.accountId);
-            const modelSync = handleProviderAccountChanged(provider, "login-completed");
-            eventBus.emit("*", "ai-accounts", {
-              type: "accounts.updated",
-              provider,
-              activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-              reason: "login-completed",
-              modelSync,
-            });
-          } catch {
-            // Let user see snapshot/errors on next refresh
-          }
-        }
-        sendJson(res, 200, {
-          login: login ? { ...login, provider, accountId: login.accountId ?? pending?.accountId } : null,
-          account: finalizedAccount,
-        });
-        return;
-      }
-
-      const accLoginCancelMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/login\/cancel$/);
-      if (accLoginCancelMatch && req.method === "POST") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accLoginCancelMatch[1]));
-        const result = runtimeManager.cancelLogin(provider);
-        const pending = pendingAccountLogins.get(provider);
-        if (pending?.isNew && pending.accountId) {
-          aiAccountStore.cleanupCancelledStub(provider, pending.accountId);
-        }
-        pendingAccountLogins.delete(provider);
-        sendJson(res, 200, result);
-        return;
-      }
-
-      const accProviderActionMatch = pathname.match(
-        /^\/api\/v1\/ai-accounts\/([^/]+)\/(login|select|import-current|reorder|quota)$/
-      );
-      if (accProviderActionMatch && req.method === "POST") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accProviderActionMatch[1]));
-        const action = accProviderActionMatch[2];
-        const body = await readJsonBody(req).catch(() => ({}));
-
-        if (action === "quota") {
-          const parsedBody = (body && typeof body === "object" ? body : {}) as {
-            accountId?: string | null;
-            force?: boolean;
-          };
-          const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
-          const snapshot = await aiAccountStore.refreshQuota(provider, {
-            accountId: parsedBody.accountId,
-            force: parsedBody.force !== false,
-            binaryOverrides: overrides,
-          });
-          eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "quota" });
-          sendJson(res, 200, snapshot);
-          return;
-        }
-
-        if (action === "login") {
-          const parsed = StartAiAccountLoginInputSchema.parse(body);
-          const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
-          const prepared = aiAccountStore.prepareAccountForLogin(provider, {
-            accountId: parsed.accountId,
-            displayName: parsed.displayName,
-          });
-          pendingAccountLogins.set(provider, {
-            accountId: prepared.account?.id,
-            isNew: prepared.isNew,
-            finalized: false,
-          });
-          const loginResult = await runtimeManager.launchLogin(provider, overrides[provider], {
-            mode: parsed.mode,
-            env: prepared.env,
-            accountId: prepared.account?.id,
-          });
-          if (loginResult.status === "success") {
-            const pending = pendingAccountLogins.get(provider);
-            if (pending && !pending.finalized) {
-              pending.finalized = true;
-              await aiAccountStore.finalizeAccountLogin(provider, prepared.account?.id).catch(() => {});
-              const modelSync = handleProviderAccountChanged(provider, "login-completed");
-              eventBus.emit("*", "ai-accounts", {
-                type: "accounts.updated",
-                provider,
-                activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-                reason: "login-completed",
-                modelSync,
-              });
-            }
-          }
-          sendJson(res, loginResult.ok ? 200 : 500, {
-            ...loginResult,
-            provider,
-            accountId: prepared.account?.id,
-          });
-          return;
-        }
-
-        if (action === "select") {
-          const parsed = SelectAiAccountInputSchema.parse(body);
-          await aiAccountStore.selectAccount(provider, parsed.accountId);
-          const modelSync = handleProviderAccountChanged(provider, "selected");
-          eventBus.emit("*", "ai-accounts", {
-            type: "accounts.updated",
-            provider,
-            activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-            reason: "selected",
-            modelSync,
-          });
-          const snapshot = await aiAccountStore.getSnapshot({
-            useCachedNative: provider !== "antigravity",
-          });
-          sendJson(res, 200, { ...snapshot, modelSync });
-          return;
-        }
-
-        if (action === "import-current") {
-          const account = await aiAccountStore.importCurrentAccount(provider);
-          const modelSync = handleProviderAccountChanged(provider, "imported");
-          eventBus.emit("*", "ai-accounts", {
-            type: "accounts.updated",
-            provider,
-            activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-            reason: "imported",
-            modelSync,
-          });
-          const snapshot = await aiAccountStore.getSnapshot({
-            useCachedNative: provider !== "antigravity",
-          });
-          sendJson(res, 200, { account, snapshot: { ...snapshot, modelSync } });
-          return;
-        }
-
-        if (action === "reorder") {
-          const parsed = ReorderAiAccountsInputSchema.parse(body);
-          aiAccountStore.reorderAccounts(provider, parsed.accountIds);
-          eventBus.emit("*", "ai-accounts", {
-            type: "accounts.updated",
-            provider,
-            reason: "reordered",
-          });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, snapshot);
-          return;
-        }
-      }
-
-      const accCustomApiTestMatch = pathname.match(
-        /^\/api\/v1\/ai-accounts\/([^/]+)\/custom-api\/test$/
-      );
-      if (accCustomApiTestMatch && req.method === "POST") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiTestMatch[1]));
-        const parsed = TestCustomApiConnectionInputSchema.parse(await readJsonBody(req));
-        const result = await aiAccountStore.testCustomApiAccountConnection(provider, parsed);
-        sendJson(res, 200, result);
-        return;
-      }
-
-      const accCustomApiItemMatch = pathname.match(
-        /^\/api\/v1\/ai-accounts\/([^/]+)\/custom-api\/([^/]+)$/
-      );
-      if (accCustomApiItemMatch && req.method === "PATCH") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiItemMatch[1]));
-        const accountId = decodeURIComponent(accCustomApiItemMatch[2]);
-        const parsed = UpsertCustomApiAccountInputSchema.parse(await readJsonBody(req));
-        const prevActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
-        const prevFingerprint = aiAccountStore.getActiveAccountModelHint(provider).fingerprint;
-        const account = await aiAccountStore.upsertCustomApiAccount(provider, parsed, accountId);
-        const nextActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
-        const nextFingerprint = aiAccountStore.getActiveAccountModelHint(provider).fingerprint;
-        const modelSync =
-          prevActiveId !== nextActiveId || prevFingerprint !== nextFingerprint
-            ? handleProviderAccountChanged(provider, "custom-api-updated")
-            : undefined;
-        if (!modelSync && nextActiveId === account.id && parsed.apiKey?.trim()) {
-          // API key updates do not alter the model-hint fingerprint, but must still
-          // invalidate cached auth/models and re-probe with the updated credential.
-          runtimeManager.invalidateHealthCache(provider);
-          if (!daemonClosing) {
-            void scheduleTargetedRuntimeRefresh(provider, nextFingerprint);
-          }
-        }
-        eventBus.emit("*", "ai-accounts", {
-          type: "accounts.updated",
-          provider,
-          activeAccountId: nextActiveId,
-          reason: "custom-api-updated",
-          ...(modelSync ? { modelSync } : {}),
-        });
-        const snapshot = await aiAccountStore.getSnapshot({
-          useCachedNative: provider !== "antigravity",
-        });
-        sendJson(res, 200, { account, snapshot: modelSync ? { ...snapshot, modelSync } : snapshot });
-        return;
-      }
-
-      const accCustomApiCreateMatch = pathname.match(
-        /^\/api\/v1\/ai-accounts\/([^/]+)\/custom-api$/
-      );
-      if (accCustomApiCreateMatch && req.method === "POST") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiCreateMatch[1]));
-        const parsed = UpsertCustomApiAccountInputSchema.parse(await readJsonBody(req));
-        const prevActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
-        const prevFingerprint = aiAccountStore.getActiveAccountModelHint(provider).fingerprint;
-        const account = await aiAccountStore.upsertCustomApiAccount(provider, parsed);
-        const nextActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
-        const nextFingerprint = aiAccountStore.getActiveAccountModelHint(provider).fingerprint;
-        const modelSync =
-          prevActiveId !== nextActiveId || prevFingerprint !== nextFingerprint
-            ? handleProviderAccountChanged(provider, "custom-api-created")
-            : undefined;
-        eventBus.emit("*", "ai-accounts", {
-          type: "accounts.updated",
-          provider,
-          activeAccountId: nextActiveId,
-          reason: "custom-api-created",
-          ...(modelSync ? { modelSync } : {}),
-        });
-        const snapshot = await aiAccountStore.getSnapshot({
-          useCachedNative: provider !== "antigravity",
-        });
-        sendJson(res, 200, { account, snapshot: modelSync ? { ...snapshot, modelSync } : snapshot });
-        return;
-      }
-
-      const accItemMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/([^/]+)$/);
-      if (accItemMatch) {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accItemMatch[1]));
-        const accountId = decodeURIComponent(accItemMatch[2]);
-        if (req.method === "PATCH") {
-          const patch = UpdateAiAccountInputSchema.parse(await readJsonBody(req));
-          const account = aiAccountStore.updateAccount(provider, accountId, patch);
-          eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "updated" });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, { account, snapshot });
-          return;
-        }
-        if (req.method === "DELETE") {
-          const prevActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
-          const deleted = aiAccountStore.removeAccount(provider, accountId);
-          if (!deleted) return sendJson(res, 404, { error: "AI account not found" });
-          const nextActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
-          const modelSync =
-            prevActiveId === accountId || prevActiveId !== nextActiveId
-              ? handleProviderAccountChanged(provider, "removed")
-              : undefined;
-          eventBus.emit("*", "ai-accounts", {
-            type: "accounts.updated",
-            provider,
-            ...(modelSync ? { modelSync } : {}),
-            reason: "removed",
-          });
-          const snapshot = await aiAccountStore.getSnapshot({
-            useCachedNative: provider !== "antigravity",
-          });
-          sendJson(res, 200, { deleted: true, snapshot: modelSync ? { ...snapshot, modelSync } : snapshot });
-          return;
-        }
+      if (pathname === "/api/v1/ai-accounts" || pathname.startsWith("/api/v1/ai-accounts/")) {
+        throw new CodedError("core.aiAccountsReadOnly", undefined, 403);
       }
 
       // ── 本机 Skills 发现与内容查看 API ──
@@ -6698,24 +6272,25 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     files: aiAccountStore.getExternalWatchFiles(),
     getSnapshot: () => aiAccountStore.getSnapshot({ externalOnly: true }),
     onChange: (reason) => {
-      const changed: Array<{ provider: AiAccountProvider; modelSync: AiAccountModelSyncSummary }> = [];
+      const changed: AiAccountProvider[] = [];
       if (!daemonClosing) {
         for (const p of AI_ACCOUNT_PROVIDERS) {
-          const prev = previousAccountState.get(p);
+          const prev = previousAccountFingerprints.get(p);
           const next = aiAccountStore.getActiveAccountModelHint(p);
-          if (!prev || prev.fingerprint !== next.fingerprint) {
-            changed.push({
-              provider: p,
-              modelSync: handleProviderAccountChanged(p, reason),
+          if (!prev || prev !== next.fingerprint) {
+            previousAccountFingerprints.set(p, next.fingerprint);
+            changed.push(p);
+            runtimeManager.prepareForAccountSwitch(p, {
+              quickModels: next.quickModels,
+              clearAuth: true,
+              authStatus: next.isCustomApi ? "configured" : "unknown",
             });
           }
         }
       }
       eventBus.emit("*", "ai-accounts", {
         type: "accounts.updated",
-        ...(changed.length === 1
-          ? { provider: changed[0].provider, modelSync: changed[0].modelSync }
-          : {}),
+        ...(changed.length === 1 ? { provider: changed[0] } : {}),
         reason,
       });
     },

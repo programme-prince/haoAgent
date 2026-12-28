@@ -64,13 +64,17 @@ describe("list_agent_quotas MCP tool", () => {
     daemonsToClose.push(daemon);
     daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
 
-    // Seed a claude-sdk managed account with quota via the store API.
-    const homeDir = path.join(temp, "home");
-    fs.mkdirSync(homeDir, { recursive: true });
-    const prep = daemon.aiAccountStore.prepareAccountForLogin("claude-sdk", { displayName: "主力号" });
-    expect(prep.account).toBeTruthy();
-    const finalized = daemon.aiAccountStore.finalizeAccountLogin("claude-sdk", prep.account!.id);
-    expect(finalized).toBeTruthy();
+    // Seed system default claude-sdk credentials (read-only mode detects local config directly).
+    const claudeDir = path.join(temp, "isolated-home", ".claude");
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeDir, ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "oauth-token-secret", subscriptionType: "pro" } })
+    );
+    fs.writeFileSync(
+      path.join(claudeDir, ".claude.json"),
+      JSON.stringify({ oauthAccount: { emailAddress: "dev@example.com", accountUuid: "uuid-1" } })
+    );
 
     const bot = daemon.botRegistry.createBot({
       id: "quota_bot",
@@ -99,11 +103,11 @@ describe("list_agent_quotas MCP tool", () => {
     const text = res.result.content[0].text;
     expect(text).toContain("AI 账户额度总览");
     expect(text).toContain("`claude-sdk`");
-    expect(text).toContain("「主力号」");
+    expect(text).toContain("dev@example.com");
     expect(text).toContain("provider=\"<codex-app|claude-sdk|antigravity|opencode|dsh>\"");
     // Safety: no credential / filesystem leaks
-    expect(text).not.toMatch(/homeDir|CODEX_HOME|CLAUDE_CONFIG_DIR|apiKey|sk-/);
-    expect(text).not.toContain(prep.account!.homeDir!);
+    expect(text).not.toMatch(/homeDir|CODEX_HOME|CLAUDE_CONFIG_DIR|apiKey|sk-|oauth-token-secret/);
+    expect(text).not.toContain(claudeDir);
     // Structured output of tools/list must include the new tool
     const toolsRes = (await mcp.handleJsonRpc(ctx, {
       jsonrpc: "2.0",
@@ -291,7 +295,7 @@ describe("list_agent_quotas MCP tool", () => {
     expect(res.result.isError).toBeFalsy();
     const text = res.result.content[0].text;
     expect(text).toContain("AI 账户额度总览");
-    expect(text).toContain("尚未配置任何 AI 账户或已登录凭证");
+    expect(text).toContain("尚未检测到已配置的 AI 账户或登录凭证");
     expect(text).toContain("`opencode` (OpenCode) — 该引擎暂不支持额度查询");
   });
 });

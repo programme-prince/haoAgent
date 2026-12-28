@@ -270,6 +270,7 @@
     "openCodeDefaultCredsEmpty": "Default OpenCode credentials are empty and cannot be imported.",
     "thirdPartyApiUnsupported": "{{provider}} does not currently support third-party API connections",
     "aiAccountNotFound": "AI account not found",
+    "aiAccountsReadOnly": "In-app AI account switching and management are disabled. Switch accounts in cc-switch or magpie; haoAgent will detect changes automatically.",
     "officialAccountNotEditable": "This is an official sign-in account and cannot be edited as a third-party API config",
     "apiKeyRequired": "Please enter an API key",
     "ccSwitchMissing": "The cc-switch database could not be found.",

@@ -113,14 +113,14 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           };
 
           const fixtureProvider = snapshot.providers[1];
-          fixtureProvider.effectiveSource = "system-default";
-          fixtureProvider.accounts.push({
-            ...account, provider: "claude-sdk", id: "relay", displayName: "Gateway account",
-            accountKind: "custom-api", quota: null,
+          fixtureProvider.effectiveSource = "magpie";
+          fixtureProvider.systemDefaultConnection = {
+            endpointOrigin: "http://localhost:3425",
+            model: "group/coding",
             magpieRoute: { gatewayOrigin: "http://localhost:3425", route: "group/coding", upstreams: ["example/model"] },
-          });
+          };
+          fixtureProvider.accounts = [];
           let reads = 0;
-          let callsToWrite = 0;
           let poll;
           let visibility = "visible";
           Object.defineProperty(document, "visibilityState", { get: () => visibility });
@@ -131,21 +131,11 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           };
           window.fetch = async (url) => {
             const endpoint = new URL(String(url), location.href).pathname;
-            let response = snapshot;
             if (endpoint === "/api/v1/ai-accounts") reads++;
-            if (endpoint.endsWith("/cc-switch")) response = { providers: [
-              { id: "candidate", appType: "claude", provider: "claude-sdk", name: "Local relay",
-                endpointOrigin: "https://example.org", current: true, importStatus: "ready" },
-            ] };
-            if (endpoint.endsWith("/cc-switch/import")) response = { accountId: "candidate" };
-            if (endpoint.endsWith("/system-write/preview")) response = {
-              confirmation: "08e85650-58a3-44a0-874b-33b1e6e61f4d", ccSwitchMayOverwrite: true,
-            };
-            if (endpoint.endsWith("/system-write")) {
-              callsToWrite++;
-              response = { backupId: "fixture-backup" };
+            else if (endpoint !== "/api/v1/ai-accounts/quota/refresh") {
+              throw new Error("Unexpected write endpoint called: " + endpoint);
             }
-            return new Response(JSON.stringify(response), { status: 200, headers: { "Content-Type": "application/json" } });
+            return new Response(JSON.stringify(snapshot), { status: 200, headers: { "Content-Type": "application/json" } });
           };
 
           const h = React.createElement;
@@ -196,7 +186,10 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           const refreshes = [];
           let before = reads;
           fixtureProvider.effectiveSource = "cc-switch";
-          fixtureProvider.systemDefaultConnection = { ccSwitchProvider: "External relay" };
+          fixtureProvider.systemDefaultConnection = {
+            ...fixtureProvider.systemDefaultConnection,
+            ccSwitchProvider: "External relay",
+          };
           snapshot.updatedAt = new Date(now + 1000).toISOString();
           window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", { detail: { reason: "external" } }));
           refreshes.push(await eventually(() => reads > before && document.body.textContent.includes("External relay")));
@@ -217,29 +210,26 @@ it("shows remaining quota in the accounts panel header and detail", async contex
 
           const claude = document.querySelectorAll(".ai-provider-card")[1];
           claude.querySelector(".ai-provider-header").click();
-          const button = (root, label) => [...root.querySelectorAll("button")].find(el => el.textContent.trim() === label);
-          const option = () => document.querySelector('[role="dialog"] .question-option input');
-          await eventually(() => button(claude, "从 cc-switch 导入"));
-          button(claude, "从 cc-switch 导入")?.click();
-          const hasImportChoice = await eventually(option);
-          option()?.click();
-          button(document, "导入供应商")?.click();
-          const imported = await eventually(() => !document.querySelector('[role="dialog"]'));
+          await eventually(() => claude.textContent.includes("已配置上游 · example/model"));
+          const zhDescription = document.querySelector(".ai-accounts-panel .settings-section-head p").textContent;
           const zhRoute = claude.textContent.includes("已配置上游 · example/model");
+          const zhForbidden = Array.from(document.querySelectorAll(".ai-accounts-panel button"))
+            .map(el => el.textContent.trim())
+            .filter(txt => /切换使用|从 cc-switch 导入|写入系统默认|添加新账号|接入第三方 API|设备码登录|在终端登录|编辑|移除|测试连接|重新登录/.test(txt));
+          const toggleCount = document.querySelectorAll(".ai-accounts-panel .switch-btn").length;
           await i18n.changeLanguage("en-US");
-          await eventually(() => button(claude, "Write to system default"));
+          await eventually(() => claude.textContent.includes("Configured upstreams · example/model"));
+          const enDescription = document.querySelector(".ai-accounts-panel .settings-section-head p").textContent;
           const enRoute = claude.textContent.includes("Configured upstreams · example/model");
-          button(claude, "Write to system default")?.click();
-          const warned = await eventually(() => document.querySelector('[role="dialog"]')
-            ?.textContent.includes("cc-switch may overwrite this change"));
-          const writeBeforeConfirmation = callsToWrite;
-          button(document, "Back up and write")?.click();
-          const written = await eventually(() => callsToWrite === 1);
+          const enForbidden = Array.from(document.querySelectorAll(".ai-accounts-panel button"))
+            .map(el => el.textContent.trim())
+            .filter(txt => /^(Switch|Import from cc-switch|Write to system default|Add account|Connect third-party API|Device code sign-in|Sign in in terminal|Edit|Remove|Test|Re-authenticate)$/i.test(txt));
 
           document.querySelector("body > pre").textContent = JSON.stringify({
             headerRows, headerTitle, detail, resetLabels,
-            mentionsUsed: /已用\\s*\\d/.test(panelText),
-            refreshes, hasImportChoice, imported, zhRoute, enRoute, warned, writeBeforeConfirmation, written,
+            mentionsUsed: /已用\s*\d/.test(panelText),
+            refreshes, zhDescription, enDescription, zhRoute, enRoute,
+            zhForbidden, enForbidden, toggleCount,
           });
         `;
       },
@@ -326,9 +316,10 @@ it("shows remaining quota in the accounts panel header and detail", async contex
     expect(result.mentionsUsed).toBe(false);
     expect(result.resetLabels.length).toBeGreaterThan(0);
     expect(result.refreshes).toEqual([true, true, true, true, true]);
+    expect(result.zhDescription).toMatch(/cc-switch.*magpie.*自动识别/);
+    expect(result.enDescription).toMatch(/cc-switch.*magpie.*automatically detects/i);
     expect(result).toMatchObject({
-      hasImportChoice: true, imported: true, zhRoute: true, enRoute: true,
-      warned: true, writeBeforeConfirmation: 0, written: true,
+      zhRoute: true, enRoute: true, zhForbidden: [], enForbidden: [], toggleCount: 0,
     });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));

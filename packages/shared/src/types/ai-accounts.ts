@@ -139,7 +139,7 @@ export interface AiMagpieRoute {
   upstreams: string[];
 }
 
-export type AiEffectiveAccountSource = "system-default" | "managed" | "custom-api" | "cc-switch" | "native";
+export type AiEffectiveAccountSource = "system-default" | "managed" | "custom-api" | "cc-switch" | "magpie" | "native";
 
 export interface CcSwitchProviderSummary {
   id: string;
@@ -185,22 +185,11 @@ export interface AiProviderAccountGroup {
   supportsImportCurrent?: boolean;
 }
 
-export interface AiAccountModelSyncSummary {
-  provider: AiAccountProvider;
-  updatedBots: number;
-  updatedSessions: number;
-  botIds: string[];
-  channelIds: string[];
-  catalogReady: boolean;
-  fallbackDefaultModel?: string | null;
-}
-
 export interface AiAccountsSnapshot {
   autoSwitchEnabled: boolean;
   shareCodexHistory: boolean;
   providers: AiProviderAccountGroup[];
   updatedAt: string;
-  modelSync?: AiAccountModelSyncSummary;
 }
 
 export const UpdateAiAccountsSettingsInputSchema = z.object({

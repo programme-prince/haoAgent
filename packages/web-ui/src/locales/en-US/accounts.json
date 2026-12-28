@@ -96,13 +96,15 @@
   },
   "panel": {
     "title": "AI Accounts",
-    "description": "For local engines, account changes apply from the next message without restarting. Running tasks keep their account. If you can't resume a conversation after switching, switch back or start a new conversation.",
+    "description": "Account switching is handled in cc-switch or magpie. haoAgent automatically detects the active account and quota in read-only mode (in-app switching and editing are disabled).",
     "sources": {
       "effective": "Effective account · {{account}} ({{source}})",
+      "effectiveSimple": "Effective account · {{account}}",
       "system-default": "System default",
       "managed": "Managed sign-in",
       "custom-api": "Managed third-party API",
       "cc-switch": "cc-switch",
+      "magpie": "Magpie",
       "native": "Native sign-in"
     },
     "ccSwitch": {
@@ -179,6 +181,7 @@
       "unsavedSuffix": " (not yet saved to multi-account list)",
       "notDetectedBefore": "No local agy credentials detected. To add an account, click \"Launch agy to sign in\" below or run ",
       "notDetectedAfter": " in agy, sign in again, then click \"Save current sign-in\".",
+      "notDetectedReadOnly": "No local agy credentials detected. Please sign in using the agy CLI first.",
       "saving": "Saving...",
       "saveCurrent": "Save current sign-in"
     },
@@ -873,11 +876,11 @@
   },
   "daemon": {
     "providerSubtitles": {
-      "codex-app": "Sign in to multiple OpenAI / ChatGPT accounts via isolated CODEX_HOME profiles or connect a third-party relay API, sharing skills and config",
-      "claude-sdk": "Sign in to multiple Anthropic accounts via isolated CLAUDE_CONFIG_DIR profiles or connect a third-party relay API, sharing skills/plugins and settings",
-      "antigravity": "Shares the Google account with the local agy CLI; switching also updates the local default agy credentials",
-      "dsh": "Manage DeepSeek accounts via isolated DSH_HOME profiles; sign in with the official DeepSeek Harness desktop app, then import the current account",
-      "opencode": "Manage multiple OpenCode provider credentials or third-party compatible API configs via isolated XDG directories"
+      "codex-app": "Read-only view of the active Codex account and quota from local ~/.codex (CODEX_HOME), cc-switch, or magpie",
+      "claude-sdk": "Read-only view of the active Claude Code account and quota from local ~/.claude (CLAUDE_CONFIG_DIR), cc-switch, or magpie",
+      "antigravity": "Read-only view of the Google account and quota currently signed in to the local agy CLI",
+      "dsh": "Read-only view of the active DeepSeek Harness account and balance from local ~/.dsh (DSH_HOME)",
+      "opencode": "Read-only view of currently configured local OpenCode provider credentials"
     },
     "plan": {
       "customApi": "Custom API",

@@ -17,14 +17,8 @@ import type {
   SshConfigHost,
   SshPtyLeaseRecord,
   UpdateRemoteHostInput,
-  AiAccountLoginResult,
   AiAccountProvider,
-  AiAccountRecord,
-  AiCustomApiTestResult,
   AiAccountsSnapshot,
-  AiSystemWritePreview,
-  CcSwitchProviderSummary,
-  ImportCcSwitchProviderInput,
   AppSettings,
   ApprovalRecord,
   AttachmentRecord,
@@ -112,10 +106,6 @@ import type {
   TerminalGrantRecord,
   TerminalPermissionSet,
   ToolOutputSnapshot,
-  TestCustomApiConnectionInput,
-  UpdateAiAccountInput,
-  UpsertCustomApiAccountInput,
-  UpdateAiAccountsSettingsInput,
   UpdateAppSettingsInput,
   UpdateAutomationInput,
   UpdateBotInput,
@@ -680,22 +670,6 @@ export const api = {
 
   getAiAccounts: (options?: { externalRefresh?: boolean }) =>
     request<AiAccountsSnapshot>(options?.externalRefresh ? "/api/v1/ai-accounts?refresh=external" : "/api/v1/ai-accounts"),
-  listCcSwitchProviders: () => request<{ providers: CcSwitchProviderSummary[] }>("/api/v1/ai-accounts/cc-switch"),
-  importCcSwitchProvider: (input: ImportCcSwitchProviderInput) =>
-    request<{ accountId: string }>("/api/v1/ai-accounts/cc-switch/import", {
-      method: "POST",
-      body: JSON.stringify(input),
-    }),
-  prepareAiSystemWrite: (provider: AiAccountProvider, accountId: string) =>
-    request<AiSystemWritePreview>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}/system-write/preview`,
-      { method: "POST" },
-    ),
-  writeAiSystemDefault: (provider: AiAccountProvider, accountId: string, confirmation: string) =>
-    request<{ backupId: string }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}/system-write`,
-      { method: "POST", body: JSON.stringify({ confirmation }) },
-    ),
   refreshAllAiAccountsQuota: (force = false) =>
     request<AiAccountsSnapshot>("/api/v1/ai-accounts/quota/refresh", {
       method: "POST",
@@ -709,84 +683,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(options ?? { force: true }),
     }),
-  updateAiAccountsSettings: (patch: UpdateAiAccountsSettingsInput) =>
-    request<AiAccountsSnapshot>("/api/v1/ai-accounts/settings", {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    }),
-  startAiAccountLogin: (
-    provider: AiAccountProvider,
-    options?: { accountId?: string; displayName?: string; mode?: RuntimeLoginMode }
-  ) =>
-    request<AiAccountLoginResult>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/login`, {
-      method: "POST",
-      body: JSON.stringify(options ?? {}),
-    }),
-  getAiAccountLoginStatus: (provider: AiAccountProvider) =>
-    request<{ login: AiAccountLoginResult | null; account: AiAccountRecord | null }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/login/status`
-    ),
-  cancelAiAccountLogin: (provider: AiAccountProvider) =>
-    request<{ ok: boolean; cancelled: boolean }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/login/cancel`,
-      { method: "POST" }
-    ),
-  importCurrentAiAccount: (provider: AiAccountProvider) =>
-    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/import-current`,
-      { method: "POST" }
-    ),
-  selectAiAccount: (provider: AiAccountProvider, accountId: string | null) =>
-    request<AiAccountsSnapshot>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/select`, {
-      method: "POST",
-      body: JSON.stringify({ accountId }),
-    }),
-  updateAiAccount: (provider: AiAccountProvider, accountId: string, patch: UpdateAiAccountInput) =>
-    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      }
-    ),
-  reorderAiAccounts: (provider: AiAccountProvider, accountIds: string[]) =>
-    request<AiAccountsSnapshot>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/reorder`, {
-      method: "POST",
-      body: JSON.stringify({ accountIds }),
-    }),
-  createCustomApiAccount: (provider: AiAccountProvider, input: UpsertCustomApiAccountInput) =>
-    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/custom-api`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      }
-    ),
-  updateCustomApiAccount: (
-    provider: AiAccountProvider,
-    accountId: string,
-    input: UpsertCustomApiAccountInput
-  ) =>
-    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/custom-api/${encodeURIComponent(accountId)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(input),
-      }
-    ),
-  testCustomApiConnection: (provider: AiAccountProvider, input: TestCustomApiConnectionInput) =>
-    request<AiCustomApiTestResult>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/custom-api/test`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      }
-    ),
-  removeAiAccount: (provider: AiAccountProvider, accountId: string) =>
-    request<{ deleted: boolean; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}`,
-      { method: "DELETE" }
-    ),
 
   listLocalSkills: () => request<LocalSkillsResponse>("/api/v1/skills"),
   readLocalSkillContent: (skillPath: string) =>
