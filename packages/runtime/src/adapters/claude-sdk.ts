@@ -57,6 +57,21 @@ const EMPTY_RESULT_GRACE_MS = 15_000;
  * bounded so an already-absorbed steer does not stall turn completion.
  */
 const POST_STEER_RESULT_GRACE_MS = 4_000;
+const MCP_STARTUP_WAIT_ENV_KEY = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS";
+/**
+ * Default first-turn MCP startup readiness budget for local Claude sessions with
+ * registered stdio servers. Claude Code proceeds immediately once all MCPs connect,
+ * keeps pending servers connecting in the background, and honors settings.json env
+ * overrides over process env. 2000ms gives local Hub/fast stdio MCPs headroom under
+ * load (750ms dropped them on the first request in local benchmarks) while capping
+ * hung stdio servers ~12x below the ~28s default wait.
+ */
+const DEFAULT_MCP_STARTUP_WAIT_MS = "2000";
+
+function hasEnvKey(env: NodeJS.ProcessEnv, key: string): boolean {
+  const upper = key.toUpperCase();
+  return Object.keys(env).some((k) => k.toUpperCase() === upper && env[k] !== undefined);
+}
 
 /**
  * A result with `num_turns: 0` and no text is not an answer: Claude Code emits
@@ -221,11 +236,23 @@ class ClaudeCodeSession implements RuntimeSession {
       const configuredModel =
         this.options.runtimeConfig.model?.trim() || reviewSettings?.model || undefined;
       const isRemoteTransport = Boolean(this.options.transport);
+      const runtimeEnv = this.options.runtimeConfig.env;
+      const mergedEnv = isRemoteTransport
+        ? { ...reviewSettings?.env, ...runtimeEnv }
+        : withoutElectronRunAsNode({ ...process.env, ...reviewSettings?.env, ...runtimeEnv });
+      // Claude Code keeps connecting in the background after this initial wait and spawns a
+      // fresh CLI per sendTurn (including resumed turns). Apply the cap to local chats with
+      // registered stdio servers while preserving any explicit env override (case-insensitive).
+      const hasStdioMcp = this.options.mcpServers.some(
+        (server) => server.transport !== "http" && Boolean(server.command)
+      );
+      const shortMcpStartupWait = !this.options.reviewOnly && !this.options.hostId
+        && !isRemoteTransport && hasStdioMcp && !hasEnvKey(mergedEnv, MCP_STARTUP_WAIT_ENV_KEY);
       const options: Options = {
         cwd: this.options.cwd,
-        env: isRemoteTransport
-          ? { ...(reviewSettings?.env ?? {}), ...(this.options.runtimeConfig.env ?? {}) }
-          : withoutElectronRunAsNode({ ...process.env, ...reviewSettings?.env, ...this.options.runtimeConfig.env }),
+        env: shortMcpStartupWait
+          ? { ...mergedEnv, [MCP_STARTUP_WAIT_ENV_KEY]: DEFAULT_MCP_STARTUP_WAIT_MS }
+          : mergedEnv,
         pathToClaudeCodeExecutable: this.binary,
         ...(this.options.transport
           ? {
