@@ -73,6 +73,7 @@ async function run() {
   await waitFor("native PDF wheel checks", () => container.dataset.pdfWheel === "done");
   documentPreview("word.docx", "docx");
   await waitFor("PDF URL revocation on file switch", () => revoked.has(src));
+  iframe()!.style.cssText = "width: 560px; height: 390px; border: 0";
   await waitFor("Word content", () => frameText()?.includes("Remote Word fixture"));
   await waitFor("Word preview ready", () => toolbarButtons()[0]?.disabled === false);
   const word = iframe()!.contentDocument!;
@@ -80,6 +81,7 @@ async function run() {
   const wordWidth = wordPage.getBoundingClientRect().width;
   const wordScroller = word.scrollingElement!;
   wordScroller.scrollTop = 100;
+  if (wordScroller.scrollTop === 0) throw new Error("Word fixture must be scrollable");
   const wordCenter = () => (wordScroller.scrollTop + wordScroller.clientHeight / 2) / wordScroller.scrollHeight;
   const wordAnchor = wordCenter();
   if (wheel(word, 120)) throw new Error("Word plain wheel was canceled");
@@ -88,10 +90,18 @@ async function run() {
   await wheelTo(word, -120, "125%");
   if (Math.abs(wordPage.getBoundingClientRect().width - wordWidth * 1.25) > 1) throw new Error("Word zoom did not reach the page");
   if (Math.abs(wordCenter() - wordAnchor) > 0.01) throw new Error("Word scroll position shifted after zoom");
+  if (wordScroller.scrollWidth <= wordScroller.clientWidth) throw new Error("Word fixture must overflow horizontally at 125%");
+  const wordRect = wordPage.getBoundingClientRect();
+  if (Math.abs(wordRect.left + wordRect.width / 2 - wordScroller.clientWidth / 2) > 1) {
+    throw new Error("Word lost horizontal center when zoom introduced an overflow scrollbar");
+  }
   await wheelTo(word, 120, "Fit width", "metaKey");
-  if (!wheel(word, -1, "ctrlKey", 1) || !wheel(word, -2, "ctrlKey", 1)) throw new Error("Word line deltas were not canceled");
+  if (!wheel(word, -2, "ctrlKey", 1) || !wheel(word, -2, "ctrlKey", 1)) throw new Error("Word line deltas were not canceled");
   await waitFor("accumulated Word line deltas", () => zoomLabel() === "125%");
-  for (let zoom = 150; zoom <= 300; zoom += 25) await wheelTo(word, -120, `${zoom}%`);
+  await wheelTo(word, -16, "150%");
+  if (!wheel(word, -120, "ctrlKey") || !wheel(word, -120, "ctrlKey")) throw new Error("Rapid Word wheel wasn't canceled");
+  await waitFor("batched Word wheel ticks", () => zoomLabel() === "200%");
+  for (let zoom = 225; zoom <= 300; zoom += 25) await wheelTo(word, -120, `${zoom}%`);
   if (!wheel(word, -120, "ctrlKey")) throw new Error("Word wheel at the upper limit escaped");
   await afterPaint();
   if (zoomLabel() !== "300%" || !toolbarButtons()[2].disabled) throw new Error("Word upper zoom limit was exceeded");
@@ -111,8 +121,16 @@ async function run() {
   const slide = (page: number) => pptxBody.querySelector<HTMLElement>(`[data-slide-index="${page - 1}"]`);
   const wrapper = (page: number) => slide(page)?.firstElementChild;
   const slideWidth = (page: number) => wrapper(page)?.getBoundingClientRect().width ?? 0;
+  const lastPage = 36;
   const showSlide = async (page: number) => {
-    slide(page)!.scrollIntoView({ block: "start" });
+    await waitFor(`PowerPoint slide ${page} placeholder`, async () => {
+      if (!slide(lastPage)) return false;
+      await afterPaint();
+      const item = slide(page);
+      if (!item || !slide(lastPage)) return false;
+      item.scrollIntoView({ block: "start" });
+      return true;
+    });
     const content = await waitFor(`PowerPoint content on slide ${page}`, () => {
       const content = wrapper(page)?.firstElementChild;
       return content?.textContent?.includes(`Remote PowerPoint fixture page ${page}`) ? content : undefined;
@@ -121,7 +139,6 @@ async function run() {
     if (Math.abs(width - slideWidth(page)) > 1) throw new Error(`PowerPoint slide ${page} scaled to ${width}px in a ${slideWidth(page)}px wrapper`);
     if (slide(page)?.lastElementChild?.textContent !== `Slide ${page}`) throw new Error(`Missing label on PowerPoint slide ${page}`);
   };
-  const lastPage = 18;
   if (wrapper(lastPage)?.firstElementChild) throw new Error("Offscreen PowerPoint slide was mounted before scrolling");
   await showSlide(lastPage);
   await waitFor("first PowerPoint slide unmounting", () => !wrapper(1)?.firstElementChild);
@@ -133,6 +150,27 @@ async function run() {
   const fittedWidth = slideWidth(1);
   const frameWidth = pptxBody.clientWidth;
   if (frameWidth <= 0 || Math.abs(fittedWidth - frameWidth) > 1) throw new Error("PowerPoint slide did not fit the iframe width");
+  await showSlide(9);
+  const middleSlide = () => wrapper(9)?.getBoundingClientRect();
+  const rootScroller = pptxBody.ownerDocument.scrollingElement!;
+  const initialSlide = middleSlide()!;
+  const slideAnchor = (rootScroller.clientHeight / 2 - initialSlide.top) / initialSlide.height;
+  const centeredSlide = () => {
+    const rect = middleSlide();
+    return rect && Math.abs(rect.top + rect.height * slideAnchor - rootScroller.clientHeight / 2) <= 2
+      && Math.abs(rect.left + rect.width / 2 - rootScroller.clientWidth / 2) <= 2;
+  };
+  await wheelTo(pptxBody.ownerDocument, -120, "125%");
+  await waitFor("middle PowerPoint slide zoom", () => Math.abs(slideWidth(9) - fittedWidth * 1.25) <= 1);
+  await waitFor("centered slide after PowerPoint zoom", centeredSlide);
+  await wheelTo(pptxBody.ownerDocument, -120, "150%");
+  pptxFrame.style.width = "610px";
+  await wheelTo(pptxBody.ownerDocument, 120, "125%");
+  await waitFor("interleaved PowerPoint resize and zoom", () => Math.abs(slideWidth(9) - (fittedWidth - 30) * 1.25) <= 1);
+  await waitFor("centered slide after interleaved PowerPoint resize and zoom", centeredSlide);
+  pptxFrame.style.width = "640px";
+  await wheelTo(pptxBody.ownerDocument, 120, "Fit width");
+  await waitFor("middle PowerPoint slide fit", () => Math.abs(slideWidth(9) - fittedWidth) <= 1);
   await showSlide(lastPage);
   await wheelTo(pptxBody.ownerDocument, -120, "125%");
   await waitFor("PowerPoint zoom in", () => Math.abs(slideWidth(lastPage) - fittedWidth * 1.25) <= 1);

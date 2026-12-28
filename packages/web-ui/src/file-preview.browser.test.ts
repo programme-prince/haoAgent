@@ -37,7 +37,7 @@ function officeFixtures() {
   const docx = zip({
     "[Content_Types].xml": contentTypes("word/document.xml", "wordprocessingml.document"),
     "_rels/.rels": rootRel("word/document.xml"),
-    "word/document.xml": `<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:t>Remote Word fixture</w:t></w:r></w:p></w:body></w:document>`,
+    "word/document.xml": `<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:t>Remote Word fixture</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="21600"/></w:sectPr></w:body></w:document>`,
   });
   const pptx = (count: number) => {
     const slides = Array.from({ length: count }, (_, index) => index + 1);
@@ -55,7 +55,7 @@ function officeFixtures() {
     });
   };
   const book = utils.book_new(utils.aoa_to_sheet([["Remote Excel fixture"]]), "Test");
-  return { docx, pptx: pptx(18), singleSlide: pptx(1), xlsx: write(book, { type: "buffer", bookType: "xlsx" }),
+  return { docx, pptx: pptx(36), singleSlide: pptx(1), xlsx: write(book, { type: "buffer", bookType: "xlsx" }),
     xls: write(book, { type: "buffer", bookType: "biff8" }) };
 }
 
@@ -163,6 +163,8 @@ async function checkNativePdfWheel(profile: string, url: string, browser: string
       send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY, modifiers });
     const read = () => readViewer(native.session);
     await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
     await wheel(240);
     await delay(200);
     expect(await read()).toEqual(native.state);

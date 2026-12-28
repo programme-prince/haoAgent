@@ -42,12 +42,12 @@ function OfficePreview({ format, url, name, remote }: {
   const [zoom, setZoom] = useState(FIT_ZOOM);
   const [fit, setFit] = useState(1);
   const slides = useRef<import("@aiden0z/pptx-renderer").PptxViewer | null>(null);
-  const pendingSlideScroll = useRef<() => void>(undefined);
   const paged = format === "docx" || format === "pptx";
-  const ready = frame !== null && readyFrame === frame;
+  const failed = Boolean(error);
+  const ready = !failed && frame !== null && readyFrame === frame;
 
   useEffect(() => {
-    if (paged && !frame) return;
+    if (failed || (paged && !frame)) return;
     const controller = new AbortController();
     const { signal } = controller;
     const load = async () => {
@@ -70,7 +70,10 @@ function OfficePreview({ format, url, name, remote }: {
         await renderAsync(bytes, target, undefined, { useBase64URL: true, renderAltChunks: false });
         const page = target.querySelector<HTMLElement>("section.docx");
         if (!page) throw new Error(t("documentPreview.emptyDoc"));
-        const resize = () => setFit(Math.min(1, frame.documentElement.clientWidth / (page.offsetWidth + 32)));
+        const resize = () => {
+          const width = frame.documentElement.clientWidth;
+          if (width > 0 && !signal.aborted) setFit(Math.min(1, width / (page.offsetWidth + 32)));
+        };
         const observer = new ResizeObserver(resize);
         if (signal.aborted) return;
         observer.observe(frame.documentElement);
@@ -89,8 +92,33 @@ function OfficePreview({ format, url, name, remote }: {
           fitMode: "contain",
         });
         slides.current = viewer;
+        // A resize during a batched render can correct the wrapper size after
+        // the virtualizer captured its scale. Use the final width on lazy mounts.
+        const fitMountedSlide = ({ detail: { element } }: CustomEvent<{ element: HTMLElement }>) => {
+          const width = Number.parseFloat(element.parentElement?.style.width ?? "");
+          if (width > 0 && viewer.slideWidth > 0) element.style.transform = `scale(${width / viewer.slideWidth})`;
+        };
+        viewer.on("sliderendered", fitMountedSlide);
+        signal.addEventListener("abort", () => viewer.off("sliderendered", fitMountedSlide), { once: true });
         await viewer.open(bytes, { signal, renderMode: "list", lazySlides: true, lazyMedia: true,
           listOptions: { windowed: true, showSlideLabels: true } });
+        if (signal.aborted) return;
+        const scroller = frame.scrollingElement ?? frame.documentElement;
+        let restore: (() => void) | undefined;
+        // A resize or another zoom can interrupt the renderer between batches.
+        // Capture once before clearing the list, then restore once it is complete.
+        viewer.addEventListener("renderstart", () => {
+          if (restore) return;
+          const middle = frame.elementFromPoint(scroller.clientWidth / 2, scroller.clientHeight / 2);
+          const slideIndex = middle?.closest<HTMLElement>("[data-slide-index]")?.dataset.slideIndex;
+          restore = preservePreviewScroll(scroller, () => slideIndex === undefined ? null
+            : target.querySelector(`[data-slide-index="${slideIndex}"]`)?.firstElementChild ?? null);
+        }, { signal });
+        viewer.addEventListener("rendercomplete", () => {
+          if (target.childElementCount !== viewer.slideCount) return;
+          restore?.();
+          restore = undefined;
+        }, { signal });
       }
       if (!signal.aborted) setReadyFrame(frame);
     };
@@ -101,44 +129,33 @@ function OfficePreview({ format, url, name, remote }: {
       controller.abort();
       slides.current?.destroy();
       slides.current = null;
-      pendingSlideScroll.current = undefined;
     };
-  }, [url, remote, format, paged, frame]);
+  }, [url, remote, format, paged, frame, failed]);
 
   useLayoutEffect(() => {
-    if (!frame) return;
+    if (!frame || failed) return;
     const controller = new AbortController();
     listenForPreviewWheel(frame, delta => {
       if (ready) setZoom(current => clampPreviewZoom(current + delta));
     }, controller.signal);
     return () => controller.abort();
-  }, [frame, ready]);
+  }, [frame, ready, failed]);
 
   useLayoutEffect(() => {
     if (!ready || !frame) return;
-    const scroller = frame.scrollingElement ?? frame.documentElement;
     if (format === "docx") {
-      const restore = preservePreviewScroll(scroller);
+      const scroller = frame.scrollingElement ?? frame.documentElement;
+      const page = frame.elementFromPoint(scroller.clientWidth / 2, scroller.clientHeight / 2)?.closest("section.docx");
+      const restore = preservePreviewScroll(scroller, () => page ?? null);
       frame.body.style.zoom = String(fit * zoom / FIT_ZOOM);
       restore();
       return;
     }
     const viewer = slides.current;
     if (!viewer || Math.round(viewer.zoomPercent) === zoom) return;
-    // A new zoom can interrupt the renderer while it rebuilds its slide list.
-    // Reuse the original scroll position until the latest render completes.
-    const restore = pendingSlideScroll.current ??= preservePreviewScroll(scroller);
     let active = true;
-    void viewer.setZoom(zoom).then(() => {
-      if (active) {
-        pendingSlideScroll.current = undefined;
-        restore();
-      }
-    }, () => {
-      if (active) {
-        pendingSlideScroll.current = undefined;
-        setError(t("documentPreview.previewError"));
-      }
+    void viewer.setZoom(zoom).catch(() => {
+      if (active) setError(t("documentPreview.previewError"));
     });
     return () => { active = false; };
   }, [ready, frame, format, fit, zoom]);
