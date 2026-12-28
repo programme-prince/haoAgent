@@ -651,6 +651,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   activeFileTabIdRef.current = activeFileTabId;
   const refreshCoreSeqRef = useRef(0);
   const refreshRuntimesSeqRef = useRef(0);
+  const refreshFullRuntimesSeqRef = useRef(0);
   const refreshRuntimeTypeSeqRef = useRef<Partial<Record<RuntimeType, number>>>({});
   const runtimesInFlightCountRef = useRef(0);
   const hasAppliedRuntimesRef = useRef(false);
@@ -2571,6 +2572,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       for (const rt of uniqueTypes) {
         refreshRuntimeTypeSeqRef.current[rt] = reqSeq;
       }
+    } else {
+      refreshFullRuntimesSeqRef.current = reqSeq;
     }
     runtimesInFlightCountRef.current += 1;
     try {
@@ -2584,7 +2587,10 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               if (!next.has(item.type)) next.set(item.type, item);
               continue;
             }
-            if ((refreshRuntimeTypeSeqRef.current[item.type] ?? 0) === reqSeq) {
+            if (
+              (refreshRuntimeTypeSeqRef.current[item.type] ?? 0) === reqSeq &&
+              reqSeq > refreshFullRuntimesSeqRef.current
+            ) {
               next.set(item.type, item);
             }
           }
@@ -2592,6 +2598,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         });
         return true;
       }
+      if (reqSeq !== refreshFullRuntimesSeqRef.current) return true;
       setRuntimes((prev) => {
         const prevMap = new Map(prev.map((item) => [item.type, item]));
         const next: RuntimeHealthInfo[] = [];

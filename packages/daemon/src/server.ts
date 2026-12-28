@@ -2982,13 +2982,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               runtimeManager.refreshRuntimeHealth(rt, overrides[rt], {
                 forceRefresh,
                 checkUpdates: false,
+                allowPendingQuickCache: !forceRefresh,
               })
             )
           );
           const freshByType = new Map<RuntimeType, RuntimeHealthInfo>();
           let anyStale = false;
           for (const resItem of results) {
-            if (resItem.stale) anyStale = true;
+            if (resItem.stale) {
+              anyStale = true;
+              continue;
+            }
             freshByType.set(resItem.info.type, resItem.info);
           }
           const mergedMap = new Map<RuntimeType, RuntimeHealthInfo>();
@@ -3408,6 +3412,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           prevActiveId !== nextActiveId || prevFingerprint !== nextFingerprint
             ? handleProviderAccountChanged(provider, "custom-api-updated")
             : undefined;
+        if (!modelSync && nextActiveId === account.id && parsed.apiKey?.trim()) {
+          // API key updates do not alter the model-hint fingerprint, but must still
+          // invalidate cached auth/models and re-probe with the updated credential.
+          runtimeManager.invalidateHealthCache(provider);
+          if (!daemonClosing) {
+            void scheduleTargetedRuntimeRefresh(provider, nextFingerprint);
+          }
+        }
         eventBus.emit("*", "ai-accounts", {
           type: "accounts.updated",
           provider,
@@ -3415,7 +3427,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           reason: "custom-api-updated",
           ...(modelSync ? { modelSync } : {}),
         });
-        const snapshot = await aiAccountStore.getSnapshot();
+        const snapshot = await aiAccountStore.getSnapshot({
+          useCachedNative: provider !== "antigravity",
+        });
         sendJson(res, 200, { account, snapshot: modelSync ? { ...snapshot, modelSync } : snapshot });
         return;
       }
@@ -3442,7 +3456,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           reason: "custom-api-created",
           ...(modelSync ? { modelSync } : {}),
         });
-        const snapshot = await aiAccountStore.getSnapshot();
+        const snapshot = await aiAccountStore.getSnapshot({
+          useCachedNative: provider !== "antigravity",
+        });
         sendJson(res, 200, { account, snapshot: modelSync ? { ...snapshot, modelSync } : snapshot });
         return;
       }
@@ -3474,7 +3490,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             ...(modelSync ? { modelSync } : {}),
             reason: "removed",
           });
-          const snapshot = await aiAccountStore.getSnapshot();
+          const snapshot = await aiAccountStore.getSnapshot({
+            useCachedNative: provider !== "antigravity",
+          });
           sendJson(res, 200, { deleted: true, snapshot: modelSync ? { ...snapshot, modelSync } : snapshot });
           return;
         }
@@ -6680,16 +6698,26 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     files: aiAccountStore.getExternalWatchFiles(),
     getSnapshot: () => aiAccountStore.getSnapshot({ externalOnly: true }),
     onChange: (reason) => {
+      const changed: Array<{ provider: AiAccountProvider; modelSync: AiAccountModelSyncSummary }> = [];
       if (!daemonClosing) {
         for (const p of AI_ACCOUNT_PROVIDERS) {
           const prev = previousAccountState.get(p);
           const next = aiAccountStore.getActiveAccountModelHint(p);
           if (!prev || prev.fingerprint !== next.fingerprint) {
-            handleProviderAccountChanged(p, reason);
+            changed.push({
+              provider: p,
+              modelSync: handleProviderAccountChanged(p, reason),
+            });
           }
         }
       }
-      eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason });
+      eventBus.emit("*", "ai-accounts", {
+        type: "accounts.updated",
+        ...(changed.length === 1
+          ? { provider: changed[0].provider, modelSync: changed[0].modelSync }
+          : {}),
+        reason,
+      });
     },
   });
   return {

@@ -702,10 +702,12 @@ export class RuntimeManager {
     options?: {
       forceRefresh?: boolean;
       checkUpdates?: boolean;
+      allowPendingQuickCache?: boolean;
     }
   ): Promise<{ info: RuntimeHealthInfo; stale: boolean }> {
     const forceRefresh = options?.forceRefresh === true;
     const checkUpdates = options?.checkUpdates === true;
+    const allowPendingQuickCache = options?.allowPendingQuickCache === true;
     const resolvedEnv = this.resolveRuntimeEnv(type);
     const cacheKey = healthCacheKey(binaryOverride, resolvedEnv);
     const startEpoch = this.getRuntimeEpoch(type);
@@ -716,6 +718,15 @@ export class RuntimeManager {
       const cached = this.lastHealthCache.get(type);
       if (meta && cached && meta.key === cacheKey && Date.now() - meta.checkedAt < meta.ttlMs) {
         return { info: cached, stale: false };
+      }
+      // After prepareForAccountSwitch clears healthCacheMeta and seeds quickModels,
+      // allow non-forced callers to return the prepared snapshot immediately while
+      // the targeted background probe finishes and emits runtimes.updated.
+      if (allowPendingQuickCache && cached) {
+        const pending = this.inFlightTargetedRefreshes.get(type);
+        if (pending && pending.epoch === startEpoch && pending.key === cacheKey) {
+          return { info: cached, stale: false };
+        }
       }
     }
 
@@ -1129,6 +1140,8 @@ export class RuntimeManager {
     const resolvedEnv = this.resolveRuntimeEnv(type);
     const cacheKey = healthCacheKey(binaryOverride, resolvedEnv);
     const adapter = this.getAdapter(type);
+    const epoch = this.healthCacheEpoch;
+    const typeEpoch = this.getRuntimeEpoch(type);
 
     let base: RuntimeHealthInfo | undefined;
     if (!forceRefresh) {
@@ -1159,7 +1172,11 @@ export class RuntimeManager {
       const cachedLatest = this.peekCachedLatestVersion(type);
       if (cachedLatest && cachedLatest !== base.latestVersion) {
         const updated = this.enrichHealthMetadata(adapter, base, cachedLatest);
-        if (this.adapters.get(type) === adapter) {
+        if (
+          this.adapters.get(type) === adapter &&
+          this.healthCacheEpoch === epoch &&
+          this.getRuntimeEpoch(type) === typeEpoch
+        ) {
           this.cacheHealth(adapter, updated);
         }
         return updated;
@@ -1167,8 +1184,6 @@ export class RuntimeManager {
       return base;
     }
 
-    const epoch = this.healthCacheEpoch;
-    const typeEpoch = this.getRuntimeEpoch(type);
     const latestVersion = await this.resolveLatestVersionForType(type, forceRefresh);
     const updated: RuntimeHealthInfo = {
       ...this.enrichHealthMetadata(adapter, base),

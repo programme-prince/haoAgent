@@ -815,7 +815,13 @@ export class CollabEngine implements HubBackendBridge {
     effectiveModel?: string;
     remoteHost?: boolean;
     agentLocale: "zh-CN" | "en-US";
-  }): Promise<{ effectiveModel?: string; notice?: string; healedSession?: boolean; healedBot?: boolean }> {
+  }): Promise<{
+    effectiveModel?: string;
+    notice?: string;
+    healedSession?: boolean;
+    healedSessionEffort?: ReasoningEffort;
+    healedBot?: boolean;
+  }> {
     const { bot, channel, runtimeType, sessionModel, botModel, remoteHost, agentLocale } = input;
     const effectiveModel = input.effectiveModel?.trim() || undefined;
     if (remoteHost || !effectiveModel || !isAiAccountProvider(runtimeType) || !this.aiAccountStore) {
@@ -859,6 +865,7 @@ export class CollabEngine implements HubBackendBridge {
       catalogModels.find((m) => m.isDefault)?.id ||
       catalogModels[0]?.id;
     let healedSession = false;
+    let healedSessionEffort: ReasoningEffort | undefined;
     let healedBot = false;
 
     if (sessionModel?.trim() && !knownSet.has(sessionModel.trim())) {
@@ -874,6 +881,7 @@ export class CollabEngine implements HubBackendBridge {
       const updatedChannel = this.getChannel(channel.id);
       if (updatedChannel) {
         healedSession = true;
+        healedSessionEffort = nextEffort;
         this.eventBus.emit(updatedChannel.id, "channel-update", {
           type: "channel.updated",
           channel: updatedChannel,
@@ -905,7 +913,7 @@ export class CollabEngine implements HubBackendBridge {
       : isEn
         ? `Model "${effectiveModel}" is not available on the active account; switched to the account default.`
         : `模型「${effectiveModel}」在当前账户不可用，已自动切换为账户默认模型。`;
-    return { effectiveModel: undefined, notice, healedSession, healedBot };
+    return { effectiveModel: undefined, notice, healedSession, healedSessionEffort, healedBot };
   }
   private readonly liveStreamingMessages = new Map<
     string,
@@ -2822,7 +2830,7 @@ export class CollabEngine implements HubBackendBridge {
       });
       const effectiveModel = validatedModel.effectiveModel;
       const rawEffort = validatedModel.healedSession
-        ? undefined
+        ? validatedModel.healedSessionEffort ?? baseRuntimeConfig.reasoningEffort
         : channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
       const effectiveEffort = this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
       const effectiveRuntimeConfig = {
@@ -4245,7 +4253,7 @@ export class CollabEngine implements HubBackendBridge {
     });
     const effectiveModel = validatedModel.effectiveModel;
     const rawEffort = validatedModel.healedSession
-      ? undefined
+      ? validatedModel.healedSessionEffort ?? baseRuntimeConfig.reasoningEffort
       : params.channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
     const effectiveEffort = remoteHost ? rawEffort : this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
     const dispatchToken = params.channel.session?.primary ? crypto.randomBytes(32).toString("hex") : undefined;
@@ -4958,6 +4966,8 @@ export class CollabEngine implements HubBackendBridge {
         provider: AiAccountProvider,
         options: Parameters<CollabEngine["reconcileModelsForProvider"]>[1]
       ) => this.reconcileModelsForProvider(provider, options);
+      const getChannelFn = (chId: string) => this.getChannel(chId);
+      const getBotFn = (bId: string) => this.botRegistry.getBot(bId);
       const getUiLocale = () => this.currentUiLocale();
       const effectiveApprovalPolicy = normalizeRuntimeApprovalPolicy(
         params.channel.session?.approvalPolicy ??
@@ -5071,13 +5081,36 @@ export class CollabEngine implements HubBackendBridge {
                 try {
                   untrackSessionFn(params.channel.id, runtimeSession);
                   await runtimeSession.close().catch(() => {});
-                  const retryRuntimeConfig: BotConfig["runtimeConfig"] = { ...effectiveRuntimeConfig };
-                  if (
-                    failoverModelSync &&
-                    (failoverModelSync.botIds.includes(currentBotId) ||
-                      failoverModelSync.channelIds.includes(params.channel.id))
-                  ) {
-                    delete retryRuntimeConfig.model;
+                  const retryRuntimeConfig: typeof effectiveRuntimeConfig = { ...effectiveRuntimeConfig };
+                  const botSynced = Boolean(failoverModelSync?.botIds.includes(currentBotId));
+                  const channelSynced = Boolean(failoverModelSync?.channelIds.includes(params.channel.id));
+                  if (botSynced || channelSynced) {
+                    const refreshedBot = getBotFn(currentBotId);
+                    const refreshedChannel = getChannelFn(params.channel.id);
+                    const refreshedBotCfg =
+                      !remoteHost && refreshedBot?.runtimeType === runtimeType
+                        ? refreshedBot.runtimeConfig
+                        : undefined;
+                    const refreshedModel = resolveEffectiveModel({
+                      sessionModel: refreshedChannel?.session?.model,
+                      botModel: refreshedBotCfg?.model,
+                      runtimeType,
+                      botRuntimeType: refreshedBot?.runtimeType,
+                      remoteCli: Boolean(remoteHost),
+                    });
+                    if (refreshedModel) {
+                      retryRuntimeConfig.model = refreshedModel;
+                    } else {
+                      delete retryRuntimeConfig.model;
+                    }
+                    const refreshedEffort =
+                      refreshedChannel?.session?.reasoningEffort ?? refreshedBotCfg?.reasoningEffort;
+                    if (refreshedEffort) {
+                      retryRuntimeConfig.reasoningEffort = refreshedEffort;
+                    } else {
+                      delete retryRuntimeConfig.reasoningEffort;
+                    }
+                    retryRuntimeConfig.orchestrator = refreshedChannel?.session?.orchestrator;
                   }
                   const nextSession = await runtimeManager.createSession(runtimeType, {
                     botId: currentBotId,

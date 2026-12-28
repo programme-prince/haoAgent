@@ -166,6 +166,16 @@ describe("AI account switch model synchronization", () => {
     expect(cachedCodex?.models?.map((m) => m.id)).toEqual(["deepseek-flash"]);
     expect(cachedCodex?.authLabel).toBeUndefined();
 
+    // Non-forced targeted health read must return prepared quickModels immediately while background probe hangs.
+    const quickReadStart = Date.now();
+    const quickHealth = await apiReq<{ runtimes: RuntimeHealthInfo[] }>(
+      "runtimes/health?type=codex-app"
+    );
+    expect(Date.now() - quickReadStart).toBeLessThan(1000);
+    const quickCodex = quickHealth.runtimes.find((r) => r.type === "codex-app");
+    expect(quickCodex?.models?.map((m) => m.id)).toEqual(["deepseek-flash"]);
+    expect(quickCodex?.authLabel).toBeUndefined();
+
     // Events emitted and completely free of secrets.
     expect(events.some((e) => e.type === "bot.updated" && e.bot.id === bot.id && !e.bot.runtimeConfig.model)).toBe(true);
     expect(events.some((e) => e.type === "channel.updated" && e.channel.id === session.id && !e.channel.session?.model)).toBe(true);
@@ -505,5 +515,131 @@ describe("AI account switch model synchronization", () => {
     expect(delRes.deleted).toBe(true);
     expect(delRes.snapshot.modelSync?.updatedBots).toBe(1);
     expect(daemon.botRegistry.getBot(bot.id)?.runtimeConfig.model).toBeUndefined();
+  });
+
+  it("does not return stale outgoing account models from forced targeted health read after mid-probe switch", async () => {
+    const slowB = makeDeferred<RuntimeHealthInfo>();
+    const fastC = makeDeferred<RuntimeHealthInfo>();
+    let calls = 0;
+
+    daemon.runtimeManager.register({
+      ...daemon.runtimeManager.getAdapter("codex-app"),
+      checkHealth: async () => {
+        calls += 1;
+        return calls === 1 ? slowB.promise : fastC.promise;
+      },
+    });
+
+    const accB = await apiReq<{ account: AiAccountRecord }>("ai-accounts/codex-app/custom-api", {
+      displayName: "Relay B",
+      baseUrl: "https://relay-b.example.com/v1",
+      apiKey: "sk-b-stale",
+      defaultModel: "model-b",
+      selectAfterSave: false,
+    });
+    const accC = await apiReq<{ account: AiAccountRecord }>("ai-accounts/codex-app/custom-api", {
+      displayName: "Relay C",
+      baseUrl: "https://relay-c.example.com/v1",
+      apiKey: "sk-c-fresh",
+      defaultModel: "model-c",
+      selectAfterSave: false,
+    });
+
+    await apiReq("ai-accounts/codex-app/select", { accountId: accB.account.id });
+    const staleHttpPromise = apiReq<{ runtimes: RuntimeHealthInfo[] }>(
+      "runtimes/health?type=codex-app&refresh=1"
+    );
+
+    await apiReq("ai-accounts/codex-app/select", { accountId: accC.account.id });
+    fastC.resolve({
+      type: "codex-app",
+      displayName: "OpenAI Codex",
+      description: "",
+      available: true,
+      models: [{ id: "model-c", label: "Model C", isDefault: true }],
+      capabilities: RUNTIME_METADATA["codex-app"].capabilities,
+    });
+    await expect
+      .poll(() => daemon.runtimeManager.getCachedHealth(["codex-app"])[0]?.models?.map((m) => m.id))
+      .toEqual(["model-c"]);
+
+    slowB.resolve({
+      type: "codex-app",
+      displayName: "OpenAI Codex",
+      description: "",
+      available: true,
+      models: [{ id: "model-b-stale", label: "Model B Stale", isDefault: true }],
+      capabilities: RUNTIME_METADATA["codex-app"].capabilities,
+    });
+    const staleHttpRes = await staleHttpPromise;
+    expect(staleHttpRes.runtimes.find((r) => r.type === "codex-app")?.models?.map((m) => m.id)).toEqual([
+      "model-c",
+    ]);
+  });
+
+  it("invalidates health cache and re-probes when editing only apiKey on the active custom-api account", async () => {
+    const checkHealth = vi.fn(async () => ({
+      type: "codex-app" as const,
+      displayName: "OpenAI Codex",
+      description: "",
+      available: true,
+      models: [{ id: "deepseek-flash", label: "DeepSeek Flash", isDefault: true }],
+      capabilities: RUNTIME_METADATA["codex-app"].capabilities,
+    }));
+    daemon.runtimeManager.register({
+      ...daemon.runtimeManager.getAdapter("codex-app"),
+      checkHealth,
+    });
+
+    const acc = await apiReq<{ account: AiAccountRecord }>("ai-accounts/codex-app/custom-api", {
+      displayName: "DeepSeek",
+      baseUrl: "https://api.deepseek.com/v1",
+      apiKey: "sk-old-key",
+      defaultModel: "deepseek-flash",
+      selectAfterSave: true,
+    });
+    await expect.poll(() => checkHealth.mock.calls.length).toBeGreaterThanOrEqual(1);
+    const beforeCalls = checkHealth.mock.calls.length;
+
+    const bot = daemon.botRegistry.createBot({
+      id: "key-bot",
+      name: "key-bot",
+      role: "dev",
+      persona: "helper",
+      runtimeType: "codex-app",
+      runtimeConfig: { model: "deepseek-flash" },
+    });
+
+    await apiReq(
+      `ai-accounts/codex-app/custom-api/${acc.account.id}`,
+      {
+        displayName: "DeepSeek",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: "sk-new-key",
+      },
+      "PATCH"
+    );
+
+    await expect.poll(() => checkHealth.mock.calls.length).toBeGreaterThan(beforeCalls);
+    expect(daemon.botRegistry.getBot(bot.id)?.runtimeConfig.model).toBe("deepseek-flash");
+  });
+
+  it("deduplicates OpenCode custom-api quickModels when defaultModel matches a prefixed model id", async () => {
+    await apiReq<{ account: AiAccountRecord }>("ai-accounts/opencode/custom-api", {
+      displayName: "OpenCode Relay",
+      baseUrl: "https://relay.example.com/v1",
+      apiKey: "sk-oc-dedup",
+      defaultModel: "foo",
+      models: ["haoagent_custom/foo", "bar"],
+      selectAfterSave: true,
+    });
+
+    const hint = daemon.aiAccountStore.getActiveAccountModelHint("opencode");
+    expect(hint.quickModels.map((m) => m.id)).toEqual([
+      "haoagent_custom/foo",
+      "haoagent_custom/bar",
+    ]);
+    expect(hint.quickModels[0]?.isDefault).toBe(true);
+    expect(hint.quickModels[1]?.isDefault).toBe(false);
   });
 });

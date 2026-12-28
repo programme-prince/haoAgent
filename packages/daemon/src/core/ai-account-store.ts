@@ -191,25 +191,32 @@ function buildQuickModelsFromIds(
   defaultModel: string | null,
   endpointHost?: string
 ): RuntimeModelOption[] {
-  const deduped: string[] = [];
+  const normalizeId = (rawId: string): string =>
+    provider === "opencode" && !rawId.startsWith(`${CUSTOM_OPENCODE_PROVIDER_ID}/`)
+      ? `${CUSTOM_OPENCODE_PROVIDER_ID}/${rawId}`
+      : rawId;
+  const normalizedDefault = defaultModel?.trim() ? normalizeId(defaultModel.trim()) : null;
+  const deduped: Array<{ id: string; label: string }> = [];
   const seen = new Set<string>();
   const push = (raw: string | null | undefined) => {
     const trimmed = raw?.trim();
-    if (!trimmed || seen.has(trimmed)) return;
-    seen.add(trimmed);
-    deduped.push(trimmed);
+    if (!trimmed) return;
+    const id = normalizeId(trimmed);
+    if (seen.has(id)) return;
+    seen.add(id);
+    const label =
+      provider === "opencode" && trimmed.startsWith(`${CUSTOM_OPENCODE_PROVIDER_ID}/`)
+        ? trimmed.slice(CUSTOM_OPENCODE_PROVIDER_ID.length + 1) || trimmed
+        : trimmed;
+    deduped.push({ id, label });
   };
   push(defaultModel);
   for (const id of ids) push(id);
-  const models: RuntimeModelOption[] = deduped.map((rawId, idx) => {
-    const id =
-      provider === "opencode" && !rawId.startsWith(`${CUSTOM_OPENCODE_PROVIDER_ID}/`)
-        ? `${CUSTOM_OPENCODE_PROVIDER_ID}/${rawId}`
-        : rawId;
-    const isDefault = defaultModel ? rawId === defaultModel : idx === 0;
+  const models: RuntimeModelOption[] = deduped.map(({ id, label }, idx) => {
+    const isDefault = normalizedDefault ? id === normalizedDefault : idx === 0;
     return {
       id,
-      label: rawId,
+      label,
       ...(endpointHost ? { description: `来自第三方 API（${endpointHost}）` } : {}),
       isDefault,
     };
