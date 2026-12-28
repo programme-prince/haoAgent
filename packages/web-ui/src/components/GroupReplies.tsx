@@ -1,19 +1,24 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { BotConfig, GroupReplyInput, MessageRecord } from "@haoagent/shared";
 import { BotAvatar } from "./BotAvatar.js";
 import { IconChevronDown, IconChevronUp, IconGroup } from "../icons.js";
 
-export function GroupReplyList({ messages, grouped, bots, renderMessage }: {
+export const GroupReplyList = memo(function GroupReplyList({ messages, grouped, bots, renderMessage }: {
   messages: MessageRecord[];
   grouped: boolean;
   bots: ReadonlyMap<string, BotConfig>;
   renderMessage: (message: MessageRecord, index: number, waitingFor?: string) => ReactNode;
 }) {
   const { t } = useTranslation("projects");
-  if (!grouped) return messages.map((message, index) => renderMessage(message, index));
+  if (!grouped || !messages.some((message) => message.groupReplyMode && message.parentMessageId)) {
+    return messages.map((message, index) => renderMessage(message, index));
+  }
 
-  const userIds = new Set(messages.filter((message) => message.senderType === "user").map((message) => message.id));
+  const userIds = new Set<string>();
+  for (const message of messages) {
+    if (message.senderType === "user") userIds.add(message.id);
+  }
   const groups = new Map<string, Array<{ message: MessageRecord; index: number }>>();
   messages.forEach((message, index) => {
     const parent = message.parentMessageId;
@@ -46,7 +51,7 @@ export function GroupReplyList({ messages, grouped, bots, renderMessage }: {
       </div>
     );
   });
-}
+});
 
 /**
  * Compact reply-mode strip that sits at the top of the group composer.
