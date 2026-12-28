@@ -145,6 +145,7 @@ import {
 } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
 import { AiAccountStore } from "./core/ai-account-store.js";
+import { startAiAccountWatcher } from "./core/ai-account-watcher.js";
 import type { AntigravityCredentialBackend } from "./core/antigravity-credential-bridge.js";
 import type { TerminalAuthStore } from "./core/terminal-auth-store.js";
 import type { BrowserControlStore } from "./core/browser-control-store.js";
@@ -6341,6 +6342,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     // Prevent unhandled rejection if warmup fails before any client awaits it.
     void warmupTask.catch(() => {});
   }
+  const aiAccountWatcher = startAiAccountWatcher({
+    files: aiAccountStore.getExternalWatchFiles(),
+    getSnapshot: () => aiAccountStore.getSnapshot(),
+    onChange: () => eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "external" }),
+  });
   return {
     get port() {
       return actualPort;
@@ -6385,6 +6391,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     externalUsage,
     async close() {
       daemonClosing = true;
+      aiAccountWatcher.close();
       externalUsage.close();
       imGatewaysClosing = true;
       clearTimeout(remoteConnectTimer);

@@ -224,9 +224,18 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       }
       void loadSnapshot(true);
     };
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") void loadSnapshot(true);
+    };
+    const refreshTimer = window.setInterval(refreshIfVisible, 45_000);
     window.addEventListener("haoagent:accounts-updated", onExternalUpdate);
+    window.addEventListener("focus", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshIfVisible);
     return () => {
       window.removeEventListener("haoagent:accounts-updated", onExternalUpdate);
+      window.removeEventListener("focus", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.clearInterval(refreshTimer);
       for (const id of Object.values(pollTimersRef.current)) {
         if (id) window.clearInterval(id);
       }

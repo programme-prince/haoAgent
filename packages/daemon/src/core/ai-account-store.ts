@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { AiAccountWatchFile } from "./ai-account-watcher.js";
+import { getMagpieConfigDir } from "./magpie-usage.js";
 import {
   AI_ACCOUNT_PROVIDERS,
   type AiAccountAuthState,
@@ -822,16 +824,43 @@ export class AiAccountStore {
   }
 
   private getSystemCodexHome(): string {
-    return path.join(this.homeDir, ".codex");
+    return this.env.CODEX_HOME?.trim() || path.join(this.homeDir, ".codex");
   }
 
   private getSystemClaudeConfigDir(): string {
-    return path.join(this.homeDir, ".claude");
+    return this.env.CLAUDE_CONFIG_DIR?.trim() || path.join(this.homeDir, ".claude");
   }
 
   private getSystemDshHome(): string {
     const override = this.env.DSH_HOME?.trim();
     return override || path.join(this.homeDir, ".dsh");
+  }
+
+  private getCcSwitchDbPath(): string {
+    const dir = this.env.CC_SWITCH_CONFIG_DIR?.trim() || path.join(this.homeDir, ".cc-switch");
+    return path.join(dir, "cc-switch.db");
+  }
+
+  getExternalWatchFiles(): AiAccountWatchFile[] {
+    const codex = this.getSystemCodexHome();
+    const claude = this.getSystemClaudeConfigDir();
+    const magpie = getMagpieConfigDir(this.homeDir, this.env);
+    const ccSwitchDb = this.getCcSwitchDbPath();
+    return [
+      ...[
+        path.join(codex, "auth.json"),
+        path.join(codex, "config.toml"),
+        path.join(claude, ".credentials.json"),
+        path.join(claude, "settings.json"),
+        path.join(claude, ".claude.json"),
+        path.join(this.homeDir, ".claude.json"),
+        path.join(this.getSystemDshHome(), ".credentials.yaml"),
+        path.join(magpie, "gateway.json"),
+        path.join(magpie, "providers.json"),
+      ].map((file) => ({ file })),
+      { file: ccSwitchDb, metadataOnly: true },
+      { file: `${ccSwitchDb}-wal`, metadataOnly: true },
+    ];
   }
 
   private getSystemOpenCodeAuthPath(): string | null {

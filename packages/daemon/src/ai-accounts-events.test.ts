@@ -22,9 +22,12 @@ async function apiReq<T>(endpoint: string, body?: unknown, method = body !== und
 describe("ai account update events", () => {
   beforeEach(async () => {
     temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-ai-events-"));
+    fs.mkdirSync(path.join(temp, "home", ".codex"), { recursive: true });
     daemon = await startDaemonServer({
       dataDir: path.join(temp, "data"),
       dbPath: path.join(temp, "haoagent.db"),
+      aiAccountHomeDir: path.join(temp, "home"),
+      aiAccountEnv: {},
       port: 0,
       seedDefaults: false,
       startAutomationScheduler: false,
@@ -35,6 +38,27 @@ describe("ai account update events", () => {
   afterEach(async () => {
     await daemon.close();
     fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it("broadcasts a credential-free event after an external Codex switch", async () => {
+    const bus = (daemon.collabEngine as unknown as { eventBus: import("./core/event-bus.js").DaemonEventBus }).eventBus;
+    const externalEvents: unknown[] = [];
+    const unsubscribe = bus.subscribe(({ event }) => {
+      if (event.type === "accounts.updated") externalEvents.push(event);
+    });
+    try {
+      const home = path.join(temp, "home", ".codex");
+      await apiReq("ai-accounts");
+      fs.writeFileSync(path.join(home, "auth.json"), '{"OPENAI_API_KEY":"external-secret"}');
+      await expect.poll(() => externalEvents, { timeout: 1_900 }).toEqual([
+        { type: "accounts.updated", reason: "external" },
+      ]);
+      const snapshot = await apiReq<AiAccountsSnapshot>("ai-accounts");
+      expect(snapshot.providers.find((provider) => provider.provider === "codex-app")
+        ?.systemDefaultStatus?.authState).toBe("configured");
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("reports the actual active account id in custom-api update events", async () => {
