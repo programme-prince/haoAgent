@@ -7,6 +7,7 @@ import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 import { execCli, isTransientProbeError, probeCliBinary } from "../shared/process.js";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 import {
+  resolveContextWindow,
   RUNTIME_METADATA,
   type ApprovalPolicy,
   type McpServerConfig,
@@ -99,10 +100,19 @@ export function updateCachedDshModelContextWindow(
   contextWindow: number
 ): void {
   if (!modelId || !Number.isFinite(contextWindow) || contextWindow <= 0) return;
-  const rounded = Math.round(contextWindow);
-  dshCalibratedWindows.set(modelId, rounded);
   const key = cacheKey(bin);
   const entry = dshModelsCache.get(key);
+  const cachedModel = entry?.models.find((m) => m.id === modelId);
+  const rounded = Math.round(
+    resolveContextWindow({
+      modelId,
+      modelLabel: cachedModel?.label,
+      runtimeType: "dsh",
+      reportedWindow: contextWindow,
+      catalogWindow: cachedModel?.contextWindow,
+    }) ?? contextWindow
+  );
+  dshCalibratedWindows.set(modelId, rounded);
   if (!entry) return;
   const updated = entry.models.map((m) =>
     m.id === modelId ? { ...m, contextWindow: rounded } : m
@@ -188,7 +198,7 @@ async function ensureDshModels(
   const probe = probeDshModelCatalog(bin, env)
     .then((result) => {
       if (result.models.length > 0) {
-        dshModelsCache.set(key, { models: result.models, probedAt: Date.now() });
+        dshModelsCache.set(key, { models: applyCalibratedWindows(result.models), probedAt: Date.now() });
         dshProbeFailures.delete(key);
       } else {
         dshProbeFailures.set(key, {

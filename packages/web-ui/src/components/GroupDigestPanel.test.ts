@@ -80,6 +80,35 @@ describe("GroupDigestPanel watermark", () => {
         usage: { tokens: 50_000, window: null, lastCompaction: null },
       })
     ).toMatchObject({ windowLimit: 200_000, percent: 25 });
+
+    expect(
+      resolveGroupMasterWatermark({
+        usage: { tokens: 100_000, window: 200_000, lastCompaction: null },
+        modelId: "deepseekv4.1flash",
+        runtimeType: "codex-app",
+      })
+    ).toMatchObject({ windowLimit: 1_000_000, percent: 10 });
+
+    expect(
+      resolveGroupMasterWatermark({
+        usage: { tokens: 100_000, window: null, lastCompaction: null },
+        modelId: "wb-deepseek-v4.1-flash",
+        runtimeType: "opencode",
+        runtime: {
+          type: "opencode",
+          available: true,
+          models: [{ id: "wb-deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash", contextWindow: 200_000 }],
+        },
+      })
+    ).toMatchObject({ windowLimit: 1_000_000, percent: 10 });
+
+    expect(
+      resolveGroupMasterWatermark({
+        usage: { tokens: 100_000, window: 200_000, lastCompaction: null },
+        modelId: "claude-sonnet-4-6",
+        runtimeType: "claude-sdk",
+      })
+    ).toMatchObject({ windowLimit: 200_000, percent: 50 });
   });
 
   it("renders disconnected state when usage tokens are unavailable", () => {

@@ -449,12 +449,72 @@ describe("group context compactor and epoch rollover", () => {
       const explicit = await daemon.collabEngine.getGroupDigestInfo(group.id);
       expect(explicit.masterContextUsage?.window).toBe(512_000);
 
+      readSpy.mockResolvedValue({ tokens: 185_000, window: 200_000, lastCompaction: null });
+      const reconciled = await daemon.collabEngine.getGroupDigestInfo(group.id);
+      expect(reconciled.masterContextUsage?.window).toBe(1_000_000);
+
+      const staleCatalogSpy = vi.spyOn(daemon.runtimeManager, "getCachedHealth").mockReturnValue([
+        {
+          type: updatedMaster.runtimeType,
+          available: true,
+          models: [{ id: "deepseek-flash", label: "DeepSeek-V4.1-Flash", contextWindow: 200_000 }],
+        },
+      ]);
+      try {
+        readSpy.mockResolvedValue({ tokens: 185_000, window: null, lastCompaction: null });
+        const fromStaleCatalog = await daemon.collabEngine.getGroupDigestInfo(group.id);
+        expect(fromStaleCatalog.masterContextUsage?.window).toBe(1_000_000);
+      } finally {
+        staleCatalogSpy.mockRestore();
+      }
+
+      daemon.botRegistry.updateBot(updatedMaster.id, {
+        runtimeConfig: { ...updatedMaster.runtimeConfig, model: "claude-sonnet-4-6" },
+      });
+      readSpy.mockResolvedValue({ tokens: 100_000, window: 200_000, lastCompaction: null });
+      const claudeKept = await daemon.collabEngine.getGroupDigestInfo(group.id);
+      expect(claudeKept.masterContextUsage?.window).toBe(200_000);
+
       daemon.botRegistry.updateBot(updatedMaster.id, {
         runtimeConfig: { ...updatedMaster.runtimeConfig, model: "unknown-alias" },
       });
       readSpy.mockResolvedValue({ tokens: 185_000, window: null, lastCompaction: null });
       const unknown = await daemon.collabEngine.getGroupDigestInfo(group.id);
       expect(unknown.masterContextUsage?.window).toBeNull();
+
+      // DM getChannelContextUsage defers stale 200K reported window to explicit non-default catalog window.
+      daemon.botRegistry.updateBot(updatedMaster.id, {
+        runtimeConfig: { ...updatedMaster.runtimeConfig, model: "deepseek-v4.1-flash" },
+      });
+      const dm = daemon.collabEngine.createChannel({
+        type: "dm",
+        name: "DM DeepSeek",
+        memberBotIds: [updatedMaster.id],
+        workspaceRoot: temp,
+      });
+      const dmDb = new DatabaseSync(path.join(temp, "haoagent.db"));
+      try {
+        dmDb.prepare(
+          `INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, status, last_active_at, created_at)
+           VALUES ('rs-dm-ds', ?, ?, ?, '11223344-1234-4321-bbbb-112233445566', ?, 'active', '', '')`
+        ).run(updatedMaster.id, dm.id, updatedMaster.runtimeType, temp);
+      } finally {
+        dmDb.close();
+      }
+      const dmCatalogSpy = vi.spyOn(daemon.runtimeManager, "getCachedHealth").mockReturnValue([
+        {
+          type: updatedMaster.runtimeType,
+          available: true,
+          models: [{ id: "deepseek-v4.1-flash", label: "DeepSeek-V4.1-Flash", contextWindow: 512_000 }],
+        },
+      ]);
+      try {
+        readSpy.mockResolvedValue({ tokens: 185_000, window: 200_000, lastCompaction: null });
+        const dmUsage = await daemon.collabEngine.getChannelContextUsage(dm.id);
+        expect(dmUsage?.window).toBe(512_000);
+      } finally {
+        dmCatalogSpy.mockRestore();
+      }
     } finally {
       readSpy.mockRestore();
       capsSpy.mockRestore();

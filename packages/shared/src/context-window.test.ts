@@ -4,6 +4,9 @@ import {
   getContextLimit,
   inferExplicitContextWindow,
   inferModelContextWindow,
+  reconcileContextWindow,
+  resolveContextWindow,
+  resolveContextWindowLimit,
 } from "./context-window.js";
 
 describe("context-window", () => {
@@ -18,16 +21,33 @@ describe("context-window", () => {
       ["deepseek-v4-flash"],
       ["deepseek-v4.1-flash"],
       ["DeepSeek-V4.1-Flash"],
+      ["deepseekv4.1flash"],
+      ["DeepSeekV4.1Flash"],
+      ["deepseek-v4.1flash"],
+      ["deepseekv4flash"],
+      ["deepseekv4-1-flash"],
+      ["deepseekv4_1flash"],
+      ["wb-deepseek-v4.1-flash"],
+      ["wb-deepseekv4.1flash"],
+      ["deepseek-v4.1-flash-free"],
       ["deepseek-v4.1-flash-max"],
       ["deepseek_v4_flash"],
       ["deepseek-v4-1-flash"],
       ["group/wb-deepseek-v4.1-flash"],
+      ["deepseek-official/deepseekv4.1flash"],
       ['["deepseek-official","deepseek-flash"]'],
+      ['["deepseek-official","deepseekv4.1flash"]'],
       ['["deepseek-account","deepseek-flash"]', "DeepSeek-V4.1-Flash"],
       ["deepseek/v4-pro"],
+      ["deepseek/v4.1flash"],
       ["deepseek/flash"],
       ["openrouter/deepseek/v4-pro"],
       ["openrouter/deepseek/v4.1-flash"],
+      ["openrouter/deepseek/v4.1-flash:free"],
+      ["deepseek/flash:free"],
+      ["deepseek/v4-pro(preview)"],
+      ['["deepseek-official","v4.1-flash"]'],
+      ['["deepseek-official","flash"]'],
       ["deepseek_flash_max"],
       ["wb_deepseek_v4.1_flash"],
       ["deepseek-flash/"],
@@ -47,8 +67,11 @@ describe("context-window", () => {
     expect(inferModelContextWindow("deepseek-v4-flash-128k")).toBe(128_000);
     expect(inferModelContextWindow("deepseek-flash_128k")).toBe(128_000);
     expect(inferModelContextWindow("deepseek-chat[1m]")).toBe(1_000_000);
+    expect(inferModelContextWindow("deepseek-flash[200k]", "DeepSeek Flash (1M orig)")).toBe(200_000);
+    expect(inferModelContextWindow("deepseek-flash", "DeepSeek Flash [1m]")).toBe(1_000_000);
     expect(inferModelContextWindow("proxy-128k/deepseek-flash")).toBe(1_000_000);
     expect(inferModelContextWindow("proxy-1m/deepseek-chat")).toBe(128_000);
+    expect(inferModelContextWindow('["proxy-1m","deepseek-chat"]')).toBe(128_000);
     expect(inferExplicitContextWindow("proxy-1m/deepseek-chat")).toBeNull();
     expect(inferExplicitContextWindow("claude-opus-4-6[1m]")).toBe(1_000_000);
     expect(inferExplicitContextWindow("claude-sonnet-4-6")).toBeNull();
@@ -72,7 +95,11 @@ describe("context-window", () => {
       "deepseek/chat",
       "deepseek/v3",
       "openrouter/deepseek/r1",
+      "openrouter/deepseek/r1:free",
       "openrouter/deepseek/chat",
+      "deepseek/chat:beta",
+      '["deepseek-official","r1"]',
+      '["deepseek-official","chat"]',
       "deepseek-flash2",
       "deepseek-v40-custom",
       '["deepseek-official","deepseek-chat"]',
@@ -121,5 +148,90 @@ describe("context-window", () => {
     expect(getContextLimit("other", undefined)).toBe(200_000);
     expect(getContextLimit("deepseek-flash", "claude-sdk")).toBe(1_000_000);
     expect(getContextLimit("deepseek-flash", "codex-app")).toBe(1_000_000);
+  });
+
+  it("reconciles generic 200K defaults to 1M for DeepSeek V4/Flash and explicit [1m] tags", () => {
+    const deepseek1m = [
+      "deepseek-v4.1-flash",
+      "wb-deepseek-v4.1-flash",
+      "deepseekv4.1flash",
+      "DeepSeekV4.1Flash",
+      "opencode/deepseek-v4.1-flash-free",
+      "group/wb-deepseek-v4.1-flash",
+      "deepseek/v4.1flash",
+      '["deepseek-official","deepseek-flash"]',
+    ];
+    for (const modelId of deepseek1m) {
+      expect(reconcileContextWindow(200_000, modelId), modelId).toBe(1_000_000);
+      expect(
+        resolveContextWindow({ modelId, reportedWindow: 200_000, catalogWindow: null }),
+        modelId
+      ).toBe(1_000_000);
+      expect(
+        resolveContextWindow({ modelId, reportedWindow: null, catalogWindow: 200_000 }),
+        modelId
+      ).toBe(1_000_000);
+      expect(
+        resolveContextWindowLimit({ modelId, runtimeType: "codex-app", reportedWindow: 200_000 }),
+        modelId
+      ).toBe(1_000_000);
+    }
+
+    // Explicit [1m] tag also overrides stale 200K default.
+    expect(reconcileContextWindow(200_000, "claude-opus-4-6[1m]")).toBe(1_000_000);
+    expect(reconcileContextWindow(200_000, "deepseek-chat[1m]")).toBe(1_000_000);
+
+    // Reported stale 200K defers to an explicit non-default catalog window before 1M inference.
+    expect(
+      resolveContextWindow({
+        modelId: "deepseek-v4.1-flash",
+        reportedWindow: 200_000,
+        catalogWindow: 512_000,
+      })
+    ).toBe(512_000);
+
+    // Intentional non-default declared windows remain respected.
+    expect(reconcileContextWindow(256_000, "deepseek-v4.1-flash")).toBe(256_000);
+    expect(reconcileContextWindow(512_000, "deepseek-v4.1-flash")).toBe(512_000);
+    expect(reconcileContextWindow(2_000_000, "deepseek-v4.1-flash")).toBe(2_000_000);
+    expect(reconcileContextWindow(-100, "deepseek-v4.1-flash")).toBeNull();
+    expect(reconcileContextWindow(0, "deepseek-v4.1-flash")).toBeNull();
+    expect(reconcileContextWindow(null, "deepseek-v4.1-flash")).toBeNull();
+  });
+
+  it("never promotes explicit [200k]/[128k], legacy DeepSeek, or non-DeepSeek models from 200K", () => {
+    const keptAt200k = [
+      "deepseek-flash[200k]",
+      "deepseek-v4.1-flash-200k",
+      "deepseek-v4-flash-128k",
+      "deepseek-flash_128k",
+      "deepseek-chat",
+      "deepseek-reasoner",
+      "deepseek-v3",
+      "deepseek-r1",
+      "deepseek-v40-custom",
+      "claude-sonnet-4-6",
+      "glm-5.3-flash",
+      "qwen3-coder",
+      "kimi-k2",
+      "gpt-5",
+      "gpt-6",
+      "codex-auto-review",
+      "o3-mini",
+      "gemini-2.5-pro",
+      "unknown-model",
+    ];
+    for (const modelId of keptAt200k) {
+      expect(reconcileContextWindow(200_000, modelId), modelId).toBe(200_000);
+      expect(
+        resolveContextWindow({ modelId, reportedWindow: 200_000 }),
+        modelId
+      ).toBe(200_000);
+    }
+
+    // Explicit label tag also blocks promotion.
+    expect(reconcileContextWindow(200_000, "deepseek-v4.1-flash", "DeepSeek V4.1 Flash (200K)")).toBe(200_000);
+    expect(reconcileContextWindow(200_000, "deepseek-v4.1-flash", "DeepSeek V4.1 Flash [128k]")).toBe(200_000);
+    expect(resolveContextWindow({ modelId: "unknown-alias", reportedWindow: null, catalogWindow: null })).toBeNull();
   });
 });

@@ -58,7 +58,6 @@ import {
   getBotWorkspaceDir,
   getGroupDir,
   getGroupWorkspaceDir,
-  inferModelContextWindow,
   isInteractiveRuntimeType,
   isAntigravityOrchestrator,
   AntigravityOrchestratorSchema,
@@ -66,6 +65,7 @@ import {
   normalizeMcpServerPayload,
   normalizeRuntimeApprovalPolicy,
   expandHomePath,
+  resolveContextWindow,
   resolveReasoningEffortForModel,
   RUNTIME_SHORT_LABELS,
   sideChatEngine,
@@ -2101,6 +2101,30 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
+  private resolveChannelContextWindow(
+    channel: ChannelRecord,
+    bot: BotConfig | null | undefined,
+    rt: RuntimeType,
+    reportedWindow: number | null | undefined
+  ): number | null {
+    const sessionMatchesRuntime =
+      !channel.session?.runtimeType || channel.session.runtimeType === rt;
+    const effectiveModel =
+      (sessionMatchesRuntime ? channel.session?.effectiveModel || channel.session?.model : undefined) ||
+      (bot?.runtimeType === rt ? bot.runtimeConfig.model : undefined);
+    const catalogModel = this.runtimeManager
+      .getCachedHealth([rt])[0]
+      ?.models?.find((m) => (effectiveModel ? m.id === effectiveModel : m.isDefault));
+    const modelForInference = effectiveModel ?? (rt === "dsh" ? catalogModel?.id : undefined);
+    return resolveContextWindow({
+      modelId: modelForInference,
+      modelLabel: catalogModel?.label,
+      runtimeType: rt,
+      reportedWindow,
+      catalogWindow: catalogModel?.contextWindow,
+    });
+  }
+
   async getGroupMasterContextUsage(groupChannelId: string) {
     const channel = this.getChannel(groupChannelId);
     if (!channel || channel.type !== "group") return null;
@@ -2128,27 +2152,9 @@ export class CollabEngine implements HubBackendBridge {
       lastActiveAt: row.last_active_at,
       env: bot?.runtimeConfig.env,
     });
-    if (!usage || (typeof usage.window === "number" && Number.isFinite(usage.window) && usage.window > 0)) {
-      return usage;
-    }
-    const sessionMatchesRuntime =
-      !channel.session?.runtimeType || channel.session.runtimeType === rt;
-    const effectiveModel =
-      (sessionMatchesRuntime ? channel.session?.effectiveModel || channel.session?.model : undefined) ||
-      bot?.runtimeConfig.model;
-    const catalogModel = this.runtimeManager
-      .getCachedHealth([rt])[0]
-      ?.models?.find((m) => (effectiveModel ? m.id === effectiveModel : m.isDefault));
-    const modelForInference = effectiveModel ?? (rt === "dsh" ? catalogModel?.id : undefined);
-    const catalogWindow =
-      typeof catalogModel?.contextWindow === "number" &&
-      Number.isFinite(catalogModel.contextWindow) &&
-      catalogModel.contextWindow > 0
-        ? catalogModel.contextWindow
-        : null;
-    const inferredWindow =
-      catalogWindow ?? inferModelContextWindow(modelForInference, catalogModel?.label);
-    return inferredWindow !== null ? { ...usage, window: inferredWindow } : usage;
+    if (!usage) return null;
+    const resolvedWindow = this.resolveChannelContextWindow(channel, bot, rt, usage.window);
+    return resolvedWindow !== null ? { ...usage, window: resolvedWindow } : usage;
   }
 
   async getGroupDigestInfo(groupId: string): Promise<{
@@ -2317,17 +2323,22 @@ export class CollabEngine implements HubBackendBridge {
     if (!row) return null;
     const bot = this.botRegistry.getBot(botId);
     const host = remoteCliHost(channel);
-    if (host) return this.sshGateway
-      ? remoteContext(this.sshGateway, host, rt, row.external_session_id, row.cwd)
-      : null;
-    const env = bot?.runtimeType === rt ? bot.runtimeConfig.env : undefined;
-    return this.runtimeManager.readContextUsage(rt, {
-      externalSessionId: row.external_session_id,
-      cwd: row.cwd,
-      createdAt: row.created_at,
-      lastActiveAt: row.last_active_at,
-      env,
-    });
+    const usage = host
+      ? this.sshGateway
+        ? await remoteContext(this.sshGateway, host, rt, row.external_session_id, row.cwd)
+        : null
+      : await this.runtimeManager.readContextUsage(rt, {
+          externalSessionId: row.external_session_id,
+          cwd: row.cwd,
+          createdAt: row.created_at,
+          lastActiveAt: row.last_active_at,
+          env: bot?.runtimeType === rt ? bot.runtimeConfig.env : undefined,
+        });
+    if (!usage || usage.window == null) return usage;
+    const resolvedWindow = this.resolveChannelContextWindow(channel, bot, rt, usage.window);
+    return resolvedWindow !== null && resolvedWindow !== usage.window
+      ? { ...usage, window: resolvedWindow }
+      : usage;
   }
 
   /** @deprecated Use `getChannelContextUsage` instead. */

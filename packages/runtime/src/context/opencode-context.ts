@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import type { RuntimeContextUsage } from "@haoagent/shared";
+import { reconcileContextWindow, type RuntimeContextUsage } from "@haoagent/shared";
 import { getOpenCodeDbPath, readOpenCodeLocalMetadata } from "../adapters/opencode.js";
 import { tokenUsage } from "../usage.js";
 
@@ -106,7 +106,8 @@ export function readOpenCodeContext(
     let windowLimit: number | null = null;
     if (model) {
       const meta = readOpenCodeLocalMetadata();
-      windowLimit = meta.catalogModels[model]?.contextLimit ?? null;
+      const entry = meta.catalogModels[model];
+      windowLimit = reconcileContextWindow(entry?.contextLimit, model, entry?.name);
     }
 
     return {

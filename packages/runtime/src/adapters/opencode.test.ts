@@ -335,6 +335,24 @@ describe("OpenCode model discovery & variant helpers", () => {
     // Unknown payload shapes must not throw.
     expect(parseOpenCodeLiveModels("nope")).toEqual({});
     expect(parseOpenCodeLiveProviders(null)).toEqual({});
+
+    const built = buildOpenCodeModelOptions(
+      ["opencode/deepseek-v4.1-flash-free", "anthropic/claude-sonnet-4-6"],
+      {
+        favorites: new Set<string>(),
+        variants: {},
+        providerNames: { opencode: "OpenCode", anthropic: "Anthropic" },
+        catalogModels: {
+          "anthropic/claude-sonnet-4-6": { name: "Claude Sonnet 4.6", contextLimit: 200_000 },
+        },
+        customModelIds: [],
+      },
+      { providerNames: { opencode: "OpenCode" }, models }
+    );
+    expect(built.find((m) => m.id === "opencode/deepseek-v4.1-flash-free")?.contextWindow).toBe(
+      1_000_000
+    );
+    expect(built.find((m) => m.id === "anthropic/claude-sonnet-4-6")?.contextWindow).toBe(200_000);
   });
 
   it("formats `--model provider/model#variant` only when the effort is supported", () => {

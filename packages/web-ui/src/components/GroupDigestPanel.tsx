@@ -1,18 +1,15 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { i18n } from "../i18n/index.js";
-import type {
-  GroupContextDigest,
-  GroupEpochArchive,
-  RuntimeContextUsage,
-  RuntimeHealthInfo,
+import {
+  resolveContextWindowLimit,
+  type GroupContextDigest,
+  type GroupEpochArchive,
+  type RuntimeContextUsage,
+  type RuntimeHealthInfo,
 } from "@haoagent/shared";
 import { api } from "../api.js";
-import { formatTokenCount, getContextLimit } from "./ContextMeter.js";
-
-function positiveFinite(value: number | null | undefined): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
-}
+import { formatTokenCount } from "./ContextMeter.js";
 
 export function resolveGroupMasterWatermark(params: {
   usage: RuntimeContextUsage | null;
@@ -33,10 +30,13 @@ export function resolveGroupMasterWatermark(params: {
   );
   const contextModelId = modelId ?? (runtimeType === "dsh" ? catalogModel?.id : undefined);
   const contextModelLabel = modelLabel ?? catalogModel?.label;
-  const declaredWindow =
-    positiveFinite(usage?.window) ?? positiveFinite(catalogModel?.contextWindow);
-  const windowLimit =
-    declaredWindow ?? getContextLimit(contextModelId, runtimeType, contextModelLabel);
+  const windowLimit = resolveContextWindowLimit({
+    modelId: contextModelId,
+    modelLabel: contextModelLabel,
+    runtimeType,
+    reportedWindow: usage?.window,
+    catalogWindow: catalogModel?.contextWindow,
+  });
   const connected = usage?.tokens != null;
   const tokens = usage?.tokens ?? 0;
   const ratio = windowLimit > 0 ? Math.min(1, Math.max(0, tokens / windowLimit)) : 0;
