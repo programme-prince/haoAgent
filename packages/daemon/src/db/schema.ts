@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { DEFAULT_FEISHU_ACCOUNT_ID } from "@haoagent/shared";
+import { installInternalHistoryTracking } from "../agent-history/internal.js";
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as {
@@ -643,6 +644,7 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_channels_source_group
     ON channels(source_group_id) WHERE source_group_id IS NOT NULL;`);
+  installInternalHistoryTracking(db);
   // Safe incremental migration for existing dm_session_settings tables
   const sessionCols = (
     db.prepare("PRAGMA table_info(dm_session_settings)").all() as Array<{ name: string }>

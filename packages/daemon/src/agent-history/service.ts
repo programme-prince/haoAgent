@@ -11,6 +11,7 @@ import {
   type ExternalAgentName, type ExternalAgentSessionRecord, type SharedMessageKey,
 } from "@haoagent/shared";
 import { listRegisteredWorktrees } from "../core/git-workspace.js";
+import { hasGroupPrompt, internalSession, runtimeTypeForAgent, sessionFrom } from "./internal.js";
 import { canonicalDirectory, includesDirectory } from "./paths.js";
 import { HistoryReadError, withHistoryReader } from "./reader.js";
 import { RemoteHistoryScanner, type RemoteHistoryGateway } from "./remote-scanner.js";
@@ -62,34 +63,6 @@ type ListQuery = {
 
 const IDLE: AgentHistoryScan = { status: "idle", filesSeen: 0, sessionsSeen: 0, errors: 0 };
 const sessionOrder = "CASE src.state WHEN 'indexed' THEN 0 WHEN 'unreadable' THEN 1 ELSE 2 END, s.updated_at DESC, src.path";
-const sessionFrom = `FROM external_agent_sessions s JOIN external_agent_sources src ON src.path = s.source_path
-  LEFT JOIN external_agent_session_links link ON link.external_session_id = s.id`;
-const runtimeTypeForAgent = `CASE src.agent
-  WHEN 'codex' THEN 'codex-app'
-  WHEN 'claude' THEN 'claude-sdk'
-  ELSE src.agent
-END`;
-// These prefixes come from the group-only prompt envelopes in collab-engine.
-// Ordinary project DMs can start with the inherited conversation history envelope.
-const groupEpochPrompt = /^\s*\[\s*(?:群聊\s*L1\s*状态卡|Group\s+L1\s+Status\s+Card)\s*\(\s*Epoch\s*#\s*\d+/i;
-const groupContextPrompt = /^\s*\[\s*(?:以下为当前群聊最近的对话上下文|Recent\s+conversation\s+context\s+in\s+this\s+group\s+chat)(?=\s*[,;\].…]|\s*$)/i;
-
-function hasGroupPrompt(value: string | null | undefined): boolean {
-  if (!value) return false;
-  const normalized = value.normalize("NFKC");
-  return groupEpochPrompt.test(normalized) || groupContextPrompt.test(normalized);
-}
-
-const internalChannel = `(c.type = 'group' OR c.source_group_id IS NOT NULL)`;
-const internalSession = `s.internal = 1
-  OR agent_history_group_prompt(s.first_prompt) = 1
-  OR agent_history_group_prompt(s.title) = 1
-  OR EXISTS (SELECT 1 FROM channels c WHERE c.id = link.channel_id AND ${internalChannel})
-  OR EXISTS (
-    SELECT 1 FROM runtime_sessions r JOIN channels c ON c.id = r.channel_id
-    WHERE r.runtime_type = ${runtimeTypeForAgent} AND r.external_session_id = s.provider_session_id
-      AND c.host_id IS NULL AND ${internalChannel}
-  )`;
 // Explicit history links win; otherwise match a native haoAgent session bound to the same
 // provider session. A reset old runtime row under an active channel must not match.
 const resolvedChannelId = `COALESCE(link.channel_id, (
@@ -108,7 +81,7 @@ const resolvedChannelId = `COALESCE(link.channel_id, (
   ORDER BY x.active_rank, x.project_rank, x.last_active DESC
   LIMIT 1
 ))`;
-// A native ID can appear in multiple source files. Hide every copy if any copy has internal provenance.
+// Duplicate copies with the same history ID share their visibility.
 const sessionColumns = `s.*, src.agent, src.source_key, src.fingerprint, src.state, ${resolvedChannelId} AS channel_id,
   MAX(CASE WHEN ${internalSession} THEN 1 ELSE 0 END) OVER (PARTITION BY s.id) AS is_internal`;
 const publicText = (value: string | undefined, length: number) =>
@@ -179,8 +152,6 @@ export class AgentHistoryService {
     private readonly runtimeEnv: (type: HistoryRestoreBinding["runtimeType"]) => Record<string, string> | undefined = () => undefined,
     private readonly options: AgentHistoryServiceOptions = {},
   ) {
-    db.function("agent_history_group_prompt", { deterministic: true }, value =>
-      Number(typeof value === "string" && hasGroupPrompt(value)));
     db.prepare(`UPDATE external_agent_scan_runs SET status = 'partial', finished_at = ?
       WHERE finished_at IS NULL`).run(new Date().toISOString());
   }
@@ -554,8 +525,8 @@ export class AgentHistoryService {
     if (!options.cursor && this.options.acpListSessions) {
       try {
         const acpRows = await this.options.acpListSessions(project, this.shutdown.signal);
-        const managed = this.db.prepare(`SELECT 1 FROM runtime_sessions r JOIN channels c ON c.id = r.channel_id
-          WHERE r.runtime_type = 'dsh' AND r.external_session_id = ? AND c.host_id IS NULL AND ${internalChannel}`);
+        const managed = this.db.prepare(`SELECT 1 FROM internal_agent_runtime_sessions
+          WHERE runtime_type = 'dsh' AND provider_session_id = ?`);
         for (const item of acpRows) {
           if (hasGroupPrompt(item.firstPrompt) || hasGroupPrompt(item.title) || managed.get(item.providerSessionId)) continue;
           const id = "ahs_" + createHash("sha256").update(JSON.stringify(["acp", project.id, item.providerSessionId])).digest("hex");
