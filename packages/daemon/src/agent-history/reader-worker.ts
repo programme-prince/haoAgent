@@ -9,7 +9,7 @@ export type HistoryWorkerRequest =
   | { type: "next" }
   | { type: "scan"; source: HistorySource; env?: NodeJS.ProcessEnv }
   | { type: "read"; source: HistorySource; providerSessionId: string; before?: number; limit: number; env?: NodeJS.ProcessEnv }
-  | { type: "readRemote"; agent: JsonlHistoryAgent; basename: string; content: Uint8Array; providerSessionId: string; before?: number; limit: number };
+  | { type: "readRemote"; agent: JsonlHistoryAgent; basename: string; content: Uint8Array; providerSessionId: string; cwd?: string; before?: number; limit: number };
 
 let discovery: AsyncIterator<HistorySource> | undefined;
 
@@ -26,7 +26,7 @@ async function handle(request: HistoryWorkerRequest) {
     case "read":
       return readHistoryMessages(request.source, request.providerSessionId, request.before, request.limit, request.env);
     case "readRemote":
-      return readRemoteJsonlMessages(request.agent, request.basename, request.content, request.providerSessionId, request.before, request.limit);
+      return readRemoteJsonlMessages(request.agent, request.basename, request.content, request.providerSessionId, request.cwd, request.before, request.limit);
   }
 }
 

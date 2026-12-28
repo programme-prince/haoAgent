@@ -749,12 +749,16 @@ export async function readRemoteJsonlMessages(
   basename: string,
   content: Uint8Array,
   providerSessionId: string,
+  cwd: string | undefined,
   before: number | undefined,
   limit: number,
 ) {
-  const { session, messages } = await readJsonl(agent, basename, yieldJsonlLines([Buffer.from(content)]), "", {
+  const bytes = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+  const { session, messages } = await readJsonl(agent, basename, yieldJsonlLines([bytes]), "", {
     providerSessionId, before, limit,
   });
+  const parsedCwd = session.cwd ?? readRemoteJsonlMetadata(agent, basename, bytes.subarray(0, 16384)).cwd;
+  if (cwd !== undefined && parsedCwd !== cwd) throw new Error("History source changed since the last scan");
   return messagePage(messages, session.messageCount, limit);
 }
 

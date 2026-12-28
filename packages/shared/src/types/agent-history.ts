@@ -1,7 +1,13 @@
 export const LOCAL_HISTORY_AGENTS = ["codex", "claude", "opencode", "pi", "dsh", "antigravity"] as const;
 export type ExternalAgentName = typeof LOCAL_HISTORY_AGENTS[number];
 export type AgentHistoryScope = "project" | "worktree" | "all";
-export type AgentHistoryRemoteStatus = "available" | "host_offline" | "remote_offline" | "error";
+export type AgentHistoryRemoteStatus = "available" | "host_offline" | "remote_offline" | "reader_unavailable" | "error";
+
+export interface AgentHistoryLocation {
+  projectId: string;
+  scope?: AgentHistoryScope;
+  worktreePath?: string;
+}
 
 export interface ExternalAgentSessionRecord {
   id: string;
@@ -16,7 +22,8 @@ export interface ExternalAgentSessionRecord {
   worktreeBranch?: string;
   createdAt?: string;
   updatedAt: string;
-  messageCount: number;
+  /** Omitted when discovery does not count the transcript messages. */
+  messageCount?: number;
   totalTokens?: number;
   sourceState: "indexed" | "missing" | "unreadable";
   supportsNativeResume: boolean;

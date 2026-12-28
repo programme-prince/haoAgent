@@ -3312,10 +3312,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           return value;
         };
+        const historyScope = (): AgentHistoryScope => {
+          const scope = param("scope", 16) ?? "project";
+          if (scope === "project" || scope === "worktree" || scope === "all") return scope;
+          throw AgentHistoryError.coded(400, "agentHistory.invalidScope");
+        };
+        const historyLocation = () => {
+          const projectId = param("projectId", 256);
+          if (projectId) return { projectId, scope: historyScope(), worktreePath: param("worktreePath", 4096) };
+        };
         try {
           if (historyProject && !historyProject[2] && req.method === "GET") {
-            const scope = param("scope", 16) ?? "project";
-            if (!["project", "worktree", "all"].includes(scope)) throw AgentHistoryError.coded(400, "agentHistory.invalidScope");
+            const scope = historyScope();
             const agents = param("agent", 80)?.split(",") ?? [];
             if (agents.some(agent => !LOCAL_HISTORY_AGENTS.some(known => known === agent))) {
               throw AgentHistoryError.coded(400, "agentHistory.invalidAgent");
@@ -3323,7 +3331,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             const projectId = decodeURIComponent(historyProject[1]);
             if (param("freshness", 30) === "wait-until-current") await agentHistory.waitForCurrent(projectId);
             return sendJson(res, 200, await agentHistory.list(projectId, {
-              scope: scope as AgentHistoryScope, worktreePath: param("worktreePath", 4096),
+              scope, worktreePath: param("worktreePath", 4096),
               query: param("query", 500)?.trim() ?? "", agents: LOCAL_HISTORY_AGENTS.filter(agent => agents.includes(agent)),
               limit: integer("limit", 100) ?? 50, cursor: param("cursor", 300),
               restorable: param("restorable", 1) === "1", linked: param("linked", 1) === "1",
@@ -3339,11 +3347,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             return sendJson(res, scan.remoteStatus ? 200 : 202, { scan });
           }
           if (historySession && !historySession[2] && req.method === "GET") {
-            return sendJson(res, 200, { session: await agentHistory.detail(historySession[1], param("projectId", 256)) });
+            return sendJson(res, 200, { session: await agentHistory.detail(historySession[1], historyLocation()) });
           }
           if (historySession?.[2] === "/messages" && req.method === "GET") {
             return sendJson(res, 200, await agentHistory.messages(
-              historySession[1], integer("before", 1e9), integer("limit", 100) ?? 40, param("projectId", 256),
+              historySession[1], integer("before", 1e9), integer("limit", 100) ?? 40, historyLocation(),
             ));
           }
           if (historySession?.[2] === "/restore" && req.method === "POST") {
@@ -3362,7 +3370,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             }
           }
           if (historyCache && req.method === "DELETE") {
-            await agentHistory.clear(historyCache[1], param("projectId", 256));
+            await agentHistory.clear(historyCache[1], historyLocation());
             return sendJson(res, 200, { deleted: true });
           }
           return sendError(res, req, 405, "agentHistory.invalidOperation", undefined, resolveRequestLocale(req));

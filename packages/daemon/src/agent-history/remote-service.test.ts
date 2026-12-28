@@ -2,8 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Readable } from "node:stream";
-import type { SFTPWrapper } from "ssh2";
+import { spawn } from "node:child_process";
+import type { ProcessTransport } from "@haoagent/runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentHistoryList, AgentHistoryScan, AgentHistoryTranscript } from "@haoagent/shared";
 import { SshGateway } from "../core/ssh/ssh-gateway.js";
@@ -21,11 +21,39 @@ function encodeSnippet(obj: Record<string, unknown>): string {
 }
 
 function metadataRow(agent: string, file: string, jsonl: string, timestamp = 1766620800): string {
-  return [agent, timestamp, jsonl.split("\n").length - 1, Buffer.from(file).toString("base64"), Buffer.from(jsonl).toString("base64")].join("\t");
+  return [agent, timestamp, Buffer.from(file).toString("base64"), "1:2:3:4:5", Buffer.from(jsonl).toString("base64")].join("\t");
 }
 
 const toJsonl = (...rows: object[]) => rows.map(row => JSON.stringify(row) + "\n").join("");
 const remoteQuery = { scope: "project" as const, query: "", agents: [], limit: 10, restorable: false, linked: false };
+const location = { projectId: "proj_remote" };
+
+function fixtureTransport(files: Map<string, string>, exitCode = 0): ProcessTransport {
+  return {
+    kind: "ssh",
+    spawn(spec) {
+      expect(spec.command).toBe("python3");
+      expect(spec.args.at(-1)).toBe("read");
+      expect(spec.args).not.toContain([...files.keys()][0]);
+      const responder = `
+        let input = "";
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", value => { input += value; });
+        process.stdin.on("end", () => {
+          const [file, revision] = JSON.parse(input);
+          const value = new Map(JSON.parse(process.argv[1])).get(file);
+          const exit = Number(process.argv[2]);
+          if (exit || revision !== "1:2:3:4:5" || value === undefined) process.exit(exit || 74);
+          const bytes = Buffer.from(value);
+          const length = Buffer.alloc(4);
+          length.writeUInt32BE(bytes.length);
+          process.stdout.write(Buffer.concat([length, bytes]));
+        });
+      `;
+      return spawn(process.execPath, ["-e", responder, JSON.stringify([...files]), String(exitCode)], { signal: spec.signal });
+    },
+  };
+}
 
 function makeDb(dbPath = ":memory:"): DatabaseSync {
   const db = openDaemonDatabase(dbPath);
@@ -65,17 +93,17 @@ describe("AgentHistoryService remote & ACP integration", () => {
       getHostState: () => ({ state: "connected" }),
       execCommand: vi.fn(async (_hostId, _cwd, command) => {
         if (command === REMOTE_HISTORY_FINGERPRINT_SCRIPT) {
-          return { exitCode: 0, stdout: fp, stderr: "", truncated: false };
+          return { exitCode: 0, stdout: fp + "done\n", stderr: "", truncated: false };
         }
         if (command === REMOTE_HISTORY_METADATA_SCRIPT) {
           const rows = [
-            ["codex", "1766620900", "3", "/home/dev/.codex/sessions/s3.jsonl", encodeSnippet({ type: "session_meta", payload: { id: "s3", cwd: "/srv/app" } })],
-            ["codex", "1766620800", "2", "/home/dev/.codex/sessions/s2.jsonl", encodeSnippet({ type: "session_meta", payload: { id: "s2", cwd: "/srv/app" } })],
-            ["codex", "1766620700", "1", "/home/dev/.codex/sessions/s1.jsonl", encodeSnippet({ type: "session_meta", payload: { id: "s1", cwd: "/srv/app" } })],
-          ].map(([agent, mtime, lines, file, head]) =>
-            [agent, mtime, lines, Buffer.from(file).toString("base64"), head].join("\t"),
+            ["codex", "1766620900", "/home/dev/.codex/sessions/s3.jsonl", encodeSnippet({ type: "session_meta", payload: { id: "s3", cwd: "/srv/app" } })],
+            ["codex", "1766620800", "/home/dev/.codex/sessions/s2.jsonl", encodeSnippet({ type: "session_meta", payload: { id: "s2", cwd: "/srv/app" } })],
+            ["codex", "1766620700", "/home/dev/.codex/sessions/s1.jsonl", encodeSnippet({ type: "session_meta", payload: { id: "s1", cwd: "/srv/app" } })],
+          ].map(([agent, mtime, file, head]) =>
+            [agent, mtime, Buffer.from(file).toString("base64"), "1:2:3:4:5", head].join("\t"),
           ).join("\n");
-          return { exitCode: 0, stdout: rows, stderr: "", truncated: false };
+          return { exitCode: 0, stdout: rows + "\ndone\n", stderr: "", truncated: false };
         }
         return { exitCode: 0, stdout: "", stderr: "", truncated: false };
       }),
@@ -159,21 +187,17 @@ describe("AgentHistoryService remote & ACP integration", () => {
         .map(([agent, file]) => metadataRow(agent, file, files.get(file)!)),
       metadataRow("opencode", "/data/opencode/opencode.db", ""),
     ].join("\n");
-    let sftpError: Error | undefined;
-    const sftp = {
-      realpath: (file: string, callback: (error: Error | undefined, path: string) => void) => callback(sftpError, file),
-      lstat: (file: string, callback: (error: undefined, stat: { size: number; isFile: () => boolean }) => void) =>
-        callback(undefined, { size: Buffer.byteLength(files.get(file)!), isFile: () => true }),
-      createReadStream: vi.fn((file: string) => Readable.from([Buffer.from(files.get(file)!)])),
-    } as unknown as SFTPWrapper;
+    let readError: Error | undefined;
+    let readExit = 0;
     const execute = vi.fn(async (_hostId: string, _cwd: string, command: string) => ({
-      exitCode: 0, stdout: command === REMOTE_HISTORY_METADATA_SCRIPT ? metadata : "same-fingerprint", stderr: "", truncated: false,
+      exitCode: 0, stdout: (command === REMOTE_HISTORY_METADATA_SCRIPT ? metadata : "same-fingerprint") + "\ndone\n", stderr: "", truncated: false,
     }));
     const gateway: RemoteHistoryGateway = {
       execCommand: execute,
-      withSftp: async (hostId, read) => {
+      createProcessTransport: async hostId => {
         expect(hostId).toBe("rh_1");
-        return read(sftp);
+        if (readError) throw readError;
+        return fixtureTransport(files, readExit);
       },
     };
     const service = new AgentHistoryService(db, undefined, { remoteSsh: gateway });
@@ -185,14 +209,14 @@ describe("AgentHistoryService remote & ACP integration", () => {
     expect((await service.list("proj_remote", { ...remoteQuery, restorable: true })).sessions).toEqual([]);
 
     const restarted = new AgentHistoryService(db, undefined, { remoteSsh: gateway });
-    expect(await restarted.detail(session.id, "proj_remote")).toEqual(session);
-    const recent = await restarted.messages(session.id, undefined, 2, "proj_remote");
+    expect(await restarted.detail(session.id, location)).toEqual(session);
+    const recent = await restarted.messages(session.id, undefined, 2, location);
     expect(recent).toMatchObject({
       messages: [{ role: "assistant", content: "Found it" }, { role: "user", content: "Bearer [redacted]" }],
       nextBefore: 1,
       totalCount: 3,
     });
-    expect(await restarted.messages(session.id, recent.nextBefore, 2)).toMatchObject({
+    expect(await restarted.messages(session.id, recent.nextBefore, 2, location)).toMatchObject({
       messages: [{ role: "user", content: "Find the bug" }],
       nextBefore: undefined,
       totalCount: 1,
@@ -201,28 +225,29 @@ describe("AgentHistoryService remote & ACP integration", () => {
     for (const [agent, prompt] of [["claude", "Claude prompt"], ["pi", "Pi prompt"], ["dsh", "DSH prompt"]]) {
       const entry = list.sessions.find(item => item.agent === agent)!;
       expect(entry.transcriptAvailable).toBe(true);
-      expect((await restarted.messages(entry.id, undefined, 1)).messages[0]).toMatchObject({ role: "user", content: prompt });
+      expect((await restarted.messages(entry.id, undefined, 1, location)).messages[0]).toMatchObject({ role: "user", content: prompt });
     }
 
     const unsupported = list.sessions.find(item => item.agent === "opencode")!;
     expect(unsupported.transcriptAvailable).toBe(false);
-    await expect(restarted.messages(unsupported.id, undefined, 10)).rejects.toMatchObject({
+    await expect(restarted.messages(unsupported.id, undefined, 10, location)).rejects.toMatchObject({
       status: 409, code: "agentHistory.remoteTranscriptUnavailable",
     });
     await expect(restarted.prepareRestore(session.id, "proj_remote")).rejects.toMatchObject({
       status: 409, code: "agentHistory.localRestoreOnly",
     });
-    sftpError = new Error("SSH disconnected");
-    await expect(restarted.messages(session.id, undefined, 10)).rejects.toMatchObject({ status: 503, code: "agentHistory.remoteHostOffline" });
-    sftpError = new Error("Permission denied");
-    await expect(restarted.messages(session.id, undefined, 10)).rejects.toMatchObject({ status: 502, code: "agentHistory.remoteReadFailed" });
-    sftpError = Object.assign(new Error("No such file"), { code: 2 });
-    await expect(restarted.messages(session.id, undefined, 10)).rejects.toMatchObject({ status: 409, code: "agentHistory.transcriptMissing" });
+    readError = new Error("SSH disconnected");
+    await expect(restarted.messages(session.id, undefined, 10, location)).rejects.toMatchObject({ status: 503, code: "agentHistory.remoteHostOffline" });
+    readError = undefined;
+    readExit = 77;
+    await expect(restarted.messages(session.id, undefined, 10, location)).rejects.toMatchObject({ status: 502, code: "agentHistory.remoteReadFailed" });
+    readExit = 74;
+    await expect(restarted.messages(session.id, undefined, 10, location)).rejects.toMatchObject({ status: 409, code: "agentHistory.transcriptMissing" });
 
     execute.mockClear();
-    await restarted.clear(session.id, "proj_remote");
+    await restarted.clear(session.id, location);
     expect(execute).not.toHaveBeenCalled();
-    expect(await restarted.detail(session.id)).toMatchObject({ id: session.id });
+    expect(await restarted.detail(session.id, location)).toMatchObject({ id: session.id });
     expect(execute.mock.calls.filter(call => call[2] === REMOTE_HISTORY_METADATA_SCRIPT)).toHaveLength(1);
   });
 
@@ -239,7 +264,7 @@ describe("AgentHistoryService remote & ACP integration", () => {
     const file = "/data/pi/sessions/app/pi1.jsonl";
     const metadata = metadataRow("pi", file, toJsonl({ type: "session", id: "pi1", cwd: "/srv/app" }));
     const execute = vi.fn(async (_hostId: string, _cwd: string, command: string) => ({
-      exitCode: 0, stdout: command === REMOTE_HISTORY_METADATA_SCRIPT ? metadata : "same-fingerprint", stderr: "", truncated: false,
+      exitCode: 0, stdout: (command === REMOTE_HISTORY_METADATA_SCRIPT ? metadata : "same-fingerprint") + "\ndone\n", stderr: "", truncated: false,
     }));
     const service = new AgentHistoryService(db, undefined, { remoteSsh: { execCommand: execute } });
     const first = (await service.list("proj_remote", remoteQuery)).sessions[0];
@@ -249,14 +274,23 @@ describe("AgentHistoryService remote & ACP integration", () => {
       .toMatchObject({ id: first.id, projectId: "same_host" });
     expect(execute.mock.calls.filter(call => call[2] === REMOTE_HISTORY_METADATA_SCRIPT)).toHaveLength(2);
 
-    const restarted = new AgentHistoryService(db, undefined, { remoteSsh: { execCommand: execute } });
+    const execGit = vi.fn(async () => "worktree /srv/other\0\0worktree /srv/app\0\0");
+    const restarted = new AgentHistoryService(db, undefined, { remoteSsh: { execCommand: execute, execGit } });
     execute.mockClear();
-    await expect(restarted.detail(second.id, "other_host")).resolves.toMatchObject({ id: second.id, projectId: "other_host" });
+    await expect(restarted.detail(second.id, { projectId: "other_host" })).resolves.toMatchObject({ id: second.id, projectId: "other_host" });
     expect(execute.mock.calls.map(call => call[0])).toEqual(["rh_2", "rh_2"]);
-    await expect(restarted.detail(second.id, "proj_remote")).rejects.toMatchObject({ status: 404, code: "agentHistory.sessionMissing" });
-    await restarted.clear(first.id, "proj_remote");
+    await expect(restarted.detail(second.id, location)).rejects.toMatchObject({ status: 404, code: "agentHistory.sessionMissing" });
+    await expect(restarted.detail(first.id)).rejects.toMatchObject({ status: 404, code: "agentHistory.sessionMissing" });
+    await expect(restarted.detail(first.id, { projectId: "same_host" })).rejects.toMatchObject({ status: 404 });
+    await expect(restarted.messages(first.id, undefined, 10, { projectId: "same_host" })).rejects.toMatchObject({ status: 404 });
+    await expect(restarted.detail(first.id, { projectId: "same_host", scope: "all" })).resolves.toMatchObject({ id: first.id });
+    await expect(restarted.detail(first.id, { ...location, scope: "worktree", worktreePath: "/srv/other" })).rejects.toMatchObject({ status: 404 });
+    await expect(restarted.detail(first.id, { projectId: "same_host", scope: "worktree", worktreePath: "/srv" })).rejects.toMatchObject({ status: 404 });
+    await expect(restarted.detail(first.id, { projectId: "same_host", scope: "worktree", worktreePath: "/srv/app" })).resolves.toMatchObject({ id: first.id });
+    expect(execGit).toHaveBeenCalledWith("rh_1", "/srv/other", ["worktree", "list", "--porcelain", "-z"]);
+    await restarted.clear(first.id, location);
     execute.mockClear();
-    expect((await restarted.detail(second.id)).id).toBe(second.id);
+    expect((await restarted.detail(second.id, { projectId: "other_host" })).id).toBe(second.id);
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -270,24 +304,18 @@ describe("AgentHistoryService remote & ACP integration", () => {
       { type: "message", message: { role: "user", content: "First" } },
       { type: "message", message: { role: "assistant", content: "Second" } },
     );
-    const sftp = {
-      realpath: (_file: string, callback: (error: undefined, path: string) => void) => callback(undefined, filename),
-      lstat: (_file: string, callback: (error: undefined, stat: { size: number; isFile: () => boolean }) => void) =>
-        callback(undefined, { size: Buffer.byteLength(jsonl), isFile: () => true }),
-      createReadStream: () => Readable.from([Buffer.from(jsonl)]),
-    } as unknown as SFTPWrapper;
     let offline = false;
     const connect = vi.spyOn(SshGateway.prototype, "connectReferencedHosts").mockImplementation(() => {});
     const execute = vi.spyOn(SshGateway.prototype, "execCommand").mockImplementation(async (_id, _cwd, command) => {
       if (offline) throw new Error("SSH disconnected");
       return {
-        exitCode: 0, stdout: command === REMOTE_HISTORY_METADATA_SCRIPT
+        exitCode: 0, stdout: (command === REMOTE_HISTORY_METADATA_SCRIPT
           ? metadataRow("pi", filename, jsonl)
-          : "fingerprint",
+          : "fingerprint") + "\ndone\n",
         stderr: "", truncated: false,
       };
     });
-    const read = vi.spyOn(SshGateway.prototype, "withSftp").mockImplementation((_id, fn) => fn(sftp));
+    const read = vi.spyOn(SshGateway.prototype, "createProcessTransport").mockResolvedValue(fixtureTransport(new Map([[filename, jsonl]])));
     let daemon: Awaited<ReturnType<typeof startDaemonServer>> | undefined;
     try {
       const instance = daemon = await startDaemonServer({
@@ -310,10 +338,14 @@ describe("AgentHistoryService remote & ACP integration", () => {
       const id = sessions[0].id;
       const route = "agent-history/" + id;
       expect((await call(route, "GET", false)).status).toBe(403);
+      expect((await call(route + "/messages", "GET", false)).status).toBe(403);
+      expect((await call(route + "/messages")).status).toBe(404);
+      expect((await call(route + "/messages?projectId=proj_local")).status).toBe(404);
+      expect((await call(route + "/messages?projectId=proj_remote&limit=0")).status).toBe(400);
       expect(await (await call(route + "?projectId=proj_remote")).json()).toEqual({ session: sessions[0] });
       const page = await (await call(route + "/messages?projectId=proj_remote&limit=1")).json() as AgentHistoryTranscript;
       expect(page).toMatchObject({ nextBefore: 1, totalCount: 2, messages: [{ role: "assistant", content: "Second" }] });
-      expect(await (await call(route + "/messages?limit=1&before=1")).json()).toMatchObject({
+      expect(await (await call(route + "/messages?projectId=proj_remote&limit=1&before=1")).json()).toMatchObject({
         messages: [{ role: "user", content: "First" }],
       });
       expect((await call("agent-history/cache/" + id + "?projectId=proj_remote", "DELETE")).status).toBe(200);

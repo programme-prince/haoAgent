@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type {
   AgentHistoryList,
+  AgentHistoryLocation,
   AgentHistoryScope,
   AgentHistoryTranscript,
   ChannelRecord,
@@ -105,20 +106,24 @@ export function AgentHistoryPanel(props: Props) {
   const [loadingMore, setLoadingMore] = useState(false);
   const lifetime = useRequestLifetime();
   const pageRequest = useRef<AbortController | null>(null);
+  const location = useMemo(() => ({
+    projectId, scope, worktreePath: scope === "worktree" ? props.worktreePath : undefined,
+  }), [projectId, scope, props.worktreePath]);
   const filters = useMemo(() => ({
-    scope,
-    worktreePath: scope === "worktree" ? props.worktreePath : undefined,
+    ...location,
     query: submittedQuery,
     agent: agent || undefined,
     restorable,
     linked,
-  }), [scope, props.worktreePath, submittedQuery, agent, restorable, linked]);
+  }), [location, submittedQuery, agent, restorable, linked]);
   const [result, setResult] = useState<{ filters: typeof filters; data?: AgentHistoryList; error?: string }>();
   const current = result?.filters === filters ? result : undefined;
   const data = current?.data;
   const remote = Boolean(props.project.hostId) || Boolean(data?.remote);
   const remoteOffline = data?.remoteStatus === "host_offline" || data?.remoteStatus === "remote_offline";
   const remoteError = data?.remoteStatus === "error";
+  const remoteReaderUnavailable = data?.remoteStatus === "reader_unavailable";
+  const unsupportedRemoteAgent = remote && (agent === "opencode" || agent === "antigravity");
   const showRemoteUnsupported = remote && data && !data.remoteStatus && data.sessions.length === 0;
   const scanning = data?.scan.status === "scanning";
   const status = data?.scan.status;
@@ -164,7 +169,8 @@ export function AgentHistoryPanel(props: Props) {
     setRefreshing(true);
     setRefreshError("");
     try {
-      await api.scanAgentHistory(projectId, { scope, worktreePath: filters.worktreePath }, signal);
+      const { scan } = await api.scanAgentHistory(projectId, { scope, worktreePath: filters.worktreePath }, signal);
+      if (!signal.aborted && scan.remoteStatus === "error") setRefreshError(t("agentHistory.scanError"));
       if (!signal.aborted) reload();
     } catch (error) {
       if (!signal.aborted) setRefreshError(errorMessage(error, t("agentHistory.scanError")));
@@ -212,7 +218,7 @@ export function AgentHistoryPanel(props: Props) {
           <IconRefresh size={15} />
         </button>
       </header>
-      {refreshError && <p className="agent-history-error" role="alert">{refreshError}</p>}
+      {refreshError && !remoteOffline && !remoteError && !remoteReaderUnavailable && <p className="agent-history-error" role="alert">{refreshError}</p>}
       {remoteOffline ? (
         <div className="agent-history-note" role="status">
           <p>{t("agentHistory.remoteOffline")}</p>
@@ -226,8 +232,8 @@ export function AgentHistoryPanel(props: Props) {
             </button>
           </div>
         </div>
-      ) : remoteError ? (
-        <p className="agent-history-error" role="alert">{data?.hostError || t("agentHistory.remoteError")}</p>
+      ) : remoteError || remoteReaderUnavailable ? (
+        <p className="agent-history-error" role="alert">{t(remoteReaderUnavailable ? "agentHistory.remoteReaderUnavailable" : "agentHistory.remoteError")}</p>
       ) : showRemoteUnsupported ? (
         <p className="agent-history-note">{t("agentHistory.remote")}</p>
       ) : (
@@ -304,13 +310,16 @@ export function AgentHistoryPanel(props: Props) {
                   </button>
                 </div>
               ) : !scanning && (
-                <p className="agent-history-note">{t(filterActive ? "agentHistory.noMatch" : "agentHistory.empty")}</p>
+                <p className="agent-history-note">{t(unsupportedRemoteAgent ? "agentHistory.remoteAgentUnsupported"
+                  : filterActive ? "agentHistory.noMatch" : "agentHistory.empty")}</p>
               ))}
               {data.sessions.map((session) => (
                 <SessionCard
                   key={session.id}
                   session={session}
                   props={props}
+                  location={location}
+                  revision={revision}
                   remoteProject={remote}
                   expanded={expanded === session.id}
                   onToggle={() => setExpanded((current) => current === session.id ? null : session.id)}
@@ -353,9 +362,11 @@ export function AgentHistoryPanel(props: Props) {
   );
 }
 
-function SessionCard({ session, props, remoteProject, expanded, onToggle, onCacheCleared, onLinkedOpened, onRestored }: {
+function SessionCard({ session, props, location, revision, remoteProject, expanded, onToggle, onCacheCleared, onLinkedOpened, onRestored }: {
   session: ExternalAgentSessionRecord;
   props: Props;
+  location: AgentHistoryLocation;
+  revision: number;
   remoteProject?: boolean;
   expanded: boolean;
   onToggle: () => void;
@@ -424,7 +435,7 @@ function SessionCard({ session, props, remoteProject, expanded, onToggle, onCach
     setActionError("");
     setAction("cache");
     try {
-      await api.clearAgentHistoryCache(session.id, signal, props.project.id);
+      await api.clearAgentHistoryCache(session.id, signal, location);
       if (!signal.aborted) {
         props.onToast(t("agentHistory.cacheCleared"));
         onCacheCleared();
@@ -531,7 +542,7 @@ function SessionCard({ session, props, remoteProject, expanded, onToggle, onCach
           </span>
           <span className="agent-history-summary">{messagePreview || "\u00A0"}</span>
           <span className="agent-history-meta">
-            <span>{t("agentHistory.messages", { count: session.messageCount })}</span>
+            {session.messageCount !== undefined && <span>{t("agentHistory.messages", { count: session.messageCount })}</span>}
             {session.totalTokens !== undefined && (
               <span>{t("agentHistory.tokens", { count: formatNumber(session.totalTokens, locale) })}</span>
             )}
@@ -553,7 +564,9 @@ function SessionCard({ session, props, remoteProject, expanded, onToggle, onCach
         </button>
       </div>
       {actionError && <p className="agent-history-error agent-history-card-error" role="alert">{actionError}</p>}
-      {expanded && <SessionDetails key={session.remote ? session.updatedAt : undefined} id={id} session={session} props={props} />}
+      {expanded && (
+        <SessionDetails key={isRemote ? `${revision}:${session.updatedAt}` : undefined} id={id} session={session} props={props} location={location} />
+      )}
       {menuOpen && createPortal(
         <div
           ref={menuRef}
@@ -670,17 +683,17 @@ function SessionCard({ session, props, remoteProject, expanded, onToggle, onCach
   );
 }
 
-function SessionDetails({ id, session, props }: {
+function SessionDetails({ id, session, props, location }: {
   id: string;
   session: ExternalAgentSessionRecord;
   props: Props;
+  location: AgentHistoryLocation;
 }) {
   const { t } = useTranslation("inspector");
   const [pages, setPages] = useState<AgentHistoryTranscript[]>([]);
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState("");
   const lifetime = useRequestLifetime();
-  const projectId = props.project.id;
   const sourceAvailable = session.sourceState === "indexed";
   const resumeOnly = session.transcriptAvailable === false;
   const before = pages[0]?.nextBefore;
@@ -692,14 +705,14 @@ function SessionDetails({ id, session, props }: {
     setPages([]);
     setReading(true);
     setReadError("");
-    void api.agentHistoryMessages(session.id, signal, undefined, projectId)
+    void api.agentHistoryMessages(session.id, signal, undefined, location)
       .then((page) => { if (!signal.aborted) setPages([page]); })
       .catch((error) => {
         if (!signal.aborted) setReadError(errorMessage(error, t("agentHistory.transcriptError")));
       })
       .finally(() => { if (!signal.aborted) setReading(false); });
     return () => controller.abort();
-  }, [session.id, projectId, sourceAvailable, resumeOnly, t]);
+  }, [session.id, location, sourceAvailable, resumeOnly, t]);
 
   async function loadEarlier() {
     const signal = lifetime.current?.signal;
@@ -707,7 +720,7 @@ function SessionDetails({ id, session, props }: {
     setReading(true);
     setReadError("");
     try {
-      const page = await api.agentHistoryMessages(session.id, signal, before, projectId);
+      const page = await api.agentHistoryMessages(session.id, signal, before, location);
       if (!signal.aborted) setPages((current) => [page, ...current]);
     } catch (error) {
       if (!signal.aborted) setReadError(errorMessage(error, t("agentHistory.transcriptError")));
