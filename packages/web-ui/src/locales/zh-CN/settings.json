@@ -1056,6 +1056,11 @@
     }
   },
   "hooks": {
+    "workspaceImpact": "此变更适用于指定工作区。",
+    "globalImpact": "此变更适用于所有会话。",
+    "restore": "恢复 Hook",
+    "cancel": "取消",
+    "restoreDetail": "请确认要恢复的旧配置。",
     "title": "事件钩子（Hooks）",
     "description": "在关键生命周期事件触发时执行本地脚本或命令。",
     "securityHint": "安全提示：命令以 shell: false 直接执行；项目级钩子仅在工作区被显式信任后才会运行。",
@@ -1104,15 +1109,13 @@
       "trusted": "已信任该工作区",
       "untrusted": "已取消信任该工作区",
       "offerAccepted": "\u5df2\u63a5\u53d7 Hook \u5efa\u8bae",
-      "offerRejected": "\u5df2\u62d2\u7edd Hook \u5efa\u8bae",
-      "offerFailed": "\u5904\u7406 Hook \u5efa\u8bae\u5931\u8d25"
+      "offerRejected": "\u5df2\u62d2\u7edd Hook \u5efa\u8bae"
     },
     "pendingTitle": "\u5f85\u786e\u8ba4\u7684 Hook \u5efa\u8bae",
     "pendingDesc": "\u5148\u5ba1\u9605 Bot \u63d0\u8bae\u7684 Hook \u53d8\u66f4\uff0c\u518d\u5199\u5165\u914d\u7f6e\u3002",
     "emptyPending": "\u6682\u65e0\u5f85\u786e\u8ba4\u7684 Hook \u5efa\u8bae\u3002",
     "accept": "\u63a5\u53d7",
     "reject": "\u62d2\u7edd",
-    "pendingImpact": "\u786e\u8ba4\u540e\u5c06\u5f71\u54cd\u540e\u7eed Hook \u6267\u884c\u3002",
     "effectiveTitle": "\u5df2\u751f\u6548\u7684 Hooks",
     "effectiveDesc": "\u67e5\u770b\u6765\u6e90\u3001\u521b\u5efa\u8005\u3001\u98ce\u9669\u548c\u6700\u8fd1\u6267\u884c\u72b6\u6001\u3002",
     "emptyEffective": "\u6682\u65e0\u5df2\u751f\u6548\u7684 Hook\u3002",
@@ -1127,7 +1130,7 @@
     "emptyAudit": "\u6682\u65e0\u5ba1\u8ba1\u8bb0\u5f55\u3002",
     "auditActor": "\u64cd\u4f5c\u8005\uff1a{{actor}}",
     "risk": { "low": "\u4f4e\u98ce\u9669", "medium": "\u4e2d\u98ce\u9669", "high": "\u9ad8\u98ce\u9669" },
-    "auditActions": { "create": "\u521b\u5efa", "update": "\u66f4\u65b0", "delete": "\u5220\u9664", "enable": "\u542f\u7528", "disable": "\u505c\u7528", "migrate": "\u8fc1\u79fb" }
+    "auditActions": { "create": "\u521b\u5efa", "update": "\u66f4\u65b0", "delete": "\u5220\u9664", "enable": "\u542f\u7528", "disable": "\u505c\u7528", "migrate": "\u8fc1\u79fb", "restore": "恢复" }
   },
   "mcpOAuth": {
     "title": "MCP OAuth 授权",

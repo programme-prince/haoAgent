@@ -22,7 +22,7 @@ const chrome = process.env.CHROME_BIN && executable(process.env.CHROME_BIN)
       "/usr/bin/chromium", "/usr/bin/google-chrome",
     ].find(executable);
 
-it("renders managed hooks, pending offers, audit entries, and accepts a proposal", async (context) => {
+it("reviews hook details and refreshes the settings after accepting or rejecting proposals", async (context) => {
   if (!chrome) return context.skip("Chromium not found; set CHROME_BIN to run the hooks browser test.");
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const entry = "virtual:hooks-settings-fixture";
@@ -35,25 +35,48 @@ it("renders managed hooks, pending offers, audit entries, and accepts a proposal
     import { api } from "./src/api.ts";
     import { HooksSettings } from "./src/components/HooksSettings.tsx";
     const calls = [];
+    let refreshes = 0;
     const hook = { id: "h1", event: "turn.completed", command: "node", args: ["script.js"], timeoutMs: 30000, enabled: true, scope: "global", createdBy: "bot-main", createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-29T00:00:00.000Z", revision: 1, riskLevel: "low" };
-    const offer = { id: "offer-h1", channelId: "c1", botId: "bot-main", kind: "hook_change", title: "Create hook", summary: "Inject the completion notifier", payload: { action: "create", scope: "global", rule: { event: "turn.completed", command: "node", args: ["script.js"] }, riskLevel: "low" }, status: "pending", decisionNote: "", result: {}, createdAt: "2026-12-29T00:00:00.000Z", decidedAt: "" };
+    const offer = { id: "offer-h1", channelId: "c1", botId: "bot-main", kind: "hook_change", title: "Enable notifier", summary: "Run the completion notifier", payload: { action: "enable", scope: "global", rule: { event: "turn.completed", command: "node", args: ["script with spaces.js"], timeoutMs: 1500 }, riskLevel: "medium" }, status: "pending", decisionNote: "", result: {}, createdAt: "2026-12-29T00:00:00.000Z", decidedAt: "" };
+    const other = { ...offer, id: "offer-h2", title: "Delete notifier", payload: { ...offer.payload, action: "delete" } };
+    const offers = [offer, other];
     api.listProjects = async () => ({ projects: [{ root: "/tmp/project" }] });
     api.listChannels = async () => ({ channels: [{ workspaceRoot: "/tmp/project" }] });
-    api.listHooks = async () => ({ events: ["turn.completed", "subsession.completed", "worktree.created", "approval.requested", "board.card_moved"], rules: [{ ...hook, source: "global" }], hooks: [hook], trustedWorkspaces: [], workspaceTrusted: false });
-    api.getHooksLog = async () => ({ entries: [{ at: "2026-12-29T00:01:00.000Z", event: "turn.completed", command: "node", commandArgs: ["script.js"], ok: true, exitCode: 0 }] });
+    api.listHooks = async () => { refreshes++; return { events: ["turn.completed", "subsession.completed", "worktree.created", "approval.requested", "board.card_moved"], rules: [{ ...hook, source: "global" }], hooks: [hook], trustedWorkspaces: [], workspaceTrusted: false }; };
+    api.getHooksLog = async () => ({ entries: [{ at: "2026-12-29T00:01:00.000Z", event: "turn.completed", command: "node", hookId: "h1", scope: "global", ok: true, exitCode: 0 }] });
     api.getHooksAudit = async () => ({ entries: [{ id: "a1", hookId: "h1", action: "create", actor: "bot-main", at: "2026-12-29T00:00:00.000Z", scope: "global", revision: 1 }] });
-    api.listOffers = async () => ({ offers: [offer] });
-    api.decideOffer = async (...args) => { calls.push(args); offer.status = args[1] === "accept" ? "accepted" : "rejected"; };
+    api.listOffers = async () => ({ offers: offers.filter((item) => item.status === "pending") });
+    api.decideOffer = async (id, decision) => {
+      calls.push([id, decision]);
+      offers.find((item) => item.id === id).status = decision === "accept" ? "accepted" : "rejected";
+    };
     api.reloadHooks = async () => ({ count: 1 });
     api.trustHookWorkspace = async () => ({ ok: true, trusted: true });
+    function waitFor(check) {
+      return new Promise((resolve) => {
+        const observer = new MutationObserver(test);
+        function test() {
+          const result = check();
+          if (result) { observer.disconnect(); resolve(result); }
+        }
+        observer.observe(document.querySelector("#app"), { childList: true, subtree: true, characterData: true });
+        test();
+      });
+    }
+    const cards = () => Array.from(document.querySelectorAll(".user-question-form"));
     (async () => {
       await i18n.changeLanguage("en-US");
-      flushSync(() => createRoot(document.querySelector("#app")).render(React.createElement(HooksSettings, { onToast: (message) => { document.querySelector("pre").textContent += message; } })));
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.includes("Accept"))?.click();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      document.querySelector("pre").textContent = JSON.stringify({ text: document.body.innerText, calls });
-    })();
+      flushSync(() => createRoot(document.querySelector("#app")).render(React.createElement(HooksSettings, { onToast: () => {} })));
+      await waitFor(() => cards().length === 2);
+      const before = cards()[0].innerText;
+      const cardDisplay = getComputedStyle(cards()[0]).display;
+      const refreshBefore = refreshes;
+      cards()[0].querySelector("button[type=submit]").click();
+      await waitFor(() => cards().length === 1);
+      cards()[0].querySelector("button[type=button]").click();
+      await waitFor(() => cards().length === 0);
+      document.querySelector("pre").textContent = JSON.stringify({ before, after: document.body.innerText, cardDisplay, calls, refreshes: refreshes - refreshBefore });
+    })().catch((error) => { document.querySelector("pre").textContent = JSON.stringify({ error: String(error) }); });
   `;
   const output = await build({
     root, configFile: false, logLevel: "silent",
@@ -67,7 +90,7 @@ it("renders managed hooks, pending offers, audit entries, and accepts a proposal
   const server = createServer((req, res) => {
     if (req.url === "/app.js") { res.setHeader("Content-Type", "text/javascript"); res.end(bundle.code); }
     else if (req.url === "/style.css") { res.setHeader("Content-Type", "text/css"); res.end(styles.join("\n")); }
-    else res.end('<!doctype html><meta charset=utf-8><div id="app"></div><pre></pre><script type="module" src="/app.js"></script>');
+    else res.end('<!doctype html><meta charset=utf-8><link rel="stylesheet" href="/style.css"><div id="app"></div><pre></pre><script type="module" src="/app.js"></script>');
   });
   const profile = await mkdtemp(join(tmpdir(), "hao-hooks-browser-"));
   try {
@@ -79,11 +102,17 @@ it("renders managed hooks, pending offers, audit entries, and accepts a proposal
     const raw = stdout.match(/<pre>([^<]+)<\/pre>/)?.[1];
     if (!raw) throw new Error("Missing fixture result");
     const result = JSON.parse(raw);
-    expect(result.text).toContain("Pending hook suggestions");
-    expect(result.text).toContain("Effective hooks");
-    expect(result.text).toContain("Hook audit");
-    expect(result.calls[0][0]).toBe("offer-h1");
-    expect(result.calls[0][1]).toBe("accept");
+    expect(result.error).toBeUndefined();
+    expect(result.cardDisplay).toBe("flex");
+    expect(result.before).toContain("script with spaces.js");
+    expect(result.before).toContain("Medium risk");
+    expect(result.before).toContain("1.5");
+    expect(result.after).toContain("No pending hook suggestions");
+    expect(result.after).toContain("Created by bot-main");
+    expect(result.after).toContain("Last result: OK");
+    expect(result.after).toContain("Actor: bot-main");
+    expect(result.refreshes).toBeGreaterThanOrEqual(2);
+    expect(result.calls).toEqual([["offer-h1", "accept"], ["offer-h2", "reject"]]);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true });

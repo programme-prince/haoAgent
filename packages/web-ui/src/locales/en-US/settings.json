@@ -1104,15 +1104,18 @@
       "trusted": "Workspace trusted",
       "untrusted": "Workspace untrusted",
       "offerAccepted": "Hook suggestion accepted",
-      "offerRejected": "Hook suggestion rejected",
-      "offerFailed": "Failed to resolve hook suggestion"
+      "offerRejected": "Hook suggestion rejected"
     },
     "pendingTitle": "Pending hook suggestions",
     "pendingDesc": "Review Bot-proposed hook changes before they are written.",
     "emptyPending": "No pending hook suggestions.",
     "accept": "Accept",
     "reject": "Reject",
-    "pendingImpact": "This change will affect hook execution after confirmation.",
+    "workspaceImpact": "This change applies to the specified workspace.",
+    "globalImpact": "This change applies to all sessions.",
+    "restore": "Restore hook",
+    "cancel": "Cancel",
+    "restoreDetail": "Confirm the previous configuration to restore.",
     "effectiveTitle": "Effective hooks",
     "effectiveDesc": "Current hooks with source, ownership, risk, and latest execution status.",
     "emptyEffective": "No effective hooks found.",
@@ -1127,7 +1130,7 @@
     "emptyAudit": "No audit entries yet.",
     "auditActor": "Actor: {{actor}}",
     "risk": { "low": "Low risk", "medium": "Medium risk", "high": "High risk" },
-    "auditActions": { "create": "Created", "update": "Updated", "delete": "Deleted", "enable": "Enabled", "disable": "Disabled", "migrate": "Migrated" }
+    "auditActions": { "create": "Created", "update": "Updated", "delete": "Deleted", "enable": "Enabled", "disable": "Disabled", "migrate": "Migrated", "restore": "Restored" }
   },
   "mcpOAuth": {
     "title": "MCP OAuth Authorization",

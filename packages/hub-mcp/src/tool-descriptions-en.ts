@@ -432,7 +432,7 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
   },
   propose_action: {
     description:
-      "Present a visual confirmation card (Offer Card) for one-click user approval before Daemon execution. Supports create_bot, create_group, add_mcp_server (global MCP config; accepts standard mcpServers JSON, single object, or command; overwrites same-name entries), create_automation, human_decision, and draft_issue (drafts editable haoAgent product feedback as a GitHub issue with title and Markdown payload.body).",
+      "Present a visual confirmation card (Offer Card) for one-click user approval before Daemon execution. Supports create_bot, create_group, add_mcp_server (global MCP config; accepts standard mcpServers JSON, single object, or command; overwrites same-name entries), create_automation, human_decision, draft_issue (editable GitHub issue draft with title and Markdown payload.body), and hook_change (a master Bot or group lead proposes a hook change for desktop confirmation).",
     properties: {
       title: "Clear, natural-language card title",
       summary: "Explain the proposal context and impact to the user",

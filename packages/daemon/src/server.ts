@@ -1326,6 +1326,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       return { channelId: created.id };
     },
     onCardMoved: (board, card, fromColumn, toColumn) => {
+      const boardProject = board.projectId
+        ? db.prepare("SELECT host_id FROM projects WHERE id = ?").get(board.projectId) as { host_id?: string } | undefined
+        : undefined;
       void userHooksRunner
         .emit(
           "board.card_moved",
@@ -1336,7 +1339,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             toColumn,
             ...(card.channelId ? { channelId: card.channelId } : {}),
           },
-          { workspaceRoot: board.workspaceRoot || undefined }
+          { workspaceRoot: boardProject?.host_id ? undefined : board.workspaceRoot || undefined }
         )
         .catch(() => {});
       if (card.channelId) {
@@ -5458,11 +5461,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channelId = url.searchParams.get("channelId") || undefined;
         const status = (url.searchParams.get("status") || undefined) as OfferStatus | undefined;
         const allPending = url.searchParams.get("allPending") === "1";
-        return sendJson(res, 200, { offers: offerHub.listOffers({ channelId, status, allPending }) });
+        const mayReviewHooks = isLoopbackRemote(req) && isTrustedLocalOrigin(req) && ssh.authorized(req);
+        const offers = offerHub.listOffers({ channelId, status, allPending, excludeHookChanges: !mayReviewHooks });
+        return sendJson(res, 200, { offers });
       }
       const offerDecideMatch = pathname.match(/^\/api\/v1\/offers\/([^/]+)\/decide$/);
       if (offerDecideMatch && req.method === "POST") {
         const offerId = decodeURIComponent(offerDecideMatch[1]);
+        if (offerHub.getOffer(offerId)?.kind === "hook_change" &&
+            (!isLoopbackRemote(req) || !isTrustedLocalOrigin(req) || !ssh.authorized(req))) {
+          throw new CodedError("hooks.desktopOnly", undefined, 403);
+        }
         const input = DecideOfferInputSchema.parse(await readJsonBody(req));
         const offer = collabEngine.decideOffer(offerId, input);
         return sendJson(res, 200, { offer });
@@ -5932,7 +5941,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       boardEngine.setNeedsYou(envelope.channelId, true);
       collabEngine.recordRearviewWaypoint(envelope.channelId, "approval", false);
       const apr = envelope.event.approval;
-      const wsRoot = collabEngine.getChannel(envelope.channelId)?.workspaceRoot || undefined;
+      const channel = collabEngine.getChannel(envelope.channelId);
+      const wsRoot = channel?.hostId ? undefined : channel?.workspaceRoot || undefined;
       void userHooksRunner
         .emit(
           "approval.requested",
@@ -6051,7 +6061,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       ssh.send({ type: "ssh.terminal_op_requested", op: envelope.event.op });
       return;
     }
-    const payload = JSON.stringify(envelope);
+    const event = envelope.event;
+    const payload = JSON.stringify(
+      (event.type === "offer.created" || event.type === "offer.resolved") && event.offer.kind === "hook_change"
+        ? { ...envelope, event: { ...event, offer: { ...event.offer, summary: "", payload: {}, result: {} } } }
+        : envelope,
+    );
     for (const [ws, channels] of wsSubs) {
       if (ws.readyState !== ws.OPEN) continue;
       if (channels.has("*") || channels.has(envelope.channelId)) {

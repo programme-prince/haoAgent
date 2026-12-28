@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { normalizeMcpServerPayload, type OfferRecord } from "@haoagent/shared";
 import { api, ApiError } from "../api.js";
 import { DecisionPrompt } from "./DecisionPrompt.js";
+import { HookOfferDetails } from "./HookOfferDetails.js";
 
 function readMcpPreview(offer: OfferRecord) {
   if (offer.kind !== "add_mcp_server") return [];
@@ -33,7 +34,7 @@ export function OfferPrompt({ offer, botName, mcpNames, onResolved }: {
       if (selectedOption === undefined) await api.decideOffer(offer.id, decision);
       else await api.decideOffer(offer.id, decision, { selectedOption });
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 404 || err.code === "core.offerAlreadyHandled")) {
+      if (err instanceof ApiError && (err.status === 404 || err.code === "core.offerAlreadyHandled" || err.code === "hooks.offerExpired")) {
         onResolved(offer.id, t("prompts.expired"));
         return;
       }
@@ -59,6 +60,7 @@ export function OfferPrompt({ offer, botName, mcpNames, onResolved }: {
         state: isMcp ? t("offers.notWritten") : t("offers.notExecuted"),
       })}</p>
       {offer.summary && <p className="question-detail">{offer.summary}</p>}
+      {offer.kind === "hook_change" && <HookOfferDetails offer={offer} />}
       {mcpPreview.length > 0 && (
         <div className="offer-mcp-preview-list">
           {mcpPreview.map((server) => {
