@@ -30,11 +30,15 @@ function firstRowAfter(
   return low;
 }
 
+function getRowMessageId(row: HTMLElement): string {
+  return row.dataset?.msgId ?? row.getAttribute?.("data-msg-id") ?? "";
+}
+
 export function findUserMessageAtScrollAnchor(container: ScrollableElementLike, offset: number): string | undefined {
   const rows = container.querySelectorAll<HTMLElement>(".msg-row.user[data-msg-id]");
   if (!rows.length) return;
   const after = firstRowAfter(rows, "top", container.getBoundingClientRect().top + offset);
-  return rows[Math.max(0, after - 1)].dataset.msgId;
+  return getRowMessageId(rows[Math.max(0, after - 1)]) || undefined;
 }
 
 export function isNearBottom(
@@ -72,7 +76,7 @@ export function captureChannelScrollSnapshot(
   // Empty IDs are ignored, as they cannot be restored after a prepend or switch.
   for (let i = first; i < rows.length; i++) {
     const row = rows[i];
-    const id = row.dataset.msgId;
+    const id = getRowMessageId(row);
     if (!id) continue;
     anchorMessageId = id;
     anchorOffsetTop = row.getBoundingClientRect().top - containerTop;

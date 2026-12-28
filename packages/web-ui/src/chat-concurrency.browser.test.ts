@@ -93,12 +93,16 @@ it("keeps typing, live Markdown and history navigation usable during concurrent 
       const result = JSON.parse(payload);
       if (process.env.HAO_CHAT_PROFILE) console.log(JSON.stringify(result));
       expect(result.error).toBeUndefined();
+      expect(result.scrollable).toBe(true);
       expect(result.input).toBe(result.typed);
       expect(result.tick).toBeGreaterThan(20);
       expect(result.historyCount).toBe(1213);
       expect(result.railCount).toBe(606);
       expect(result.scrollHeld).toBe(true);
       expect(result.prependDrift).toBeLessThan(2);
+      expect(result.counts.dateFormats).toBeLessThanOrEqual(10);
+      expect(result.counts.rowRects).toBeLessThan(2500);
+      expect(result.counts.list).toBeLessThan(80);
     } finally {
       if (browser.exitCode === null && browser.signalCode === null) {
         let socket: WebSocket | undefined;

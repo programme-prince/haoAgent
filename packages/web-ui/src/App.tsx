@@ -145,6 +145,7 @@ import { useIdleScrollbar } from "./use-idle-scrollbar.js";
 import {
   captureChannelScrollSnapshot,
   captureHistoryPrependScroll,
+  findUserMessageAtScrollAnchor,
   isNearBottom,
   resolveHistoryPrependScrollTop,
   resolveRestoredScrollTop,
@@ -365,6 +366,13 @@ function sidebarTime(iso: string): string {
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
+const CURRENT_YEAR_TIMESTAMP_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+};
+const OTHER_YEAR_TIMESTAMP_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+};
+
 function formatMessageTimestamp(iso?: string, locale: ResolvedLocale = "zh-CN"): string {
   if (!iso) return "";
   const date = new Date(iso);
@@ -374,8 +382,8 @@ function formatMessageTimestamp(iso?: string, locale: ResolvedLocale = "zh-CN"):
     date,
     locale,
     date.getFullYear() === now.getFullYear()
-      ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
-      : { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
+      ? CURRENT_YEAR_TIMESTAMP_OPTIONS
+      : OTHER_YEAR_TIMESTAMP_OPTIONS
   );
 }
 
@@ -665,6 +673,16 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     () => messages.filter((message) => !isHiddenNoReplyMessage(message)),
     [messages]
   );
+  const userMessagesRef = useRef<MessageRecord[]>([]);
+  const userMessages = useMemo(() => {
+    const next = messages.filter((m) => m.senderType === "user");
+    const prev = userMessagesRef.current;
+    if (prev.length === next.length && prev.every((m, i) => m === next[i])) {
+      return prev;
+    }
+    userMessagesRef.current = next;
+    return next;
+  }, [messages]);
 
   const [creatingSession, setCreatingSession] = useState(false);
   const { list: approvals, update: setApprovals, refresh: refreshApprovals } = useLiveList<ApprovalRecord>();
@@ -835,7 +853,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const composerAssistPrefs = systemInfo?.settings.composerAssist ?? DEFAULT_COMPOSER_ASSIST_PREFERENCES;
   const completion = atDraftEnd && !composing && !hideSuggestion && !showMentionMenu && composerAssistPrefs.ghostCompletion
     ? suggestContinuation(draft, messages) : "";
-  const composerHistory = useMemo(() => collectComposerHistory(messages), [messages]);
+  const composerHistory = useMemo(() => collectComposerHistory(userMessages), [userMessages]);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [checkingCliUpdates, setCheckingCliUpdates] = useState(false);
   const [showNewSessionMenu, setShowNewSessionMenu] = useState(false);
@@ -890,17 +908,55 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   );
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
   const allChannelMap = useMemo(() => new Map([...channels, ...archivedChannels].map((c) => [c.id, c])), [channels, archivedChannels]);
-  const [dispatchProgressMap, setDispatchProgressMap] = useState<
-    Map<
-      string,
-      {
-        status: import("@haoagent/shared").BotDispatchStatus;
-        activity?: string;
-        pendingApprovals?: number;
-        needsHumanInput?: boolean;
+  type DispatchProgressEntry = {
+    status: import("@haoagent/shared").BotDispatchStatus;
+    activity?: string;
+    pendingApprovals?: number;
+    needsHumanInput?: boolean;
+  };
+  const dispatchProgressRef = useRef<Map<string, DispatchProgressEntry>>(new Map());
+  const [dispatchProgressMap, setDispatchProgressMap] = useState<Map<string, DispatchProgressEntry>>(
+    () => new Map()
+  );
+  const activeDispatchIdsRef = useRef<Set<string>>(new Set());
+  const activeDispatchIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const message of visibleMessages) {
+      if (message.senderType !== "bot" || !message.blocks) continue;
+      for (const block of message.blocks) {
+        if (block.type === "bot_dispatch") next.add(block.dispatchId);
       }
-    >
-  >(() => new Map());
+    }
+    const prev = activeDispatchIdsRef.current;
+    if (prev.size === next.size && [...prev].every((id) => next.has(id))) {
+      return prev;
+    }
+    activeDispatchIdsRef.current = next;
+    return next;
+  }, [visibleMessages]);
+  useEffect(() => {
+    if (activeDispatchIds.size === 0) return;
+    setDispatchProgressMap((prev) => {
+      let next: Map<string, DispatchProgressEntry> | null = null;
+      for (const id of activeDispatchIds) {
+        const latest = dispatchProgressRef.current.get(id);
+        if (!latest) continue;
+        const current = prev.get(id);
+        if (
+          current &&
+          current.status === latest.status &&
+          current.activity === latest.activity &&
+          current.pendingApprovals === latest.pendingApprovals &&
+          current.needsHumanInput === latest.needsHumanInput
+        ) {
+          continue;
+        }
+        if (!next) next = new Map(prev);
+        next.set(id, latest);
+      }
+      return next ?? prev;
+    });
+  }, [activeDispatchIds]);
   const [syncingToGroup, setSyncingToGroup] = useState(false);
   const away = !!activeChannelId && !ownsSession(activeChannelId);
   const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
@@ -2775,14 +2831,27 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       } else if (ev.type === "queue.updated") {
         setChannelQueues((prev) => ({ ...prev, [env.channelId]: ev.queue }));
       } else if (ev.type === "dispatch.progress") {
+        const existing = dispatchProgressRef.current.get(ev.dispatchId);
+        if (
+          existing &&
+          existing.status === ev.status &&
+          existing.activity === ev.activity &&
+          existing.pendingApprovals === ev.pendingApprovals &&
+          existing.needsHumanInput === ev.needsHumanInput
+        ) {
+          return;
+        }
+        const entry = {
+          status: ev.status,
+          activity: ev.activity,
+          pendingApprovals: ev.pendingApprovals,
+          needsHumanInput: ev.needsHumanInput,
+        };
+        dispatchProgressRef.current.set(ev.dispatchId, entry);
+        if (!activeDispatchIdsRef.current.has(ev.dispatchId)) return;
         setDispatchProgressMap((prev) => {
           const next = new Map(prev);
-          next.set(ev.dispatchId, {
-            status: ev.status,
-            activity: ev.activity,
-            pendingApprovals: ev.pendingApprovals,
-            needsHumanInput: ev.needsHumanInput,
-          });
+          next.set(ev.dispatchId, entry);
           return next;
         });
       } else if (ev.type === "approval.requested") {
@@ -3370,11 +3439,6 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     return () => cancelAnimationFrame(raf);
   }, [messageRows, visibleChatId, loadedChannelId, loadingOlder]);
 
-  const userMessages = useMemo(
-    () => messages.filter((m) => m.senderType === "user"),
-    [messages]
-  );
-
   const syncActiveJumpMessage = (el?: HTMLDivElement | null) => {
     const container = el ?? chatScrollRef.current;
     if (!container || userMessages.length === 0) {
@@ -3387,19 +3451,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       setActiveJumpMsgId((prev) => (prev === lastId ? prev : lastId));
       return;
     }
-    const containerTop = container.getBoundingClientRect().top;
     const anchorOffset = Math.min(180, container.clientHeight * 0.35);
-    let currentId = userMessages[0].id;
-    for (const msg of userMessages) {
-      const node = container.querySelector(`[data-msg-id="${msg.id}"]`) as HTMLElement | null;
-      if (!node) continue;
-      const relTop = node.getBoundingClientRect().top - containerTop;
-      if (relTop <= anchorOffset) {
-        currentId = msg.id;
-      } else {
-        break;
-      }
-    }
+    const currentId = findUserMessageAtScrollAnchor(container, anchorOffset) ?? userMessages[0].id;
     setActiveJumpMsgId((prev) => (prev === currentId ? prev : currentId));
   };
 
@@ -4473,7 +4526,12 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     focusComposer: () => requestAnimationFrame(() => composerRef.current?.focus()),
     onToast: showToastMsg,
   });
-  const lastReply = messages.slice().reverse().find(m => m.senderType !== "system");
+  const lastReply = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].senderType !== "system") return messages[i];
+    }
+    return undefined;
+  }, [messages]);
   const effectiveMessageStatus = (message: MessageRecord): MessageRecord["status"] => {
     if (
       message.status === "streaming" &&
@@ -5934,29 +5992,90 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     );
   }, [tc, locale, mentionTokens, chatWorkspace, fileIndex, toolImageRoots]);
 
+  const previousUserMessagesRef = useRef<Map<string, MessageRecord>>(new Map());
   const previousUserMessages = useMemo(() => {
-    const previous = new Map<string, MessageRecord>();
+    const next = new Map<string, MessageRecord>();
     let user: MessageRecord | undefined;
     for (const message of visibleMessages) {
-      if (user) previous.set(message.id, user);
+      if (user) next.set(message.id, user);
       if (message.senderType === "user") user = message;
     }
-    return previous;
+    const prev = previousUserMessagesRef.current;
+    if (prev.size === next.size) {
+      let same = true;
+      for (const [id, msg] of next) {
+        if (prev.get(id) !== msg) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    previousUserMessagesRef.current = next;
+    return next;
   }, [visibleMessages]);
-  const visibleMessageIds = useMemo(() => new Set(visibleMessages.map(message => message.id)), [visibleMessages]);
+  const visibleMessageIdsRef = useRef<Set<string>>(new Set());
+  const visibleMessageIds = useMemo(() => {
+    const next = new Set(visibleMessages.map(message => message.id));
+    const prev = visibleMessageIdsRef.current;
+    if (prev.size === next.size && [...prev].every((id) => next.has(id))) {
+      return prev;
+    }
+    visibleMessageIdsRef.current = next;
+    return next;
+  }, [visibleMessages]);
   const pendingDispatchApprovals = useMemo(() => approvals.filter(approval =>
     approval.originGroupChannelId === activeChannelId || approval.channelId === activeChannelId
   ), [approvals, activeChannelId]);
 
-  const renderMessageRow = (message: MessageRecord, _index: number, waitingFor?: string) => {
+  const activeChannelIsRemote = Boolean(activeChannel?.hostId);
+  const activeChannelIsDm = activeChannel?.type === "dm";
+  const activeChannelSessionBusy = activeChannel?.session?.busy;
+  const lastReplyId = lastReply?.id;
+  const lastReplyRetryEmpty = lastReply ? retryEmptyReply(lastReply) : undefined;
+  const lastReplyRetryBusy = lastReply ? retryBusyThread(lastReply) : undefined;
+  const lastReplyResumeTask = lastReply ? resumeInterruptedTask(lastReply) : undefined;
+  const hasLastReplyRetryEmpty = Boolean(lastReplyRetryEmpty);
+  const hasLastReplyRetryBusy = Boolean(lastReplyRetryBusy);
+  const hasLastReplyResumeTask = Boolean(lastReplyResumeTask);
+  const lastReplyActionRef = useRef({
+    retryEmpty: lastReplyRetryEmpty,
+    retryBusy: lastReplyRetryBusy,
+    resumeTask: lastReplyResumeTask,
+  });
+  useLayoutEffect(() => {
+    lastReplyActionRef.current = {
+      retryEmpty: lastReplyRetryEmpty,
+      retryBusy: lastReplyRetryBusy,
+      resumeTask: lastReplyResumeTask,
+    };
+  });
+  const onLastReplyRetryEmpty = useCallback(async () => {
+    await lastReplyActionRef.current.retryEmpty?.();
+  }, []);
+  const onLastReplyRetryBusy = useCallback(async () => {
+    await lastReplyActionRef.current.retryBusy?.();
+  }, []);
+  const onLastReplyResumeTask = useCallback(async () => {
+    await lastReplyActionRef.current.resumeTask?.();
+  }, []);
+
+  const renderMessageRow = useCallback((message: MessageRecord, _index: number, waitingFor?: string) => {
     const bot = message.senderType === "bot";
     const hasDispatch = bot && message.blocks?.some(block => block.type === "bot_dispatch");
     const hasSubsession = bot && message.blocks?.some(block => block.type === "subsession");
-    const status = effectiveMessageStatus(message);
+    const status =
+      message.status === "streaming" &&
+      activeChannelIsDm &&
+      activeChannelSessionBusy === false &&
+      lastReplyId &&
+      lastReplyId !== message.id
+        ? "cancelled"
+        : message.status;
     const promptId = message.groupReplyMode && message.parentMessageId && visibleMessageIds.has(message.parentMessageId)
       ? message.parentMessageId : previousUserMessages.get(message.id)?.id;
-    const last = bot && lastReply?.id === message.id;
-    return <ChatMessageRow key={message.id} render={renderMessage} message={message} remoteChannel={Boolean(activeChannel?.hostId)} waitingFor={waitingFor}
+    const last = bot && lastReplyId === message.id;
+    return <ChatMessageRow key={message.id} render={renderMessage} message={message} remoteChannel={activeChannelIsRemote} waitingFor={waitingFor}
       highlighted={highlightedMessageId === message.id} copied={copiedMessageId === message.id}
       forking={bot && forkingMessageId === message.id} promptId={bot ? promptId : undefined} displayStatus={status}
       sender={bot && message.senderBotId ? botMap.get(message.senderBotId) : undefined}
@@ -5966,11 +6085,18 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       pendingApprovals={hasDispatch ? pendingDispatchApprovals : undefined}
       wsState={status === "streaming" ? wsState : undefined}
       getToolOutput={bot && message.toolCalls.length ? toolOutputs.getEntry : undefined}
-      retryEmpty={last ? retryEmptyReply(message) : undefined} retryBusy={last ? retryBusyThread(message) : undefined}
-      resumeTask={last ? resumeInterruptedTask(message) : undefined}
+      retryEmpty={last && hasLastReplyRetryEmpty ? onLastReplyRetryEmpty : undefined}
+      retryBusy={last && hasLastReplyRetryBusy ? onLastReplyRetryBusy : undefined}
+      resumeTask={last && hasLastReplyResumeTask ? onLastReplyResumeTask : undefined}
       revisionBusy={Boolean(message.revisions?.length) && isStreaming}
     />;
-  };
+  }, [
+    renderMessage, activeChannelIsRemote, activeChannelIsDm, activeChannelSessionBusy, lastReplyId,
+    highlightedMessageId, copiedMessageId, forkingMessageId, visibleMessageIds, previousUserMessages,
+    botMap, channelMap, dispatchProgressMap, pendingDispatchApprovals, wsState, toolOutputs.getEntry,
+    isStreaming, hasLastReplyRetryEmpty, hasLastReplyRetryBusy, hasLastReplyResumeTask,
+    onLastReplyRetryEmpty, onLastReplyRetryBusy, onLastReplyResumeTask,
+  ]);
   const inspectorVisible = (!away || Boolean(historyProjectId))
     && showInspector && !showSettings && workspaceView === "chat";
   const daemonEndpointLabel = (() => {

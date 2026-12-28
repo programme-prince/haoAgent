@@ -3,6 +3,18 @@ import { useTranslation } from "react-i18next";
 import type { MessageRecord } from "@haoagent/shared";
 
 const EDGE_REVEAL_WIDTH = 32;
+const jumpRailNumberFormatters = new Map<string, Intl.NumberFormat>();
+
+function getJumpRailNumberFormatter(locale?: string): Intl.NumberFormat {
+  const key = locale || "default";
+  let formatter = jumpRailNumberFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale);
+    if (jumpRailNumberFormatters.size >= 16) jumpRailNumberFormatters.clear();
+    jumpRailNumberFormatters.set(key, formatter);
+  }
+  return formatter;
+}
 
 function extractPreview(content: string, fallback: string): string {
   const cleaned = content
@@ -39,7 +51,7 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
   const [windowActive, setWindowActive] = useState(true);
 
   const items = useMemo(() => {
-    const numbers = new Intl.NumberFormat(i18n.resolvedLanguage);
+    const numbers = getJumpRailNumberFormatter(i18n.resolvedLanguage);
     return userMessages.map((message, index) => {
       const number = numbers.format(index + 1);
       return { message, number, label: t("jumpRail.jumpTo", { index: number }) };

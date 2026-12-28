@@ -158,6 +158,8 @@ async function run() {
   const prependDrift = Math.abs(oldRow.getBoundingClientRect().top - beforePrepend);
   const afterPrependScroll = container.scrollTop;
   return { typed, input, tick, historyCount, railCount, scrollHeld, prependDrift, counts,
+    scrollable: container.scrollHeight > container.clientHeight,
+    scrollHeight: container.scrollHeight, clientHeight: container.clientHeight,
     inputP95: percentile(inputTimes, 0.95), scrollP95: percentile(scrollTimes, 0.95), beforePrependScroll, afterPrependScroll,
     longTasks: longTasks.length, longTaskMs: longTasks.reduce((sum, duration) => sum + duration, 0) };
 }
