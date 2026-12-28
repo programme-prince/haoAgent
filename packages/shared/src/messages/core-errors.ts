@@ -17,6 +17,13 @@ export const ZH_CN_CORE_ERRORS = {
   "core.ccSwitchUnsupported": "暂时只支持导入 Codex 和 Claude Code 的供应商。",
   "core.ccSwitchIncomplete": "这个供应商没有可导入的 API Key 和兼容的接口配置。",
   "core.ccSwitchImportFailed": "无法保存托管账号。请检查 haoAgent 数据目录的写入权限。",
+  "core.aiSystemWriteUnsupported": "仅支持将 Codex 或 Claude Code 的第三方 API 账户写入系统默认。",
+  "core.aiSystemWriteBusy": "这个引擎正在执行任务。请在任务结束后写入系统默认。",
+  "core.aiSystemWriteExpired": "确认已失效，请重新发起写入。",
+  "core.aiSystemConfigInvalid": "系统配置格式无效或路径指向特殊文件，无法安全替换。",
+  "core.aiSystemConfigReadFailed": "无法读取系统配置。请检查文件访问权限。",
+  "core.aiSystemConfigChanged": "账户或系统配置已变更。请刷新后重新确认写入。",
+  "core.aiSystemConfigWriteFailed": "无法备份或替换系统配置。请检查文件和备份目录的写入权限。",
   "core.antigravitySnapshotMissing": "该 Antigravity 账号缺少已保存的凭证快照，请重新登录并保存。",
 
   // antigravity-credential-bridge.ts
@@ -235,6 +242,13 @@ export const EN_US_CORE_ERRORS: Record<keyof typeof ZH_CN_CORE_ERRORS, string> =
   "core.ccSwitchUnsupported": "Only Codex and Claude Code providers can be imported.",
   "core.ccSwitchIncomplete": "This provider needs an API key and a compatible endpoint configuration.",
   "core.ccSwitchImportFailed": "Could not save the managed account. Check write permissions for the haoAgent data directory.",
+  "core.aiSystemWriteUnsupported": "Only Codex or Claude Code third-party API accounts can be written to the system default.",
+  "core.aiSystemWriteBusy": "This engine is running a task. Wait for it to finish before writing the system default.",
+  "core.aiSystemWriteExpired": "This confirmation has expired. Start the write again.",
+  "core.aiSystemConfigInvalid": "The system configuration is invalid or its path points to a special file. It cannot be replaced safely.",
+  "core.aiSystemConfigReadFailed": "Could not read the system configuration. Check file permissions.",
+  "core.aiSystemConfigChanged": "The account or system configuration changed. Refresh and confirm the write again.",
+  "core.aiSystemConfigWriteFailed": "Could not back up or replace the system configuration. Check permissions for the file and backup directory.",
   "core.antigravitySnapshotMissing": "This Antigravity account is missing a saved credential snapshot. Sign in and save again.",
 
   // antigravity-credential-bridge.ts

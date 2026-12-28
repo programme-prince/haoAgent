@@ -39,6 +39,7 @@ import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   AiAccountProviderSchema,
+  ConfirmAiSystemWriteInputSchema,
   ImportCcSwitchProviderInputSchema,
   AnswerWorkItemInputSchema,
   BatchPrivatizeInputSchema,
@@ -1193,6 +1194,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     homeDir: options.aiAccountHomeDir,
     env: options.aiAccountEnv,
   });
+  let aiAccountWatcher: ReturnType<typeof startAiAccountWatcher> | undefined;
   let sshGatewayRef: SshGateway | undefined;
   const agentHistory = new AgentHistoryService(
     db,
@@ -2962,7 +2964,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       // ── AI 账户多账号管理 API ──
       if (pathname === "/api/v1/ai-accounts" && req.method === "GET") {
-        const snapshot = await aiAccountStore.getSnapshot();
+        const snapshot = await aiAccountStore.getSnapshot({ useCachedNative: url.searchParams.get("refresh") === "external" });
         sendJson(res, 200, snapshot);
         return;
       }
@@ -2977,6 +2979,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const account = await aiAccountStore.importCcSwitchProvider(input);
         eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider: account.provider, reason: "cc-switch-import" });
         sendJson(res, 201, { accountId: account.id });
+        return;
+      }
+
+      const systemWriteMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/([^/]+)\/system-write(\/preview)?$/);
+      if (systemWriteMatch && req.method === "POST") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(systemWriteMatch[1]));
+        const accountId = decodeURIComponent(systemWriteMatch[2]);
+        if (systemWriteMatch[3]) {
+          sendJson(res, 200, aiAccountStore.prepareSystemWrite(provider, accountId));
+          return;
+        }
+        const { confirmation } = ConfirmAiSystemWriteInputSchema.parse(await readJsonBody(req));
+        const result = aiAccountStore.writeSystemDefault(provider, accountId, confirmation);
+        aiAccountWatcher?.systemConfigWritten();
+        sendJson(res, 200, result);
         return;
       }
 
@@ -6356,10 +6373,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     // Prevent unhandled rejection if warmup fails before any client awaits it.
     void warmupTask.catch(() => {});
   }
-  const aiAccountWatcher = startAiAccountWatcher({
+  aiAccountWatcher = startAiAccountWatcher({
     files: aiAccountStore.getExternalWatchFiles(),
     getSnapshot: () => aiAccountStore.getSnapshot({ externalOnly: true }),
-    onChange: () => eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "external" }),
+    onChange: (reason) => eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason }),
   });
   return {
     get port() {
@@ -6405,7 +6422,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     externalUsage,
     async close() {
       daemonClosing = true;
-      aiAccountWatcher.close();
+      aiAccountWatcher?.close();
       externalUsage.close();
       imGatewaysClosing = true;
       clearTimeout(remoteConnectTimer);

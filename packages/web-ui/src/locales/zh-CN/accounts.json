@@ -96,7 +96,7 @@
   },
   "panel": {
     "title": "AI 账户",
-    "description": "本机引擎处理下一条消息时会使用选中的账户。进行中的任务继续使用原账户。若旧对话无法续聊，可以切回原账户或新建对话。",
+    "description": "切换本机引擎的账户后，从下一条消息起生效，无需重启。进行中的任务仍使用原账户。若旧对话无法续聊，可切回原账户或新建对话。",
     "sources": {
       "effective": "当前生效 · {{account}}（{{source}}）",
       "system-default": "系统默认",
@@ -107,7 +107,7 @@
     },
     "ccSwitch": {
       "title": "从 cc-switch 导入",
-      "description": "将 Codex 或 Claude Code 的 API 供应商导入 haoAgent 隔离账户。导入后点击「切换到此账户」即可启用。",
+      "description": "将 Codex 或 Claude Code 的 API 供应商导入 haoAgent 隔离账户。导入后点击「切换使用」即可启用。",
       "providers": "cc-switch 供应商",
       "loading": "正在读取供应商…",
       "empty": "cc-switch 中没有此引擎的供应商。",
@@ -118,7 +118,24 @@
       "incomplete": "需要 API Key 和兼容的接口配置。",
       "import": "导入供应商",
       "importing": "正在导入…",
-      "imported": "已导入供应商，点击「切换到此账户」启用。"
+      "imported": "已导入供应商，点击「切换使用」启用。"
+    },
+    "systemWrite": {
+      "title": "写入系统默认",
+      "confirm": "将「{{account}}」的 API 配置应用到此引擎的系统默认账户？haoAgent 会先备份原配置。",
+      "ccSwitchWarning": "cc-switch 下次切换供应商时可能覆盖这次修改。",
+      "confirmAction": "备份并写入",
+      "success": "已更新系统默认，原配置已备份。",
+      "failed": "无法写入系统默认（{{error}}）",
+      "oauthUnsupported": "请用第三方 API 账户写入系统默认，官方登录凭证由各账户单独管理。",
+      "engineUnsupported": "目前 Codex 和 Claude Code 支持写入系统默认。"
+    },
+    "magpie": {
+      "badge": "Magpie",
+      "gateway": "Magpie 网关 {{endpoint}}",
+      "route": "路由 {{route}}",
+      "upstreams": "已配置上游 · {{upstreams}}",
+      "unresolved": "本地配置未列出上游"
     },
     "authBadge": {
       "authenticated": "已登录",

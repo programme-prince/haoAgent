@@ -17,7 +17,7 @@ describe("external AI account watcher", () => {
     fs.rmSync(dir, { force: true, recursive: true });
   });
 
-  function start(file: string, watch?: typeof fs.watch) {
+  function start(file: string, watch?: typeof fs.watch, pollMs = 80) {
     const onChange = vi.fn();
     const getSnapshot = vi.fn(async (): Promise<AiAccountsSnapshot> => {
       const exists = fs.existsSync(file);
@@ -44,7 +44,7 @@ describe("external AI account watcher", () => {
       };
     });
     watcher = startAiAccountWatcher({
-      files: [{ file }], getSnapshot, onChange, watch, debounceMs: 35, pollMs: 80,
+      files: [{ file }], getSnapshot, onChange, watch, debounceMs: 35, pollMs,
     });
     return { onChange, getSnapshot };
   }
@@ -74,5 +74,21 @@ describe("external AI account watcher", () => {
     fs.mkdirSync(path.dirname(file));
     fs.writeFileSync(file, "credentials");
     await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+  });
+
+  it("rearms directory watchers after deletion and recreation without waiting for polling", async () => {
+    const configDir = path.join(dir, "engine");
+    const file = path.join(configDir, "auth.json");
+    const { onChange } = start(file, undefined, 60_000);
+    await Promise.resolve();
+    fs.mkdirSync(configDir);
+    fs.writeFileSync(file, "first");
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    fs.unlinkSync(file);
+    fs.rmdirSync(configDir);
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
+    fs.mkdirSync(configDir);
+    fs.writeFileSync(file, "second");
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(3));
   });
 });

@@ -22,6 +22,7 @@ import type {
   AiAccountRecord,
   AiCustomApiTestResult,
   AiAccountsSnapshot,
+  AiSystemWritePreview,
   CcSwitchProviderSummary,
   ImportCcSwitchProviderInput,
   AppSettings,
@@ -651,13 +652,24 @@ export const api = {
       { method: "POST" }
     ),
 
-  getAiAccounts: () => request<AiAccountsSnapshot>("/api/v1/ai-accounts"),
+  getAiAccounts: (options?: { externalRefresh?: boolean }) =>
+    request<AiAccountsSnapshot>(options?.externalRefresh ? "/api/v1/ai-accounts?refresh=external" : "/api/v1/ai-accounts"),
   listCcSwitchProviders: () => request<{ providers: CcSwitchProviderSummary[] }>("/api/v1/ai-accounts/cc-switch"),
   importCcSwitchProvider: (input: ImportCcSwitchProviderInput) =>
     request<{ accountId: string }>("/api/v1/ai-accounts/cc-switch/import", {
       method: "POST",
       body: JSON.stringify(input),
     }),
+  prepareAiSystemWrite: (provider: AiAccountProvider, accountId: string) =>
+    request<AiSystemWritePreview>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}/system-write/preview`,
+      { method: "POST" },
+    ),
+  writeAiSystemDefault: (provider: AiAccountProvider, accountId: string, confirmation: string) =>
+    request<{ backupId: string }>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}/system-write`,
+      { method: "POST", body: JSON.stringify({ confirmation }) },
+    ),
   refreshAllAiAccountsQuota: (force = false) =>
     request<AiAccountsSnapshot>("/api/v1/ai-accounts/quota/refresh", {
       method: "POST",

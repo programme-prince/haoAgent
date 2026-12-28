@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { WebSocket } from "ws";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AiAccountRecord, AiAccountsSnapshot } from "@haoagent/shared";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
@@ -29,6 +30,10 @@ describe("ai account update events", () => {
       dbPath: path.join(temp, "haoagent.db"),
       aiAccountHomeDir: path.join(temp, "home"),
       aiAccountEnv: {},
+      antigravityBridge: {
+        readActive: async () => null,
+        writeActive: async () => { throw new Error("Unexpected native credential write"); },
+      },
       port: 0,
       seedDefaults: false,
       startAutomationScheduler: false,
@@ -42,23 +47,29 @@ describe("ai account update events", () => {
   });
 
   it("broadcasts a credential-free event after an external Codex switch", async () => {
-    const bus = (daemon.collabEngine as unknown as { eventBus: import("./core/event-bus.js").DaemonEventBus }).eventBus;
+    const socketUrl = new URL("/ws", daemon.baseUrl);
+    socketUrl.protocol = "ws:";
+    const socket = new WebSocket(socketUrl);
     const externalEvents: unknown[] = [];
-    const unsubscribe = bus.subscribe(({ event }) => {
+    socket.on("message", (payload) => {
+      const { event } = JSON.parse(payload.toString());
       if (event.type === "accounts.updated") externalEvents.push(event);
     });
     try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once("open", resolve);
+        socket.once("error", reject);
+      });
       const home = path.join(temp, "home", ".codex");
-      await apiReq("ai-accounts");
       fs.writeFileSync(path.join(home, "auth.json"), '{"OPENAI_API_KEY":"external-secret"}');
       await expect.poll(() => externalEvents, { timeout: 1_900 }).toEqual([
         { type: "accounts.updated", reason: "external" },
       ]);
-      const snapshot = await apiReq<AiAccountsSnapshot>("ai-accounts");
+      const snapshot = await apiReq<AiAccountsSnapshot>("ai-accounts?refresh=external");
       expect(snapshot.providers.find((provider) => provider.provider === "codex-app")
         ?.systemDefaultStatus?.authState).toBe("configured");
     } finally {
-      unsubscribe();
+      socket.terminate();
     }
   });
 
@@ -187,5 +198,110 @@ describe("ai account update events", () => {
     await apiReq("ai-accounts/codex-app/select", { accountId: codex.accountId });
     const selected = await apiReq<AiAccountsSnapshot>("ai-accounts");
     expect(selected.providers.find((group) => group.provider === "codex-app")?.effectiveSource).toBe("custom-api");
+  });
+
+  it("requires a fresh confirmation, backs up Codex TOML, and keeps official credentials intact", async () => {
+    const home = path.join(temp, "home");
+    const custom = await apiReq<{ account: AiAccountRecord }>("ai-accounts/codex-app/custom-api", {
+      displayName: "Gateway", baseUrl: "https://relay.test/v1", apiKey: "relay-write-private-key",
+      defaultModel: "relay-model", selectAfterSave: false,
+    });
+    const codex = path.join(home, ".codex");
+    const config = path.join(codex, "config.toml");
+    const auth = path.join(codex, "auth.json");
+    const initial = '# original comment\nmodel = "old-model"\n[mcp_servers.fixture]\ncommand = "fixture-server"\n';
+    fs.writeFileSync(config, initial);
+    fs.writeFileSync(auth, '{"tokens":{"refresh_token":"official-private-token"}}');
+    const switchDir = path.join(home, ".cc-switch");
+    fs.mkdirSync(switchDir);
+    const db = new DatabaseSync(path.join(switchDir, "cc-switch.db"));
+    db.exec(`CREATE TABLE providers(id TEXT, app_type TEXT, name TEXT, settings_config TEXT, is_current INTEGER);
+      INSERT INTO providers VALUES ('relay', 'codex', 'Other relay', '{}', 1)`);
+    db.close();
+
+    const endpoint = `ai-accounts/codex-app/${custom.account.id}/system-write`;
+    const preview = await apiReq<{ confirmation: string; ccSwitchMayOverwrite: boolean }>(`${endpoint}/preview`, {});
+    expect(preview.ccSwitchMayOverwrite).toBe(true);
+    expect(fs.readFileSync(config, "utf8")).toBe(initial);
+    const external = initial.replace("old-model", "external-model");
+    fs.writeFileSync(config, external);
+    const conflict = await fetch(`${daemon.baseUrl}/api/v1/${endpoint}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmation: preview.confirmation }),
+    });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ code: "core.aiSystemConfigChanged" });
+    expect(fs.readFileSync(config, "utf8")).toBe(external);
+
+    const fresh = await apiReq<{ confirmation: string }>(`${endpoint}/preview`, {});
+    const { backupId } = await apiReq<{ backupId: string }>(endpoint, { confirmation: fresh.confirmation });
+    const next = fs.readFileSync(config, "utf8");
+    expect(next).toContain('experimental_bearer_token = "relay-write-private-key"');
+    expect(next).toContain('command = "fixture-server"');
+    expect(fs.readFileSync(auth, "utf8")).toBe('{"tokens":{"refresh_token":"official-private-token"}}');
+    const login = daemon.aiAccountStore.prepareAccountForLogin("codex-app", { displayName: "Official login" });
+    const template = fs.readFileSync(path.join(login.account!.homeDir!, "config.toml"), "utf8");
+    expect(template).toContain('command = "fixture-server"');
+    expect(template).not.toMatch(/relay-write-private-key|haoagent_system|relay-model/);
+    expect(fs.readFileSync(path.join(temp, "data", "ai-accounts", "backups", backupId, ".codex", "config.toml"), "utf8"))
+      .toBe(external);
+    const selected = await apiReq<AiAccountsSnapshot>("ai-accounts");
+    expect(selected.providers.find((provider) => provider.provider === "codex-app")).toMatchObject({
+      effectiveSource: "system-default", activeAccountId: null,
+      systemDefaultConnection: { endpointOrigin: "https://relay.test", model: "relay-model" },
+    });
+    expect(JSON.stringify(selected)).not.toMatch(/relay-write-private-key|official-private-token/);
+  });
+
+  it("writes Claude settings without replacing its login and exposes configured Magpie routes from both locations", async () => {
+    const home = path.join(temp, "home");
+    const magpie = path.join(home, ".config", "magpie");
+    const claude = path.join(home, ".claude");
+    fs.mkdirSync(magpie, { recursive: true });
+    fs.mkdirSync(claude);
+    fs.writeFileSync(path.join(magpie, "gateway.json"), '{"addr":"127.0.0.1:3425"}');
+    const providers = path.join(magpie, "providers.json");
+    const saveMagpie = (upstream: string) => fs.writeFileSync(providers, JSON.stringify({
+      providers: [{ id: "workbuddy", key: "magpie-provider-secret" }],
+      groups: [{ id: "coding", members: [upstream] }],
+    }));
+    saveMagpie("workbuddy/model-a");
+    const settings = '{"hooks": {"keep": []}, "env": {"KEEP_ME": "1"}}';
+    const credentials = '{"claudeAiOauth":{"accessToken":"claude-oauth-private"}}';
+    fs.writeFileSync(path.join(claude, ".credentials.json"), credentials);
+    fs.writeFileSync(path.join(claude, "settings.json"), settings);
+    const { account } = await apiReq<{ account: AiAccountRecord }>("ai-accounts/claude-sdk/custom-api", {
+      displayName: "Magpie", baseUrl: "http://localhost:3425/api", apiKey: "magpie-client-secret",
+      defaultModel: "group/coding", selectAfterSave: true,
+    });
+
+    const endpoint = `ai-accounts/claude-sdk/${account.id}/system-write`;
+    const { confirmation } = await apiReq<{ confirmation: string }>(`${endpoint}/preview`, {});
+    const { backupId } = await apiReq<{ backupId: string }>(endpoint, { confirmation });
+    expect(fs.readFileSync(path.join(claude, ".credentials.json"), "utf8")).toBe(credentials);
+    expect(fs.readFileSync(path.join(temp, "data", "ai-accounts", "backups", backupId, ".claude", "settings.json"), "utf8"))
+      .toBe(settings);
+    expect(JSON.parse(fs.readFileSync(path.join(claude, "settings.json"), "utf8"))).toMatchObject({
+      hooks: { keep: [] },
+      env: { KEEP_ME: "1", ANTHROPIC_AUTH_TOKEN: "magpie-client-secret", ANTHROPIC_MODEL: "group/coding" },
+    });
+    const login = daemon.aiAccountStore.prepareAccountForLogin("claude-sdk", { displayName: "Official login" });
+    const template = fs.readFileSync(path.join(login.account!.homeDir!, "settings.json"), "utf8");
+    expect(JSON.parse(template)).toMatchObject({ hooks: { keep: [] }, env: { KEEP_ME: "1" } });
+    expect(template).not.toMatch(/magpie-client-secret|localhost:3425|group\/coding/);
+    const initial = await apiReq<AiAccountsSnapshot>("ai-accounts");
+    const group = initial.providers.find((provider) => provider.provider === "claude-sdk");
+    expect(group).toMatchObject({
+      activeAccountId: account.id,
+      systemDefaultConnection: { magpieRoute: { route: "group/coding", upstreams: ["workbuddy/model-a"] } },
+      accounts: expect.arrayContaining([expect.objectContaining({
+        magpieRoute: { gatewayOrigin: "http://localhost:3425", route: "group/coding", upstreams: ["workbuddy/model-a"] },
+      })]),
+    });
+    saveMagpie("workbuddy/model-b");
+    const next = await apiReq<AiAccountsSnapshot>("ai-accounts");
+    expect(next.providers.find((provider) => provider.provider === "claude-sdk")
+      ?.systemDefaultConnection?.magpieRoute?.upstreams).toEqual(["workbuddy/model-b"]);
+    expect(JSON.stringify(next)).not.toMatch(/magpie-client-secret|magpie-provider-secret|claude-oauth-private/);
   });
 });

@@ -22,6 +22,7 @@
     "@haoagent/runtime": "workspace:*",
     "@haoagent/shared": "workspace:*",
     "@larksuiteoapi/node-sdk": "^1.78.0",
+    "smol-toml": "1.9.1",
     "ssh2": "^1.17.0",
     "ws": "^8.18.0"
   },

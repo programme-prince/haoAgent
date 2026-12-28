@@ -87,6 +87,7 @@ export interface AiAccountRecord {
   provider: AiAccountProvider;
   accountKind?: AiAccountKind;
   customApi?: AiCustomApiPublicConfig | null;
+  magpieRoute?: AiMagpieRoute;
   displayName: string | null;
   email: string | null;
   providerAccountId: string | null;
@@ -129,6 +130,13 @@ export interface AiAccountConnection {
   endpointOrigin?: string;
   model?: string;
   ccSwitchProvider?: string;
+  magpieRoute?: AiMagpieRoute;
+}
+
+export interface AiMagpieRoute {
+  gatewayOrigin: string;
+  route?: string;
+  upstreams: string[];
 }
 
 export type AiEffectiveAccountSource = "system-default" | "managed" | "custom-api" | "cc-switch" | "native";
@@ -148,6 +156,15 @@ export const ImportCcSwitchProviderInputSchema = z.object({
   appType: z.string().min(1).max(64),
 });
 export type ImportCcSwitchProviderInput = z.infer<typeof ImportCcSwitchProviderInputSchema>;
+
+export interface AiSystemWritePreview {
+  confirmation: string;
+  ccSwitchMayOverwrite: boolean;
+}
+
+export const ConfirmAiSystemWriteInputSchema = z.object({
+  confirmation: z.string().uuid(),
+});
 
 export interface AiProviderAccountGroup {
   provider: AiAccountProvider;
