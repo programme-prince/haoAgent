@@ -282,4 +282,47 @@ describe("AiAccountStore (read-only mode)", () => {
     expect(codex.systemDefaultConnection?.ccSwitchProvider).toBe("Codex Relay");
     expect(JSON.stringify(snap)).not.toContain(secret);
   });
+
+  it("changes fingerprints for dsh and opencode when external credentials change without exposing raw tokens", () => {
+    const store = new AiAccountStore({ dataDir, homeDir, env: {} });
+    const dshBefore = store.getActiveAccountModelHint("dsh").fingerprint;
+    const dshToken = "dsh-secret-token-value-123";
+    fs.writeFileSync(
+      path.join(homeDir, ".dsh", ".credentials.yaml"),
+      [
+        "records:",
+        "  deepseek-account-platform/default:",
+        "    payload:",
+        `      token: ${dshToken}`,
+      ].join("\n")
+    );
+    const dshAfterHint = store.getActiveAccountModelHint("dsh");
+    expect(dshAfterHint.fingerprint).not.toBe(dshBefore);
+    expect(JSON.stringify(dshAfterHint)).not.toContain(dshToken);
+
+    const dshToken2 = "dsh-secret-token-value-456";
+    fs.writeFileSync(
+      path.join(homeDir, ".dsh", ".credentials.yaml"),
+      [
+        "records:",
+        "  deepseek-account-platform/default:",
+        "    payload:",
+        `      token: ${dshToken2}`,
+      ].join("\n")
+    );
+    const dshSwitchedHint = store.getActiveAccountModelHint("dsh");
+    expect(dshSwitchedHint.fingerprint).not.toBe(dshAfterHint.fingerprint);
+    expect(JSON.stringify(dshSwitchedHint)).not.toContain(dshToken2);
+
+    const openCodeBefore = store.getActiveAccountModelHint("opencode").fingerprint;
+    const openCodeDir = path.join(homeDir, ".local", "share", "opencode");
+    fs.mkdirSync(openCodeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(openCodeDir, "auth.json"),
+      JSON.stringify({ openai: { type: "api", key: "sk-opencode-secret" } })
+    );
+    const openCodeAfterHint = store.getActiveAccountModelHint("opencode");
+    expect(openCodeAfterHint.fingerprint).not.toBe(openCodeBefore);
+    expect(JSON.stringify(openCodeAfterHint)).not.toContain("sk-opencode-secret");
+  });
 });

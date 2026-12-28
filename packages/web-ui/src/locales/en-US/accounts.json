@@ -99,6 +99,7 @@
     "description": "Account switching is handled in cc-switch or magpie. haoAgent automatically detects the active account and quota in read-only mode (in-app switching and editing are disabled).",
     "sources": {
       "effective": "Effective account · {{account}} ({{source}})",
+      "effectiveSimple": "Effective account · {{account}}",
       "system-default": "System default",
       "managed": "Managed sign-in",
       "custom-api": "Managed third-party API",

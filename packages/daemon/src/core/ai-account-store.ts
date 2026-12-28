@@ -998,6 +998,45 @@ export class AiAccountStore {
       };
     }
 
+    if (provider === "dsh") {
+      const parsed = parseDshCredentialsFile(path.join(this.getSystemDshHome(), ".credentials.yaml"));
+      return {
+        provider,
+        activeAccountId: null,
+        accountKind: "system-default",
+        isCustomApi: false,
+        defaultModel: null,
+        knownModelIds: [],
+        quickModels: [],
+        fingerprint: hashFingerprintPart(
+          JSON.stringify([provider, "system-default", parsed.authState, parsed.providerAccountId ?? ""])
+        ),
+      };
+    }
+
+    if (provider === "opencode") {
+      const parsed = this.parseSystemOpenCodeAuth();
+      return {
+        provider,
+        activeAccountId: null,
+        accountKind: "system-default",
+        isCustomApi: false,
+        defaultModel: null,
+        knownModelIds: [],
+        quickModels: [],
+        fingerprint: hashFingerprintPart(
+          JSON.stringify([
+            provider,
+            "system-default",
+            parsed.authState,
+            parsed.providers,
+            parsed.providerAccountId ?? "",
+            parsed.email ?? "",
+          ])
+        ),
+      };
+    }
+
     return {
       provider,
       activeAccountId: null,

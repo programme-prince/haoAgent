@@ -336,10 +336,14 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
               activeSummaryLabel(group);
             const activeRoute = systemConnection?.magpieRoute;
             const sourceKey = group.effectiveSource || (group.isolationMode === "native-vault" ? "native" : "system-default");
-            const effectiveLabel = t("panel.sources.effective", {
-              account: activeLabel,
-              source: t(`panel.sources.${sourceKey}`),
-            });
+            const sourceLabel = t(`panel.sources.${sourceKey}`);
+            const effectiveLabel =
+              activeLabel === sourceLabel
+                ? t("panel.sources.effectiveSimple", { account: activeLabel })
+                : t("panel.sources.effective", {
+                    account: activeLabel,
+                    source: sourceLabel,
+                  });
             const hasDetectedAccount =
               group.isolationMode === "native-vault"
                 ? Boolean(group.currentNativeAccount)

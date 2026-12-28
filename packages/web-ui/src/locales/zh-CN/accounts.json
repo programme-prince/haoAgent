@@ -99,6 +99,7 @@
     "description": "账户切换请在 cc-switch 或 magpie 中完成，haoAgent 会自动识别当前生效账户与额度（只读展示，不支持应用内切换或修改）。",
     "sources": {
       "effective": "当前生效 · {{account}}（{{source}}）",
+      "effectiveSimple": "当前生效 · {{account}}",
       "system-default": "系统默认",
       "managed": "托管登录",
       "custom-api": "托管第三方 API",

@@ -3068,7 +3068,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return;
       }
 
-      if (pathname.startsWith("/api/v1/ai-accounts/")) {
+      if (pathname === "/api/v1/ai-accounts" || pathname.startsWith("/api/v1/ai-accounts/")) {
         throw new CodedError("core.aiAccountsReadOnly", undefined, 403);
       }
 

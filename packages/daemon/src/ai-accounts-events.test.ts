@@ -76,6 +76,10 @@ describe("ai account read-only API and update events", () => {
 
   it("rejects all in-app account write and switch endpoints with 403 core.aiAccountsReadOnly", async () => {
     const checks: Array<[string, string, unknown?]> = [
+      ["POST", "ai-accounts", { autoSwitchEnabled: true }],
+      ["PUT", "ai-accounts", { autoSwitchEnabled: true }],
+      ["PATCH", "ai-accounts", { autoSwitchEnabled: true }],
+      ["DELETE", "ai-accounts"],
       ["POST", "ai-accounts/codex-app/select", { accountId: "acc_1" }],
       ["PATCH", "ai-accounts/settings", { autoSwitchEnabled: true }],
       ["GET", "ai-accounts/cc-switch"],
