@@ -39,6 +39,8 @@ import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   AiAccountProviderSchema,
+  ConfirmAiSystemWriteInputSchema,
+  ImportCcSwitchProviderInputSchema,
   AnswerWorkItemInputSchema,
   BatchPrivatizeInputSchema,
   CelebrateTokenMilestoneInputSchema,
@@ -145,6 +147,7 @@ import {
 } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
 import { AiAccountStore } from "./core/ai-account-store.js";
+import { startAiAccountWatcher } from "./core/ai-account-watcher.js";
 import type { AntigravityCredentialBackend } from "./core/antigravity-credential-bridge.js";
 import type { TerminalAuthStore } from "./core/terminal-auth-store.js";
 import type { BrowserControlStore } from "./core/browser-control-store.js";
@@ -1191,6 +1194,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     homeDir: options.aiAccountHomeDir,
     env: options.aiAccountEnv,
   });
+  let aiAccountWatcher: ReturnType<typeof startAiAccountWatcher> | undefined;
   let sshGatewayRef: SshGateway | undefined;
   const agentHistory = new AgentHistoryService(
     db,
@@ -2960,8 +2964,36 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       // ── AI 账户多账号管理 API ──
       if (pathname === "/api/v1/ai-accounts" && req.method === "GET") {
-        const snapshot = await aiAccountStore.getSnapshot();
+        const snapshot = await aiAccountStore.getSnapshot({ useCachedNative: url.searchParams.get("refresh") === "external" });
         sendJson(res, 200, snapshot);
+        return;
+      }
+
+      if (pathname === "/api/v1/ai-accounts/cc-switch" && req.method === "GET") {
+        sendJson(res, 200, { providers: aiAccountStore.listCcSwitchProviders() });
+        return;
+      }
+
+      if (pathname === "/api/v1/ai-accounts/cc-switch/import" && req.method === "POST") {
+        const input = ImportCcSwitchProviderInputSchema.parse(await readJsonBody(req));
+        const account = await aiAccountStore.importCcSwitchProvider(input);
+        eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider: account.provider, reason: "cc-switch-import" });
+        sendJson(res, 201, { accountId: account.id });
+        return;
+      }
+
+      const systemWriteMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/([^/]+)\/system-write(\/preview)?$/);
+      if (systemWriteMatch && req.method === "POST") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(systemWriteMatch[1]));
+        const accountId = decodeURIComponent(systemWriteMatch[2]);
+        if (systemWriteMatch[3]) {
+          sendJson(res, 200, aiAccountStore.prepareSystemWrite(provider, accountId));
+          return;
+        }
+        const { confirmation } = ConfirmAiSystemWriteInputSchema.parse(await readJsonBody(req));
+        const result = aiAccountStore.writeSystemDefault(provider, accountId, confirmation);
+        aiAccountWatcher?.systemConfigWritten();
+        sendJson(res, 200, result);
         return;
       }
 
@@ -6341,6 +6373,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     // Prevent unhandled rejection if warmup fails before any client awaits it.
     void warmupTask.catch(() => {});
   }
+  aiAccountWatcher = startAiAccountWatcher({
+    files: aiAccountStore.getExternalWatchFiles(),
+    getSnapshot: () => aiAccountStore.getSnapshot({ externalOnly: true }),
+    onChange: (reason) => eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason }),
+  });
   return {
     get port() {
       return actualPort;
@@ -6385,6 +6422,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     externalUsage,
     async close() {
       daemonClosing = true;
+      aiAccountWatcher?.close();
       externalUsage.close();
       imGatewaysClosing = true;
       clearTimeout(remoteConnectTimer);

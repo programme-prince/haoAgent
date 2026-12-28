@@ -60,6 +60,8 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
           import { AiAccountsPanel } from "./src/components/AiAccountsPanel.tsx";
+          import { AppDialogHost } from "./src/components/AppDialogHost.tsx";
+          import { i18n } from "./src/i18n/index.ts";
 
           const HOUR = 3600000;
           const now = Date.now();
@@ -110,13 +112,49 @@ it("shows remaining quota in the accounts panel header and detail", async contex
             ],
           };
 
-          window.fetch = async () =>
-            new Response(JSON.stringify(snapshot), { status: 200, headers: { "Content-Type": "application/json" } });
+          const fixtureProvider = snapshot.providers[1];
+          fixtureProvider.effectiveSource = "system-default";
+          fixtureProvider.accounts.push({
+            ...account, provider: "claude-sdk", id: "relay", displayName: "Gateway account",
+            accountKind: "custom-api", quota: null,
+            magpieRoute: { gatewayOrigin: "http://localhost:3425", route: "group/coding", upstreams: ["example/model"] },
+          });
+          let reads = 0;
+          let callsToWrite = 0;
+          let poll;
+          let visibility = "visible";
+          Object.defineProperty(document, "visibilityState", { get: () => visibility });
+          const setIntervalReal = window.setInterval.bind(window);
+          window.setInterval = (callback, delay, ...args) => {
+            if (delay === 45000) { poll = callback; return -42; }
+            return setIntervalReal(callback, delay, ...args);
+          };
+          window.fetch = async (url) => {
+            const endpoint = new URL(String(url), location.href).pathname;
+            let response = snapshot;
+            if (endpoint === "/api/v1/ai-accounts") reads++;
+            if (endpoint.endsWith("/cc-switch")) response = { providers: [
+              { id: "candidate", appType: "claude", provider: "claude-sdk", name: "Local relay",
+                endpointOrigin: "https://example.org", current: true, importStatus: "ready" },
+            ] };
+            if (endpoint.endsWith("/cc-switch/import")) response = { accountId: "candidate" };
+            if (endpoint.endsWith("/system-write/preview")) response = {
+              confirmation: "08e85650-58a3-44a0-874b-33b1e6e61f4d", ccSwitchMayOverwrite: true,
+            };
+            if (endpoint.endsWith("/system-write")) {
+              callsToWrite++;
+              response = { backupId: "fixture-backup" };
+            }
+            return new Response(JSON.stringify(response), { status: 200, headers: { "Content-Type": "application/json" } });
+          };
 
           const h = React.createElement;
           const container = document.querySelector("#app");
           flushSync(() => createRoot(container).render(
-            h(AiAccountsPanel, { runtimes: [], onRefreshRuntimes: async () => {}, onToast: () => {} })
+            h(React.Fragment, null,
+              h(AiAccountsPanel, { runtimes: [], onRefreshRuntimes: async () => {}, onToast: () => {} }),
+              h(AppDialogHost)
+            )
           ));
 
           const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -151,9 +189,57 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           const resetLabels = Array.from(document.querySelectorAll(".ai-quota-reset")).map(el => el.textContent);
           const panelText = document.querySelector(".ai-accounts-panel").textContent;
 
+          const eventually = async (predicate) => {
+            for (let i = 0; i < 75 && !predicate(); i++) await wait(20);
+            return Boolean(predicate());
+          };
+          const refreshes = [];
+          let before = reads;
+          fixtureProvider.effectiveSource = "cc-switch";
+          fixtureProvider.systemDefaultConnection = { ccSwitchProvider: "External relay" };
+          snapshot.updatedAt = new Date(now + 1000).toISOString();
+          window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", { detail: { reason: "external" } }));
+          refreshes.push(await eventually(() => reads > before && document.body.textContent.includes("External relay")));
+          before = reads;
+          window.dispatchEvent(new Event("focus"));
+          refreshes.push(await eventually(() => reads > before));
+          before = reads;
+          visibility = "hidden";
+          poll?.();
+          await wait(20);
+          refreshes.push(reads === before);
+          visibility = "visible";
+          document.dispatchEvent(new Event("visibilitychange"));
+          refreshes.push(await eventually(() => reads > before));
+          before = reads;
+          poll?.();
+          refreshes.push(await eventually(() => reads > before));
+
+          const claude = document.querySelectorAll(".ai-provider-card")[1];
+          claude.querySelector(".ai-provider-header").click();
+          const button = (root, label) => [...root.querySelectorAll("button")].find(el => el.textContent.trim() === label);
+          const option = () => document.querySelector('[role="dialog"] .question-option input');
+          await eventually(() => button(claude, "从 cc-switch 导入"));
+          button(claude, "从 cc-switch 导入")?.click();
+          const hasImportChoice = await eventually(option);
+          option()?.click();
+          button(document, "导入供应商")?.click();
+          const imported = await eventually(() => !document.querySelector('[role="dialog"]'));
+          const zhRoute = claude.textContent.includes("已配置上游 · example/model");
+          await i18n.changeLanguage("en-US");
+          await eventually(() => button(claude, "Write to system default"));
+          const enRoute = claude.textContent.includes("Configured upstreams · example/model");
+          button(claude, "Write to system default")?.click();
+          const warned = await eventually(() => document.querySelector('[role="dialog"]')
+            ?.textContent.includes("cc-switch may overwrite this change"));
+          const writeBeforeConfirmation = callsToWrite;
+          button(document, "Back up and write")?.click();
+          const written = await eventually(() => callsToWrite === 1);
+
           document.querySelector("body > pre").textContent = JSON.stringify({
             headerRows, headerTitle, detail, resetLabels,
             mentionsUsed: /已用\\s*\\d/.test(panelText),
+            refreshes, hasImportChoice, imported, zhRoute, enRoute, warned, writeBeforeConfirmation, written,
           });
         `;
       },
@@ -239,6 +325,11 @@ it("shows remaining quota in the accounts panel header and detail", async contex
     // No "已用 N%" wording anywhere in the panel.
     expect(result.mentionsUsed).toBe(false);
     expect(result.resetLabels.length).toBeGreaterThan(0);
+    expect(result.refreshes).toEqual([true, true, true, true, true]);
+    expect(result).toMatchObject({
+      hasImportChoice: true, imported: true, zhRoute: true, enRoute: true,
+      warned: true, writeBeforeConfirmation: 0, written: true,
+    });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await Promise.all(profiles.filter(p => !crashedProfiles.has(p)).map(p => rm(p, { recursive: true, force: true })));

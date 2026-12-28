@@ -6,12 +6,15 @@ import type {
   AiAccountQuotaSnapshot,
   AiAccountRecord,
   AiAccountsSnapshot,
+  AiMagpieRoute,
   AiProviderAccountGroup,
   AiQuotaBucket,
+  CcSwitchProviderSummary,
   RuntimeHealthInfo,
 } from "@haoagent/shared";
 import { api, type RuntimeLoginMode } from "../api.js";
 import { confirmDialog, promptDialog } from "../app-dialog.js";
+import { CcSwitchImportDialog } from "./CcSwitchImportDialog.js";
 import {
   IconArrowDown,
   IconArrowUp,
@@ -63,6 +66,22 @@ interface AiAccountsPanelProps {
   runtimes: RuntimeHealthInfo[];
   onRefreshRuntimes: (forceRefresh?: boolean) => Promise<unknown>;
   onToast: (message: string) => void;
+}
+
+function MagpieRouteSummary({ route }: { route: AiMagpieRoute }) {
+  const { t, i18n } = useTranslation("accounts");
+  return (
+    <div className="ai-account-sub">
+      <span>{t("panel.magpie.gateway", { endpoint: route.gatewayOrigin })}</span>
+      {route.route && <span>{t("panel.magpie.route", { route: route.route })}</span>}
+      {route.upstreams.length > 0 && (
+        <span>{t("panel.magpie.upstreams", {
+          upstreams: new Intl.ListFormat(i18n.resolvedLanguage, { style: "short" }).format(route.upstreams),
+        })}</span>
+      )}
+      {route.route?.startsWith("group/") && route.upstreams.length === 0 && <span>{t("panel.magpie.unresolved")}</span>}
+    </div>
+  );
 }
 
 function formatCooldownRemaining(cooldownUntil: number | null): string | null {
@@ -148,12 +167,16 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
   onToast,
 }) => {
   const { t } = useTranslation("accounts");
-  const [snapshot, setSnapshot] = useState<AiAccountsSnapshot | null>(null);
+  const [snapshot, setSnapshotState] = useState<AiAccountsSnapshot | null>(null);
+  const setSnapshot = useCallback((next: AiAccountsSnapshot) => {
+    setSnapshotState((current) => !current || next.updatedAt >= current.updatedAt ? next : current);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [quotaLoading, setQuotaLoading] = useState<Partial<Record<AiAccountProvider, boolean>>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [ccSwitchProvider, setCcSwitchProvider] = useState<NonNullable<CcSwitchProviderSummary["provider"]> | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loginFlows, setLoginFlows] = useState<Partial<Record<AiAccountProvider, AiAccountLoginResult>>>({});
   const [customApiModal, setCustomApiModal] = useState<{
@@ -168,10 +191,10 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     [runtimes]
   );
 
-  const loadSnapshot = useCallback(async (silent = false) => {
+  const loadSnapshot = useCallback(async (silent = false, externalRefresh = false) => {
     if (!silent) setRefreshing(true);
     try {
-      const data = await api.getAiAccounts();
+      const data = await api.getAiAccounts({ externalRefresh });
       setSnapshot(data);
     } catch (err) {
       if (!silent) {
@@ -181,14 +204,14 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       setLoading(false);
       setRefreshing(false);
     }
-  }, [onToast, t]);
+  }, [onToast, setSnapshot, t]);
 
   const applyQuotaSnapshot = useCallback((data: AiAccountsSnapshot) => {
     setSnapshot(data);
     window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", {
       detail: { reason: "quota", snapshot: data },
     }));
-  }, []);
+  }, [setSnapshot]);
 
   const handleRefreshProviderQuota = useCallback(
     async (provider: AiAccountProvider, force = true) => {
@@ -222,17 +245,26 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         setSnapshot(detail.snapshot);
         return;
       }
-      void loadSnapshot(true);
+      void loadSnapshot(true, detail?.reason === "external" || detail?.reason === "system-write");
     };
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") void loadSnapshot(true);
+    };
+    const refreshTimer = window.setInterval(refreshIfVisible, 45_000);
     window.addEventListener("haoagent:accounts-updated", onExternalUpdate);
+    window.addEventListener("focus", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshIfVisible);
     return () => {
       window.removeEventListener("haoagent:accounts-updated", onExternalUpdate);
+      window.removeEventListener("focus", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+      window.clearInterval(refreshTimer);
       for (const id of Object.values(pollTimersRef.current)) {
         if (id) window.clearInterval(id);
       }
       pollTimersRef.current = {};
     };
-  }, [applyQuotaSnapshot, loadSnapshot]);
+  }, [applyQuotaSnapshot, loadSnapshot, setSnapshot]);
 
   const stopPolling = useCallback((provider: AiAccountProvider) => {
     const timer = pollTimersRef.current[provider];
@@ -386,6 +418,26 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       onToast(t("panel.toasts.switchedAccount", { provider: group?.displayName ?? provider, label }));
     } catch (err) {
       onToast(t("panel.toasts.switchFailed", { error: err instanceof Error ? err.message : String(err) }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSystemWrite = async (provider: AiAccountProvider, account: AiAccountRecord) => {
+    setBusyKey(`system-write:${account.id}`);
+    try {
+      const preview = await api.prepareAiSystemWrite(provider, account.id);
+      const message = t("panel.systemWrite.confirm", { account: accountPrimaryLabel(account) });
+      const confirmed = await confirmDialog(
+        preview.ccSwitchMayOverwrite ? `${message} ${t("panel.systemWrite.ccSwitchWarning")}` : message,
+        { title: t("panel.systemWrite.title"), confirmLabel: t("panel.systemWrite.confirmAction"), danger: true },
+      );
+      if (!confirmed) return;
+      await api.writeAiSystemDefault(provider, account.id, preview.confirmation);
+      onToast(t("panel.systemWrite.success"));
+      await loadSnapshot(true);
+    } catch (error) {
+      onToast(t("panel.systemWrite.failed", { error: error instanceof Error ? error.message : String(error) }));
     } finally {
       setBusyKey(null);
     }
@@ -647,6 +699,16 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
               (group.systemDefaultStatus?.authState === "authenticated" ||
                 group.systemDefaultStatus?.authState === "configured");
             const visibleAccountCount = group.accounts.length + (systemDefaultLoggedIn ? 1 : 0);
+            const externalConfigProvider = group.provider === "codex-app" || group.provider === "claude-sdk"
+              ? group.provider : null;
+            const systemConnection = group.systemDefaultConnection;
+            const activeLabel = (isSystemDefaultActive && (systemConnection?.ccSwitchProvider || systemConnection?.endpointOrigin))
+              || activeSummaryLabel(group);
+            const activeRoute = isSystemDefaultActive ? systemConnection?.magpieRoute
+              : group.accounts.find((account) => account.id === group.activeAccountId)?.magpieRoute;
+            const effectiveLabel = group.effectiveSource
+              ? t("panel.sources.effective", { account: activeLabel, source: t(`panel.sources.${group.effectiveSource}`) })
+              : activeLabel;
 
             return (
               <div
@@ -676,9 +738,10 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                       <IconUser size={12} />
                       {visibleAccountCount}
                     </span>
-                    <span className="ai-provider-active-summary">
-                      {activeSummaryLabel(group)}
+                    <span className="ai-provider-active-summary" title={effectiveLabel}>
+                      {effectiveLabel}
                     </span>
+                    {activeRoute && <span className="ai-account-badge plan">{t("panel.magpie.badge")}</span>}
                   </div>
 
                   <div
@@ -957,9 +1020,20 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     localizeAuthDetail(group.systemDefaultStatus?.detail) ||
                                     t("panel.account.systemDefaultDesc")}
                                 </span>
+                                {systemConnection?.ccSwitchProvider && (
+                                  <span>{t("panel.ccSwitch.writtenBy", { name: systemConnection.ccSwitchProvider })}</span>
+                                )}
+                                {systemConnection?.model && <span>{systemConnection.model}</span>}
                               </div>
+                              {systemConnection?.magpieRoute && <MagpieRouteSummary route={systemConnection.magpieRoute} />}
                             </div>
                             <div className="ai-account-actions">
+                              {externalConfigProvider && (
+                                <button type="button" className="btn sm" disabled={Boolean(busyKey)}
+                                  onClick={() => setCcSwitchProvider(externalConfigProvider)}>
+                                  {t("panel.ccSwitch.title")}
+                                </button>
+                              )}
                               {!isSystemDefaultActive && (
                                 <button
                                   type="button"
@@ -1056,6 +1130,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     {group.accounts.length > 1 && <span>{t("panel.account.priority", { index: idx + 1 })}</span>}
                                   </div>
                                 )}
+                                {account.magpieRoute && <MagpieRouteSummary route={account.magpieRoute} />}
                               </div>
 
                               <div className="ai-account-actions">
@@ -1077,6 +1152,15 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     onClick={() => void handleClearCooldown(group.provider, account)}
                                   >
                                     {t("panel.account.clearCooldown")}
+                                  </button>
+                                )}
+                                {group.isolationMode === "env-home" && (
+                                  <button type="button" className="btn-ghost sm"
+                                    disabled={Boolean(busyKey) || !externalConfigProvider || !isCustomApi}
+                                    title={externalConfigProvider && isCustomApi ? t("panel.systemWrite.title")
+                                      : t(externalConfigProvider ? "panel.systemWrite.oauthUnsupported" : "panel.systemWrite.engineUnsupported")}
+                                    onClick={() => void handleSystemWrite(group.provider, account)}>
+                                    {t("panel.systemWrite.title")}
                                   </button>
                                 )}
                                 {isCustomApi ? (
@@ -1268,6 +1352,16 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             );
           })}
         </div>
+      )}
+      {ccSwitchProvider && (
+        <CcSwitchImportDialog provider={ccSwitchProvider}
+          onClose={() => setCcSwitchProvider(null)}
+          onImported={() => {
+            setCcSwitchProvider(null);
+            onToast(t("panel.ccSwitch.imported"));
+            void loadSnapshot(true);
+          }}
+        />
       )}
       {customApiModal && (
         <CustomApiAccountModal

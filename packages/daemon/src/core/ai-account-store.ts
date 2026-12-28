@@ -3,8 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { AiAccountWatchFile } from "./ai-account-watcher.js";
+import { getMagpieConfigDir } from "./magpie-usage.js";
 import {
   AI_ACCOUNT_PROVIDERS,
+  type AiAccountConnection,
   type AiAccountAuthState,
   type AiAccountKind,
   type AiAccountProvider,
@@ -16,6 +19,8 @@ import {
   type AiNativeCurrentAccountInfo,
   type AiProviderAccountGroup,
   type AiSystemDefaultAccountStatus,
+  type AiSystemWritePreview,
+  type ImportCcSwitchProviderInput,
   type RuntimeType,
   type TestCustomApiConnectionInput,
   type UpdateAiAccountInput,
@@ -35,6 +40,25 @@ import {
   writeCustomApiAccountFiles,
   type StoredCustomApiConfig,
 } from "./ai-account-custom-api.js";
+import {
+  accountEndpointOrigin,
+  getActiveCcSwitchProviders,
+  getCcSwitchImport,
+  listCcSwitchProviders,
+  publicAccountModel,
+  readAccountConfigJson,
+  readAccountConfigText,
+  readClaudeConnection,
+  readCodexConnection,
+} from "./cc-switch-accounts.js";
+import {
+  buildManagedLoginTemplate,
+  buildSystemConfig,
+  readSystemConfig,
+  replaceSystemConfig,
+  type SystemWriteEngine,
+} from "./ai-account-system-write.js";
+import { readMagpieAccountRoutes } from "./magpie-accounts.js";
 import {
   NativeAntigravityCredentialBridge,
   parseAntigravityCredential,
@@ -92,6 +116,16 @@ interface PersistedAiAccountsState {
   >;
   antigravityNativeQuota?: AiAccountQuotaSnapshot | null;
   accounts: Record<AiAccountProvider, PersistedAccountEntry[]>;
+}
+
+interface PendingSystemWrite {
+  confirmation: string;
+  accountId: string;
+  target: string;
+  systemHash: string | null;
+  accountHash: string;
+  ccSwitchMayOverwrite: boolean;
+  expiresAt: number;
 }
 
 interface AntigravityVaultEntry {
@@ -319,7 +353,7 @@ export function parseCodexAuthFile(authFilePath: string): ParsedCodexAuth {
           try {
             host = new URL(customInfo.baseUrl).host;
           } catch {
-            host = customInfo.baseUrl;
+            // Invalid URLs can contain credentials. Never display the original text.
           }
         }
         return {
@@ -443,7 +477,7 @@ export function parseClaudeAccountDir(configDir: string, systemHomeDir?: string)
   );
   const hasAnyCreds = Boolean(creds && Object.keys(creds).length > 0);
 
-  if (hasOAuthCred || hasAnyCreds) {
+  if (!(apiKey || authToken) && (hasOAuthCred || hasAnyCreds)) {
     return {
       authState: "authenticated",
       email,
@@ -453,7 +487,7 @@ export function parseClaudeAccountDir(configDir: string, systemHomeDir?: string)
       detail: email ? `已登录（${email}）` : "官方 OAuth 已登录",
     };
   }
-  if (email && providerAccountId) {
+  if (!(apiKey || authToken) && email && providerAccountId) {
     // On macOS, OAuth tokens can live in Keychain while `.claude.json` holds `oauthAccount`.
     return {
       authState: "authenticated",
@@ -471,7 +505,7 @@ export function parseClaudeAccountDir(configDir: string, systemHomeDir?: string)
       providerAccountId: null,
       planLabel: baseUrl ? "自定义接口" : "API Key",
       authMethod: baseUrl ? "custom-endpoint" : "api-key",
-      detail: baseUrl ? `自定义接口 (${baseUrl})` : "已配置 Anthropic API Key / Token",
+      detail: baseUrl ? `自定义接口 (${accountEndpointOrigin(baseUrl) ?? ""})` : "已配置 Anthropic API Key / Token",
     };
   }
   return {
@@ -619,6 +653,16 @@ function copyFileIfAbsent(src: string, dest: string): void {
   }
 }
 
+function copyManagedLoginConfigIfAbsent(provider: SystemWriteEngine, src: string, dest: string): void {
+  if (fs.existsSync(dest)) return;
+  try {
+    const config = buildManagedLoginTemplate(provider, fs.readFileSync(src, "utf8"));
+    fs.writeFileSync(dest, config, { encoding: "utf8", mode: 0o600, flag: "wx" });
+  } catch {
+    // Login can proceed with its own settings if the system template is missing or invalid.
+  }
+}
+
 interface ParsedDshCredentials {
   authState: "authenticated" | "unauthenticated";
   authMethod: string | null;
@@ -663,6 +707,8 @@ export class AiAccountStore {
   private readonly quotaFetcher: AiAccountQuotaFetcher;
   private readonly now: () => number;
   private activeRuntimeChecker?: (provider: AiAccountProvider) => boolean;
+  private readonly pendingSystemWrites = new Map<SystemWriteEngine, PendingSystemWrite>();
+  private lastNativeAccount: AiNativeCurrentAccountInfo | null = null;
   private state: PersistedAiAccountsState;
 
   setActiveRuntimeChecker(checker?: (provider: AiAccountProvider) => boolean): void {
@@ -822,16 +868,162 @@ export class AiAccountStore {
   }
 
   private getSystemCodexHome(): string {
-    return path.join(this.homeDir, ".codex");
+    return this.env.CODEX_HOME?.trim() || path.join(this.homeDir, ".codex");
   }
 
   private getSystemClaudeConfigDir(): string {
-    return path.join(this.homeDir, ".claude");
+    return this.env.CLAUDE_CONFIG_DIR?.trim() || path.join(this.homeDir, ".claude");
   }
 
   private getSystemDshHome(): string {
     const override = this.env.DSH_HOME?.trim();
     return override || path.join(this.homeDir, ".dsh");
+  }
+
+  private getCcSwitchDbPath(): string {
+    const dir = this.env.CC_SWITCH_CONFIG_DIR?.trim() || path.join(this.homeDir, ".cc-switch");
+    return path.join(dir, "cc-switch.db");
+  }
+
+  listCcSwitchProviders() {
+    return listCcSwitchProviders(this.getCcSwitchDbPath());
+  }
+
+  async importCcSwitchProvider(input: ImportCcSwitchProviderInput): Promise<AiAccountRecord> {
+    const { provider, name, config } = getCcSwitchImport(this.getCcSwitchDbPath(), input);
+    try {
+      return await this.upsertCustomApiAccount(provider, {
+        ...config,
+        displayName: name,
+        selectAfterSave: false,
+      });
+    } catch {
+      throw new CodedError("core.ccSwitchImportFailed", undefined, 500);
+    }
+  }
+
+  private getSystemConnection(
+    provider: AiAccountProvider,
+    activeProviders: ReturnType<typeof getActiveCcSwitchProviders>,
+    resolveMagpie: ReturnType<typeof readMagpieAccountRoutes>,
+  ): AiAccountConnection | undefined {
+    let connection;
+    if (provider === "codex-app") {
+      const dir = this.getSystemCodexHome();
+      connection = readCodexConnection(
+        readAccountConfigJson(path.join(dir, "auth.json")),
+        readAccountConfigText(path.join(dir, "config.toml")),
+      );
+    } else if (provider === "claude-sdk") {
+      connection = readClaudeConnection(readAccountConfigJson(path.join(this.getSystemClaudeConfigDir(), "settings.json")));
+    } else {
+      return undefined;
+    }
+    const endpointOrigin = accountEndpointOrigin(connection.baseUrl);
+    const model = connection.apiKey && connection.model?.includes(connection.apiKey)
+      ? undefined : publicAccountModel(connection.model);
+    const ccSwitchProvider = activeProviders.find(({ summary, config }) =>
+      summary.provider === provider && config && connection.apiKey === config.apiKey &&
+      connection.baseUrl && normalizeCustomBaseUrl(connection.baseUrl) === config.baseUrl,
+    )?.summary.name;
+    if (!endpointOrigin && !model && !ccSwitchProvider) return undefined;
+    return { endpointOrigin, model, ccSwitchProvider, magpieRoute: resolveMagpie?.(connection.baseUrl, model) };
+  }
+
+  private getSystemWriteInputs(provider: AiAccountProvider, accountId: string) {
+    if (provider !== "codex-app" && provider !== "claude-sdk") {
+      throw new CodedError("core.aiSystemWriteUnsupported", undefined, 400);
+    }
+    const account = this.state.accounts[provider].find((candidate) => candidate.id === accountId);
+    if (!account) throw new CodedError("core.aiAccountNotFound", undefined, 404);
+    if (account.accountKind !== "custom-api" || !account.homeDir) {
+      throw new CodedError("core.aiSystemWriteUnsupported", undefined, 400);
+    }
+    if (this.activeRuntimeChecker?.(provider)) throw new CodedError("core.aiSystemWriteBusy", undefined, 409);
+    const config = readStoredCustomApiConfig(account.homeDir);
+    if (!config) throw new CodedError("core.aiSystemConfigReadFailed", undefined, 409);
+    const codex = provider === "codex-app";
+    const home = codex ? this.getSystemCodexHome() : this.getSystemClaudeConfigDir();
+    let realHome: string;
+    try {
+      realHome = fs.realpathSync(home);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw new CodedError("core.aiSystemConfigReadFailed", undefined, 409);
+      }
+      realHome = path.resolve(home);
+    }
+    const managedRoot = fs.realpathSync(this.rootDir);
+    const relative = path.relative(managedRoot, realHome);
+    if (relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))) {
+      throw new CodedError("core.aiSystemConfigInvalid", undefined, 409);
+    }
+    const file = path.join(realHome, codex ? "config.toml" : "settings.json");
+    const original = readSystemConfig(file);
+    const accountHash = crypto.createHash("sha256").update(JSON.stringify(config)).digest("hex");
+    const ccSwitchMayOverwrite = getActiveCcSwitchProviders(this.getCcSwitchDbPath())
+      .some(({ summary }) => summary.provider === provider);
+    return { provider, file, original, config, accountHash, ccSwitchMayOverwrite, backupSubdir: codex ? ".codex" : ".claude" };
+  }
+
+  prepareSystemWrite(provider: AiAccountProvider, accountId: string): AiSystemWritePreview {
+    const inputs = this.getSystemWriteInputs(provider, accountId);
+    buildSystemConfig(inputs.provider, inputs.original, inputs.config);
+    const confirmation = crypto.randomUUID();
+    this.pendingSystemWrites.set(inputs.provider, {
+      confirmation,
+      accountId,
+      target: inputs.file,
+      systemHash: inputs.original.fingerprint,
+      accountHash: inputs.accountHash,
+      ccSwitchMayOverwrite: inputs.ccSwitchMayOverwrite,
+      expiresAt: this.now() + 120_000,
+    });
+    return { confirmation, ccSwitchMayOverwrite: inputs.ccSwitchMayOverwrite };
+  }
+
+  writeSystemDefault(provider: AiAccountProvider, accountId: string, confirmation: string): { backupId: string } {
+    const inputs = this.getSystemWriteInputs(provider, accountId);
+    const pending = this.pendingSystemWrites.get(inputs.provider);
+    if (!pending || pending.accountId !== accountId || pending.confirmation !== confirmation) {
+      throw new CodedError("core.aiSystemWriteExpired", undefined, 409);
+    }
+    this.pendingSystemWrites.delete(inputs.provider);
+    if (pending.expiresAt <= this.now()) throw new CodedError("core.aiSystemWriteExpired", undefined, 409);
+    if (pending.target !== inputs.file || pending.systemHash !== inputs.original.fingerprint ||
+        pending.accountHash !== inputs.accountHash || pending.ccSwitchMayOverwrite !== inputs.ccSwitchMayOverwrite) {
+      throw new CodedError("core.aiSystemConfigChanged", undefined, 409);
+    }
+    return { backupId: replaceSystemConfig({
+      file: inputs.file,
+      original: inputs.original,
+      next: buildSystemConfig(inputs.provider, inputs.original, inputs.config),
+      backupRoot: path.join(this.rootDir, "backups"),
+      backupSubdir: inputs.backupSubdir,
+      now: this.now(),
+    }) };
+  }
+
+  getExternalWatchFiles(): AiAccountWatchFile[] {
+    const codex = this.getSystemCodexHome();
+    const claude = this.getSystemClaudeConfigDir();
+    const magpie = getMagpieConfigDir(this.homeDir, this.env);
+    const ccSwitchDb = this.getCcSwitchDbPath();
+    return [
+      ...[
+        path.join(codex, "auth.json"),
+        path.join(codex, "config.toml"),
+        path.join(claude, ".credentials.json"),
+        path.join(claude, "settings.json"),
+        path.join(claude, ".claude.json"),
+        path.join(this.homeDir, ".claude.json"),
+        path.join(this.getSystemDshHome(), ".credentials.yaml"),
+        path.join(magpie, "gateway.json"),
+        path.join(magpie, "providers.json"),
+      ].map((file) => ({ file })),
+      { file: ccSwitchDb, metadataOnly: true },
+      { file: `${ccSwitchDb}-wal`, metadataOnly: true },
+    ];
   }
 
   private getSystemOpenCodeAuthPath(): string | null {
@@ -926,7 +1118,7 @@ export class AiAccountStore {
     // Do not copy system config.toml into custom-API accounts: it often carries another
     // relay's model_catalog_json, reasoning effort, or model_providers.* overrides.
     if (!isCustomApi) {
-      copyFileIfAbsent(path.join(sysHome, "config.toml"), path.join(homeDir, "config.toml"));
+      copyManagedLoginConfigIfAbsent("codex-app", path.join(sysHome, "config.toml"), path.join(homeDir, "config.toml"));
     }
     for (const dirName of CODEX_SHARED_DIRS) {
       ensureDirLink(path.join(sysHome, dirName), path.join(homeDir, dirName));
@@ -959,7 +1151,7 @@ export class AiAccountStore {
     // Do not copy system settings.json into custom-API accounts: it may contain another
     // relay's env, model, modelPicker, or effortLevel overrides.
     if (!isCustomApi) {
-      copyFileIfAbsent(path.join(sysDir, "settings.json"), path.join(homeDir, "settings.json"));
+      copyManagedLoginConfigIfAbsent("claude-sdk", path.join(sysDir, "settings.json"), path.join(homeDir, "settings.json"));
     } else if (customConfig) {
       sanitizeClaudeCustomSettingsIfNeeded(homeDir, customConfig);
     }
@@ -1362,27 +1554,30 @@ export class AiAccountStore {
     this.saveState();
   }
 
-  async getSnapshot(): Promise<AiAccountsSnapshot> {
-    let stateDirty = this.pruneExpiredCooldowns();
+  async getSnapshot(options?: { externalOnly?: boolean; useCachedNative?: boolean }): Promise<AiAccountsSnapshot> {
+    let stateDirty = false;
 
-    // Refresh env-isolated accounts from local auth files
-    for (const provider of ["codex-app", "claude-sdk", "opencode", "dsh"] as const) {
-      for (const acc of this.state.accounts[provider]) {
-        const before = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
-        this.refreshEnvIsolatedAccount(acc);
-        const after = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
-        if (before !== after) {
-          acc.updatedAt = new Date(this.now()).toISOString();
-          stateDirty = true;
+    if (!options?.externalOnly) {
+      stateDirty = this.pruneExpiredCooldowns();
+      // The file watcher only needs the external projection and must not refresh
+      // managed credentials or wait for the OS keychain to establish its baseline.
+      for (const provider of ["codex-app", "claude-sdk", "opencode", "dsh"] as const) {
+        for (const acc of this.state.accounts[provider]) {
+          const before = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
+          this.refreshEnvIsolatedAccount(acc);
+          const after = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
+          if (before !== after) {
+            acc.updatedAt = new Date(this.now()).toISOString();
+            stateDirty = true;
+          }
         }
       }
     }
 
-    // Reconcile Antigravity native credential with vault
-    const agyState = await this.reconcileAntigravityLive();
-    if (agyState.stateDirty) stateDirty = true;
-    const currentNativeAccount: AiNativeCurrentAccountInfo | null = agyState.live
-      ? {
+    if (!options?.externalOnly && !options?.useCachedNative) {
+      const agyState = await this.reconcileAntigravityLive();
+      if (agyState.stateDirty) stateDirty = true;
+      this.lastNativeAccount = agyState.live ? {
           email: agyState.live.email,
           subject: agyState.live.subject,
           authMethod: agyState.live.authMethod,
@@ -1390,28 +1585,40 @@ export class AiAccountStore {
           expiresAt: agyState.live.expiresAt,
           matchedAccountId: agyState.matched?.id ?? null,
           quota: agyState.matched?.quota ?? this.state.antigravityNativeQuota ?? null,
-        }
-      : null;
+      } : null;
+    }
 
     if (stateDirty) {
       this.saveState();
     }
 
-    const todayTokens = this.queryTodayTokensByRuntime();
+    const todayTokens = options?.externalOnly ? null : this.queryTodayTokensByRuntime();
+    const activeCcSwitchProviders = getActiveCcSwitchProviders(this.getCcSwitchDbPath());
+    const resolveMagpie = readMagpieAccountRoutes(getMagpieConfigDir(this.homeDir, this.env));
     const providers: AiProviderAccountGroup[] = AI_ACCOUNT_PROVIDERS.map((provider) => {
       const meta = PROVIDER_META[provider];
-      const accounts: AiAccountRecord[] = this.state.accounts[provider].map((a) => ({ ...a }));
+      const accounts: AiAccountRecord[] = this.state.accounts[provider].map((a) => ({
+        ...a,
+        ...(a.customApi && { magpieRoute: resolveMagpie?.(a.customApi.baseUrl, a.customApi.defaultModel ?? undefined) }),
+      }));
+      const activeAccountId = this.state.activeAccountIds[provider] ?? null;
+      const active = accounts.find((account) => account.id === activeAccountId);
+      const systemDefaultConnection = this.getSystemConnection(provider, activeCcSwitchProviders, resolveMagpie);
       return {
         provider,
         displayName: meta.displayName,
         subtitle: meta.subtitle,
         isolationMode: meta.isolationMode,
-        activeAccountId: this.state.activeAccountIds[provider] ?? null,
+        activeAccountId,
+        effectiveSource: active ? (active.accountKind === "custom-api" ? "custom-api" : "managed")
+          : meta.isolationMode === "native-vault" ? "native"
+          : systemDefaultConnection?.ccSwitchProvider ? "cc-switch" : "system-default",
+        systemDefaultConnection,
         ...(meta.isolationMode === "env-home"
           ? { systemDefaultStatus: this.getSystemDefaultStatus(provider) }
-          : { currentNativeAccount }),
+          : { currentNativeAccount: this.lastNativeAccount }),
         accounts,
-        todayTokens: todayTokens.get(provider) ?? 0,
+        todayTokens: todayTokens?.get(provider) ?? 0,
         supportsDeviceLogin: meta.supportsDeviceLogin,
         supportsTerminalLogin: meta.supportsTerminalLogin,
         supportsCustomApi: meta.supportsCustomApi,

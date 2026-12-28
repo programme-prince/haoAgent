@@ -87,6 +87,7 @@ export interface AiAccountRecord {
   provider: AiAccountProvider;
   accountKind?: AiAccountKind;
   customApi?: AiCustomApiPublicConfig | null;
+  magpieRoute?: AiMagpieRoute;
   displayName: string | null;
   email: string | null;
   providerAccountId: string | null;
@@ -125,12 +126,54 @@ export interface AiNativeCurrentAccountInfo {
   quota?: AiAccountQuotaSnapshot | null;
 }
 
+export interface AiAccountConnection {
+  endpointOrigin?: string;
+  model?: string;
+  ccSwitchProvider?: string;
+  magpieRoute?: AiMagpieRoute;
+}
+
+export interface AiMagpieRoute {
+  gatewayOrigin: string;
+  route?: string;
+  upstreams: string[];
+}
+
+export type AiEffectiveAccountSource = "system-default" | "managed" | "custom-api" | "cc-switch" | "native";
+
+export interface CcSwitchProviderSummary {
+  id: string;
+  appType: string;
+  provider: "codex-app" | "claude-sdk" | null;
+  name: string;
+  endpointOrigin: string | null;
+  current: boolean;
+  importStatus: "ready" | "unsupported" | "oauth" | "incomplete";
+}
+
+export const ImportCcSwitchProviderInputSchema = z.object({
+  id: z.string().min(1).max(256),
+  appType: z.string().min(1).max(64),
+});
+export type ImportCcSwitchProviderInput = z.infer<typeof ImportCcSwitchProviderInputSchema>;
+
+export interface AiSystemWritePreview {
+  confirmation: string;
+  ccSwitchMayOverwrite: boolean;
+}
+
+export const ConfirmAiSystemWriteInputSchema = z.object({
+  confirmation: z.string().uuid(),
+});
+
 export interface AiProviderAccountGroup {
   provider: AiAccountProvider;
   displayName: string;
   subtitle: string;
   isolationMode: AiAccountIsolationMode;
   activeAccountId: string | null;
+  effectiveSource?: AiEffectiveAccountSource;
+  systemDefaultConnection?: AiAccountConnection;
   systemDefaultStatus?: AiSystemDefaultAccountStatus;
   currentNativeAccount?: AiNativeCurrentAccountInfo | null;
   accounts: AiAccountRecord[];
