@@ -21,6 +21,7 @@ import {
   type AiSystemDefaultAccountStatus,
   type AiSystemWritePreview,
   type ImportCcSwitchProviderInput,
+  type RuntimeModelOption,
   type RuntimeType,
   type TestCustomApiConnectionInput,
   type UpdateAiAccountInput,
@@ -29,6 +30,7 @@ import {
   CodedError,
 } from "@haoagent/shared";
 import {
+  CUSTOM_OPENCODE_PROVIDER_ID,
   buildCustomApiLaunchEnv,
   extractBaseUrlHost,
   normalizeCustomBaseUrl,
@@ -67,6 +69,7 @@ import {
 } from "./antigravity-credential-bridge.js";
 import {
   parseCodexCustomProviderInfo,
+  parseCodexProviderSettings,
   readOpenCodeDataDirAuth,
   readOpenCodeLocalAuthEntries,
   type OpenCodeLocalAuthSnapshot,
@@ -142,6 +145,161 @@ interface AntigravityVaultEntry {
 interface AntigravityVaultFile {
   version: 1;
   entries: Record<string, AntigravityVaultEntry>;
+}
+
+export interface ActiveAccountModelHint {
+  provider: AiAccountProvider;
+  activeAccountId: string | null;
+  accountKind: AiAccountKind | "system-default" | "native";
+  isCustomApi: boolean;
+  defaultModel: string | null;
+  knownModelIds: string[];
+  quickModels: RuntimeModelOption[];
+  endpointHost?: string;
+  fingerprint: string;
+}
+
+function hashFingerprintPart(raw: string): string {
+  return crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
+}
+
+function extractSafeEndpointHost(rawUrl: string | undefined | null): string | undefined {
+  if (!rawUrl?.trim()) return undefined;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isOfficialOpenAiBaseUrl(rawUrl: string | undefined): boolean {
+  const host = extractSafeEndpointHost(rawUrl)?.toLowerCase();
+  if (!host) return true;
+  return host === "api.openai.com" || host === "chatgpt.com" || host.endsWith(".openai.com");
+}
+
+function isOfficialAnthropicBaseUrl(rawUrl: string | undefined): boolean {
+  const host = extractSafeEndpointHost(rawUrl)?.toLowerCase();
+  if (!host) return true;
+  return host === "api.anthropic.com" || host.endsWith(".anthropic.com");
+}
+
+function buildQuickModelsFromIds(
+  provider: AiAccountProvider,
+  ids: readonly string[],
+  defaultModel: string | null,
+  endpointHost?: string
+): RuntimeModelOption[] {
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string | null | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    deduped.push(trimmed);
+  };
+  push(defaultModel);
+  for (const id of ids) push(id);
+  const models: RuntimeModelOption[] = deduped.map((rawId, idx) => {
+    const id =
+      provider === "opencode" && !rawId.startsWith(`${CUSTOM_OPENCODE_PROVIDER_ID}/`)
+        ? `${CUSTOM_OPENCODE_PROVIDER_ID}/${rawId}`
+        : rawId;
+    const isDefault = defaultModel ? rawId === defaultModel : idx === 0;
+    return {
+      id,
+      label: rawId,
+      ...(endpointHost ? { description: `来自第三方 API（${endpointHost}）` } : {}),
+      isDefault,
+    };
+  });
+  models.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+  return models;
+}
+
+function readCodexLocalCatalogModels(codexHomeDir: string): {
+  defaultModel: string | null;
+  knownModelIds: string[];
+  quickModels: RuntimeModelOption[];
+  isCustomProvider: boolean;
+  endpointHost?: string;
+  configHash: string;
+} {
+  const cfgText = readAccountConfigText(path.join(codexHomeDir, "config.toml"));
+  const authText = readAccountConfigText(path.join(codexHomeDir, "auth.json"));
+  const settings = parseCodexProviderSettings(cfgText);
+  const endpointHost = extractSafeEndpointHost(settings?.baseUrl);
+  const isCustomProvider = Boolean(
+    (settings?.provider && settings.provider !== "openai") ||
+      (settings?.baseUrl && !isOfficialOpenAiBaseUrl(settings.baseUrl))
+  );
+  const defaultModel = publicAccountModel(settings?.model) ?? null;
+  const configHash = hashFingerprintPart(`${cfgText}\0${authText}`);
+
+  if (isCustomProvider) {
+    const quickModels = defaultModel
+      ? buildQuickModelsFromIds("codex-app", [], defaultModel, endpointHost)
+      : [];
+    return {
+      defaultModel,
+      knownModelIds: quickModels.map((m) => m.id),
+      quickModels,
+      isCustomProvider: true,
+      endpointHost,
+      configHash,
+    };
+  }
+
+  // Official OpenAI Codex: read local catalog json/cache when available.
+  const catalogMatch = cfgText.match(/^\s*model_catalog_json\s*=\s*["']([^"']+)["']/m);
+  const catalogPaths = [catalogMatch?.[1]?.trim(), path.join(codexHomeDir, "models_cache.json")].filter(
+    (p): p is string => Boolean(p)
+  );
+  const seenIds = new Set<string>();
+  const quickModels: RuntimeModelOption[] = [];
+  for (const catalogPath of catalogPaths) {
+    if (quickModels.length > 0) break;
+    try {
+      if (!fs.existsSync(catalogPath) || !fs.statSync(catalogPath).isFile()) continue;
+      const parsed = JSON.parse(fs.readFileSync(catalogPath, "utf-8")) as {
+        models?: Array<{ id?: string; model?: string; slug?: string; displayName?: string; display_name?: string; hidden?: boolean }>;
+        data?: Array<{ id?: string; model?: string; slug?: string; displayName?: string; display_name?: string; hidden?: boolean }>;
+      };
+      const items = parsed.models ?? parsed.data ?? [];
+      for (const item of items) {
+        if (item.hidden) continue;
+        const id = (item.model || item.id || item.slug || "").trim();
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
+        quickModels.push({
+          id,
+          label: (item.displayName || item.display_name || id).trim(),
+          ...(defaultModel === id ? { isDefault: true } : {}),
+        });
+      }
+    } catch {
+      // ignore unreadable local cache
+    }
+  }
+  if (defaultModel && !seenIds.has(defaultModel)) {
+    quickModels.unshift({
+      id: defaultModel,
+      label: defaultModel,
+      isDefault: true,
+    });
+  }
+  if (quickModels.length > 0 && !quickModels.some((m) => m.isDefault)) {
+    quickModels[0] = { ...quickModels[0], isDefault: true };
+  }
+  return {
+    defaultModel,
+    knownModelIds: quickModels.map((m) => m.id),
+    quickModels,
+    isCustomProvider: false,
+    endpointHost,
+    configHash,
+  };
 }
 
 export interface FailoverResult {
@@ -1420,6 +1578,155 @@ export class AiAccountStore {
     if (!activeId) return null;
     const found = this.state.accounts[provider].find((a) => a.id === activeId);
     return found ? { ...found } : null;
+  }
+
+  /**
+   * Returns a fast, synchronous, secret-free model catalog hint and identity fingerprint
+   * for the provider's currently active account (managed, custom-api, or system default).
+   * Never performs network calls or spawns CLI subprocesses.
+   */
+  getActiveAccountModelHint(provider: AiAccountProvider): ActiveAccountModelHint {
+    const activeId = this.state.activeAccountIds[provider] ?? null;
+    const active = activeId
+      ? this.state.accounts[provider].find((a) => a.id === activeId) ?? null
+      : null;
+
+    if (active && active.accountKind === "custom-api" && active.homeDir) {
+      const stored = readStoredCustomApiConfig(active.homeDir);
+      const endpointHost = extractSafeEndpointHost(stored?.baseUrl);
+      const defaultModel = stored?.defaultModel?.trim() || null;
+      const quickModels = buildQuickModelsFromIds(
+        provider,
+        stored?.models ?? [],
+        defaultModel,
+        endpointHost
+      );
+      const fingerprint = hashFingerprintPart(
+        JSON.stringify([
+          provider,
+          "custom-api",
+          active.id,
+          endpointHost ?? "",
+          defaultModel ?? "",
+          stored?.models ?? [],
+          stored?.codexWireApi ?? "",
+          stored?.claudeAuthMode ?? "",
+          stored?.openCodeProtocol ?? "",
+        ])
+      );
+      return {
+        provider,
+        activeAccountId: active.id,
+        accountKind: "custom-api",
+        isCustomApi: true,
+        defaultModel,
+        knownModelIds: quickModels.map((m) => m.id),
+        quickModels,
+        endpointHost,
+        fingerprint,
+      };
+    }
+
+    if (provider === "codex-app") {
+      const codexHome = active?.homeDir ?? this.getSystemCodexHome();
+      const local = readCodexLocalCatalogModels(codexHome);
+      const accountKind: ActiveAccountModelHint["accountKind"] = active
+        ? (active.accountKind ?? "oauth")
+        : "system-default";
+      const fingerprint = hashFingerprintPart(
+        JSON.stringify([
+          provider,
+          accountKind,
+          active?.id ?? "system",
+          local.isCustomProvider,
+          local.endpointHost ?? "",
+          local.defaultModel ?? "",
+          local.configHash,
+        ])
+      );
+      return {
+        provider,
+        activeAccountId: active?.id ?? null,
+        accountKind,
+        isCustomApi: local.isCustomProvider,
+        defaultModel: local.defaultModel,
+        knownModelIds: local.knownModelIds,
+        quickModels: local.quickModels,
+        endpointHost: local.endpointHost,
+        fingerprint,
+      };
+    }
+
+    if (provider === "claude-sdk") {
+      const claudeDir = active?.homeDir ?? this.getSystemClaudeConfigDir();
+      const settingsText = readAccountConfigText(path.join(claudeDir, "settings.json"));
+      const settingsJson = readAccountConfigJson(path.join(claudeDir, "settings.json"));
+      const conn = readClaudeConnection(settingsJson);
+      const endpointHost = extractSafeEndpointHost(conn.baseUrl);
+      const isCustom = Boolean(conn.baseUrl && !isOfficialAnthropicBaseUrl(conn.baseUrl));
+      const defaultModel = publicAccountModel(conn.model) ?? null;
+      const quickModels =
+        isCustom && defaultModel
+          ? buildQuickModelsFromIds("claude-sdk", [], defaultModel, endpointHost)
+          : [];
+      const accountKind: ActiveAccountModelHint["accountKind"] = active
+        ? (active.accountKind ?? "oauth")
+        : "system-default";
+      const fingerprint = hashFingerprintPart(
+        JSON.stringify([
+          provider,
+          accountKind,
+          active?.id ?? "system",
+          isCustom,
+          endpointHost ?? "",
+          defaultModel ?? "",
+          hashFingerprintPart(settingsText),
+        ])
+      );
+      return {
+        provider,
+        activeAccountId: active?.id ?? null,
+        accountKind,
+        isCustomApi: isCustom,
+        defaultModel,
+        knownModelIds: quickModels.map((m) => m.id),
+        quickModels,
+        endpointHost,
+        fingerprint,
+      };
+    }
+
+    if (provider === "antigravity") {
+      const identity =
+        active?.id ??
+        this.lastNativeAccount?.subject ??
+        this.lastNativeAccount?.email ??
+        "native";
+      return {
+        provider,
+        activeAccountId: active?.id ?? null,
+        accountKind: active ? (active.accountKind ?? "oauth") : "native",
+        isCustomApi: false,
+        defaultModel: null,
+        knownModelIds: [],
+        quickModels: [],
+        fingerprint: hashFingerprintPart(JSON.stringify([provider, identity])),
+      };
+    }
+
+    const accountKind: ActiveAccountModelHint["accountKind"] = active
+      ? (active.accountKind ?? "oauth")
+      : "system-default";
+    return {
+      provider,
+      activeAccountId: active?.id ?? null,
+      accountKind,
+      isCustomApi: false,
+      defaultModel: null,
+      knownModelIds: [],
+      quickModels: [],
+      fingerprint: hashFingerprintPart(JSON.stringify([provider, accountKind, active?.id ?? "system"])),
+    };
   }
 
   /**
