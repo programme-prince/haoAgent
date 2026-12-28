@@ -3,8 +3,11 @@ import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentHistoryList, AgentHistoryTranscript, ChannelRecord, MessageRecord } from "@haoagent/shared";
+import { formatMessage } from "@haoagent/shared";
+import { openDaemonDatabase } from "../db/schema.js";
 import { startDaemonServer, type DaemonInstance } from "../server.js";
 
 let temp: string | undefined;
@@ -152,6 +155,151 @@ it("scopes history and keeps idempotent native links across rescans, cache clear
   await scan();
   expect((await list("?linked=1")).sessions[0]).toMatchObject({ sourceState: "missing" });
   expect((await call(fresh + "/messages")).status).toBe(409);
+}, 45_000);
+
+it("hides group runtime history before pagination and blocks restoring stale or previously imported entries", async () => {
+  temp = await mkdtemp(path.join(tmpdir(), "hao-history-internal-"));
+  const root = path.join(temp, "project");
+  const dbPath = path.join(temp, "daemon.db");
+  const codexHome = path.join(temp, "codex");
+  const claudeHome = path.join(temp, "claude");
+  const codexLogs = path.join(codexHome, "sessions", "2026", "02", "03");
+  const claudeLogs = path.join(claudeHome, "projects", "fixture");
+  vi.stubEnv("CODEX_HOME", codexHome);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", claudeHome);
+  vi.stubEnv("XDG_DATA_HOME", path.join(temp, "xdg"));
+  vi.stubEnv("PI_CODING_AGENT_DIR", path.join(temp, "pi"));
+  vi.stubEnv("DSH_HOME", path.join(temp, "dsh"));
+  vi.stubEnv("ANTIGRAVITY_CLI_HOME", path.join(temp, "antigravity"));
+  await Promise.all([mkdir(root), mkdir(codexLogs, { recursive: true }), mkdir(claudeLogs, { recursive: true })]);
+
+  const writeCodex = async (prompt: string) => {
+    const id = randomUUID();
+    const file = path.join(codexLogs, "rollout-" + id + ".jsonl");
+    await writeFile(file, JSON.stringify({ type: "session_meta", payload: { id, cwd: root } }) + "\n" + message(prompt));
+    return { id, file };
+  };
+  const writeClaude = async (prompt: string) => {
+    const id = randomUUID();
+    await writeFile(path.join(claudeLogs, id + ".jsonl"), JSON.stringify({
+      type: "user", sessionId: id, cwd: root, message: { role: "user", content: prompt },
+    }) + "\n");
+    return id;
+  };
+  const [zhEpoch, enEpoch, zhContext, enContext, managed, inherited, mention] = await Promise.all([
+    writeClaude(" ［群聊 L1 状态卡（Epoch ＃8）；如需查阅更早原话请调用 search_conversations］\n<<<\nfixture\n>>>"),
+    writeClaude("[GROUP L1 STATUS CARD (epoch #9); call search_conversations]\n<<<\nfixture\n>>>"),
+    writeCodex("[以下为当前群聊最近的对话上下文，请在此基础上继续响应最新消息]\n<<<\nfixture\n>>>"),
+    writeCodex("[Recent conversation context in this group chat; respond to the latest message based on it]\n<<<\nfixture\n>>>"),
+    writeCodex("Group runtime without any injected context"),
+    writeCodex("[Inherited conversation history for this session; respond to the user's latest message based on it]\n<<<\nfixture\n>>>"),
+    writeCodex("Explain [Group L1 Status Card (Epoch #9)] to me"),
+  ]);
+
+  const legacyDb = openDaemonDatabase(dbPath);
+  legacyDb.exec("ALTER TABLE external_agent_sessions DROP COLUMN internal");
+  legacyDb.close();
+  const instance = daemon = await startDaemonServer({
+    port: 0, dbPath, dataDir: path.join(temp, "data"), seedDefaults: false,
+    watchMemoryFiles: false, startAutomationScheduler: false,
+  });
+  instance.botRegistry.createBot({
+    id: "fixture", name: "Fixture", role: "test", persona: "", runtimeType: "mock", runtimeConfig: {},
+    workspaceRoot: root, isMaster: true, extraMcpServers: [],
+  });
+  const call = (route: string, body?: unknown, locale = "zh-CN") => fetch(instance.baseUrl + "/api/v1/" + route, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", "X-HaoAgent-Locale": locale, Authorization: "Bearer " + instance.sshDesktop.control },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const projectResponse = await call("projects", { root });
+  expect(projectResponse.ok).toBe(true);
+  const { project } = await projectResponse.json() as { project: { id: string } };
+  const history = "projects/" + project.id + "/agent-history";
+  const list = async (query = "") => {
+    const response = await call(history + query);
+    expect(response.ok).toBe(true);
+    return await response.json() as AgentHistoryList;
+  };
+  const scan = async () => {
+    const response = await call(history + "/scan", { freshness: "wait-until-current" });
+    expect(response.ok).toBe(true);
+    expect(await response.json()).toMatchObject({ scan: { status: "finished", errors: 0 } });
+  };
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    const insertChannel = db.prepare(`INSERT INTO channels (id, project_id, type, source_group_id, name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'Fixture', '2026-02-01', '2026-02-01')`);
+    insertChannel.run("group-fixture", project.id, "group", null);
+    insertChannel.run("dispatch-fixture", project.id, "dm", "group-fixture");
+    insertChannel.run("imported-fixture", project.id, "dm", null);
+    const runtime = db.prepare(`INSERT INTO runtime_sessions
+      (id, bot_id, channel_id, runtime_type, external_session_id, cwd, status, created_at, last_active_at)
+      VALUES ('runtime-fixture', 'fixture', 'group-fixture', 'codex-app', ?, ?, 'archived', '2026-02-01', '2026-02-01')`);
+    runtime.run(managed.id, root);
+
+    const source = path.join(claudeLogs, "legacy.jsonl");
+    db.prepare(`INSERT INTO external_agent_sources VALUES (?, 'claude', ?, 'legacy', 'indexed')`).run(source, claudeHome);
+    const addLegacy = db.prepare(`INSERT INTO external_agent_sessions
+      (id, source_path, provider_session_id, title, first_prompt, cwd, canonical_cwd, project_id, updated_at, message_count)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2099-01-01', 1)`);
+    const importedHistoryId = "ahs_" + "a".repeat(64);
+    const dispatchHistoryId = "ahs_" + "b".repeat(64);
+    addLegacy.run(importedHistoryId, source, "legacy-import", "[群聊 L1 状态卡（Epoch #9…", null, root, root, project.id);
+    addLegacy.run(dispatchHistoryId, source, "legacy-dispatch", "Group dispatch with plain title", null, root, root, project.id);
+    const link = db.prepare(`INSERT INTO external_agent_session_links
+      (external_session_id, channel_id, provider_session_id, runtime_type, storage_home, canonical_cwd, linked_at)
+      VALUES (?, ?, ?, 'claude-sdk', ?, ?, '2026-02-01')`);
+    link.run(importedHistoryId, "imported-fixture", "legacy-import", claudeHome, root);
+    link.run(dispatchHistoryId, "dispatch-fixture", "legacy-dispatch", claudeHome, root);
+
+    expect((await list("?scope=all&restorable=1")).sessions).toEqual([]);
+    expect((await list("?linked=1")).sessions).toEqual([]);
+    for (const id of [importedHistoryId, dispatchHistoryId]) {
+      expect((await call("agent-history/" + id)).status).toBe(404);
+      expect((await call("agent-history/" + id + "/messages")).status).toBe(404);
+      const restored = await call("agent-history/" + id + "/restore", { projectId: project.id, botId: "fixture" }, "en-US");
+      expect(restored.status).toBe(409);
+      expect(await restored.json()).toMatchObject({
+        code: "agentHistory.internalSession", error: formatMessage("agentHistory.internalSession", "en-US"),
+      });
+    }
+    expect(instance.collabEngine.getChannel("imported-fixture")?.id).toBe("imported-fixture");
+
+    await scan();
+    const page = await list("?scope=all&limit=1");
+    expect(page.sessions).toHaveLength(1);
+    expect(page.nextCursor).toBeTruthy();
+    const tail = await list("?scope=all&limit=1&cursor=" + page.nextCursor);
+    expect(tail.nextCursor).toBeUndefined();
+    expect([...page.sessions, ...tail.sessions].map(row => row.providerSessionId).sort()).toEqual([inherited.id, mention.id].sort());
+    expect((await list("?query=Epoch")).sessions.map(row => row.providerSessionId)).toEqual([mention.id]);
+    expect((await list("?query=" + encodeURIComponent("群聊最近"))).sessions).toEqual([]);
+    expect((await list("?restorable=1")).sessions).toHaveLength(2);
+    expect((await list("?linked=1")).sessions).toEqual([]);
+
+    const indexed = db.prepare("SELECT id, internal FROM external_agent_sessions WHERE provider_session_id = ?");
+    for (const id of [zhEpoch, enEpoch, zhContext.id, enContext.id, managed.id]) {
+      const row = indexed.get(id);
+      expect(row?.internal).toBe(1);
+      const response = await call("agent-history/" + row?.id + "/restore", { projectId: project.id, botId: "fixture" });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: "agentHistory.internalSession" });
+    }
+
+    db.exec("DELETE FROM runtime_sessions WHERE id = 'runtime-fixture'");
+    await appendFile(managed.file, message("Appended after runtime rollover"));
+    await scan();
+    expect(indexed.get(managed.id)?.internal).toBe(1);
+    expect((await list("?query=rollover")).sessions).toEqual([]);
+    const visible = (await list("?query=Inherited")).sessions[0];
+    expect(visible?.providerSessionId).toBe(inherited.id);
+    expect((await call("agent-history/" + visible?.id + "/restore", { projectId: project.id, botId: "fixture" })).ok).toBe(true);
+    expect((await list("?linked=1")).sessions.map(row => row.providerSessionId)).toEqual([inherited.id]);
+  } finally {
+    db.close();
+  }
 }, 45_000);
 
 it("reuses native runtime sessions, handles reset and unarchive, and records the resume cutoff", async () => {

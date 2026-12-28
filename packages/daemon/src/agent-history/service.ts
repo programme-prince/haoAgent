@@ -53,6 +53,7 @@ type SessionRow = {
   cwd: string | null; canonical_cwd: string | null; project_id: string | null; worktree_path: string | null;
   worktree_branch: string | null; created_at: string | null; updated_at: string; message_count: number;
   total_tokens: number | null; channel_id: string | null; channel_archived: number | null;
+  is_internal: number;
 };
 type ListQuery = {
   scope: AgentHistoryScope; worktreePath?: string; query: string; agents: ExternalAgentName[];
@@ -68,6 +69,27 @@ const runtimeTypeForAgent = `CASE src.agent
   WHEN 'claude' THEN 'claude-sdk'
   ELSE src.agent
 END`;
+// These prefixes come from the group-only prompt envelopes in collab-engine.
+// Ordinary project DMs can start with the inherited conversation history envelope.
+const groupEpochPrompt = /^\s*\[\s*(?:群聊\s*L1\s*状态卡|Group\s+L1\s+Status\s+Card)\s*\(\s*Epoch\s*#\s*\d+/i;
+const groupContextPrompt = /^\s*\[\s*(?:以下为当前群聊最近的对话上下文|Recent\s+conversation\s+context\s+in\s+this\s+group\s+chat)(?=\s*[,;\].…]|\s*$)/i;
+
+function hasGroupPrompt(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.normalize("NFKC");
+  return groupEpochPrompt.test(normalized) || groupContextPrompt.test(normalized);
+}
+
+const internalChannel = `(c.type = 'group' OR c.source_group_id IS NOT NULL)`;
+const internalSession = `s.internal = 1
+  OR agent_history_group_prompt(s.first_prompt) = 1
+  OR agent_history_group_prompt(s.title) = 1
+  OR EXISTS (SELECT 1 FROM channels c WHERE c.id = link.channel_id AND ${internalChannel})
+  OR EXISTS (
+    SELECT 1 FROM runtime_sessions r JOIN channels c ON c.id = r.channel_id
+    WHERE r.runtime_type = ${runtimeTypeForAgent} AND r.external_session_id = s.provider_session_id
+      AND c.host_id IS NULL AND ${internalChannel}
+  )`;
 // Explicit history links win; otherwise match a native haoAgent session bound to the same
 // provider session. A reset old runtime row under an active channel must not match.
 const resolvedChannelId = `COALESCE(link.channel_id, (
@@ -86,7 +108,9 @@ const resolvedChannelId = `COALESCE(link.channel_id, (
   ORDER BY x.active_rank, x.project_rank, x.last_active DESC
   LIMIT 1
 ))`;
-const sessionColumns = `s.*, src.agent, src.source_key, src.fingerprint, src.state, ${resolvedChannelId} AS channel_id`;
+// A native ID can appear in multiple source files. Hide every copy if any copy has internal provenance.
+const sessionColumns = `s.*, src.agent, src.source_key, src.fingerprint, src.state, ${resolvedChannelId} AS channel_id,
+  MAX(CASE WHEN ${internalSession} THEN 1 ELSE 0 END) OVER (PARTITION BY s.id) AS is_internal`;
 const publicText = (value: string | undefined, length: number) =>
   value ? redactSensitiveText(value).text.slice(0, length) : null;
 
@@ -155,6 +179,8 @@ export class AgentHistoryService {
     private readonly runtimeEnv: (type: HistoryRestoreBinding["runtimeType"]) => Record<string, string> | undefined = () => undefined,
     private readonly options: AgentHistoryServiceOptions = {},
   ) {
+    db.function("agent_history_group_prompt", { deterministic: true }, value =>
+      Number(typeof value === "string" && hasGroupPrompt(value)));
     db.prepare(`UPDATE external_agent_scan_runs SET status = 'partial', finished_at = ?
       WHERE finished_at IS NULL`).run(new Date().toISOString());
   }
@@ -431,6 +457,12 @@ export class AgentHistoryService {
         if (!this.stopping) this.noteError(agent);
       }
     }
+    if (!this.stopping) {
+      // Retain internal provenance even after a group runtime rolls over to a new native ID.
+      this.db.exec(`UPDATE external_agent_sessions SET internal=1 WHERE internal=0 AND id IN (
+        SELECT s.id ${sessionFrom} WHERE ${internalSession}
+      )`);
+    }
   }
 
   private saveSource(source: HistorySource, rows: Array<{ session: SourceSession; directory?: string; location?: Location }>) {
@@ -442,14 +474,17 @@ export class AgentHistoryService {
 
       const insert = this.db.prepare(`INSERT INTO external_agent_sessions
         (id, source_path, provider_session_id, title, first_prompt, last_preview, cwd, canonical_cwd, project_id, worktree_path,
-          worktree_branch, created_at, updated_at, message_count, total_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+          worktree_branch, created_at, updated_at, message_count, total_tokens, internal)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      const internalIds = new Set(this.db.prepare("SELECT id FROM external_agent_sessions WHERE source_path=? AND internal=1")
+        .all(source.path).map(row => row.id));
       this.db.prepare("DELETE FROM external_agent_sessions WHERE source_path=?").run(source.path);
       for (const { session, directory, location } of rows) {
         const id = "ahs_" + createHash("sha256").update(JSON.stringify(["local", source.agent, source.key, session.providerSessionId])).digest("hex");
         insert.run(id, source.path, session.providerSessionId, publicText(session.title, 200) || session.providerSessionId,
           publicText(session.firstPrompt, 600), publicText(session.lastMessagePreview, 600), session.cwd ?? null, directory ?? null,
           location?.projectId ?? null, location?.worktreePath ?? null, location?.branch ?? null, session.createdAt ?? null,
-          session.updatedAt, session.messageCount, session.totalTokens ?? null);
+          session.updatedAt, session.messageCount, session.totalTokens ?? null, Number(internalIds.has(id)));
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -462,7 +497,7 @@ export class AgentHistoryService {
     const project = this.project(projectId);
     if (project.host_id) return this.listRemote(project, options);
     const params: SQLInputValue[] = [];
-    const predicates: string[] = ["row_number = 1"];
+    const predicates: string[] = ["row_number = 1", "is_internal = 0"];
     if (options.scope !== "all") {
       predicates.push("project_id = ?");
       params.push(project.id);
@@ -519,7 +554,10 @@ export class AgentHistoryService {
     if (!options.cursor && this.options.acpListSessions) {
       try {
         const acpRows = await this.options.acpListSessions(project, this.shutdown.signal);
+        const managed = this.db.prepare(`SELECT 1 FROM runtime_sessions r JOIN channels c ON c.id = r.channel_id
+          WHERE r.runtime_type = 'dsh' AND r.external_session_id = ? AND c.host_id IS NULL AND ${internalChannel}`);
         for (const item of acpRows) {
+          if (hasGroupPrompt(item.firstPrompt) || hasGroupPrompt(item.title) || managed.get(item.providerSessionId)) continue;
           const id = "ahs_" + createHash("sha256").update(JSON.stringify(["acp", project.id, item.providerSessionId])).digest("hex");
           if (sessions.some(existing => existing.id === id)) continue;
           if (options.query) {
@@ -557,12 +595,16 @@ export class AgentHistoryService {
     };
   }
 
-  private session(id: string): SessionRow {
+  private session(id: string, purpose: "read" | "restore" = "read"): SessionRow {
     this.assertOpen();
     const row = this.db.prepare(`SELECT ${sessionColumns},
       COALESCE((SELECT c.archived FROM channels c WHERE c.id = ${resolvedChannelId}), 0) AS channel_archived
       ${sessionFrom} WHERE s.id=? ORDER BY ${sessionOrder} LIMIT 1`).get(id) as SessionRow | undefined;
     if (!row) throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
+    if (row.is_internal) {
+      if (purpose === "restore") throw AgentHistoryError.coded(409, "agentHistory.internalSession");
+      throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
+    }
     return row;
   }
 
@@ -612,7 +654,7 @@ export class AgentHistoryService {
   async prepareRestore(id: string, projectId: string, worktreePath?: string): Promise<HistoryRestoreBinding> {
     const project = this.project(projectId);
     if (project.host_id) throw AgentHistoryError.coded(409, "agentHistory.localRestoreOnly");
-    const row = this.session(id);
+    const row = this.session(id, "restore");
     if (row.project_id !== projectId || !row.cwd || !row.canonical_cwd) {
       throw AgentHistoryError.coded(409, "agentHistory.cwdUnavailable");
     }
@@ -630,7 +672,7 @@ export class AgentHistoryService {
       }
     }
     const probe = await this.read(row, undefined, 1);
-    this.assertOpen();
+    this.session(id, "restore");
     return {
       id, cwd: row.cwd, canonicalCwd: row.canonical_cwd, worktreeBranch: location.branch, runtimeType: NATIVE_RUNTIMES[row.agent],
       providerSessionId: row.provider_session_id, storageHome: row.source_key, title: row.title,
