@@ -160,46 +160,44 @@ export function buildSharedSystemPrompt(locale: "zh-CN" | "en-US" = "zh-CN"): st
   return SHARED_SYSTEM_PROMPT_BASE;
 }
 
-const TASK_PROGRESS_PROMPT_ZH = {
-  "claude-sdk": `## 任务进度展示
-当任务包含多个步骤（调研、改代码、跑测试、审查等）时，请先使用当前引擎原生工具 \`TaskCreate\` 创建 3–8 步清晰的任务清单，并用 \`TaskUpdate\` 随进展实时更新每步状态（若会话未提供 \`TaskCreate\`/\`TaskUpdate\`，则使用兼容工具 \`TodoWrite\`）。开始某步时立即标为 \`in_progress\`，完成后立即标为 \`completed\`（无需的条目可标为 \`deleted\`，不要等最后一次性补更新）。简单寒暄、单步查询或一问一答不要创建清单。`,
-  "codex-app": `## 任务进度展示
-当任务包含多个步骤（调研、改代码、跑测试、审查等）时，请先调用原生工具 \`update_plan\` 创建 3–8 步清晰的任务清单，并随进展实时更新每步状态（\`pending\` → \`in_progress\` → \`completed\`）：开始某步时立即标为 \`in_progress\`，完成后立即标为 \`completed\`，不要等最后一次性补更新。简单寒暄、单步查询或一问一答不要创建清单。`,
-  opencode: `## 任务进度展示
-当任务包含多个步骤（调研、改代码、跑测试、审查等）时，请先调用原生工具 \`todowrite\` 创建 3–8 步清晰的任务清单，并随进展实时更新每步状态（\`pending\` → \`in_progress\` → \`completed\` / \`cancelled\`）：开始某步时立即标为 \`in_progress\`，完成后立即标为 \`completed\`，不要等最后一次性补更新。简单寒暄、单步查询或一问一答不要创建清单。`,
-  antigravity: `## 任务进度展示
-当任务包含多个步骤（调研、改代码、跑测试、审查等）时，请先调用原生工具 \`update_steps\` 创建 3–8 步清晰的任务清单，并随进展实时更新每步状态（\`pending\` → \`in_progress\` → \`done\` / \`failed\` / \`skipped\`）：开始某步时立即标为 \`in_progress\`，完成后立即标为 \`done\`，不要等最后一次性补更新。简单寒暄、单步查询或一问一答不要创建清单。`,
-  dsh: `## 任务进度展示
-若当前会话提供原生计划或待办工具（例如 \`todo_write\`），在执行包含多个步骤的任务（调研、改代码、跑测试、审查等）时，请先创建 3–8 步清晰的任务清单，并随进展实时更新每步状态（\`pending\` → \`in_progress\` → \`completed\`）：开始某步时立即标为 \`in_progress\`，完成后立即标为 \`completed\`，不要等最后一次性补更新。若当前会话没有此类工具，或只是简单寒暄、单步查询/一问一答，则不要创建清单。`,
-  acp: `## 任务进度展示
-若当前 ACP 会话支持原生计划/待办工具或计划上报，在执行包含多个步骤的任务（调研、改代码、跑测试、审查等）时，请先创建 3–8 步清晰的任务清单，并随进展实时更新每步状态（\`pending\` → \`in_progress\` → \`completed\`）：开始某步时立即标为 \`in_progress\`，完成后立即标为 \`completed\`，不要等最后一次性补更新。若当前会话不支持，或只是简单寒暄、单步查询/一问一答，则不要创建清单。`,
-} as const satisfies Partial<Record<RuntimeType, string>>;
+const TASK_PROGRESS_FALLBACK: Partial<Record<RuntimeType, { zh: string; en: string }>> = {
+  "claude-sdk": {
+    zh: "使用原生工具 `TaskCreate` 和 `TaskUpdate`，如这两个工具不可用则使用 `TodoWrite`。",
+    en: "Use the native `TaskCreate` and `TaskUpdate` tools, or `TodoWrite` if those are unavailable.",
+  },
+  "codex-app": {
+    zh: "使用原生工具 `update_plan`。",
+    en: "Use the native `update_plan` tool.",
+  },
+  opencode: {
+    zh: "使用原生工具 `todowrite`。",
+    en: "Use the native `todowrite` tool.",
+  },
+  antigravity: {
+    zh: "使用原生工具 `update_steps`。",
+    en: "Use the native `update_steps` tool.",
+  },
+  dsh: {
+    zh: "若当前会话提供原生待办工具（如 `todo_write`），则使用该工具。",
+    en: "If the current session provides a native todo tool such as `todo_write`, use it.",
+  },
+  acp: {
+    zh: "若当前 ACP 会话支持原生计划、待办工具或计划上报，则使用该能力。",
+    en: "Use native plan or todo tools or plan reporting when supported by this ACP session.",
+  },
+};
 
-const TASK_PROGRESS_PROMPT_EN = {
-  "claude-sdk": `## Task Progress Tracking
-For multi-step tasks (research, coding, testing, review, etc.), first use the native \`TaskCreate\` tool to create a clear 3–8 step checklist, and update each step in real time with \`TaskUpdate\` as you proceed (if \`TaskCreate\`/\`TaskUpdate\` are unavailable in this session, fall back to \`TodoWrite\`). Mark a step \`in_progress\` when you start it and \`completed\` as soon as it finishes (mark obsolete items \`deleted\`—do not batch-update at the end). Skip creating a checklist for simple greetings, single-step lookups, or one-shot Q&A.`,
-  "codex-app": `## Task Progress Tracking
-For multi-step tasks (research, coding, testing, review, etc.), first call the native \`update_plan\` tool to create a clear 3–8 step checklist, and update each step in real time (\`pending\` → \`in_progress\` → \`completed\`): mark a step \`in_progress\` when you start it and \`completed\` as soon as it finishes—do not batch-update at the end. Skip creating a checklist for simple greetings, single-step lookups, or one-shot Q&A.`,
-  opencode: `## Task Progress Tracking
-For multi-step tasks (research, coding, testing, review, etc.), first call the native \`todowrite\` tool to create a clear 3–8 step checklist, and update each step in real time (\`pending\` → \`in_progress\` → \`completed\` / \`cancelled\`): mark a step \`in_progress\` when you start it and \`completed\` as soon as it finishes—do not batch-update at the end. Skip creating a checklist for simple greetings, single-step lookups, or one-shot Q&A.`,
-  antigravity: `## Task Progress Tracking
-For multi-step tasks (research, coding, testing, review, etc.), first call the native \`update_steps\` tool to create a clear 3–8 step checklist, and update each step in real time (\`pending\` → \`in_progress\` → \`done\` / \`failed\` / \`skipped\`): mark a step \`in_progress\` when you start it and \`done\` as soon as it finishes—do not batch-update at the end. Skip creating a checklist for simple greetings, single-step lookups, or one-shot Q&A.`,
-  dsh: `## Task Progress Tracking
-If the current session provides a native plan or todo tool (such as \`todo_write\`), for multi-step tasks (research, coding, testing, review, etc.) first create a clear 3–8 step checklist and update each step in real time (\`pending\` → \`in_progress\` → \`completed\`): mark a step \`in_progress\` when you start it and \`completed\` as soon as it finishes—do not batch-update at the end. Skip creating a checklist if no such tool is available, or for simple greetings, single-step lookups, or one-shot Q&A.`,
-  acp: `## Task Progress Tracking
-If the current ACP session provides a native plan/todo tool or plan reporting, for multi-step tasks (research, coding, testing, review, etc.) first create a clear 3–8 step checklist and update each step in real time (\`pending\` → \`in_progress\` → \`completed\`): mark a step \`in_progress\` when you start it and \`completed\` as soon as it finishes—do not batch-update at the end. Skip creating a checklist if unsupported, or for simple greetings, single-step lookups, or one-shot Q&A.`,
-} as const satisfies Partial<Record<RuntimeType, string>>;
-
-/**
- * Returns the runtime-specific task progress tracking prompt section for cache-stable prefixes.
- * Runtimes without plan/todo reporting (`pi`, `pty`, `mock`) return an empty string.
- */
+/** Task progress guidance for runtimes with Hub MCP or native planning support. */
 export function buildTaskProgressPrompt(
   runtimeType?: RuntimeType,
   locale: "zh-CN" | "en-US" = "zh-CN"
 ): string {
-  if (!runtimeType) return "";
-  const table: Partial<Record<RuntimeType, string>> =
-    locale === "en-US" ? TASK_PROGRESS_PROMPT_EN : TASK_PROGRESS_PROMPT_ZH;
-  return table[runtimeType] ?? "";
+  const fallback = runtimeType && TASK_PROGRESS_FALLBACK[runtimeType];
+  if (!fallback) return "";
+  if (locale === "en-US") {
+    return `## Task Progress Tracking
+For multi-step tasks, first call the haoagent-hub MCP tool \`report_task_progress\` with a checklist of 3–8 steps. Mark upcoming steps \`pending\` and resend the full checklist as each step starts (\`in_progress\`) and finishes (\`completed\`, \`failed\`, or \`skipped\`). Only if the MCP tool is unavailable, follow the native guidance for this session. ${fallback.en} Skip the checklist for simple questions or single-step tasks.`;
+  }
+  return `## 任务进度展示
+开始多步骤任务时，优先调用 haoagent-hub MCP 工具 \`report_task_progress\`，列出 3–8 步。将待办步骤标为 \`pending\`，每步开始（\`in_progress\`）和结束（\`completed\`、\`failed\` 或 \`skipped\`）时重新提交完整清单。仅当 MCP 工具不可用时，才按本会话的原生工具说明处理。 ${fallback.zh} 简单问答或单步任务无需创建清单。`;
 }

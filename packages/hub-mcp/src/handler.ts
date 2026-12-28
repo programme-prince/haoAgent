@@ -45,6 +45,33 @@ import { HUB_TOOL_DESCRIPTIONS_EN } from "./tool-descriptions-en.js";
 
 export type HubAgentLocale = "zh-CN" | "en-US";
 
+export interface TaskProgressStep {
+  title: string;
+  status: "pending" | "in_progress" | "completed" | "failed" | "skipped";
+}
+
+const MAX_TASK_PROGRESS_STEPS = 30;
+const MAX_TASK_PROGRESS_TITLE = 200;
+const TASK_PROGRESS_STATUSES = new Map<string, TaskProgressStep["status"]>([
+  ["pending", "pending"],
+  ["inprogress", "in_progress"],
+  ["running", "in_progress"],
+  ["active", "in_progress"],
+  ["working", "in_progress"],
+  ["completed", "completed"],
+  ["complete", "completed"],
+  ["done", "completed"],
+  ["finished", "completed"],
+  ["success", "completed"],
+  ["failed", "failed"],
+  ["error", "failed"],
+  ["errored", "failed"],
+  ["blocked", "failed"],
+  ["skipped", "skipped"],
+  ["cancelled", "skipped"],
+  ["canceled", "skipped"],
+]);
+
 function normalizeSearchTime(value: unknown, field: "since" | "until"): string | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
   const time = Date.parse(value.trim());
@@ -64,6 +91,10 @@ export interface ChannelSummaryItem {
 
 export interface HubBackendBridge {
   getAgentLocale?(ctx: HubCallerContext): HubAgentLocale;
+  reportTaskProgress?(
+    ctx: HubCallerContext,
+    steps: TaskProgressStep[]
+  ): Promise<{ ok: true } | { ok: false; reason: string }>;
   listBots(ctx: HubCallerContext, channelOnly: boolean): Promise<BotConfig[]>;
   updateBot?(
     ctx: HubCallerContext,
@@ -404,6 +435,32 @@ export const HUB_REMOTE_WORKSPACE_TOOLS = [
 ] as const;
 
 export const HUB_MCP_TOOLS = [
+  {
+    name: "report_task_progress",
+    description: "创建或更新当前回合的任务进度卡片。每次提交完整步骤清单，替换本回合先前的清单。空清单无效。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["steps"],
+      properties: {
+        steps: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_TASK_PROGRESS_STEPS,
+          description: "完整步骤清单。每项提供标题和状态（pending、in_progress、completed、failed、skipped）。",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["title", "status"],
+            properties: {
+              title: { type: "string", minLength: 1, maxLength: MAX_TASK_PROGRESS_TITLE },
+              status: { type: "string", minLength: 1 },
+            },
+          },
+        },
+      },
+    },
+  },
   {
     name: "list_bots",
     description: "列出当前 haoAgent 平台中所有可用 Bot 及其角色、擅长领域与在线状态。",
@@ -1941,6 +1998,47 @@ export class HubMcpHandler {
     const isEn = locale === "en-US";
     const t = (zh: string, en: string) => (isEn ? en : zh);
     switch (toolName) {
+      case "report_task_progress": {
+        if (typeof args !== "object" || Array.isArray(args) || Object.keys(args).some((key) => key !== "steps")) {
+          throw new Error(t("只接受 steps 参数。", "Only the steps argument is accepted."));
+        }
+        if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > MAX_TASK_PROGRESS_STEPS) {
+          throw new Error(t(
+            `steps 必须包含 1–${MAX_TASK_PROGRESS_STEPS} 个步骤。`,
+            `steps must contain 1–${MAX_TASK_PROGRESS_STEPS} steps.`
+          ));
+        }
+        const steps = args.steps.map((step, index): TaskProgressStep => {
+          if (!step || typeof step !== "object" || Array.isArray(step) ||
+            Object.keys(step).some((key) => key !== "title" && key !== "status")) {
+            throw new Error(t(
+              `步骤 ${index + 1} 必须是仅含 title 和 status 的对象。`,
+              `Step ${index + 1} must be an object with only title and status.`
+            ));
+          }
+          if (typeof step.title !== "string" || !step.title.trim() ||
+            (step.title.length > MAX_TASK_PROGRESS_TITLE && [...step.title].length > MAX_TASK_PROGRESS_TITLE)) {
+            throw new Error(t(
+              `步骤 ${index + 1} 的 title 必须为非空文本，最多 ${MAX_TASK_PROGRESS_TITLE} 个字符。`,
+              `Step ${index + 1} needs a non-blank title of at most ${MAX_TASK_PROGRESS_TITLE} characters.`
+            ));
+          }
+          const status = typeof step.status === "string"
+            ? TASK_PROGRESS_STATUSES.get(step.status.trim().toLowerCase().replace(/[_\s-]/g, ""))
+            : undefined;
+          if (!status) {
+            throw new Error(t(
+              `步骤 ${index + 1} 的 status 必须为 pending、in_progress、completed、failed 或 skipped。`,
+              `Step ${index + 1} needs a status of pending, in_progress, completed, failed, or skipped.`
+            ));
+          }
+          return { title: step.title.trim(), status };
+        });
+        if (!this.bridge.reportTaskProgress) {
+          throw new Error(t("当前后端不支持任务进度上报。", "This backend does not support task progress reporting."));
+        }
+        return this.bridge.reportTaskProgress(ctx, steps);
+      }
       case "list_bots": {
         const bots = await this.bridge.listBots(ctx, Boolean(args.channel_only));
         return {

@@ -30,7 +30,7 @@ function makeMsg(overrides: Partial<MessageRecord> = {}): MessageRecord {
 }
 
 describe("ComposerPlanDock & plan-steps", () => {
-  it("resolves live agy update_steps plan, hides after new user prompt, and renders progress bar", () => {
+  it("renders plan blocks with Hub and native statuses and hides them after a new user prompt", () => {
     const botMsg = makeMsg({
       id: "b1",
       status: "streaming",
@@ -39,7 +39,7 @@ describe("ComposerPlanDock & plan-steps", () => {
           type: "plan",
           steps: [
             { title: "Inspect working tree changes", status: "done" },
-            { title: "Review modified and added code", status: "done" },
+            { title: "Review modified and added code", status: "completed" },
             { title: "Fix any bugs found", status: "in_progress" },
             { title: "Run build, typecheck, and tests", status: "pending" },
             { title: "Commit and push to GitHub", status: "pending" },
@@ -62,7 +62,7 @@ describe("ComposerPlanDock & plan-steps", () => {
 
     const doneMsg = { ...botMsg, status: "done" as const, blocks: [{ type: "plan" as const, steps: [
       { title: "Step 1", status: "done" },
-      { title: "Step 2", status: "done" },
+      { title: "Step 2", status: "completed" },
     ] }] };
     const donePlan = resolveActiveChannelPlan([doneMsg]);
     expect(donePlan?.allCompleted).toBe(true);
