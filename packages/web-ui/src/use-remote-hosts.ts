@@ -49,16 +49,16 @@ export function useRemoteHostAutoConnect(
   projectHostId?: string | null,
   settingsHostId?: string | null,
 ) {
-  const { ready, hosts, refresh } = remote;
+  const { hostsReady, hosts, refresh } = remote;
   const [activate] = useState(() => createRemoteHostAutoConnect(async id => {
     try { await api.connectRemoteHost(id, "background"); }
     finally { await refresh(); }
   }));
   const activateHost = useCallback((id?: string | null) => {
-    if (!ready) return;
+    if (!hostsReady) return;
     const host = id && hosts.find(candidate => candidate.id === id);
     if (host) activate(host);
-  }, [ready, hosts, activate]);
+  }, [hostsReady, hosts, activate]);
   useEffect(() => {
     activateHost(sessionHostId);
     activateHost(projectHostId);
@@ -75,6 +75,7 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
   const [prompts, setPrompts] = useState<SshPrompt[]>([]);
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt(n => n + 1), []);
   const version = useRef(0);
@@ -85,7 +86,7 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
       if (v === version.current) {
         setHosts(list.hosts);
         setError("");
-        if (detached) setReady(true);
+        if (detached) setLoaded(true);
       }
       return list.hosts;
     } catch {
@@ -190,7 +191,7 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
     };
   }, [attempt, detached, refresh]);
 
-  return { hosts, refresh, ready, retry, error, prompt: prompts[0] as SshPrompt | undefined };
+  return { hosts, refresh, ready, hostsReady: detached ? loaded : ready, retry, error, prompt: prompts[0] as SshPrompt | undefined };
 }
 
 // Detached windows leave the daemon's single control socket with the main window.

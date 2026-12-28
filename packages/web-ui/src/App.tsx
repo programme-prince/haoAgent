@@ -1056,7 +1056,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   useRemotePoolHosts(remote.hosts);
   const remoteCli = isRemoteCli(activeChannel);
   const activePool = useRemotePool(remoteCli ? activeChannelRemoteHost : undefined, activeChannelId);
-  const detachedHostLoading = Boolean(child && activeChannel?.hostId && !remote.ready && !remote.error);
+  const detachedHostLoading = Boolean(child && activeChannel?.hostId && !remote.hostsReady && !remote.error);
   const remotePoolLoading = detachedHostLoading || activePool.loading;
   const activeRuntime = activeChannel?.session?.runtimeType;
   const syncComposerBotDefault = Boolean(
@@ -3953,11 +3953,15 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       try {
         const hosts = child ? await remote.refresh() : remote.hosts;
         if (!hosts) return showToastMsg(tm("remoteHostsLib.readHostFailed"));
-        const remoteHost = hosts.find(host => host.id === hostId);
+        let remoteHost = hosts.find(host => host.id === hostId);
         if (!remoteHost) return showToastMsg(tc("toast.linkedRemoteHostNotFound"));
         if (remoteHost.state !== "connected") {
           try { await api.connectRemoteHost(remoteHost.id, "demand"); }
-          finally { await remote.refresh(); }
+          finally {
+            const refreshed = await remote.refresh();
+            const next = refreshed?.find(host => host.id === hostId);
+            if (next) remoteHost = next;
+          }
         }
         if (remoteCli) {
           const pool = await loadRemotePool(remoteHost);
@@ -5379,7 +5383,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const canCreateTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId && activeTerminalDir);
   const canCreateRemoteTerminal = Boolean(!child && !away && terminalBridgeAvailable && activeChannelId);
   const terminalUnavailableHint = away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionFirst") : tc("terminal.missingWorkDir");
-  const remoteTerminalUnavailableHint = away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionWindowFirst") : tc("terminal.desktopUnsupported");
+  const remoteTerminalUnavailableHint = child ? tc("terminal.remoteMainWindowOnly") : away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionWindowFirst") : tc("terminal.desktopUnsupported");
   const terminalShellChoices = (Object.keys(shellNames) as Array<keyof typeof shellNames>)
     .filter((shell) => shell !== "ssh" && (window.__HAOAGENT_TERMINAL__?.windows ? shell !== "shell" : shell === "shell"))
     .map((shell) => ({ shell, available: terminalPrefs.shells.includes(shell) }));
@@ -7572,8 +7576,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               remoteHosts={remote.hosts}
               onRemoteHostsChange={async () => { await remote.refresh(); }}
               remoteReady={remote.ready}
-              remoteError={remote.error}
-              onRemoteRetry={remote.retry}
+              remoteError={child ? remote.error || tm("remoteHostsLib.desktopOnlyHint") : remote.error}
+              onRemoteRetry={child ? () => { void remote.refresh(); } : remote.retry}
               onOpenRemoteTerminal={canCreateRemoteTerminal ? openRemoteTerminal : undefined}
               onAddRemoteProject={(host) => {
                 closeSettings();
@@ -8175,6 +8179,10 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                             {activeChannelRemoteHost.state === "connecting" || activeChannelRemoteHost.state === "reconnecting"
                               ? tc("remoteBanner.connectingBtn")
                               : tc("remoteBanner.connect")}
+                          </button>
+                        ) : child && remote.error ? (
+                          <button type="button" className="btn xs" onClick={() => void remote.refresh()}>
+                            {t("actions.retry")}
                           </button>
                         ) : (
                           <button type="button" className="btn xs" onClick={() => openSettings("hosts")}>
@@ -8862,7 +8870,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
             );
           })}
           {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
-            remoteHosts={remote.hosts} onOpenRemoteTerminal={openRemoteTerminal}
+            remoteHosts={remote.hosts} onOpenRemoteTerminal={canCreateRemoteTerminal ? openRemoteTerminal : undefined}
             onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         </main>
         <BrowserPip

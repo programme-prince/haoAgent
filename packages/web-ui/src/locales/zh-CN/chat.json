@@ -169,7 +169,8 @@
     "openSessionFirst": "请先打开一个会话",
     "missingWorkDir": "当前会话缺少工作目录",
     "openSessionWindowFirst": "请先打开一个会话窗口",
-    "desktopUnsupported": "当前环境不支持桌面终端"
+    "desktopUnsupported": "当前环境不支持桌面终端",
+    "remoteMainWindowOnly": "请在桌面主窗口打开远程 SSH 终端"
   },
   "tabs": {
     "toggleLeftSidebar": "切换左侧栏",

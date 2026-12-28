@@ -81,18 +81,23 @@ it("uses HTTP without requesting SSH control IPC in detached sessions", async ()
   await api.connectRemoteHost(offline.id, "demand");
   await api.listRemoteHostRuntimes(offline.id);
   await api.listChannelFiles(browser.__HAOAGENT_WINDOW__.channelId);
+  await api.readChannelFile(browser.__HAOAGENT_WINDOW__.channelId, "src/index.ts", true);
+  await api.listChannelFiles("ch_other");
   expect(sshControl).not.toHaveBeenCalled();
   expect(fetch.mock.calls.map(([url, init]) => [new URL(url).pathname, init.method ?? "GET"])).toEqual([
     ["/api/v1/remote-hosts", "GET"],
     [`/api/v1/remote-hosts/${offline.id}/connect`, "POST"],
     [`/api/v1/remote-hosts/${offline.id}/runtimes`, "GET"],
     ["/api/v1/channels/ch_dm_remote/files", "GET"],
+    ["/api/v1/channels/ch_dm_remote/file", "GET"],
+    ["/api/v1/channels/ch_other/files", "GET"],
   ]);
-  for (const [, init] of fetch.mock.calls) {
+  for (const [, init] of fetch.mock.calls.slice(0, 5)) {
     expect(init.redirect).toBe("error");
     expect(new Headers(init.headers).has("Authorization")).toBe(false);
     expect(new Headers(init.headers).has("X-HaoAgent-Locale")).toBe(true);
   }
+  expect(fetch.mock.calls[5]![1].redirect).toBeUndefined();
 
   browser.__HAOAGENT_WINDOW__.channelId = "";
   await api.listRemoteHosts();

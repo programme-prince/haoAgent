@@ -84,10 +84,21 @@ describe("detached session SSH HTTP access", () => {
 
     for (const [method, path] of [
       ["POST", hostRoute], ["PATCH", remote], ["DELETE", remote], ["POST", remote + "/disconnect"],
+      ["POST", remote + "/connect?mode=invalid"], ["HEAD", hostRoute],
       ["OPTIONS", remote + "/connect"], ["GET", remote + "/browse"], ["GET", hostRoute + "/ssh-config-hosts"],
       ["GET", "/api/v1/channels/other/files"], ["PUT", `/api/v1/channels/${channelId}/file`],
-      ["GET", `/api/v1/channels/${channelId}/file/raw?scope=group`], ["GET", "/ssh/control"],
+      ["HEAD", `/api/v1/channels/${channelId}/files`],
+      ["GET", `/api/v1/channels/${channelId}/file/raw?scope=group`],
+      ["GET", `/api/v1/channels/${channelId}/file/raw?scope=%67roup`],
+      ["GET", `/api/v1/channels/${channelId}/../other/files`],
+      ["GET", "/ssh/control"],
     ]) expect(headers(path, method)).toEqual({});
+
+    expect(headers(remote + "/connect", "POST", {
+      requestHeaders: { "x-haoagent-locale": "zh-CN", authorization: "Bearer spoofed" },
+    })).toEqual({
+      requestHeaders: { "x-haoagent-locale": "zh-CN", Authorization: `Bearer ${access.control}` },
+    });
   });
 
   it("requires the owning top-level renderer and current daemon access", () => {
@@ -96,6 +107,8 @@ describe("detached session SSH HTTP access", () => {
       { webContentsId: main.webContents.id }, { frame: { url: entry } },
       { frame: null }, { resourceType: "subFrame" }, { requestHeaders: {} },
       { url: "http://localhost:18790" + hostRoute },
+      { url: "http://user:pass@127.0.0.1:18790" + hostRoute },
+      { url: "not-a-url" },
     ]) expect(headers(hostRoute, "GET", details)).toEqual({});
     expect(credentials).not.toHaveBeenCalled();
     credentials.mockReturnValueOnce(undefined);

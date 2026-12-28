@@ -269,7 +269,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const pathname = path.split("?")[0]!;
   const detachedSshRequest = typeof window !== "undefined" && window.__HAOAGENT_WINDOW__?.channelId &&
     (/^\/api\/v1\/remote-hosts(?:\/|$)/.test(pathname) ||
-      ((!init?.method || init.method === "GET") && isDetachedChannelFileRead(pathname)));
+      ((!init?.method || init.method.toUpperCase() === "GET") && isDetachedChannelFileRead(pathname)));
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
     ...(control || detachedSshRequest ? { redirect: "error" } : {}),

@@ -89,9 +89,10 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
       options.baseUrl + "/api/v1/remote-hosts*",
     ] }, (req, respond) => {
       const host = hosts.get(req.webContentsId ?? -1);
-      const url = new URL(req.url);
-      if (url.origin !== options.baseUrl || req.resourceType !== "xhr" ||
-          !host?.channelId || host.released || owner(host.channelId) !== host ||
+      let url: URL;
+      try { url = new URL(req.url); } catch { return respond({}); }
+      if (url.origin !== options.baseUrl || url.username || url.password || req.resourceType !== "xhr" ||
+          !host?.channelId || host.released || host.win.isDestroyed() || owner(host.channelId) !== host ||
           req.frame !== host.win.webContents.mainFrame || req.frame?.url !== entry ||
           !Object.keys(req.requestHeaders).some(name => name.toLowerCase() === "x-haoagent-locale")) {
         return respond({});
@@ -101,7 +102,10 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
         url.searchParams.get("scope") !== "group";
       const remoteRead = req.method === "GET" && (url.pathname === "/api/v1/remote-hosts" ||
         /^\/api\/v1\/remote-hosts\/rh_[0-9a-f]{12}\/runtimes$/.test(url.pathname));
-      const remoteConnect = req.method === "POST" && /^\/api\/v1\/remote-hosts\/rh_[0-9a-f]{12}\/connect$/.test(url.pathname);
+      const connectMode = url.searchParams.get("mode");
+      const remoteConnect = req.method === "POST" &&
+        /^\/api\/v1\/remote-hosts\/rh_[0-9a-f]{12}\/connect$/.test(url.pathname) &&
+        (connectMode === null || connectMode === "background" || connectMode === "demand");
       if (!fileRead && !remoteRead && !remoteConnect) return respond({});
 
       // Keep the SSH IPC and the credential prompt socket exclusive to the main window.
