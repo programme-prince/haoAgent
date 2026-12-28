@@ -17,6 +17,7 @@ const MAX_DSH_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_DSH_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
 
 export type SourceAgent = "codex" | "claude" | "opencode" | "pi" | "dsh" | "antigravity";
+export type JsonlHistoryAgent = Exclude<SourceAgent, "opencode" | "antigravity">;
 
 export interface HistorySource {
   agent: SourceAgent;
@@ -643,11 +644,42 @@ function messagePage(messages: SourceMessage[], total: number, limit: number) {
   return { messages, nextBefore: nextBefore > 0 ? nextBefore : undefined, totalCount: total };
 }
 
+function jsonlParser(agent: JsonlHistoryAgent) {
+  return agent === "codex" ? codexEntry : agent === "claude" ? claudeEntry : agent === "pi" ? piEntry : dshEntry;
+}
+
+function jsonlFilenameId(agent: JsonlHistoryAgent, basename: string) {
+  // Claude rows can reference another session. The native filename is the main session ID.
+  if (agent === "claude") return basename;
+  if (agent === "codex" || agent === "pi") return basename.match(/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i)?.[1];
+}
+
+export function readRemoteJsonlMetadata(agent: JsonlHistoryAgent, basename: string, content: Buffer) {
+  const parse = jsonlParser(agent);
+  const filenameId = jsonlFilenameId(agent, basename);
+  let providerSessionId: string | undefined;
+  let cwd: string | undefined;
+  let title: string | undefined;
+  let firstPrompt: string | undefined;
+  for (const raw of yieldJsonlLines([content])) {
+    const entry = parse(raw);
+    if (entry.providerSessionId && filenameId && entry.providerSessionId.toLowerCase() !== filenameId.toLowerCase()) continue;
+    if (providerSessionId && entry.providerSessionId && entry.providerSessionId !== providerSessionId) continue;
+    providerSessionId ??= entry.providerSessionId;
+    if (!providerSessionId) continue;
+    cwd ??= entry.cwd;
+    if (entry.title) title = preview(redact(entry.title));
+    if (entry.message?.role === "user") firstPrompt ??= preview(entry.message.content);
+  }
+  return { providerSessionId: providerSessionId ?? filenameId ?? basename, cwd, title: title ?? firstPrompt, firstPrompt };
+}
+
 async function readJsonl(
-  source: HistorySource,
+  agent: JsonlHistoryAgent,
+  basename: string,
+  entries: AsyncIterable<JsonObject> | Iterable<JsonObject>,
   updatedAt: string,
   page?: { providerSessionId: string; before?: number; limit: number },
-  env?: NodeJS.ProcessEnv,
 ) {
   let providerSessionId: string | undefined;
   let title: string | undefined;
@@ -661,16 +693,8 @@ async function readJsonl(
   const claudeUsage = new Map<string, number>();
   const messages: SourceMessage[] = [];
   let previous: NativeEntry | undefined;
-  const parse = source.agent === "codex" ? codexEntry
-    : source.agent === "claude" ? claudeEntry
-      : source.agent === "pi" ? piEntry : dshEntry;
-  // Claude rows can reference another session. The native filename is the main session ID.
-  const basename = path.basename(source.path, path.extname(source.path));
-  const filenameId = source.agent === "claude" ? basename
-    : source.agent === "codex" || source.agent === "pi"
-      ? basename.match(/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i)?.[1]
-      : undefined;
-  const entries = source.agent === "dsh" ? dshEntries(source, env) : jsonlEntries(source, env);
+  const parse = jsonlParser(agent);
+  const filenameId = jsonlFilenameId(agent, basename);
   for await (const raw of entries) {
     const entry = parse(raw);
     if (entry.providerSessionId && filenameId && entry.providerSessionId.toLowerCase() !== filenameId.toLowerCase()) continue;
@@ -683,7 +707,7 @@ async function readJsonl(
     createdAt ??= entry.createdAt ?? entry.timestamp;
     if (entry.timestamp && (!mostRecentAt || entry.timestamp > mostRecentAt)) mostRecentAt = entry.timestamp;
     if (!page && entry.tokens !== undefined) {
-      if (source.agent === "codex") totalTokens = entry.tokens;
+      if (agent === "codex") totalTokens = entry.tokens;
       else {
         const prior = entry.usageId ? claudeUsage.get(entry.usageId) ?? 0 : 0;
         if (entry.usageId) claudeUsage.set(entry.usageId, Math.max(prior, entry.tokens));
@@ -714,6 +738,28 @@ async function readJsonl(
     cwd, createdAt, updatedAt: mostRecentAt ?? updatedAt, messageCount, totalTokens,
   };
   return { session, messages };
+}
+
+function localJsonlEntries(source: HistorySource, env?: NodeJS.ProcessEnv) {
+  return source.agent === "dsh" ? dshEntries(source, env) : jsonlEntries(source, env);
+}
+
+export async function readRemoteJsonlMessages(
+  agent: JsonlHistoryAgent,
+  basename: string,
+  content: Uint8Array,
+  providerSessionId: string,
+  cwd: string | undefined,
+  before: number | undefined,
+  limit: number,
+) {
+  const bytes = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+  const { session, messages } = await readJsonl(agent, basename, yieldJsonlLines([bytes]), "", {
+    providerSessionId, before, limit,
+  });
+  const parsedCwd = session.cwd ?? readRemoteJsonlMetadata(agent, basename, bytes.subarray(0, 16384)).cwd;
+  if (cwd !== undefined && parsedCwd !== cwd) throw new Error("History source changed since the last scan");
+  return messagePage(messages, session.messageCount, limit);
 }
 
 type SqliteRow = Record<string, unknown>;
@@ -924,7 +970,7 @@ export async function scanHistorySource(source: HistorySource, env?: NodeJS.Proc
     ? withOpenCodeDatabase(source.path, (db) => openCodeSessions(db, updatedAt))
     : source.agent === "antigravity"
       ? withOpenCodeDatabase(source.path, (db) => antigravitySessions(db, updatedAt))
-      : [(await readJsonl(source, updatedAt, undefined, env)).session];
+      : [(await readJsonl(source.agent, path.parse(source.path).name, localJsonlEntries(source, env), updatedAt)).session];
   if (stable && await checkedFingerprint(source, env) !== source.fingerprint) {
     throw new Error("History source changed while being indexed. Refresh the index to retry.");
   }
@@ -940,7 +986,9 @@ export async function readHistoryMessages(
 ): Promise<{ messages: SourceMessage[]; nextBefore?: number; totalCount: number }> {
   await assertHistorySource(source, env);
   if (source.agent !== "opencode" && source.agent !== "antigravity") {
-    const { session, messages } = await readJsonl(source, "", { providerSessionId, before, limit }, env);
+    const { session, messages } = await readJsonl(
+      source.agent, path.parse(source.path).name, localJsonlEntries(source, env), "", { providerSessionId, before, limit },
+    );
     return messagePage(messages, session.messageCount, limit);
   }
   const page = withOpenCodeDatabase(source.path, (db) => {
