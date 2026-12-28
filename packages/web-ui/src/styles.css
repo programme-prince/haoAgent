@@ -1697,6 +1697,9 @@ body,
 }
 
 .chat-stage {
+  --msg-jump-rail-right: 14px;
+  --msg-jump-rail-width: calc(44px + 2 * var(--space-xs));
+  --msg-jump-tooltip-right: calc(var(--msg-jump-rail-right) + var(--msg-jump-rail-width) + 10px);
   flex: 1;
   min-height: 0;
   position: relative;
@@ -1731,24 +1734,37 @@ body,
 .msg-jump-rail-wrap {
   position: absolute;
   inset-block: 17%;
-  right: 14px;
+  inset-inline: 0;
   z-index: 22;
   display: flex;
+  justify-content: flex-end;
   align-items: center;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--motion-state-change-duration) var(--motion-state-change-easing) 180ms;
+}
+
+.msg-jump-rail-wrap:not([data-window-inactive]):is([data-pointer-active], :has(.msg-jump-tick:focus-visible)) {
+  opacity: 1;
+  transition-delay: 0ms;
+}
+
+.msg-jump-rail-wrap:not([data-window-inactive]):is([data-pointer-active], :has(.msg-jump-tick:focus-visible)) .msg-jump-rail {
+  pointer-events: auto;
 }
 
 .msg-jump-rail {
   position: relative;
   display: flex;
   flex-direction: column;
+  width: var(--msg-jump-rail-width);
+  margin-right: var(--msg-jump-rail-right);
   padding-inline: var(--space-xs);
   max-height: 100%;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--color-border-strong) transparent;
-  pointer-events: auto;
 }
 
 .msg-jump-tick {
@@ -1795,10 +1811,10 @@ body,
 .msg-jump-tooltip {
   position: absolute;
   top: 0;
-  right: calc(100% + 10px);
+  right: var(--msg-jump-tooltip-right);
   width: max-content;
-  min-width: 180px;
-  max-width: 360px;
+  min-width: min(180px, calc(100% - var(--msg-jump-tooltip-right) - 8px));
+  max-width: min(360px, calc(100% - var(--msg-jump-tooltip-right) - 8px));
   background: var(--color-surface-elevated);
   border: 1px solid var(--color-border-strong);
   border-radius: 11px;
@@ -1808,6 +1824,7 @@ body,
   align-items: flex-start;
   gap: 8px;
   pointer-events: none;
+  visibility: hidden;
   opacity: 0;
   will-change: transform, opacity;
   transition:
@@ -1815,7 +1832,9 @@ body,
     opacity 0.12s ease;
 }
 
-.msg-jump-tooltip.visible {
+.msg-jump-tooltip.visible[data-hovered],
+.msg-jump-rail-wrap:has(.msg-jump-tick:focus-visible) .msg-jump-tooltip.visible {
+  visibility: visible;
   opacity: 1;
 }
 
@@ -2033,6 +2052,14 @@ body,
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+/* Use the column's outer margin first so wide chats need no extra padding. */
+.chat-stage:has(.msg-jump-rail-wrap) .chat-stream {
+  padding-right: max(24px, calc(
+    var(--msg-jump-rail-right) + var(--msg-jump-rail-width) -
+    (100% - min(100%, var(--chat-reading-width-px, 760px))) / 2
+  ));
 }
 
 .chat-load-earlier {
