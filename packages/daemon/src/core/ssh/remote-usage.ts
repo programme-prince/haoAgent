@@ -21,7 +21,7 @@ export async function readRemoteLog(
   } else if (kind === "codex") {
     select = 'for file in "${CODEX_HOME:-$HOME/.codex}"/sessions/*/*/*/*-' +
       sessionId.toLowerCase() + '.jsonl; do [ ! -f "$file" ] || break; done';
-    filter = `grep -E '"(session_meta|compacted|context_compacted|token_count)"'`;
+    filter = `grep -E '"(session_meta|turn_context|compacted|context_compacted|token_count)"'`;
   } else {
     select = 'file="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/' + slug + '/' + sessionId + '.jsonl"';
     filter = kind === "baseline" ? `grep -F '"cost-state"' | tail -n 1`

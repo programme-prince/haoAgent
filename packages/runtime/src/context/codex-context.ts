@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { RuntimeContextUsage } from "@haoagent/shared";
+import { reconcileContextWindow, type RuntimeContextUsage } from "@haoagent/shared";
 import { IncrementalJsonlReader } from "../shared/jsonl-tail.js";
 
 const UUID_RE = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -18,6 +18,7 @@ type CodexEntry = {
     type?: string;
     id?: string;
     session_id?: string;
+    model?: string;
     info?: {
       last_token_usage?: CodexTokenBlock;
       model_context_window?: number;
@@ -28,6 +29,8 @@ type CodexEntry = {
 interface CodexParseState {
   matched: boolean;
   awaitingPostCompaction: boolean;
+  model: string | null;
+  rawWindow: number | null;
   usage: RuntimeContextUsage;
 }
 
@@ -76,12 +79,26 @@ function applyEntry(state: CodexParseState, entry: CodexEntry, sessionId: string
     return;
   }
 
+  if (entry.type === "turn_context") {
+    const model = typeof entry.payload?.model === "string" ? entry.payload.model.trim() : "";
+    if (model) {
+      state.model = model;
+      if (state.rawWindow !== null) {
+        state.usage.window = reconcileContextWindow(state.rawWindow, state.model);
+      }
+    }
+    return;
+  }
+
   if (entry.type === "event_msg" && entry.payload?.type === "token_count") {
     const info = entry.payload?.info;
     if (!info || typeof info !== "object") return;
 
     const win = positiveSafeInt(info.model_context_window);
-    if (win !== null) state.usage.window = win;
+    if (win !== null) {
+      state.rawWindow = win;
+      state.usage.window = reconcileContextWindow(win, state.model ?? undefined);
+    }
 
     const tokens = extractLastTokens(info.last_token_usage);
     if (tokens !== null) {
@@ -98,7 +115,13 @@ function applyEntry(state: CodexParseState, entry: CodexEntry, sessionId: string
 }
 
 export function parseCodexContext(entries: readonly unknown[], sessionId: string): RuntimeContextUsage | null {
-  const state: CodexParseState = { matched: true, awaitingPostCompaction: false, usage: initialUsage() };
+  const state: CodexParseState = {
+    matched: true,
+    awaitingPostCompaction: false,
+    model: null,
+    rawWindow: null,
+    usage: initialUsage(),
+  };
   for (const raw of entries) {
     if (raw && typeof raw === "object") applyEntry(state, raw as CodexEntry, sessionId);
   }
@@ -110,11 +133,15 @@ const reader = new IncrementalJsonlReader<CodexParseState, string>({
   createInitial: () => ({
     matched: true,
     awaitingPostCompaction: false,
+    model: null,
+    rawWindow: null,
     usage: initialUsage(),
   }),
   cloneState: (s) => ({
     matched: s.matched,
     awaitingPostCompaction: s.awaitingPostCompaction,
+    model: s.model,
+    rawWindow: s.rawWindow,
     usage: {
       tokens: s.usage.tokens,
       window: s.usage.window,

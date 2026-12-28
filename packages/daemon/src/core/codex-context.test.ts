@@ -132,4 +132,41 @@ describe("readCodexContext", () => {
   it("rejects non-UUID session IDs", async () => {
     expect(await readCodexContext("../escape", "2026-12-14T00:00:00.000Z")).toBeNull();
   });
+
+  it("reconciles generic 200K model_context_window using turn_context model metadata", async () => {
+    const sid = "01a27265-d68e-7f10-ba45-d16b8d766dc0";
+    const createdAt = "2026-12-14T02:33:26.000Z";
+    const { home, file } = createRollout(sid, createdAt, [
+      { type: "session_meta", payload: { id: sid } },
+      { type: "turn_context", payload: { model: "deepseek-v4.1-flash" } },
+      {
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: {
+            last_token_usage: { input_tokens: 90_000, output_tokens: 10_000, total_tokens: 100_000 },
+            model_context_window: 200_000,
+          },
+        },
+      },
+    ]);
+
+    expect(await readCodexContext(sid, createdAt, home)).toEqual({
+      tokens: 100_000,
+      window: 1_000_000,
+      lastCompaction: null,
+    });
+
+    // Switching back to a 200K model recomputes from the raw reported window.
+    fs.appendFileSync(
+      file,
+      JSON.stringify({ type: "turn_context", payload: { model: "claude-sonnet-4-6" } }) + "\n",
+      "utf-8"
+    );
+    expect(await readCodexContext(sid, createdAt, home)).toEqual({
+      tokens: 100_000,
+      window: 200_000,
+      lastCompaction: null,
+    });
+  });
 });

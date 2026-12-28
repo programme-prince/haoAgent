@@ -1246,6 +1246,53 @@ describe("DSH context window inference and usage calibration", () => {
     expect(byId.get('["deepseek-official","custom-declared"]')).toBe(512_000);
   });
 
+  it("reconciles generic 200K ACP catalog and usage_update windows for DeepSeek V4/Flash", async () => {
+    const parsed = parseAcpConfigOptions(
+      [
+        {
+          id: "model",
+          category: "model",
+          currentValue: "deepseekv4.1flash",
+          options: [
+            { value: "deepseekv4.1flash", name: "DeepSeek V4.1 Flash", contextWindow: 200_000 },
+            { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", contextWindow: 200_000 },
+          ],
+        },
+      ],
+      "dsh"
+    );
+    const byId = new Map(parsed.models.map((m) => [m.id, m.contextWindow]));
+    expect(byId.get("deepseekv4.1flash")).toBe(1_000_000);
+    expect(byId.get("claude-sonnet-4-6")).toBe(200_000);
+
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-cal-200k", configOptions: sampleConfigOptions(FLASH_OFFICIAL) };
+      }
+      if (method === "session/prompt") {
+        rpc.getNotification()?.("session/update", {
+          sessionId: "sid-cal-200k",
+          update: { sessionUpdate: "usage_update", used: 12_345, size: 200_000 },
+        });
+        return { stopReason: "end_turn" };
+      }
+      return {};
+    });
+
+    const adapter = new DshAdapter();
+    const session = await adapter.createSession(startOptions());
+    await collectEvents(session as AcpRuntimeSession, "ping");
+    expect(await adapter.readContextUsage({ externalSessionId: "sid-cal-200k", cwd: startOptions().cwd })).toEqual({
+      tokens: 12_345,
+      window: 1_000_000,
+      lastCompaction: null,
+    });
+    expect(getCachedDshModels().find((m) => m.id === FLASH_OFFICIAL)?.contextWindow).toBe(1_000_000);
+  });
+
   it("calibrates cached DSH model contextWindow when usage_update reports a live window", async () => {
     const rpc = installRpcMock((method) => {
       if (method === "initialize") {

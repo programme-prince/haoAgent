@@ -5,6 +5,7 @@ import { truncateToolPreview } from "../preview.js";
 import {
   inferModelContextWindow,
   normalizeReasoningEffort,
+  reconcileContextWindow,
   type AcpHistorySessionSummary,
   type ReasoningEffort,
   type RuntimeContextUsage,
@@ -175,8 +176,11 @@ export function parseAcpConfigOptions(input: unknown, runtimeType?: string): Acp
     if (modelSeen.has(item.value)) continue;
     modelSeen.add(item.value);
     const contextWindow =
-      item.contextWindow ??
-      (runtimeType === "dsh" ? inferDshModelContextWindow(item.value, item.name) : undefined);
+      item.contextWindow !== undefined
+        ? (reconcileContextWindow(item.contextWindow, item.value, item.name) ?? undefined)
+        : runtimeType === "dsh"
+          ? inferDshModelContextWindow(item.value, item.name)
+          : undefined;
     models.push({
       id: item.value,
       label: item.name?.trim() || item.value,
@@ -658,7 +662,16 @@ export class AcpRuntimeSession implements RuntimeSession {
               : sessionId;
         if (sessionId && eventSessionId === sessionId && tokens !== undefined && window) {
           const activeModelId = this.configState?.currentModel ?? this.options.runtimeConfig.model;
-          this.policy.onContextUsage?.(sessionId, { tokens, window, lastCompaction: null }, activeModelId);
+          const activeModelLabel = activeModelId
+            ? this.configState?.models.find((m) => m.id === activeModelId)?.label
+            : undefined;
+          const reconciledWindow =
+            reconcileContextWindow(window, activeModelId, activeModelLabel) ?? window;
+          this.policy.onContextUsage?.(
+            sessionId,
+            { tokens, window: reconciledWindow, lastCompaction: null },
+            activeModelId
+          );
         }
         if (process.env.HAOAGENT_DEBUG_ACP_USAGE === "1") {
           console.debug(`[${this.policy.runtimeType}] context usage update`, update);

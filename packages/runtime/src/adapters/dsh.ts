@@ -7,6 +7,7 @@ import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 import { execCli, isTransientProbeError, probeCliBinary } from "../shared/process.js";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 import {
+  reconcileContextWindow,
   RUNTIME_METADATA,
   type ApprovalPolicy,
   type McpServerConfig,
@@ -99,10 +100,13 @@ export function updateCachedDshModelContextWindow(
   contextWindow: number
 ): void {
   if (!modelId || !Number.isFinite(contextWindow) || contextWindow <= 0) return;
-  const rounded = Math.round(contextWindow);
-  dshCalibratedWindows.set(modelId, rounded);
   const key = cacheKey(bin);
   const entry = dshModelsCache.get(key);
+  const modelLabel = entry?.models.find((m) => m.id === modelId)?.label;
+  const rounded = Math.round(
+    reconcileContextWindow(contextWindow, modelId, modelLabel) ?? contextWindow
+  );
+  dshCalibratedWindows.set(modelId, rounded);
   if (!entry) return;
   const updated = entry.models.map((m) =>
     m.id === modelId ? { ...m, contextWindow: rounded } : m

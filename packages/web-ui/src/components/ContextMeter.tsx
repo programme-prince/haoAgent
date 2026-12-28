@@ -4,6 +4,7 @@ import { api } from "../api.js";
 import {
   getContextLimit,
   isTurnAggregatedUsageRuntime,
+  resolveContextWindowLimit,
   supportsRuntimeNativeContext,
   supportsRuntimePerRequestTps,
   type ChannelSessionStats,
@@ -79,6 +80,7 @@ export function computeContextBreakdown(params: {
   mcpServerCount?: number;
   actualTokens?: number | null;
   declaredWindow?: number | null;
+  catalogWindow?: number | null;
 }): ContextBreakdown {
   const {
     messages,
@@ -89,13 +91,16 @@ export function computeContextBreakdown(params: {
     mcpServerCount = 0,
     actualTokens,
     declaredWindow,
+    catalogWindow,
   } = params;
 
-  const validDeclaredWindow =
-    typeof declaredWindow === "number" && Number.isFinite(declaredWindow) && declaredWindow > 0
-      ? declaredWindow
-      : null;
-  const limit = validDeclaredWindow ?? getContextLimit(modelId, runtimeType, modelLabel);
+  const limit = resolveContextWindowLimit({
+    modelId,
+    modelLabel,
+    runtimeType,
+    reportedWindow: declaredWindow,
+    catalogWindow,
+  });
 
   const baseSystem =
     runtimeType === "claude-sdk" ? 1500 : runtimeType === "codex-app" ? 1200 : 1000;
@@ -286,7 +291,8 @@ export function ContextMeter(props: MeterProps) {
         systemPromptText: props.systemPromptText,
         mcpServerCount: props.mcpServerCount,
         actualTokens: usage?.tokens ?? null,
-        declaredWindow: usage?.window ?? catalogWindow ?? null,
+        declaredWindow: usage?.window ?? null,
+        catalogWindow: catalogWindow ?? null,
       }),
     [
       props.messages,

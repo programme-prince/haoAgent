@@ -58,7 +58,6 @@ import {
   getBotWorkspaceDir,
   getGroupDir,
   getGroupWorkspaceDir,
-  inferModelContextWindow,
   isInteractiveRuntimeType,
   isAntigravityOrchestrator,
   AntigravityOrchestratorSchema,
@@ -66,6 +65,8 @@ import {
   normalizeMcpServerPayload,
   normalizeRuntimeApprovalPolicy,
   expandHomePath,
+  reconcileContextWindow,
+  resolveContextWindow,
   resolveReasoningEffortForModel,
   RUNTIME_SHORT_LABELS,
   sideChatEngine,
@@ -2128,9 +2129,7 @@ export class CollabEngine implements HubBackendBridge {
       lastActiveAt: row.last_active_at,
       env: bot?.runtimeConfig.env,
     });
-    if (!usage || (typeof usage.window === "number" && Number.isFinite(usage.window) && usage.window > 0)) {
-      return usage;
-    }
+    if (!usage) return null;
     const sessionMatchesRuntime =
       !channel.session?.runtimeType || channel.session.runtimeType === rt;
     const effectiveModel =
@@ -2140,15 +2139,14 @@ export class CollabEngine implements HubBackendBridge {
       .getCachedHealth([rt])[0]
       ?.models?.find((m) => (effectiveModel ? m.id === effectiveModel : m.isDefault));
     const modelForInference = effectiveModel ?? (rt === "dsh" ? catalogModel?.id : undefined);
-    const catalogWindow =
-      typeof catalogModel?.contextWindow === "number" &&
-      Number.isFinite(catalogModel.contextWindow) &&
-      catalogModel.contextWindow > 0
-        ? catalogModel.contextWindow
-        : null;
-    const inferredWindow =
-      catalogWindow ?? inferModelContextWindow(modelForInference, catalogModel?.label);
-    return inferredWindow !== null ? { ...usage, window: inferredWindow } : usage;
+    const resolvedWindow = resolveContextWindow({
+      modelId: modelForInference,
+      modelLabel: catalogModel?.label,
+      runtimeType: rt,
+      reportedWindow: usage.window,
+      catalogWindow: catalogModel?.contextWindow,
+    });
+    return resolvedWindow !== null ? { ...usage, window: resolvedWindow } : usage;
   }
 
   async getGroupDigestInfo(groupId: string): Promise<{
@@ -2317,17 +2315,33 @@ export class CollabEngine implements HubBackendBridge {
     if (!row) return null;
     const bot = this.botRegistry.getBot(botId);
     const host = remoteCliHost(channel);
-    if (host) return this.sshGateway
-      ? remoteContext(this.sshGateway, host, rt, row.external_session_id, row.cwd)
-      : null;
-    const env = bot?.runtimeType === rt ? bot.runtimeConfig.env : undefined;
-    return this.runtimeManager.readContextUsage(rt, {
-      externalSessionId: row.external_session_id,
-      cwd: row.cwd,
-      createdAt: row.created_at,
-      lastActiveAt: row.last_active_at,
-      env,
-    });
+    const usage = host
+      ? this.sshGateway
+        ? await remoteContext(this.sshGateway, host, rt, row.external_session_id, row.cwd)
+        : null
+      : await this.runtimeManager.readContextUsage(rt, {
+          externalSessionId: row.external_session_id,
+          cwd: row.cwd,
+          createdAt: row.created_at,
+          lastActiveAt: row.last_active_at,
+          env: bot?.runtimeType === rt ? bot.runtimeConfig.env : undefined,
+        });
+    if (!usage || usage.window == null) return usage;
+    const sessionMatchesRuntime =
+      !channel.session?.runtimeType || channel.session.runtimeType === rt;
+    const effectiveModel =
+      (sessionMatchesRuntime ? channel.session?.effectiveModel || channel.session?.model : undefined) ||
+      (bot?.runtimeType === rt ? bot.runtimeConfig.model : undefined);
+    const catalogModel = this.runtimeManager
+      .getCachedHealth([rt])[0]
+      ?.models?.find((m) => (effectiveModel ? m.id === effectiveModel : m.isDefault));
+    const modelForInference = effectiveModel ?? (rt === "dsh" ? catalogModel?.id : undefined);
+    const reconciledWindow = reconcileContextWindow(
+      usage.window,
+      modelForInference,
+      catalogModel?.label
+    );
+    return reconciledWindow !== usage.window ? { ...usage, window: reconciledWindow } : usage;
   }
 
   /** @deprecated Use `getChannelContextUsage` instead. */

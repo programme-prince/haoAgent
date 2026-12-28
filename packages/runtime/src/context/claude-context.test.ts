@@ -30,6 +30,8 @@ describe("parseClaudeContext", () => {
       "provider/deepseek-flash",
       "deepseek-v4.1-flash",
       "DeepSeek-V4.1-Flash",
+      "deepseekv4.1flash",
+      "wb-deepseek-v4.1-flash",
       '["deepseek-official","deepseek-flash"]',
     ]) {
       const parsed = parseClaudeContext([assistantEntry({ requestedModel: model })], SID);
