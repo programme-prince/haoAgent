@@ -33,11 +33,12 @@ function OfficePreview({ format, url, name, remote }: {
   const [workbook, setWorkbook] = useState<ArrayBuffer>();
   const [frame, setFrame] = useState<Document | null>(null);
   const [error, setError] = useState("");
-  const [ready, setReady] = useState(false);
+  const [readyFrame, setReadyFrame] = useState<Document | null>(null);
   const [zoom, setZoom] = useState(100);
   const [fit, setFit] = useState(1);
   const slides = useRef<import("@aiden0z/pptx-renderer").PptxViewer | null>(null);
   const paged = format === "docx" || format === "pptx";
+  const ready = frame !== null && readyFrame === frame;
 
   useEffect(() => {
     if (paged && !frame) return;
@@ -72,6 +73,8 @@ function OfficePreview({ format, url, name, remote }: {
       } else {
         const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await import("@aiden0z/pptx-renderer");
         if (signal.aborted) return;
+        // Keep the initial width used by lazy slides stable when the scrollbar appears.
+        frame.documentElement.style.scrollbarGutter = "stable";
         target.style.cssText = "height:100vh;overflow:auto";
         const viewer = new PptxViewer(target, {
           externalMedia: "block", zipLimits: RECOMMENDED_ZIP_LIMITS, pdfjs: false,
@@ -83,7 +86,7 @@ function OfficePreview({ format, url, name, remote }: {
         await viewer.open(bytes, { signal, renderMode: "list", lazySlides: true, lazyMedia: true,
           listOptions: { windowed: true, showSlideLabels: true } });
       }
-      if (!signal.aborted) setReady(true);
+      if (!signal.aborted) setReadyFrame(frame);
     };
     void load().catch(() => {
       if (!signal.aborted) setError(t("documentPreview.previewError"));

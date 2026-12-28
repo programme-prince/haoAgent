@@ -57,32 +57,66 @@ async function run() {
   await waitFor("Word content", () => frameText()?.includes("Remote Word fixture"));
 
   documentPreview("slides.pptx", "pptx");
+  const pptxFrame = iframe()!;
+  pptxFrame.style.cssText = "width: 640px; height: 380px; border: 0";
   await waitFor("PowerPoint preview ready", () => container.querySelector<HTMLButtonElement>(".doc-controls button")?.disabled === false);
-  const slide = (page: number) => iframe()?.contentDocument?.querySelector<HTMLElement>(`[data-slide-index="${page - 1}"]`);
-  for (let page = 1; page <= 6; page++) {
-    slide(page)?.scrollIntoView({ block: "start" });
-    await waitFor(`PowerPoint content on slide ${page}`, () =>
-      slide(page)?.firstElementChild?.textContent?.includes(`Remote PowerPoint fixture page ${page}`));
+  let pptxBody = pptxFrame.contentDocument!.body;
+  const slide = (page: number) => pptxBody.querySelector<HTMLElement>(`[data-slide-index="${page - 1}"]`);
+  const wrapper = (page: number) => slide(page)?.firstElementChild;
+  const slideWidth = (page: number) => wrapper(page)?.getBoundingClientRect().width ?? 0;
+  const showSlide = async (page: number) => {
+    slide(page)!.scrollIntoView({ block: "start" });
+    const content = await waitFor(`PowerPoint content on slide ${page}`, () => {
+      const content = wrapper(page)?.firstElementChild;
+      return content?.textContent?.includes(`Remote PowerPoint fixture page ${page}`) ? content : undefined;
+    });
+    const width = content.getBoundingClientRect().width;
+    if (Math.abs(width - slideWidth(page)) > 1) throw new Error(`PowerPoint slide ${page} scaled to ${width}px in a ${slideWidth(page)}px wrapper`);
     if (slide(page)?.lastElementChild?.textContent !== `Slide ${page}`) throw new Error(`Missing label on PowerPoint slide ${page}`);
+  };
+  const lastPage = 18;
+  if (wrapper(lastPage)?.firstElementChild) throw new Error("Offscreen PowerPoint slide was mounted before scrolling");
+  await showSlide(lastPage);
+  await waitFor("first PowerPoint slide unmounting", () => !wrapper(1)?.firstElementChild);
+  for (let page = 1; page <= 6; page++) {
+    await showSlide(page);
   }
   const previewToolbar = container.querySelector(".doc-controls");
   const [zoomOut, resetZoom, zoomIn] = previewToolbar!.querySelectorAll("button");
-  const slideWidth = () => slide(1)?.firstElementChild?.getBoundingClientRect().width ?? 0;
-  const fittedWidth = slideWidth();
-  const frameWidth = iframe()?.contentDocument?.body.clientWidth ?? 0;
+  const fittedWidth = slideWidth(1);
+  const frameWidth = pptxBody.clientWidth;
   if (frameWidth <= 0 || Math.abs(fittedWidth - frameWidth) > 1) throw new Error("PowerPoint slide did not fit the iframe width");
   zoomIn.click();
-  await waitFor("PowerPoint zoom in", () => Math.abs(slideWidth() - fittedWidth * 1.25) <= 1);
+  await waitFor("PowerPoint zoom in", () => Math.abs(slideWidth(lastPage) - fittedWidth * 1.25) <= 1);
+  await showSlide(lastPage);
   zoomOut.click();
-  await waitFor("PowerPoint zoom out", () => Math.abs(slideWidth() - fittedWidth) <= 1);
+  await waitFor("PowerPoint zoom out", () => Math.abs(slideWidth(lastPage) - fittedWidth) <= 1);
   zoomOut.click();
-  await waitFor("PowerPoint zoom below fit", () => Math.abs(slideWidth() - fittedWidth * 0.75) <= 1);
+  await waitFor("PowerPoint zoom below fit", () => Math.abs(slideWidth(lastPage) - fittedWidth * 0.75) <= 1);
   resetZoom.click();
-  await waitFor("PowerPoint fit width reset", () => Math.abs(slideWidth() - fittedWidth) <= 1);
+  await waitFor("PowerPoint fit width reset", () => Math.abs(slideWidth(lastPage) - fittedWidth) <= 1);
+  pptxFrame.style.width = "520px";
+  await waitFor("PowerPoint fit after resizing iframe", () => Math.abs(slideWidth(lastPage) - (fittedWidth - 120)) <= 1);
+  await showSlide(lastPage);
 
-  const pptxBody = iframe()?.contentDocument?.body;
+  zoomIn.click();
+  const resizedZoomWidth = (fittedWidth - 120) * 1.25;
+  await waitFor("PowerPoint zoom before iframe reload", () => Math.abs(slideWidth(lastPage) - resizedZoomWidth) <= 1);
+  const originalPptxBody = pptxBody;
+  pptxFrame.srcdoc += "<!-- Reload the preview frame -->";
+  pptxBody = await waitFor("reloaded PowerPoint iframe", () => {
+    const body = pptxFrame.contentDocument?.body;
+    return body !== originalPptxBody ? body : undefined;
+  });
+  await waitFor("PowerPoint zoom after iframe reload", () => Math.abs(slideWidth(lastPage) - resizedZoomWidth) <= 1);
+  await showSlide(lastPage);
+  if (originalPptxBody.childElementCount) throw new Error("PowerPoint slide elements survived the iframe reload");
+
+  documentPreview("single-slide.pptx", "pptx");
+  if (pptxBody.childElementCount) throw new Error("PowerPoint slide elements survived the file switch");
+  await waitFor("single-slide PowerPoint content", () => frameText()?.includes("Remote PowerPoint fixture page 1"));
+  if (iframe()?.contentDocument?.querySelectorAll("[data-slide-index]").length !== 1) throw new Error("Expected a single PowerPoint slide");
   documentPreview("sheet.xlsx", "xlsx");
-  if (pptxBody?.childElementCount) throw new Error("PowerPoint slide elements survived the file switch");
   await waitFor("Excel cell", () => container.querySelector(".doc-sheet td")?.textContent === "Remote Excel fixture");
   documentPreview("legacy.xls", "xls");
   await waitFor("legacy Excel cell", () => container.querySelector(".doc-sheet td")?.textContent === "Remote Excel fixture");

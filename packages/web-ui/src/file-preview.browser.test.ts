@@ -38,24 +38,23 @@ function officeFixtures() {
     "_rels/.rels": rootRel("word/document.xml"),
     "word/document.xml": `<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:t>Remote Word fixture</w:t></w:r></w:p></w:body></w:document>`,
   });
-  const slides = [1, 2, 3, 4, 5, 6];
-  const slideTypes = slides.map(page => `<Override PartName="/ppt/slides/slide${page}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`).join("");
-  const slideIds = slides.map(page => `<p:sldId id="${255 + page}" r:id="rId${page}"/>`).join("");
-  const slideRelationships = slides.map(page => `<Relationship Id="rId${page}" Type="${office}/slide" Target="slides/slide${page}.xml"/>`).join("");
-  const pptxParts = {
-    "[Content_Types].xml": contentTypes("ppt/presentation.xml", "presentationml.presentation", slideTypes),
-    "_rels/.rels": rootRel("ppt/presentation.xml"),
-    "ppt/presentation.xml": `<p:presentation xmlns:p="${presentation}" xmlns:r="${office}"><p:sldIdLst>${slideIds}</p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`,
-    "ppt/_rels/presentation.xml.rels": `<Relationships xmlns="${relationships}">${slideRelationships}</Relationships>`,
+  const pptx = (count: number) => {
+    const slides = Array.from({ length: count }, (_, index) => index + 1);
+    const slideTypes = slides.map(page => `<Override PartName="/ppt/slides/slide${page}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`).join("");
+    const slideIds = slides.map(page => `<p:sldId id="${255 + page}" r:id="rId${page}"/>`).join("");
+    const slideRelationships = slides.map(page => `<Relationship Id="rId${page}" Type="${office}/slide" Target="slides/slide${page}.xml"/>`).join("");
+    return zip({
+      "[Content_Types].xml": contentTypes("ppt/presentation.xml", "presentationml.presentation", slideTypes),
+      "_rels/.rels": rootRel("ppt/presentation.xml"),
+      "ppt/presentation.xml": `<p:presentation xmlns:p="${presentation}" xmlns:r="${office}"><p:sldIdLst>${slideIds}</p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`,
+      "ppt/_rels/presentation.xml.rels": `<Relationships xmlns="${relationships}">${slideRelationships}</Relationships>`,
+      ...Object.fromEntries(slides.map(page => [`ppt/slides/slide${page}.xml`,
+        `<p:sld xmlns:p="${presentation}" xmlns:a="${drawing}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Fixture"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="6400800" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="2400"/><a:t>Remote PowerPoint fixture page ${page}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+      ])),
+    });
   };
-  const pptx = zip({
-    ...pptxParts,
-    ...Object.fromEntries(slides.map(page => [`ppt/slides/slide${page}.xml`,
-      `<p:sld xmlns:p="${presentation}" xmlns:a="${drawing}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Fixture"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="6400800" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="2400"/><a:t>Remote PowerPoint fixture page ${page}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
-    ])),
-  });
   const book = utils.book_new(utils.aoa_to_sheet([["Remote Excel fixture"]]), "Test");
-  return { docx, pptx, xlsx: write(book, { type: "buffer", bookType: "xlsx" }),
+  return { docx, pptx: pptx(18), singleSlide: pptx(1), xlsx: write(book, { type: "buffer", bookType: "xlsx" }),
     xls: write(book, { type: "buffer", bookType: "biff8" }) };
 }
 
@@ -91,6 +90,7 @@ it("renders authorized SSH document previews and cleans up on file switches", as
     ["local.pdf", ["application/pdf", pdf]],
     ["word.docx", ["application/octet-stream", fixtures.docx]],
     ["slides.pptx", ["application/octet-stream", fixtures.pptx]],
+    ["single-slide.pptx", ["application/octet-stream", fixtures.singleSlide]],
     ["sheet.xlsx", ["application/octet-stream", fixtures.xlsx]],
     ["legacy.xls", ["application/octet-stream", fixtures.xls]],
     ["broken.docx", ["application/octet-stream", "not a Word document"]],
