@@ -57,8 +57,32 @@ async function run() {
   await waitFor("Word content", () => frameText()?.includes("Remote Word fixture"));
 
   documentPreview("slides.pptx", "pptx");
-  await waitFor("PowerPoint slide", () => container.querySelector<HTMLButtonElement>(".doc-controls button")?.disabled === false);
+  await waitFor("PowerPoint preview ready", () => container.querySelector<HTMLButtonElement>(".doc-controls button")?.disabled === false);
+  const slide = (page: number) => iframe()?.contentDocument?.querySelector<HTMLElement>(`[data-slide-index="${page - 1}"]`);
+  for (let page = 1; page <= 6; page++) {
+    slide(page)?.scrollIntoView({ block: "start" });
+    await waitFor(`PowerPoint content on slide ${page}`, () =>
+      slide(page)?.firstElementChild?.textContent?.includes(`Remote PowerPoint fixture page ${page}`));
+    if (slide(page)?.lastElementChild?.textContent !== `Slide ${page}`) throw new Error(`Missing label on PowerPoint slide ${page}`);
+  }
+  const previewToolbar = container.querySelector(".doc-controls");
+  const [zoomOut, resetZoom, zoomIn] = previewToolbar!.querySelectorAll("button");
+  const slideWidth = () => slide(1)?.firstElementChild?.getBoundingClientRect().width ?? 0;
+  const fittedWidth = slideWidth();
+  const frameWidth = iframe()?.contentDocument?.body.clientWidth ?? 0;
+  if (frameWidth <= 0 || Math.abs(fittedWidth - frameWidth) > 1) throw new Error("PowerPoint slide did not fit the iframe width");
+  zoomIn.click();
+  await waitFor("PowerPoint zoom in", () => Math.abs(slideWidth() - fittedWidth * 1.25) <= 1);
+  zoomOut.click();
+  await waitFor("PowerPoint zoom out", () => Math.abs(slideWidth() - fittedWidth) <= 1);
+  zoomOut.click();
+  await waitFor("PowerPoint zoom below fit", () => Math.abs(slideWidth() - fittedWidth * 0.75) <= 1);
+  resetZoom.click();
+  await waitFor("PowerPoint fit width reset", () => Math.abs(slideWidth() - fittedWidth) <= 1);
+
+  const pptxBody = iframe()?.contentDocument?.body;
   documentPreview("sheet.xlsx", "xlsx");
+  if (pptxBody?.childElementCount) throw new Error("PowerPoint slide elements survived the file switch");
   await waitFor("Excel cell", () => container.querySelector(".doc-sheet td")?.textContent === "Remote Excel fixture");
   documentPreview("legacy.xls", "xls");
   await waitFor("legacy Excel cell", () => container.querySelector(".doc-sheet td")?.textContent === "Remote Excel fixture");

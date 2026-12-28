@@ -75,7 +75,9 @@ function OfficePreview({ format, url, name, remote }: {
         target.style.cssText = "height:100vh;overflow:auto";
         const viewer = new PptxViewer(target, {
           externalMedia: "block", zipLimits: RECOMMENDED_ZIP_LIMITS, pdfjs: false,
-          fitMode: "contain", scrollContainer: target,
+          // The viewer observes from the parent window. Its implicit viewport root
+          // can track slides through the iframe, including when the iframe scrolls.
+          fitMode: "contain",
         });
         slides.current = viewer;
         await viewer.open(bytes, { signal, renderMode: "list", lazySlides: true, lazyMedia: true,
