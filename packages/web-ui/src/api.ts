@@ -249,7 +249,8 @@ export async function syncUiLocaleToDaemon(pref: LanguagePref): Promise<void> {
 }
 
 export async function sshControlAccess() {
-  if (typeof window === "undefined" || !/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(getApiBase()))
+  if (typeof window === "undefined" || window.__HAOAGENT_WINDOW__?.channelId ||
+      !/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(getApiBase()))
     return null;
   return await window.__HAOAGENT_TERMINAL__?.sshControl?.() ?? null;
 }
@@ -265,10 +266,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path)
     ? await sshControlAccess() : null;
   const resolvedLocale = resolveLocale(readLanguagePref());
+  const pathname = path.split("?")[0]!;
+  const detachedSshRequest = typeof window !== "undefined" && window.__HAOAGENT_WINDOW__?.channelId &&
+    (/^\/api\/v1\/remote-hosts(?:\/|$)/.test(pathname) ||
+      ((!init?.method || init.method.toUpperCase() === "GET") && isDetachedChannelFileRead(pathname)));
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
-    ...(control || ((!init?.method || init.method === "GET") && isDetachedChannelFileRead(path.split("?")[0]!))
-      ? { redirect: "error" } : {}),
+    ...(control || detachedSshRequest ? { redirect: "error" } : {}),
     headers: {
       "Content-Type": "application/json",
       "X-HaoAgent-Locale": resolvedLocale,

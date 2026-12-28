@@ -169,7 +169,8 @@
     "openSessionFirst": "Open a session first",
     "missingWorkDir": "Current session has no working directory",
     "openSessionWindowFirst": "Open a session window first",
-    "desktopUnsupported": "Desktop terminal is not supported in this environment"
+    "desktopUnsupported": "Desktop terminal is not supported in this environment",
+    "remoteMainWindowOnly": "Open remote SSH terminals in the desktop main window"
   },
   "tabs": {
     "toggleLeftSidebar": "Toggle left sidebar",
