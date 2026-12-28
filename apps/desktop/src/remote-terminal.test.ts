@@ -76,6 +76,7 @@ afterEach(() => {
 describe("remote desktop terminals", () => {
   it("accepts scoped POSIX paths only for SSH and keeps the local platform gates", () => {
     expect(validTerminalStart(remote)).toBe(true);
+    expect(validTerminalStart({ ...remote, channelId: "floating" })).toBe(true);
     for (const patch of [
       { hostId: undefined }, { hostId: "other" }, { channelId: undefined }, { channelId: "" },
       { rows: 0 }, { cols: 1001 }, { cwd: "D:\\home\\proj" }, { cwd: "../../etc/passwd" }, { cwd: "/opt/../etc" },

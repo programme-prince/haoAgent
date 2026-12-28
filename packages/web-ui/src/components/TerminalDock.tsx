@@ -963,8 +963,8 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcut
     window.__HAOAGENT_TERMINAL__?.send(tab.id, { type: "input", data: "\x03" });
     applyControlOwner("agent");
   };
-  const showControlBar = visible && !state.floating && tab.recoveryKind !== "readonly_history" && (
-    (tab.status === "running" && (hasBotWriteGrant || tab.controlOwner === "agent" || tab.controlOwner === "human_takeover")) ||
+  const showControlBar = visible && tab.recoveryKind !== "readonly_history" && (
+    (!state.floating && tab.status === "running" && (hasBotWriteGrant || tab.controlOwner === "agent" || tab.controlOwner === "human_takeover")) ||
     (tab.status === "exited" && (tab.code !== 0 || Boolean(tab.error)))
   );
   const showRecoveryBar = visible && (
@@ -1699,7 +1699,11 @@ export default function TerminalDock({
           <button
             type="button"
             className="term-new-btn"
-            title={state.remoteHost ? t("dock.toolbar.newRemoteTitle", { label: state.remoteHost.label }) : t("dock.toolbar.newLocalTitle", { shell: shellNames[prefs.value.shell] })}
+            title={state.remoteHost
+              ? t("dock.toolbar.newRemoteTitle", { label: state.remoteHost.label })
+              : state.remoteHostId
+                ? t("dock.toolbar.newRemoteUnavailableTitle")
+                : t("dock.toolbar.newLocalTitle", { shell: shellNames[prefs.value.shell] })}
             aria-label={t("dock.toolbar.newAria")}
             onClick={() => {
               aiOutputs?.select("");
@@ -1789,7 +1793,9 @@ export default function TerminalDock({
         {panel === "settings" && <TerminalSettings prefs={prefs} onClearRecovery={state.clearRecoveryHistory} dismiss={dismiss} />}
         {panel === "agent" && <TerminalAgentLauncher
           context={agentContext}
-          defaultCwd={(manualActive?.panes.some(p => p.hostId) ? manualActive.root : manualActive?.cwd) || agentContext?.directoryPresets[0]?.path || ""}
+          defaultCwd={(state.floating && manualActive?.panes.some(p => p.hostId)
+            ? agentContext?.directoryPresets[0]?.path
+            : (manualActive?.panes.some(p => p.hostId) ? manualActive.root : manualActive?.cwd)) || agentContext?.directoryPresets[0]?.path || ""}
           onLaunch={(options) => {
             aiOutputs?.select("");
             state.createAgent(options);
