@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { npmInstallCommand, runInstallCommand } from "./installer.js";
 import { RuntimeManager } from "./manager.js";
-import { bundledNodeLayout, resolveNpmCommand, withNpmAgentPath } from "./npm-runtime.js";
+import { bundledNodeLayout, execNpm, resolveNpmCommand, withNpmAgentPath } from "./npm-runtime.js";
 
 describe("packaged Node.js and npm", () => {
   const windows = process.platform === "win32";
@@ -78,6 +78,42 @@ describe("packaged Node.js and npm", () => {
       .resolves.toMatchObject({ file: systemNpm, bundled: false });
     await expect(resolveNpmCommand({ ...env, HAOAGENT_BUNDLED_NODE_DIR: bundledRoot, TEST_BUNDLED_NPM_BROKEN: "1" }))
       .resolves.toMatchObject({ file: systemNpm, bundled: false });
+  });
+
+  it("passes system npm paths and install arguments through the probed shim unchanged", async () => {
+    const bin = path.join(root, "System npm & %PATH% ! (工具) ^");
+    const entry = path.join(bin, "npm.cjs");
+    const shim = path.join(bin, windows ? "npm.cmd" : "npm");
+    await mkdir(bin);
+    await writeFile(entry, `
+      const args = process.argv.slice(2);
+      console.log(args[0] === '--version' ? '11.0.0' : JSON.stringify(args));
+    `);
+    await writeFile(shim, windows
+      ? '@echo off\r\n"%TEST_NPM_NODE%" "%TEST_NPM_ENTRY%" %*\r\n'
+      : '#!/bin/sh\nexec "$TEST_NPM_NODE" "$TEST_NPM_ENTRY" "$@"\n', { mode: 0o755 });
+    const env = {
+      ...process.env,
+      HAOAGENT_BUNDLED_NODE_DIR: path.join(root, "missing"),
+      PATH: bin,
+      TEST_NPM_NODE: process.execPath,
+      TEST_NPM_ENTRY: entry,
+      Haoagent_Npm_Arg_0: "unrelated inherited value",
+      Haoagent_Npm_Arg_5: "another inherited value",
+    };
+    const npm = await resolveNpmCommand(env);
+    expect(npm).toMatchObject({ file: shim, bundled: false });
+    const prefix = path.join(root, "CLI & %PATH% ! (工具) ^") + (windows ? "\\\\" : "/");
+    const registry = "https://example.invalid/npm?channel=stable&literal=%PATH%!";
+    const result = await runInstallCommand(npmInstallCommand(npm!, "test-package@latest", prefix, registry));
+    expect(result.ok, result.output).toBe(true);
+    expect(JSON.parse(result.output.trim().split("\n").at(-1)!)).toEqual([
+      "install", "-g", "test-package@latest", "--prefix", prefix, "--registry", registry,
+    ]);
+    expect(env.Haoagent_Npm_Arg_0).toBe("unrelated inherited value");
+    if (windows) {
+      expect(() => execNpm(npm!, ['a"b'])).toThrow("Invalid npm command argument");
+    }
   });
 
   it("locates managed CLI shims while keeping the existing PATH order", async () => {

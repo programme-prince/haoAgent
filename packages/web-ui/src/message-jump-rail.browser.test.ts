@@ -385,13 +385,19 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
     await send("Emulation.setTouchEmulationEnabled", { enabled: true });
     const touch = (type: string, point?: { x: number; y: number }) =>
       send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
+    await evaluate(`
+      window.touchScrollEnded = false;
+      document.querySelector('.canvas-scroll').addEventListener('scrollend', () => {
+        window.touchScrollEnded = true;
+      }, { once: true });
+    `);
     await touch("touchStart", { x: p.edge.x, y: p.edge.y + 80 });
     await touch("touchMove", p.edge);
     await touch("touchEnd");
+    // A tap during a fling can be consumed by Chromium. Wait for the actual scroll end.
+    await waitFor(() => evaluate("window.touchScrollEnded || undefined"), "the touch scroll to end");
     expect(await state()).toMatchObject({ opacity: 0, railHit: false });
     expect((await state()).chatScroll).toBeGreaterThan(0);
-    // Chromium can consume a tap that only stops an inertial scroll.
-    await delay(500);
     await touch("touchStart", p.edge);
     await touch("touchEnd");
     expect(await visible(1)).toMatchObject({ railHit: true });

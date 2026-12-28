@@ -3,7 +3,7 @@ import { readFile, readlink, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { locateLocalExecutables } from "@haoagent/shared/local-executable";
-import { npmInvocation, type NpmCommand } from "./npm-runtime.js";
+import { spawnNpm, type NpmCommand } from "./npm-runtime.js";
 
 const execFileAsync = promisify(execFile);
 const INSTALL_TIMEOUT_MS = 360_000;
@@ -15,13 +15,16 @@ export type InstallCommand =
       command: string;
       file: string;
       args: string[];
-      options?: Pick<SpawnOptions, "env" | "windowsVerbatimArguments">;
     }
   | {
       command: string;
-      shell: "cmd.exe" | "powershell.exe" | "bash";
+      shell: "powershell.exe" | "bash";
       shellArgs: string[];
-      options?: Pick<SpawnOptions, "env" | "windowsVerbatimArguments">;
+    }
+  | {
+      command: string;
+      npm: NpmCommand;
+      npmArgs: string[];
     };
 
 export async function findInstalledBinary(detectedPath: string | undefined, bin: string, env?: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -82,28 +85,23 @@ export function npmInstallCommand(npm: NpmCommand, packageName: string, prefix?:
   const command = `npm ${args.slice(0, 3).join(" ")}${prefix ? ` --prefix "${prefix}"` : ""}${
     registry ? ` --registry ${registry}` : ""
   }`;
-  const invocation = npmInvocation(npm, args);
-  return {
-    command,
-    file: invocation.file,
-    args: invocation.args,
-    options: { env: invocation.env, windowsVerbatimArguments: invocation.windowsVerbatimArguments },
-  };
+  return { command, npm, npmArgs: args };
 }
 
 async function runInstallAttempt(plan: InstallCommand, attempt: number) {
   const started = performance.now();
   const isWin = process.platform === "win32";
   const spawnOptions: SpawnOptions = {
-    ...plan.options,
+    shell: false,
     detached: !isWin,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   };
-  const child = "shell" in plan
-    ? spawn(plan.shell, plan.shellArgs, spawnOptions)
-    // codeql[js/shell-command-injection-from-environment] — locally probed path, not attacker-controlled
-    : spawn(plan.file, plan.args, spawnOptions);
+  const child = "npm" in plan
+    ? spawnNpm(plan.npm, plan.npmArgs, spawnOptions)
+    : "shell" in plan
+      ? spawn(plan.shell, plan.shellArgs, spawnOptions)
+      : spawn(plan.file, plan.args, spawnOptions);
   let stdout = "";
   let stderr = "";
   let error: NodeJS.ErrnoException | undefined;

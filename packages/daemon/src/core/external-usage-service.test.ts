@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDaemonDatabase } from "../db/schema.js";
 import { startDaemonServer } from "../server.js";
 import {
@@ -253,7 +253,11 @@ describe("ExternalUsageService & project attribution", () => {
 });
 
 describe("/api/v1/usage scope & facets integration", () => {
-  it("supports scope=all|internal|external, source/project filters, and includes external rows in milestones", async () => {
+  it("supports scope=all|internal|external, source/project filters, and includes external rows in milestones", async ({ onTestFinished }) => {
+    // This test seeds scanner output directly. A startup or stale refresh could replace those rows.
+    const scan = vi.spyOn(ExternalUsageService.prototype, "scanNow")
+      .mockImplementation(function (this: ExternalUsageService) { return Promise.resolve(this.getStatus()); });
+    onTestFinished(() => { scan.mockRestore(); });
     const tmp = makeTmpDir("hao-usage-api-");
     const daemon = await startDaemonServer({
       dataDir: tmp,

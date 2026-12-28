@@ -69,7 +69,8 @@ function request(path: string, method = "GET", body?: object, token = daemon.ssh
 
 // Real SSH handshake and channel requests, but no shell, commands, files or external hosts.
 async function echoServer(authorizedKey?: Buffer) {
-  const keys = ssh2.utils.generateKeyPairSync("ed25519");
+  // ssh2's Ed25519 generator can drop leading zero bytes from the public key.
+  const keys = ssh2.utils.generateKeyPairSync("ecdsa", { bits: 256 });
   const encoded = Buffer.from(keys.public.split(" ")[1], "base64");
   const fingerprint = "SHA256:" + createHash("sha256").update(encoded).digest("base64").replace(/=+$/, "");
   const password = randomUUID();
@@ -108,7 +109,10 @@ async function echoServer(authorizedKey?: Buffer) {
 }
 
 async function keyFixture(passphrase?: string) {
-  const key = ssh2.utils.generateKeyPairSync("ed25519", passphrase ? { passphrase, cipher: "aes256-ctr" } : undefined);
+  const key = ssh2.utils.generateKeyPairSync("ecdsa", {
+    bits: 256,
+    ...(passphrase && { passphrase, cipher: "aes256-ctr" }),
+  });
   const identityFile = join(dataDir, "login-key");
   writeFileSync(identityFile, key.private, { mode: 0o600 });
   const fixture = await echoServer(Buffer.from(key.public.split(" ")[1], "base64"));
@@ -206,7 +210,7 @@ describe("SSH desktop gateway", () => {
   });
 
   it("deploys a key using the login password and switches the host to key auth", async ({ onTestFinished }) => {
-    const keys = ssh2.utils.generateKeyPairSync("ed25519");
+    const keys = ssh2.utils.generateKeyPairSync("ecdsa", { bits: 256 });
     const password = randomUUID();
     const execCommands: string[] = [];
     const server = new ssh2.Server({ hostKeys: [keys.private] }, client => {
@@ -318,7 +322,7 @@ describe("SSH desktop gateway", () => {
     for (const action of ["reject", "accept-and-remember"]) {
       await connect();
       const key = await control.take("ssh.host_key_verification_required");
-      expect(key).toMatchObject({ hostId, fingerprint: fixture.fingerprint, keyType: "ssh-ed25519" });
+      expect(key).toMatchObject({ hostId, fingerprint: fixture.fingerprint, keyType: "ecdsa-sha2-nistp256" });
       const decision = { type: "ssh.host_key_decision", requestId: key.requestId, action };
       await answer(decision);
       await answer(decision, false);

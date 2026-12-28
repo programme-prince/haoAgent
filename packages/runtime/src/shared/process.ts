@@ -2,10 +2,21 @@ import { execFile, spawn, type ChildProcess, type ExecFileOptions, type SpawnOpt
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { executableEnvValue, locateLocalExecutables } from "@haoagent/shared/local-executable";
 
 const execFileAsync = promisify(execFile);
 const powerShellShim = { extraWindowsExtensions: [".ps1"] };
+
+export function windowsCommandInterpreter(): string {
+  // Use the launcher environment. A CLI's environment can override PATH, ComSpec and SystemRoot.
+  for (const key of ["SystemRoot", "windir"]) {
+    const root = executableEnvValue(process.env, key, true);
+    if (root && path.isAbsolute(root) && path.parse(root).root.length > 1) {
+      return path.join(root, "System32", "cmd.exe");
+    }
+  }
+  throw Object.assign(new Error("Windows command interpreter not found"), { code: "ENOENT" });
+}
 
 export function withoutElectronRunAsNode(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const keys = Object.keys(env).filter((key) => key.toUpperCase() === "ELECTRON_RUN_AS_NODE");
@@ -107,7 +118,7 @@ export interface ResolvedCliInvocation {
 
 type CliExecutionPlan =
   | { kind: "direct"; file: string; args: string[]; env: NodeJS.ProcessEnv }
-  | { kind: "win-cmd"; cmdLine: string; env: NodeJS.ProcessEnv };
+  | { kind: "win-cmd"; file: string; cmdLine: string; env: NodeJS.ProcessEnv };
 
 function resolveCliPlan(
   binary: string,
@@ -155,6 +166,7 @@ function resolveCliPlan(
   const cmdLine = `""%HAOAGENT_CLI_CMD%"${argRefs.length ? ` ${argRefs.join(" ")}` : ""}"`;
   return {
     kind: "win-cmd",
+    file: windowsCommandInterpreter(),
     cmdLine,
     env: envWithArgs,
   };
@@ -182,7 +194,7 @@ export function resolveCliCommand(
     };
   }
   return {
-    file: "cmd.exe",
+    file: plan.file,
     args: ["/d", "/v:off", "/s", "/c", plan.cmdLine],
     env: plan.env,
     windowsVerbatimArguments: true,
@@ -198,11 +210,12 @@ export function execCli(
   const cwd = typeof options?.cwd === "string" ? options.cwd : undefined;
   const plan = resolveCliPlan(binary, args, env, cwd, { directOnly: options?.directOnly });
   if (plan.kind === "win-cmd") {
-    return execFileAsync("cmd.exe", ["/d", "/v:off", "/s", "/c", plan.cmdLine], {
+    return execFileAsync(plan.file, ["/d", "/v:off", "/s", "/c", plan.cmdLine], {
       ...options,
       env: plan.env,
       encoding: "utf8",
       windowsHide: options?.windowsHide ?? true,
+      shell: false,
       windowsVerbatimArguments: true,
     }) as Promise<{ stdout: string; stderr: string }>;
   }
@@ -211,6 +224,7 @@ export function execCli(
     env: plan.env,
     encoding: "utf8",
     windowsHide: options?.windowsHide ?? true,
+    shell: false,
   }) as Promise<{ stdout: string; stderr: string }>;
 }
 
@@ -223,10 +237,11 @@ export function spawnCli(
   const cwd = typeof options?.cwd === "string" ? options.cwd : undefined;
   const plan = resolveCliPlan(binary, args, env, cwd, { directOnly: options?.directOnly });
   if (plan.kind === "win-cmd") {
-    return spawn("cmd.exe", ["/d", "/v:off", "/s", "/c", plan.cmdLine], {
+    return spawn(plan.file, ["/d", "/v:off", "/s", "/c", plan.cmdLine], {
       ...options,
       env: plan.env,
       windowsHide: options?.windowsHide ?? true,
+      shell: false,
       windowsVerbatimArguments: true,
     });
   }
@@ -234,6 +249,7 @@ export function spawnCli(
     ...options,
     env: plan.env,
     windowsHide: options?.windowsHide ?? true,
+    shell: false,
   });
 }
 
@@ -250,6 +266,7 @@ function versionProbePlan(
   // Some vendor launchers require setup in their batch file. This fallback is limited to the fixed probe.
   return {
     kind: "win-cmd",
+    file: windowsCommandInterpreter(),
     cmdLine: '""%HAOAGENT_CLI_VERSION_PATH%" --version"',
     env: { ...env, HAOAGENT_CLI_VERSION_PATH: binaryPath },
   };
@@ -313,16 +330,18 @@ export async function probeCliBinary(
     try {
       const { stdout, stderr } =
         plan.kind === "win-cmd"
-          ? await execFileAsync("cmd.exe", ["/d", "/v:off", "/s", "/c", '""%HAOAGENT_CLI_VERSION_PATH%" --version"'], {
+          ? await execFileAsync(plan.file, ["/d", "/v:off", "/s", "/c", plan.cmdLine], {
               env: plan.env,
               timeout,
               windowsHide: true,
+              shell: false,
               windowsVerbatimArguments: true,
             })
           : await execFileAsync(plan.file, plan.args, {
               env: plan.env,
               timeout,
               windowsHide: true,
+              shell: false,
             });
       const combined = (stdout || stderr).trim();
       const version =
