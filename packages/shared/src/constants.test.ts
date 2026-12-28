@@ -3,6 +3,7 @@ import {
   SHARED_SYSTEM_PROMPT_BASE,
   SHARED_SYSTEM_PROMPT_BASE_EN,
   buildSharedSystemPrompt,
+  buildTaskProgressPrompt,
 } from "./constants.js";
 
 const HAN_RE = /[\u4e00-\u9fff]/;
@@ -49,4 +50,49 @@ describe("buildSharedSystemPrompt", () => {
     // Stable prefix across repeated calls (cache friendly).
     expect(buildSharedSystemPrompt("en-US")).toBe(prompt);
   });
+});
+
+describe("buildTaskProgressPrompt", () => {
+  it.each([
+    ["claude-sdk", ["TaskCreate", "TaskUpdate", "TodoWrite"]],
+    ["codex-app", ["update_plan"]],
+    ["opencode", ["todowrite"]],
+    ["antigravity", ["update_steps"]],
+    ["dsh", ["todo_write"]],
+    ["acp", ["ACP"]],
+  ] as const)("returns bilingual guidance for %s", (runtimeType, tokens) => {
+    const zh = buildTaskProgressPrompt(runtimeType, "zh-CN");
+    const en = buildTaskProgressPrompt(runtimeType, "en-US");
+    expect(zh).toContain("## 任务进度展示");
+    expect(en).toContain("## Task Progress Tracking");
+    expect(en).not.toMatch(HAN_RE);
+    for (const token of tokens) {
+      expect(zh).toContain(token);
+      expect(en).toContain(token);
+    }
+    expect(zh).toContain("in_progress");
+    expect(en).toContain("in_progress");
+    expect(buildTaskProgressPrompt(runtimeType, "zh-CN")).toBe(zh);
+    expect(buildTaskProgressPrompt(runtimeType, "en-US")).toBe(en);
+  });
+
+  it("uses conditional wording for dsh/acp without hardcoding unsupported vendor tools", () => {
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      const acp = buildTaskProgressPrompt("acp", locale);
+      expect(acp).not.toContain("update_steps");
+      expect(acp).not.toContain("todowrite");
+      expect(acp).not.toContain("TaskCreate");
+      expect(acp).not.toContain("update_plan");
+    }
+    expect(buildTaskProgressPrompt("dsh", "zh-CN")).toContain("若当前会话提供");
+    expect(buildTaskProgressPrompt("dsh", "en-US")).toContain("If the current session provides");
+  });
+
+  it.each(["pi", "pty", "mock", undefined] as const)(
+    "omits task progress guidance for %s",
+    (runtimeType) => {
+      expect(buildTaskProgressPrompt(runtimeType, "zh-CN")).toBe("");
+      expect(buildTaskProgressPrompt(runtimeType, "en-US")).toBe("");
+    }
+  );
 });

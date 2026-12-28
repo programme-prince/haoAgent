@@ -33,14 +33,24 @@ export function extractTodoPlanSteps(
   return steps.length > 0 ? steps : undefined;
 }
 
+function normalizeTaskId(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed || undefined;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  return undefined;
+}
+
 function extractCreatedTaskId(result: unknown): string | undefined {
   if (!result) return undefined;
   if (typeof result === "object" && !Array.isArray(result)) {
     const obj = result as Record<string, unknown>;
     const task = obj.task as Record<string, unknown> | undefined;
-    if (typeof task?.id === "string" && task.id.trim()) return task.id.trim();
-    if (typeof obj.taskId === "string" && obj.taskId.trim()) return obj.taskId.trim();
-    if (typeof obj.id === "string" && obj.id.trim()) return obj.id.trim();
+    const id = normalizeTaskId(task?.id) ?? normalizeTaskId(obj.taskId) ?? normalizeTaskId(obj.id);
+    if (id) return id;
   }
   const text =
     typeof result === "string"
@@ -102,7 +112,7 @@ export class TodoPlanTracker {
     }
 
     if (/^taskupdate$/i.test(normalized)) {
-      const taskId = typeof input.taskId === "string" ? input.taskId.trim() : "";
+      const taskId = normalizeTaskId(input.taskId) ?? "";
       if (!taskId) return undefined;
       const status = typeof input.status === "string" ? input.status.trim() : undefined;
       if (status === "deleted") {
