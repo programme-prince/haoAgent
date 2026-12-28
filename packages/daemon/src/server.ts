@@ -774,6 +774,26 @@ function setLocalFileCors(req: IncomingMessage, res: ServerResponse): void {
   }
 }
 
+/**
+ * Strict whitelist for names placed into Content-Disposition or native save
+ * dialogs. ASCII-safe by construction: no control characters, separators,
+ * Windows-reserved device names, or trailing dots/spaces.
+ */
+export function isValidDownloadFilename(name: string): boolean {
+  if (!name || name.length > 200 || /^\.+$/.test(name)) return false;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(name)) return false;
+  if (/[/\\:]/.test(name) || name.includes("\0")) return false;
+  // Windows reserved device names, with or without an extension ("CON", "CON.txt").
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.[^.]*)?$/i.test(name.replace(/[\s.]+$/, ""))) return false;
+  return true;
+}
+
+/** RFC 6266/5987 attachment disposition with an ASCII fallback plus UTF-8 name. */
+function contentDispositionAttachment(name: string): string {
+  const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
 function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, fullPath: string, stat: fs.Stats, format: string) {
   if (!isWithinRealDir(root, fullPath, stat)) return sendError(res, req, 403, "workspace.outsideRoot");
   if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendError(res, req, 413, "server.documentTooLarge");
@@ -4714,6 +4734,67 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           tree,
           writable: channel.type === "dm" ? isWorkspaceEditable(channel, browseDir) : true,
         });
+      }
+
+      // ── 远程文件流式下载：仅限远程主机会话、桌面能力令牌与受控路径，按块转发不整读进内存 ──
+      const chFileDownloadMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/file\/download$/);
+      if (chFileDownloadMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(chFileDownloadMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
+        if (!channel.hostId) return sendError(res, req, 400, "server.workspaceRequired", undefined, resolveRequestLocale(req));
+        if (!ssh.authorized(req)) {
+          return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
+        }
+        const relPath = url.searchParams.get("path") || "";
+        const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
+        if (!remotePath) return sendError(res, req, 400, "file.invalidPath", undefined, resolveRequestLocale(req));
+        const downloadName = path.posix.basename(remotePath);
+        // Content-Disposition 里的文件名永远只来自 basename，且经严格字符白名单校验。
+        if (!downloadName || downloadName === "." || downloadName === ".." ||
+            !isValidDownloadFilename(downloadName)) {
+          return sendError(res, req, 400, "server.remoteDownloadNameInvalid", undefined, resolveRequestLocale(req));
+        }
+        try {
+          await ssh.withSftp(channel.hostId, async (sftp) => {
+            const rfs = createRemoteWorkspaceFs(sftp);
+            // 与预览一致：真实路径必须留在远程工作区根内，拒绝符号链接逃逸。
+            await assertRemotePathWithinRoot(rfs, channel.workspaceRoot, remotePath);
+            const stat = await rfs.lstat(remotePath);
+            if (stat.isSymbolicLink) throw new SshError("config", "无法直接下载符号链接");
+            if (!stat.isFile) throw new CodedError("server.previewNotAFile", undefined, 400);
+            res.writeHead(200, {
+              "Content-Type": "application/octet-stream",
+              "Content-Length": String(stat.size),
+              "X-Content-Type-Options": "nosniff",
+              "Cache-Control": "no-store",
+              "Content-Disposition": contentDispositionAttachment(downloadName),
+            });
+            // 客户端提前断开时立刻中止远端读取，避免悬挂的 SFTP 流。
+            let upstream: import("node:stream").Readable | undefined;
+            const abort = () => upstream?.destroy();
+            res.on("close", abort);
+            await new Promise<void>((resolve, reject) => {
+              const fail = (error: unknown) => {
+                res.off("close", abort);
+                if (!res.headersSent) reject(error);
+                else { res.destroy(); resolve(); }
+              };
+              const stream = sftp.createReadStream(remotePath, { autoClose: true });
+              upstream = stream;
+              stream.on("error", fail);
+              stream.on("end", () => { res.off("close", abort); resolve(); });
+              stream.pipe(res);
+            });
+          });
+          return;
+        } catch (error) {
+          if (res.headersSent) { res.destroy(); return; }
+          if (error instanceof CodedError) return sendError(res, req, error.statusCode, error.code, error.params, resolveRequestLocale(req));
+          if (error instanceof SshError) return sendJson(res, 400, { error: error.localizedMessage(resolveRequestLocale(req)) });
+          const detail = error instanceof Error ? error.message : "unknown";
+          return sendError(res, req, 400, "server.remoteDownloadFailed", { detail }, resolveRequestLocale(req));
+        }
       }
 
       const chFileRawMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/file\/raw$/);

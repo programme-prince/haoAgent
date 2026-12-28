@@ -26,6 +26,8 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
   sshDesktop?: () => SshDesktopAccess | undefined;
   icon?: string;
   terminalHost?: string;
+  /** Registers per-window IPC bridges (e.g. remote file download) on detached session windows. */
+  registerChildDownloads?: (win: BrowserWindow, entry: string) => void;
   persistence: TerminalBridgePersistenceOptions;
 }) {
   const children = new Map<string, Host>();
@@ -218,6 +220,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
       bind(next);
       changed();
       registerBrowserBridge(child, entry);
+      options.registerChildDownloads?.(child, entry);
       child.webContents.on("will-navigate", (e, url) => { if (url !== entry) e.preventDefault(); });
       child.webContents.setWindowOpenHandler(({ url }) => {
         if (/^https?:/.test(url)) void shell.openExternal(url);

@@ -28,6 +28,7 @@ import {
 import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerWorkspaceFileIpc } from "./workspace-ipc.js";
+import { registerDownloadFileIpc } from "./download-ipc.js";
 import { registerNotificationBridge } from "./notifications.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -900,6 +901,27 @@ async function createMainWindow(
     showItemInFolder: (fullPath) => shell.showItemInFolder(fullPath),
     openPath: (fullPath) => shell.openPath(fullPath),
   });
+  registerDownloadFileIpc(win.webContents.ipc, {
+    isTrustedFrame: (frame) => frame === win.webContents.mainFrame && frame?.url === entryUrl.href,
+    getLocale: getDesktopLocale,
+    saveDialogTitle: dtCurrent("dialog.saveRemoteFileTitle"),
+    showSaveDialog: async (options) => {
+      const result = await dialog.showSaveDialog(win, {
+        title: options.title,
+        defaultPath: options.defaultPath,
+      });
+      return result.canceled || !result.filePath ? null : result.filePath;
+    },
+    fetch: (url, token) => fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: "error",
+    }),
+    getCapability: () => {
+      if (!daemonProc?.connected) return null;
+      return sshAccess.get(daemonProc)?.control ?? null;
+    },
+    daemonBaseUrl: DAEMON_URL,
+  });
   win.on("close", event => {
     if (closeApproved) return;
     event.preventDefault();
@@ -930,6 +952,27 @@ async function createMainWindow(
     ? registerSessionWindows(win, entryUrl.href, {
         getDaemon: () => daemonProc, baseUrl: DAEMON_URL, icon: APP_ICON, terminalHost,
         sshDesktop: () => daemonProc?.connected ? sshAccess.get(daemonProc) : undefined,
+        registerChildDownloads: (child, childEntry) => registerDownloadFileIpc(child.webContents.ipc, {
+          isTrustedFrame: (frame) => frame === child.webContents.mainFrame && frame?.url === childEntry,
+          getLocale: getDesktopLocale,
+          saveDialogTitle: dtCurrent("dialog.saveRemoteFileTitle"),
+          showSaveDialog: async (options) => {
+            const result = await dialog.showSaveDialog(child, {
+              title: options.title,
+              defaultPath: options.defaultPath,
+            });
+            return result.canceled || !result.filePath ? null : result.filePath;
+          },
+          fetch: (url, token) => fetch(url, {
+            headers: { Authorization: `Bearer ${token}` },
+            redirect: "error",
+          }),
+          getCapability: () => {
+            if (!daemonProc?.connected) return null;
+            return sshAccess.get(daemonProc)?.control ?? null;
+          },
+          daemonBaseUrl: DAEMON_URL,
+        }),
         persistence: { stateDir: app.getPath("userData"), daemonPath: terminalDaemon },
       })
     : undefined;

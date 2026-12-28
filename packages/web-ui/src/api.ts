@@ -165,6 +165,25 @@ export function getChannelFileRawUrl(channelId: string, relPath: string, scope?:
   return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${scopeParam}`;
 }
 
+/** Streaming remote-file download endpoint; the desktop main process attaches the capability token. */
+export function getChannelFileDownloadUrl(channelId: string, relPath: string): string {
+  return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/download?path=${encodeURIComponent(relPath)}`;
+}
+
+export interface DownloadRemoteFileResult {
+  saved: boolean;
+  canceled?: boolean;
+  path?: string;
+}
+
+export function downloadRemoteFileBridge(): ((request: { url: string; defaultName: string }) => Promise<DownloadRemoteFileResult>) | undefined {
+  return (typeof window !== "undefined"
+    ? (window as unknown as {
+        __HAOAGENT_DOWNLOAD_REMOTE_FILE__?: (request: { url: string; defaultName: string }) => Promise<DownloadRemoteFileResult>;
+      }).__HAOAGENT_DOWNLOAD_REMOTE_FILE__
+    : undefined);
+}
+
 export function getBotFileRawUrl(botId: string, relPath: string): string {
   return `${getApiBase()}/api/v1/bots/${encodeURIComponent(botId)}/file/raw?path=${encodeURIComponent(relPath)}`;
 }

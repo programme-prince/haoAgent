@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { BotFileNode } from "@haoagent/shared";
 import type { FileTreeAction, FileTreeBatchAction } from "../api.js";
 import { dedupeNestedNodes } from "../file-tree-selection.js";
-import { IconTerminal, IconCopy, IconEdit, IconExternalLink, IconFile, IconFolder, IconTrash } from "../icons.js";
+import { IconTerminal, IconCopy, IconEdit, IconExternalLink, IconFile, IconFolder, IconTrash, IconDownload } from "../icons.js";
 
 export interface FileTreeMenuTarget {
   x: number;
@@ -13,7 +13,7 @@ export interface FileTreeMenuTarget {
   nodes?: BotFileNode[];
 }
 
-export function FileTreeMenu({ target, onClose, onAction, onBatchAction, onOpen, onCopy, onReveal, onTerminal, managed, isManaged, readOnly }: {
+export function FileTreeMenu({ target, onClose, onAction, onBatchAction, onOpen, onCopy, onReveal, onDownload, onTerminal, managed, isManaged, readOnly }: {
   readOnly?: boolean;
   target: FileTreeMenuTarget;
   onClose: () => void;
@@ -23,6 +23,8 @@ export function FileTreeMenu({ target, onClose, onAction, onBatchAction, onOpen,
   onCopy: (relative: boolean) => void;
   onTerminal?: () => void;
   onReveal?: () => void;
+  /** Present only for a single remote-host file; the caller decides availability. */
+  onDownload?: () => void;
   managed: boolean;
   isManaged?: (node: BotFileNode) => boolean;
 }) {
@@ -109,6 +111,7 @@ export function FileTreeMenu({ target, onClose, onAction, onBatchAction, onOpen,
           {action(t("fileTreeMenu.copyPath"), <IconCopy size={14} />, () => onCopy(false))}
           {node && action(t("fileTreeMenu.copyRelPath"), <IconCopy size={14} />, () => onCopy(true))}
           {node?.type === "file" && !managed && !readOnly && action(t("fileTreeMenu.duplicate"), <IconCopy size={14} />, () => onAction("duplicate"))}
+          {node?.type === "file" && onDownload && action(t("fileTreeMenu.downloadToLocal"), <IconDownload size={14} />, onDownload)}
           {onTerminal && action(t("fileTreeMenu.openTerminal"), <IconTerminal />, onTerminal)}
           {onReveal && action(t("fileTreeMenu.revealInExplorer"), <IconExternalLink size={14} />, onReveal)}
           {node && !managed && !readOnly && <>
