@@ -1,4 +1,4 @@
-import { ApiError, getApiBase, resolveApiErrorMessage, sshControlAccess } from "./api.js";
+import { ApiError, getApiBase, isDetachedChannelFileRead, resolveApiErrorMessage, sshControlAccess } from "./api.js";
 import { i18n, readLanguagePref, resolveLocale } from "./i18n/index.js";
 
 export async function fetchPreviewFile(url: string, options: RequestInit & { remote?: boolean } = {}): Promise<Response> {
@@ -6,20 +6,28 @@ export async function fetchPreviewFile(url: string, options: RequestInit & { rem
   let requestUrl = url;
   let request = init;
   if (remote) {
-    const target = new URL(url, getApiBase());
+    let target: URL;
+    try {
+      target = new URL(url, getApiBase());
+    } catch {
+      throw new Error(i18n.t("inspector:filePreview.readFailed"));
+    }
     // The desktop capability is only usable with the daemon's channel raw route.
     if (target.origin !== getApiBase() || target.username || target.password ||
-        !/^\/api\/v1\/channels\/[^/]+\/file\/raw$/.test(target.pathname)) {
+        !/^\/api\/v1\/channels\/[^/]+\/file\/raw$/.test(target.pathname) ||
+        (init.method && init.method.toUpperCase() !== "GET")) {
       throw new Error(i18n.t("inspector:filePreview.readFailed"));
     }
     const control = await sshControlAccess().catch(() => null);
     init.signal?.throwIfAborted();
-    if (!control) {
+    // The native host injects the capability for the detached window's own reads.
+    if (!control && !isDetachedChannelFileRead(target.pathname)) {
       const code = "server.remoteFilesReadDesktopOnly";
       throw new ApiError(403, resolveApiErrorMessage({ code }, 403), code);
     }
     const headers = new Headers(init.headers);
-    headers.set("Authorization", "Bearer " + control);
+    if (control) headers.set("Authorization", "Bearer " + control);
+    else headers.delete("Authorization");
     headers.set("X-HaoAgent-Locale", resolveLocale(readLanguagePref()));
     requestUrl = target.href;
     request = { ...init, headers, redirect: "error", cache: "no-store" };

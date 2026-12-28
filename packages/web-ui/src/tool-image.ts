@@ -97,7 +97,8 @@ export function resolveToolImage(rawPath: string | undefined, roots: ToolImageRo
   if (groupRel) {
     const [groupId, ...rest] = groupRel.split("/");
     if (groupId && rest.length > 0) {
-      return { url: getChannelFileRawUrl(groupId, rest.join("/")), name, path };
+      const groupScope = roots.remoteWorkspace && groupId === roots.channelId ? "group" : undefined;
+      return { url: getChannelFileRawUrl(groupId, rest.join("/"), groupScope), name, path };
     }
   }
 

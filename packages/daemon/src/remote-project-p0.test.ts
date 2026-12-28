@@ -185,9 +185,12 @@ describe("M2 remote project P0", () => {
     const bytes = Buffer.from("fixture contents");
     const sftp = {
       realpath: (target: string, cb: (error: null, path: string) => void) => cb(null, target),
-      stat: (_target: string, cb: (error: null, info: { size: number; mode: number; mtime: number }) => void) =>
-        cb(null, { size: bytes.length, mode: 0o100644, mtime: 0 }),
-      readFile: (_target: string, cb: (error: null, content: Buffer) => void) => cb(null, bytes),
+      stat: (target: string, cb: (error: null, info: { size: number; mode: number; mtime: number }) => void) =>
+        cb(null, { size: target.endsWith("/large.pdf") ? 51 * 1024 * 1024 : bytes.length, mode: 0o100644, mtime: 0 }),
+      readFile: (target: string, cb: (error: Error | null, content?: Buffer) => void) => {
+        if (target.endsWith("/denied.pdf")) return cb(new Error("SFTP fixture permission denied"));
+        cb(null, target.endsWith("/empty.pdf") ? Buffer.alloc(0) : bytes);
+      },
     } as unknown as SFTPWrapper;
     const withSftp = vi.spyOn(SshGateway.prototype, "withSftp").mockImplementation((_id, run) => run(sftp));
     try {
@@ -202,6 +205,36 @@ describe("M2 remote project P0", () => {
         expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
         expect(await response.text()).toBe(bytes.toString());
       }
+      const empty = await fetch(raw + "empty.pdf", { headers });
+      expect(empty.headers.get("Content-Length")).toBe("0");
+      expect(await empty.text()).toBe("");
+      for (const locale of ["zh-CN", "en-US"] as const) {
+        const localizedHeaders = { ...headers, "X-HaoAgent-Locale": locale };
+        const deniedRead = await fetch(raw + "denied.pdf", { headers: localizedHeaders });
+        expect(deniedRead.status).toBe(400);
+        expect(await deniedRead.json()).toMatchObject({
+          code: "server.remotePreviewReadFailed",
+          error: expect.stringContaining(locale === "zh-CN" ? "无法读取远程文件" : "Unable to read the remote file"),
+        });
+        const large = await fetch(`${file}?path=large.pdf`, { headers: localizedHeaders });
+        expect(large.status).toBe(413);
+        expect(await large.json()).toMatchObject({ code: "server.fileTooLargePreview" });
+      }
+      const uploaded = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ files: [{ name: "attached.pdf", dataBase64: Buffer.from("local attachment").toString("base64") }] }),
+      });
+      expect(uploaded.status).toBe(201);
+      const { attachments: [attachment] } = await uploaded.json();
+      expect(attachment.path).toBe("workspace/uploads/attached.pdf");
+      const localFile = await fetch(`${file}?path=${encodeURIComponent(attachment.path)}&scope=group`);
+      expect(localFile.status).toBe(200);
+      const localMetadata = await localFile.json();
+      expect(localMetadata).toMatchObject({ readonly: true, documentFormat: "pdf", rawUrl: expect.stringContaining("scope=group") });
+      const localRaw = await fetch(daemon.baseUrl + localMetadata.rawUrl);
+      expect(await localRaw.text()).toBe("local attachment");
+      expect((await fetch(raw + "SOUL.md&scope=group")).status).toBe(403);
     } finally {
       withSftp.mockRestore();
     }

@@ -1691,10 +1691,11 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     setActiveFileTabId(tabId);
   };
 
-  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" = "channel", line?: number) => {
+  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" | "group-attachment" = "channel", line?: number) => {
     saveVisibleChatScroll();
     if (!ownsSession(channel.id)) return host?.focus(channel.id);
-    const tabId = `${scope === "workspace" ? "wsfile" : "chfile"}:${channel.id}:${relPath}`;
+    const prefix = scope === "workspace" ? "wsfile" : scope === "group-attachment" ? "groupfile" : "chfile";
+    const tabId = `${prefix}:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     closeSettings();
     setWorkspaceView("chat");
@@ -3580,11 +3581,15 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 
   const messageAttachmentSource = (channelId: string, attachment: AttachmentRecord) => {
     const channel = channelMap.get(channelId);
-    // Unscoped DM attachments live in the local bot directory, including in SSH chats.
-    const botId = channel?.hostId && channel.type === "dm" && !attachment.scope ? channel.memberBotIds[0] : undefined;
-    return botId
-      ? { url: getBotFileRawUrl(botId, attachment.path), remote: false }
-      : { url: getChannelFileRawUrl(channelId, attachment.path, attachment.scope), remote: Boolean(channel?.hostId) };
+    // Unscoped uploads and delivered copies live with the local bot or group.
+    if (channel?.hostId && !attachment.scope) {
+      const botId = channel.type === "dm" ? channel.memberBotIds[0] : undefined;
+      return {
+        url: botId ? getBotFileRawUrl(botId, attachment.path) : getChannelFileRawUrl(channelId, attachment.path, "group"),
+        remote: false,
+      };
+    }
+    return { url: getChannelFileRawUrl(channelId, attachment.path, attachment.scope), remote: Boolean(channel?.hostId) };
   };
 
   const openMessageImageLightbox = (
@@ -7477,7 +7482,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                                           if (att.scope === "workspace") {
                                             void openChannelFileInCenter(activeChannel, att.path, true, "workspace");
                                           } else if (activeChannel.type === "group") {
-                                            void openChannelFileInCenter(activeChannel, att.path, true);
+                                            void openChannelFileInCenter(activeChannel, att.path, true, activeChannel.hostId ? "group-attachment" : "channel");
                                           } else if (activeDmBot) {
                                             void openFileInCenter(activeDmBot, att.path, true);
                                           }
@@ -7821,7 +7826,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                                           if (att.scope === "workspace") {
                                             void openChannelFileInCenter(activeChannel, att.path, true, "workspace");
                                           } else if (activeChannel.type === "group") {
-                                            void openChannelFileInCenter(activeChannel, att.path, true);
+                                            void openChannelFileInCenter(activeChannel, att.path, true, activeChannel.hostId ? "group-attachment" : "channel");
                                           } else if (activeDmBot) {
                                             void openFileInCenter(activeDmBot, att.path, true);
                                           }

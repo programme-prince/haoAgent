@@ -17,14 +17,18 @@ export default function DocumentPreview({ format, url, name, remote }: {
   format: DocumentFormat; url: string; name: string; remote?: boolean;
 }) {
   const { t } = useTranslation("inspector");
-  const { src, error } = useFilePreviewUrl(url, remote, format === "pdf" ? "application/pdf" : undefined);
+  const { src, error } = useFilePreviewUrl(format === "pdf" ? url : undefined, remote, "application/pdf");
+  if (format !== "pdf") {
+    return <OfficePreview key={`${format}:${url}:${Boolean(remote)}`} format={format} url={url} name={name} remote={remote} />;
+  }
   if (error) return <div className="file-pane-empty" role="alert">{error}</div>;
   if (!src) return <div className="file-pane-empty">{t("documentPreview.loading", { name })}</div>;
-  if (format === "pdf") return <iframe className="document-surface" title={name} src={`${src}#navpanes=0&view=FitH`} />;
-  return <OfficePreview key={`${format}:${src}`} format={format} url={src} name={name} />;
+  return <iframe className="document-surface" title={name} src={`${src}#navpanes=0&view=FitH`} />;
 }
 
-function OfficePreview({ format, url, name }: { format: Exclude<DocumentFormat, "pdf">; url: string; name: string }) {
+function OfficePreview({ format, url, name, remote }: {
+  format: Exclude<DocumentFormat, "pdf">; url: string; name: string; remote?: boolean;
+}) {
   const { t } = useTranslation("inspector");
   const [workbook, setWorkbook] = useState<ArrayBuffer>();
   const [frame, setFrame] = useState<Document | null>(null);
@@ -42,7 +46,7 @@ function OfficePreview({ format, url, name }: { format: Exclude<DocumentFormat, 
     const load = async () => {
       let bytes: ArrayBuffer;
       try {
-        const response = await fetchPreviewFile(url, { signal, cache: "no-store" });
+        const response = await fetchPreviewFile(url, { remote, signal, cache: "no-store" });
         bytes = await response.arrayBuffer();
       } catch (error) {
         if (!signal.aborted) setError(previewReadError(error));
@@ -87,7 +91,7 @@ function OfficePreview({ format, url, name }: { format: Exclude<DocumentFormat, 
       slides.current?.destroy();
       slides.current = null;
     };
-  }, [url, format, paged, frame]);
+  }, [url, remote, format, paged, frame]);
 
   useEffect(() => {
     if (!ready || !frame) return;

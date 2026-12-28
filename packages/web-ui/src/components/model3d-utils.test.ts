@@ -6,6 +6,7 @@ import {
   formatModelCount,
   formatModelFileSize,
   resolveModelRelativeAssetUrl,
+  resolveRemoteModelAssetUrl,
 } from "./model3d-utils.js";
 
 describe("model3d-utils", () => {
@@ -46,6 +47,18 @@ describe("model3d-utils", () => {
 
     const escaped = resolveModelRelativeAssetUrl(modelUrl, "%2E%2E/%2E%2E/outside.bin");
     expect(escaped).toBe("%2E%2E/%2E%2E/outside.bin");
+  });
+
+  it("keeps authorized glTF sidecars on the model's own daemon route", () => {
+    const root = "http://127.0.0.1:18790/api/v1/channels/";
+    const route = root + "ch_1/file/raw?path=";
+    const model = route + "fused%2Fscene.gltf&scope=workspace";
+    expect(resolveRemoteModelAssetUrl(model, route + "sidecar.bin&download=1"))
+      .toEqual({ url: route + "sidecar.bin&scope=workspace", remote: true });
+    expect(resolveRemoteModelAssetUrl(model, root + "ch_2/file/raw?path=sidecar.bin")).toBeUndefined();
+    expect(resolveRemoteModelAssetUrl(model, "../../escape.bin")).toBeUndefined();
+    expect(resolveRemoteModelAssetUrl(model, "https://example.test/sidecar.bin"))
+      .toEqual({ url: "https://example.test/sidecar.bin", remote: false });
   });
 
   it("formats file sizes, mesh counts, and dimensions cleanly", () => {

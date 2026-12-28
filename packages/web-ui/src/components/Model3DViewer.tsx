@@ -14,6 +14,7 @@ import {
   formatModelCount,
   formatModelFileSize,
   resolveModelRelativeAssetUrl,
+  resolveRemoteModelAssetUrl,
   type CameraFit,
   type Model3dFormat,
 } from "./model3d-utils.js";
@@ -336,8 +337,16 @@ export default function Model3DViewer(props: {
         if (props.format === "glb" || props.format === "gltf") {
           const manager = new THREE.LoadingManager();
           manager.setURLModifier((requestedUrl) => {
+            if (props.remote) {
+              const asset = resolveRemoteModelAssetUrl(props.url, requestedUrl);
+              if (asset?.remote) {
+                const src = assetUrls.get(asset.url);
+                if (src) return src;
+              } else if (asset) return asset.url;
+              throw new Error(t("filePreview.readFailed"));
+            }
             const resolved = resolveModelRelativeAssetUrl(props.url, requestedUrl);
-            return assetUrls.get(resolved) ?? resolved;
+            return resolved;
           });
           const loader = new GLTFLoader(manager);
           loader.setMeshoptDecoder(MeshoptDecoder);
@@ -353,8 +362,12 @@ export default function Model3DViewer(props: {
                 const urls = new Set<string>();
                 for (const entry of [...(buffers ?? []), ...(images ?? [])]) {
                   if (typeof entry?.uri !== "string") continue;
-                  const resolved = resolveModelRelativeAssetUrl(props.url, entry.uri);
-                  if (resolved !== entry.uri) urls.add(resolved);
+                  const asset = resolveRemoteModelAssetUrl(props.url, entry.uri);
+                  if (!asset) {
+                    assetReadError = t("filePreview.readFailed");
+                    throw new Error(assetReadError);
+                  }
+                  if (asset.remote) urls.add(asset.url);
                 }
                 await Promise.all([...urls].map(async (url) => {
                   try {

@@ -15,7 +15,7 @@ const render = (node: ReactNode) => flushSync(() => root.render(node));
 const documentPreview = (name: string, format: DocumentFormat, remote = true) =>
   render(<DocumentPreview name={name} format={format} url={raw(name)} remote={remote} />);
 const iframe = () => container.querySelector("iframe");
-const frameText = () => iframe()?.contentDocument?.body.textContent;
+const frameText = () => iframe()?.contentDocument?.body?.textContent;
 const requested = async (path: string) => (await (await fetch(`/seen?path=${path}`)).text()) === "true";
 const revoked = new Set<string>();
 const revoke = URL.revokeObjectURL.bind(URL);
@@ -62,6 +62,10 @@ async function run() {
   await waitFor("Excel cell", () => container.querySelector(".doc-sheet td")?.textContent === "Remote Excel fixture");
   documentPreview("legacy.xls", "xls");
   await waitFor("legacy Excel cell", () => container.querySelector(".doc-sheet td")?.textContent === "Remote Excel fixture");
+
+  documentPreview("unreadable.docx", "docx");
+  await waitFor("localized remote read error", () => container.querySelector('[role="alert"]')?.textContent ===
+    i18n.t("errors:server.remotePreviewReadFailed"));
 
   for (const format of ["pdf", "docx"] as const) {
     await i18n.changeLanguage(format === "pdf" ? "en-US" : "zh-CN");

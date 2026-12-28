@@ -57,7 +57,7 @@ describe("raw file preview requests", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the main-window message if a detached window has no capability", async () => {
+  it("shows the desktop-only error outside an authorized desktop session", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("window", { __HAOAGENT_TERMINAL__: { sshControl: async () => null } });
@@ -65,6 +65,24 @@ describe("raw file preview requests", () => {
       status: 403, code: desktopOnly, message: "请通过本机桌面主窗口访问远程项目文件",
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("uses the native authorization path only for the detached window's own read", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response("fixture"));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("window", {
+      __HAOAGENT_WINDOW__: { channelId: "ssh-session" },
+      __HAOAGENT_TERMINAL__: { sshControl: async () => null },
+    });
+    await expect(fetchPreviewFile(url, { remote: true })).resolves.toMatchObject({ ok: true });
+    const [, options] = fetchMock.mock.calls[0]!;
+    expect(options).toMatchObject({ redirect: "error", cache: "no-store" });
+    expect(new Headers(options.headers).has("Authorization")).toBe(false);
+    expect(new Headers(options.headers).has("X-HaoAgent-Locale")).toBe(true);
+    await expect(fetchPreviewFile(url.replace("ssh-session", "different-session"), { remote: true }))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(fetchPreviewFile(url, { method: "PUT", remote: true })).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not send a request if the preview closes while SSH capability lookup is pending", async () => {

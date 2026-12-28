@@ -86,7 +86,6 @@ it("renders authorized SSH document previews and cleans up on file switches", as
     ["sheet.xlsx", ["application/octet-stream", fixtures.xlsx]],
     ["legacy.xls", ["application/octet-stream", fixtures.xls]],
     ["broken.docx", ["application/octet-stream", "not a Word document"]],
-    ["models/scene.gltf", ["model/gltf+json", JSON.stringify(model)]],
     ["models/triangle.bin", ["application/octet-stream", Buffer.from(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0).buffer)]],
     ["models/pixel.png", ["image/png", png]],
   ]);
@@ -114,8 +113,14 @@ it("renders authorized SSH document previews and cleans up on file switches", as
         res.writeHead(403, { "Content-Type": "application/json" }).end(JSON.stringify({
           code: "server.remoteFilesReadDesktopOnly", error: "Daemon authorization rejected",
         }));
+      } else if (path === "unreadable.docx") {
+        res.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({
+          code: "server.remotePreviewReadFailed",
+        }));
       } else if (path !== "slow.pdf") {
-        const resource = resources.get(path);
+        const resource = path === "models/scene.gltf" ? ["model/gltf+json", JSON.stringify({
+          ...model, images: [{ uri: `http://${req.headers.host}${rawRoute}?path=models%2Fpixel.png` }],
+        })] as const : resources.get(path);
         if (resource) res.writeHead(200, { "Content-Type": resource[0] }).end(resource[1]);
         else res.writeHead(404).end();
       }
@@ -152,8 +157,9 @@ it("renders authorized SSH document previews and cleans up on file switches", as
     browser.once("error", error => finish(error.message));
     browser.once("exit", code => finish(`Chromium exited with code ${code}`));
     expect(await result).toBe("ok");
-    expect(requests).toEqual(expect.arrayContaining([...resources.keys(), "denied.pdf", "denied.docx", "slow.pdf"]
+    expect(requests).toEqual(expect.arrayContaining([...resources.keys(), "models/scene.gltf", "denied.pdf", "denied.docx", "unreadable.docx", "slow.pdf"]
       .map(path => ({ path, authorized: path !== "local.pdf" }))));
+    expect(requests.filter(request => request.path === "models/pixel.png")).toHaveLength(2);
     expect(requests.filter(request => !request.authorized).every(request => request.path === "local.pdf")).toBe(true);
   } finally {
     clearTimeout(timeout);
