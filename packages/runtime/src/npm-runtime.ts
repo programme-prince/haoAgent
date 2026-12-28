@@ -3,7 +3,7 @@ import { accessSync, constants, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { executableEnvValue, locateLocalExecutables, mergePathLists } from "@haoagent/shared/local-executable";
-import { withoutElectronRunAsNode } from "./shared/process.js";
+import { windowsCommandInterpreter, withoutElectronRunAsNode } from "./shared/process.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -75,9 +75,11 @@ function windowsNpmShim(npm: NpmCommand, args: string[]) {
     env[`${argPrefix}${index}`] = value + value.slice(end);
   }
   const refs = Array.from({ length: values.length }, (_, index) => `"%${argPrefix}${index}%"`);
-  const systemRoot = executableEnvValue(process.env, "SystemRoot", true);
-  const executable = systemRoot && path.isAbsolute(systemRoot) ? path.join(systemRoot, "System32", "cmd.exe") : "cmd.exe";
-  return { executable, commandArgs: ["/d", "/v:off", "/s", "/c", `"${refs.join(" ")}"`], env };
+  return {
+    executable: windowsCommandInterpreter(),
+    commandArgs: ["/d", "/v:off", "/s", "/c", `"${refs.join(" ")}"`],
+    env,
+  };
 }
 
 export function execNpm(npm: NpmCommand, args: string[]) {

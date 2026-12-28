@@ -66,9 +66,10 @@ describe("resolveCliCommand", () => {
 
     const res = resolveCliCommand(shim, ["val with & | < > ^ ()"], {
       ...process.env,
-      ComSpec: path.join(tmp, "evil-comspec.exe"),
+      ComSpec: path.join(tmp, "custom-comspec.exe"),
+      SystemRoot: tmp,
     });
-    expect(res.file).toBe("cmd.exe");
+    expect(res.file).toBe(path.join(process.env.SystemRoot!, "System32", "cmd.exe"));
     expect(res.windowsVerbatimArguments).toBe(true);
     expect(res.env.HAOAGENT_CLI_CMD).toBe(shim);
     expect(res.env.HAOAGENT_CLI_ARG_0).toBe("val with & | < > ^ ()");
@@ -76,6 +77,24 @@ describe("resolveCliCommand", () => {
 
     expect(() => resolveCliCommand(shim, ["bad%arg"], process.env)).toThrow();
     expect(() => resolveCliCommand(shim, ['bad"arg'], process.env)).toThrow();
+  });
+
+  it.skipIf(process.platform !== "win32")("uses windir when SystemRoot is missing and never searches PATH for cmd.exe", () => {
+    const shim = path.join(tmp, "custom.cmd");
+    fs.writeFileSync(shim, "@echo off\r\necho fixture\r\n");
+    const systemRootKey = Object.keys(process.env).find(key => key.toLowerCase() === "systemroot") ?? "SystemRoot";
+    const windirKey = Object.keys(process.env).find(key => key.toLowerCase() === "windir") ?? "windir";
+    const systemRoot = process.env[systemRootKey]!;
+    const env = { PATH: tmp };
+    try {
+      vi.stubEnv(systemRootKey, undefined);
+      vi.stubEnv(windirKey, systemRoot);
+      expect(resolveCliCommand(shim, [], env).file).toBe(path.join(systemRoot, "System32", "cmd.exe"));
+      vi.stubEnv(windirKey, undefined);
+      expect(() => resolveCliCommand(shim, [], env)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
