@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isBinaryMissingError,
   isProbeTimeoutError,
@@ -104,7 +104,7 @@ describe("probeCliBinary retry and error classification", () => {
           `const marker = ${JSON.stringify(marker)};`,
           "if (!fs.existsSync(marker)) {",
           "  fs.writeFileSync(marker, '1');",
-          "  setTimeout(() => process.exit(0), 5000);",
+          "  setInterval(() => {}, 1000);",
           "} else {",
           "  console.log('fixture-2.0.0');",
           "}",
@@ -112,23 +112,32 @@ describe("probeCliBinary retry and error classification", () => {
       );
       const bin = process.platform === "win32" ? path.join(dir, "slow-once.cmd") : path.join(dir, "slow-once");
       if (process.platform === "win32") {
-        fs.writeFileSync(bin, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+        fs.writeFileSync(bin, '@echo off\r\nnode "%~dp0\\slow-once.cjs" %*\r\n');
       } else {
         fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
       }
-      const res = await probeCliBinary(bin, { versionTimeoutMs: 1200, retryDelayMs: 20 });
+      const res = await probeCliBinary(bin, {
+        env: { ...process.env, PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter) },
+        versionTimeoutMs: 3000,
+        retryDelayMs: 20,
+      });
       expect(res.version).toBe("fixture-2.0.0");
       expect(fs.existsSync(marker)).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 10_000);
 
   it("does not retry when binary does not exist (ENOENT)", async () => {
-    const start = Date.now();
-    await expect(
-      probeCliBinary("__haoagent_missing_binary_xyz__", { versionTimeoutMs: 500, retryDelayMs: 1000 })
-    ).rejects.toThrow();
-    expect(Date.now() - start).toBeLessThan(900);
+    const missing = path.join(os.tmpdir(), "__haoagent_missing_binary_xyz__");
+    const retryDelayMs = 123;
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await expect(probeCliBinary(missing, { versionTimeoutMs: 500, retryDelayMs }))
+        .rejects.toMatchObject({ code: "ENOENT" });
+      expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.any(Function), retryDelayMs);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
   });
 });
