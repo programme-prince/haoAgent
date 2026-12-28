@@ -26,6 +26,7 @@ import os from "node:os";
 import path from "node:path";
 import { containsDirectory, getGitUserIdentity, listRegisteredWorktrees, removeWorktree, resolveWorktree } from "./git-workspace.js";
 import type { HistoryRestoreBinding } from "../agent-history/service.js";
+import { isInternalHistoryBinding, recordTransientInternalRuntime } from "../agent-history/internal.js";
 import { canonicalDirectory } from "../agent-history/paths.js";
 import { resolveHistoryHome } from "../agent-history/sources.js";
 import { stripTrailingNoReply } from "./no-reply.js";
@@ -1027,6 +1028,9 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   linkAgentHistory(projectId: string, botId: string, history: HistoryRestoreBinding): ChannelRecord {
+    if (isInternalHistoryBinding(this.db, history.id, history.runtimeType, history.providerSessionId)) {
+      throw new CodedError("agentHistory.internalSession", undefined, 409);
+    }
     const link = this.db.prepare("SELECT channel_id FROM external_agent_session_links WHERE external_session_id=?").get(history.id);
     if (link) {
       const channel = this.getChannel(String(link.channel_id));
@@ -4838,6 +4842,8 @@ export class CollabEngine implements HubBackendBridge {
           currentExternalSessionId = ev.externalSessionId;
           if (shouldPersistRuntimeSession) {
             this.saveRuntimeSession(bot.id, params.channel.id, runtimeType, ev.externalSessionId, cwd);
+          } else {
+            recordTransientInternalRuntime(this.db, params.channel.id, runtimeType, ev.externalSessionId);
           }
         } else if (ev.type === "usage") {
           const { input, output, cached, cacheWrite, costUsd, model } = ev.usage;

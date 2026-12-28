@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 import { DEFAULT_FEISHU_ACCOUNT_ID } from "@haoagent/shared";
+import { installInternalHistoryTracking } from "../agent-history/internal.js";
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as {
@@ -92,6 +93,7 @@ CREATE TABLE IF NOT EXISTS external_agent_sessions (
     updated_at TEXT NOT NULL,
     message_count INTEGER NOT NULL,
     total_tokens INTEGER,
+    internal INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (source_path, id)
 );
 CREATE INDEX IF NOT EXISTS external_agent_session_id ON external_agent_sessions(id);
@@ -554,6 +556,9 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   if (!db.prepare("PRAGMA table_info(external_agent_session_links)").all().some(column => column.name === "cutoff_message_count")) {
     db.exec("ALTER TABLE external_agent_session_links ADD COLUMN cutoff_message_count INTEGER");
   }
+  if (!db.prepare("PRAGMA table_info(external_agent_sessions)").all().some(column => column.name === "internal")) {
+    db.exec("ALTER TABLE external_agent_sessions ADD COLUMN internal INTEGER NOT NULL DEFAULT 0");
+  }
   db.exec("CREATE INDEX IF NOT EXISTS idx_runtime_sessions_external ON runtime_sessions(runtime_type, external_session_id, status)");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_work_item_github_issue ON work_items(github_issue_url) WHERE github_issue_url IS NOT NULL");
   if (!db.prepare("PRAGMA table_info(projects)").all().some(column => column.name === "preferences")) {
@@ -639,6 +644,7 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_channels_source_group
     ON channels(source_group_id) WHERE source_group_id IS NOT NULL;`);
+  installInternalHistoryTracking(db);
   // Safe incremental migration for existing dm_session_settings tables
   const sessionCols = (
     db.prepare("PRAGMA table_info(dm_session_settings)").all() as Array<{ name: string }>

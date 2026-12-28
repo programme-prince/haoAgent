@@ -179,6 +179,7 @@
     { "match": "无法读取原始会话记录，请检查 Harness 目录、文件权限和版本。", "key": "errors:agentHistory.transcriptUnreadable" },
     { "match": "扫描完成后可以清除索引。", "key": "errors:agentHistory.scanInProgress" },
     { "match": "本机会话只能恢复到本机项目。", "key": "errors:agentHistory.localRestoreOnly" },
+    { "match": "这是 haoAgent 的内部会话，无法作为项目会话恢复。", "key": "errors:agentHistory.internalSession" },
     { "match": "该会话没有绑定到当前项目的有效工作目录，请刷新索引。", "key": "errors:agentHistory.cwdUnavailable" },
     { "match": "原工作目录已变化，请重新扫描。", "key": "errors:agentHistory.cwdChanged" },
     { "match": "请在会话原来的项目工作树中恢复。", "key": "errors:agentHistory.originalWorktree" },
