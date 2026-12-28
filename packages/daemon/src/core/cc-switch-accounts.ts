@@ -2,7 +2,20 @@ import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { parseCodexProviderSettings } from "@haoagent/runtime";
 import { CodedError, type CcSwitchProviderSummary, type ImportCcSwitchProviderInput } from "@haoagent/shared";
-import { normalizeCustomBaseUrl, type StoredCustomApiConfig } from "./ai-account-custom-api.js";
+
+interface StoredCustomApiConfig {
+  baseUrl: string;
+  apiKey: string;
+  defaultModel: string | null;
+  claudeAuthMode?: "auth-token" | "api-key";
+  codexWireApi?: "responses" | "chat";
+}
+
+function normalizeCustomBaseUrl(raw: string): string {
+  let out = raw.trim();
+  while (out.endsWith("/")) out = out.slice(0, -1);
+  return out;
+}
 
 type JsonObject = Record<string, unknown>;
 type SupportedEngine = NonNullable<CcSwitchProviderSummary["provider"]>;

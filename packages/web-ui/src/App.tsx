@@ -2928,17 +2928,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         setAutomationsRefreshSignal((n) => n + 1);
       } else if (ev.type === "accounts.updated") {
         window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", { detail: ev }));
-        if (
-          ev.reason === "auto-switch" ||
-          ev.reason === "selected" ||
-          ev.reason === "login-completed" ||
-          ev.reason === "custom-api-created" ||
-          ev.reason === "custom-api-updated" ||
-          ev.reason === "imported" ||
-          ev.reason === "removed" ||
-          ev.reason === "external" ||
-          ev.reason === "system-write"
-        ) {
+        if (ev.reason === "external" || ev.reason === "system-write") {
           void refreshRuntimes(false, ev.provider ? [ev.provider] : undefined);
         }
       } else if (ev.type === "group.digest.updated") {

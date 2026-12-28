@@ -270,6 +270,7 @@
     "openCodeDefaultCredsEmpty": "系统默认 OpenCode 凭证为空，无法导入。",
     "thirdPartyApiUnsupported": "{{provider}} 暂不支持第三方 API 接入",
     "aiAccountNotFound": "未找到指定的 AI 账户",
+    "aiAccountsReadOnly": "haoAgent 不再支持应用内切换或管理 AI 账户。请在 cc-switch 或 magpie 中切换，haoAgent 会自动识别。",
     "officialAccountNotEditable": "该账户为官方登录账户，不能按第三方 API 配置编辑",
     "apiKeyRequired": "请填写 API Key",
     "ccSwitchMissing": "未找到 cc-switch 数据库。",

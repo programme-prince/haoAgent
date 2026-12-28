@@ -394,8 +394,8 @@ export function formatAgentQuotaToolOutput(params: AgentQuotaToolOutputParams): 
   );
   lines.push(
     isEn
-      ? `Auto-switch: ${safe.autoSwitchEnabled ? "on" : "off"} · Read-only snapshot; contains no keys or local paths`
-      : `自动切换：${safe.autoSwitchEnabled ? "开启" : "关闭"} · 数据为只读快照，不含任何密钥或本机路径`
+      ? "Read-only snapshot (switch accounts in cc-switch or magpie) · contains no keys or local paths"
+      : "只读快照（请在 cc-switch 或 magpie 中切换账户），不含任何密钥或本机路径"
   );
   lines.push("");
 
@@ -429,11 +429,11 @@ export function formatAgentQuotaToolOutput(params: AgentQuotaToolOutputParams): 
     if (isEn) {
       lines.push(
         params.providerFilter
-          ? `${scope} has no configured AI accounts or logins. Sign in or import accounts under Settings → AI Accounts.`
-          : "No AI accounts or logins are configured locally for any runtime. Sign in or import accounts under Settings → AI Accounts."
+          ? `${scope} has no configured AI accounts or logins. Switch or sign in using cc-switch, magpie, or the provider CLI.`
+          : "No AI accounts or logins are configured locally for any runtime. Switch or sign in using cc-switch, magpie, or the provider CLI."
       );
     } else {
-      lines.push(`${params.providerFilter ? `${scope} ` : "当前本机"}尚未配置任何 AI 账户或已登录凭证。请在桌面端「设置 → AI 账户」中登录或导入账号后重试。`);
+      lines.push(`${params.providerFilter ? `${scope} ` : "当前本机"}尚未检测到已配置的 AI 账户或登录凭证。请先在 cc-switch、magpie 或对应 CLI 中登录或切换账户。`);
     }
     lines.push("");
   }

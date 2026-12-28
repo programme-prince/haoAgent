@@ -77,6 +77,7 @@ describe("daemon compat localization", () => {
     expect(localizeRuntimeDescription("pi", "raw")).not.toMatch(/[\u4e00-\u9fff]/);
     expect(localizeRuntimeDisplayName("acp", "raw")).toBe("ACP Agent");
     expect(localizeProviderSubtitle("codex-app", "raw")).toContain("CODEX_HOME");
+    expect(localizeProviderSubtitle("codex-app", "raw")).toContain("Read-only");
     expect(localizeProviderSubtitle("codex-app", "raw")).not.toMatch(/[\u4e00-\u9fff]/);
   });
 

@@ -78,7 +78,6 @@ import {
   botMemoryScope,
   validRemoteCwd,
   type AnswerWorkItemInput,
-  type AiAccountModelSyncSummary,
   type AiAccountProvider,
   type ApprovalPolicy,
   type CreateBotSessionInput,
@@ -163,8 +162,8 @@ import type {
 } from "@haoagent/hub-mcp";
 import { detectSensitiveMemory, inferPrivacyLabel, redactSensitiveText, type BotMemoryStore } from "@haoagent/memory";
 import { ConversationSearchIndex, type ConversationSearchOptions } from "./conversation-search.js";
-import { detectRateLimitError, getCachedDshModels, type RuntimeManager, type RuntimeSession } from "@haoagent/runtime";
-import { isAiAccountProvider, type AiAccountStore, type FailoverResult } from "./ai-account-store.js";
+import { getCachedDshModels, type RuntimeManager, type RuntimeSession } from "@haoagent/runtime";
+import { isAiAccountProvider, type AiAccountStore } from "./ai-account-store.js";
 import { formatAgentQuotaToolOutput } from "./ai-account-quota-tool.js";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
@@ -599,214 +598,17 @@ export class CollabEngine implements HubBackendBridge {
     { reason: string; kind: "network" | "region"; failedAtMs: number; untilMs: number }
   >();
   private readonly runtimeLastSuccessAtMs = new Map<InteractiveRuntimeType, number>();
-  private readonly pendingModelVerification = new Set<AiAccountProvider>();
-  private onAccountChanged?: (provider: AiAccountProvider, reason: string) => AiAccountModelSyncSummary | void;
-  private onVerifyAccountModels?: (
-    provider: AiAccountProvider,
-    timeoutMs: number
-  ) => Promise<readonly RuntimeModelOption[] | null>;
-
-  setAccountChangeHandler(
-    handler?: (provider: AiAccountProvider, reason: string) => AiAccountModelSyncSummary | void
-  ): void {
-    this.onAccountChanged = handler;
-  }
-
-  setAccountModelsVerifier(
-    verifier?: (
-      provider: AiAccountProvider,
-      timeoutMs: number
-    ) => Promise<readonly RuntimeModelOption[] | null>
-  ): void {
-    this.onVerifyAccountModels = verifier;
-  }
-
-  markAccountModelsPending(provider: AiAccountProvider): void {
-    this.pendingModelVerification.add(provider);
-  }
-
-  clearAccountModelsPending(provider: AiAccountProvider): void {
-    this.pendingModelVerification.delete(provider);
-  }
 
   /**
-   * Reconciles persisted Bot and DM session model overrides for a provider after
-   * an account switch or catalog refresh.
-   * - Compatible models (present in knownModelIds) are preserved verbatim.
-   * - Incompatible models (or any model when forceReset is true) are reset to null/undefined
-   *   so Bots and sessions follow the active account's default model.
-   * - Reasoning effort is adapted using resolveReasoningEffortForModel when catalog metadata
-   *   is available, or cleared on forceReset when no catalog is available yet.
-   * - Never interrupts an already-running turn; changes take effect from the next message.
+   * Fast, synchronous, read-only model resolution against the current external
+   * account (cc-switch / magpie / system default).
+   * - Never scans or bulk-updates historical sessions (`dm_session_settings`).
+   * - Never blocks on network calls or subprocess probes.
+   * - If the resolved model is absent from the active external account's known
+   *   models, falls back to the external account default for this turn and
+   *   performs at most a single lightweight correction on the affected Bot.
    */
-  reconcileModelsForProvider(
-    provider: AiAccountProvider,
-    options: {
-      knownModelIds?: readonly string[];
-      quickModels?: readonly RuntimeModelOption[];
-      forceReset?: boolean;
-      catalogReady?: boolean;
-      fallbackDefaultModel?: string | null;
-    } = {}
-  ): AiAccountModelSyncSummary {
-    const knownSet =
-      options.knownModelIds && options.knownModelIds.length > 0
-        ? new Set(options.knownModelIds.map((m) => m.trim()).filter(Boolean))
-        : null;
-    const forceReset = options.forceReset === true;
-    const models = options.quickModels ?? [];
-    const defaultModelOption =
-      models.find((m) => m.isDefault) ?? (models.length > 0 ? models[0] : undefined);
-    const shouldCheckModel = (rawModel: string | null | undefined): boolean => {
-      const trimmed = rawModel?.trim();
-      if (!trimmed) return false;
-      if (forceReset) return true;
-      if (knownSet) return !knownSet.has(trimmed);
-      return false;
-    };
-    const reconcileEffort = (
-      currentEffort: ReasoningEffort | undefined
-    ): ReasoningEffort | undefined => {
-      if (!currentEffort) return undefined;
-      if (defaultModelOption) {
-        return resolveReasoningEffortForModel(defaultModelOption, provider, currentEffort);
-      }
-      if (forceReset) return undefined;
-      return currentEffort;
-    };
-
-    const hasExplicitEffortCaps = (opt: RuntimeModelOption | undefined): boolean =>
-      Boolean(
-        opt &&
-          (opt.reasoningEffortOptions !== undefined || opt.reasoningEfforts !== undefined)
-      );
-    const botIds: string[] = [];
-    for (const bot of this.botRegistry.listBots()) {
-      if (bot.runtimeType !== provider) continue;
-      const modelInvalid = shouldCheckModel(bot.runtimeConfig.model);
-      if (modelInvalid) {
-        const { model: _dropModel, reasoningEffort: prevEffort, ...restConfig } = bot.runtimeConfig;
-        const nextEffort = reconcileEffort(prevEffort);
-        const nextRuntimeConfig: BotConfig["runtimeConfig"] = {
-          ...restConfig,
-          ...(nextEffort ? { reasoningEffort: nextEffort } : {}),
-        };
-        const updated = this.botRegistry.updateBot(bot.id, { runtimeConfig: nextRuntimeConfig });
-        if (updated) {
-          botIds.push(updated.id);
-          this.eventBus.emit("*", "bot-update", { type: "bot.updated", bot: updated });
-        }
-        continue;
-      }
-      // Also adapt reasoningEffort once the active model's explicit capabilities arrive
-      // (for example, when model was cleared at switch time while the quick stub lacked effort caps).
-      const prevEffort = bot.runtimeConfig.reasoningEffort;
-      if (!prevEffort) continue;
-      const trimmedModel = bot.runtimeConfig.model?.trim();
-      const targetModelOpt = trimmedModel
-        ? models.find((m) => m.id === trimmedModel)
-        : defaultModelOption;
-      if (!hasExplicitEffortCaps(targetModelOpt)) continue;
-      const nextEffort = resolveReasoningEffortForModel(targetModelOpt, provider, prevEffort);
-      if (nextEffort === prevEffort) continue;
-      const { reasoningEffort: _dropEffort, ...restConfig } = bot.runtimeConfig;
-      const nextRuntimeConfig: BotConfig["runtimeConfig"] = {
-        ...restConfig,
-        ...(nextEffort ? { reasoningEffort: nextEffort } : {}),
-      };
-      const updated = this.botRegistry.updateBot(bot.id, { runtimeConfig: nextRuntimeConfig });
-      if (updated) {
-        botIds.push(updated.id);
-        this.eventBus.emit("*", "bot-update", { type: "bot.updated", bot: updated });
-      }
-    }
-
-    const channelIds: string[] = [];
-    const rows = this.db
-      .prepare(
-        `SELECT d.channel_id, d.model, d.reasoning_effort, d.orchestrator_json,
-                d.remote_execution_mode, COALESCE(d.runtime_type, b.runtime_type) AS effective_runtime
-         FROM dm_session_settings d
-         JOIN channels c ON c.id = d.channel_id
-         JOIN channel_members cm ON cm.channel_id = c.id
-         JOIN bots b ON b.id = cm.bot_id
-         WHERE c.type = 'dm'
-           AND COALESCE(d.runtime_type, b.runtime_type) = ?
-           AND (
-             (d.model IS NOT NULL AND TRIM(d.model) != '')
-             OR (d.reasoning_effort IS NOT NULL AND TRIM(d.reasoning_effort) != '')
-           )
-           AND COALESCE(d.remote_execution_mode, 'local-proxy') != 'remote-cli'`
-      )
-      .all(provider) as Array<{
-        channel_id: string;
-        model: string | null;
-        reasoning_effort: ReasoningEffort | null;
-        orchestrator_json: string | null;
-        remote_execution_mode: string | null;
-        effective_runtime: string;
-      }>;
-
-    const seenChannels = new Set<string>();
-    for (const row of rows) {
-      if (seenChannels.has(row.channel_id)) continue;
-      seenChannels.add(row.channel_id);
-      if (shouldCheckModel(row.model)) {
-        const nextEffort = row.orchestrator_json
-          ? undefined
-          : reconcileEffort(row.reasoning_effort ?? undefined);
-        this.db
-          .prepare(
-            "UPDATE dm_session_settings SET model = NULL, reasoning_effort = ?, orchestrator_json = NULL WHERE channel_id = ?"
-          )
-          .run(nextEffort ?? null, row.channel_id);
-        const updatedChannel = this.getChannel(row.channel_id);
-        if (updatedChannel) {
-          channelIds.push(updatedChannel.id);
-          this.eventBus.emit(updatedChannel.id, "channel-update", {
-            type: "channel.updated",
-            channel: updatedChannel,
-          });
-        }
-        continue;
-      }
-      if (row.orchestrator_json || !row.reasoning_effort) continue;
-      const trimmedModel = row.model?.trim();
-      const targetModelOpt = trimmedModel
-        ? models.find((m) => m.id === trimmedModel)
-        : defaultModelOption;
-      if (!hasExplicitEffortCaps(targetModelOpt)) continue;
-      const nextEffort = resolveReasoningEffortForModel(
-        targetModelOpt,
-        provider,
-        row.reasoning_effort
-      );
-      if (nextEffort === row.reasoning_effort) continue;
-      this.db
-        .prepare("UPDATE dm_session_settings SET reasoning_effort = ? WHERE channel_id = ?")
-        .run(nextEffort ?? null, row.channel_id);
-      const updatedChannel = this.getChannel(row.channel_id);
-      if (updatedChannel) {
-        channelIds.push(updatedChannel.id);
-        this.eventBus.emit(updatedChannel.id, "channel-update", {
-          type: "channel.updated",
-          channel: updatedChannel,
-        });
-      }
-    }
-
-    return {
-      provider,
-      updatedBots: botIds.length,
-      updatedSessions: channelIds.length,
-      botIds,
-      channelIds,
-      catalogReady: Boolean(options.catalogReady ?? knownSet !== null),
-      fallbackDefaultModel: options.fallbackDefaultModel ?? defaultModelOption?.id ?? null,
-    };
-  }
-
-  private async validateAndHealModelBeforeTurn(input: {
+  private resolveModelForExternalAccount(input: {
     bot: BotConfig;
     channel: ChannelRecord;
     runtimeType: RuntimeType;
@@ -815,13 +617,12 @@ export class CollabEngine implements HubBackendBridge {
     effectiveModel?: string;
     remoteHost?: boolean;
     agentLocale: "zh-CN" | "en-US";
-  }): Promise<{
+  }): {
     effectiveModel?: string;
     notice?: string;
-    healedSession?: boolean;
-    healedSessionEffort?: ReasoningEffort;
+    fallbackEffort?: ReasoningEffort;
     healedBot?: boolean;
-  }> {
+  } {
     const { bot, channel, runtimeType, sessionModel, botModel, remoteHost, agentLocale } = input;
     const effectiveModel = input.effectiveModel?.trim() || undefined;
     if (remoteHost || !effectiveModel || !isAiAccountProvider(runtimeType) || !this.aiAccountStore) {
@@ -830,27 +631,16 @@ export class CollabEngine implements HubBackendBridge {
     const isEn = agentLocale === "en-US";
     const hint = this.aiAccountStore.getActiveAccountModelHint(runtimeType);
     const cachedModels = this.runtimeManager.getCachedHealth([runtimeType])[0]?.models ?? [];
-    let catalogModels: readonly RuntimeModelOption[] =
-      cachedModels.length > 0 ? cachedModels : hint.quickModels;
-
-    // If an account switch just happened and we have no local or cached catalog yet,
-    // wait briefly for the targeted single-runtime probe instead of silently running a stale model.
-    if (catalogModels.length === 0 && this.pendingModelVerification.has(runtimeType)) {
-      const verified = this.onVerifyAccountModels
-        ? await this.onVerifyAccountModels(runtimeType, 2500).catch(() => null)
-        : null;
-      if (verified && verified.length > 0) {
-        catalogModels = verified;
-        this.pendingModelVerification.delete(runtimeType);
-      } else {
-        return {
-          effectiveModel: undefined,
-          notice: isEn
-            ? `Model catalog for the active account could not be verified; fell back from "${effectiveModel}" to the account default for this message to avoid a mismatch.`
-            : `未能校验当前账户的模型目录，本轮已将「${effectiveModel}」回退为账户默认模型以避免错配。`,
-        };
-      }
-    }
+    // If external config points to a custom provider/model that is not yet in
+    // the cached health probe (e.g. cc-switch just rewrote config.toml before
+    // the watcher debounce fired), prefer the fresh synchronous quickModels.
+    const cachedIsStale = Boolean(
+      hint.defaultModel &&
+        cachedModels.length > 0 &&
+        !cachedModels.some((m) => m.id === hint.defaultModel)
+    );
+    const catalogModels: readonly RuntimeModelOption[] =
+      cachedModels.length > 0 && !cachedIsStale ? cachedModels : hint.quickModels;
 
     if (catalogModels.length === 0) {
       return { effectiveModel };
@@ -860,36 +650,14 @@ export class CollabEngine implements HubBackendBridge {
       return { effectiveModel };
     }
 
-    const fallbackLabel =
-      hint.defaultModel ||
-      catalogModels.find((m) => m.isDefault)?.id ||
-      catalogModels[0]?.id;
-    let healedSession = false;
-    let healedSessionEffort: ReasoningEffort | undefined;
+    const defaultOpt = catalogModels.find((m) => m.isDefault) ?? catalogModels[0];
+    const fallbackLabel = hint.defaultModel || defaultOpt?.id;
     let healedBot = false;
 
-    if (sessionModel?.trim() && !knownSet.has(sessionModel.trim())) {
-      const defaultOpt = catalogModels.find((m) => m.isDefault) ?? catalogModels[0];
-      const nextEffort = channel.session?.orchestrator
-        ? undefined
-        : resolveReasoningEffortForModel(defaultOpt, runtimeType, channel.session?.reasoningEffort);
-      this.db
-        .prepare(
-          "UPDATE dm_session_settings SET model = NULL, reasoning_effort = ?, orchestrator_json = NULL WHERE channel_id = ?"
-        )
-        .run(nextEffort ?? null, channel.id);
-      const updatedChannel = this.getChannel(channel.id);
-      if (updatedChannel) {
-        healedSession = true;
-        healedSessionEffort = nextEffort;
-        this.eventBus.emit(updatedChannel.id, "channel-update", {
-          type: "channel.updated",
-          channel: updatedChannel,
-        });
-      }
-    }
+    // Only do a single lightweight correction on the affected Bot when its
+    // configured model no longer exists on the active external account.
+    // Never mutate old sessions (dm_session_settings).
     if (!remoteHost && bot.runtimeType === runtimeType && botModel?.trim() && !knownSet.has(botModel.trim())) {
-      const defaultOpt = catalogModels.find((m) => m.isDefault) ?? catalogModels[0];
       const { model: _dropModel, reasoningEffort: prevEffort, ...restConfig } = bot.runtimeConfig;
       const nextEffort = prevEffort
         ? resolveReasoningEffortForModel(defaultOpt, runtimeType, prevEffort)
@@ -906,14 +674,21 @@ export class CollabEngine implements HubBackendBridge {
       }
     }
 
+    const fallbackEffort =
+      sessionModel?.trim() && !knownSet.has(sessionModel.trim())
+        ? channel.session?.orchestrator
+          ? undefined
+          : resolveReasoningEffortForModel(defaultOpt, runtimeType, channel.session?.reasoningEffort)
+        : undefined;
+
     const notice = fallbackLabel
       ? isEn
-        ? `Model "${effectiveModel}" is not available on the active account; switched to account default "${fallbackLabel}".`
-        : `模型「${effectiveModel}」在当前账户不可用，已自动切换为账户默认模型「${fallbackLabel}」。`
+        ? `Model "${effectiveModel}" is not available on the active external account; using account default "${fallbackLabel}" for this turn.`
+        : `模型「${effectiveModel}」在当前外部账户不可用，本轮已改用账户默认模型「${fallbackLabel}」。`
       : isEn
-        ? `Model "${effectiveModel}" is not available on the active account; switched to the account default.`
-        : `模型「${effectiveModel}」在当前账户不可用，已自动切换为账户默认模型。`;
-    return { effectiveModel: undefined, notice, healedSession, healedSessionEffort, healedBot };
+        ? `Model "${effectiveModel}" is not available on the active external account; using the account default for this turn.`
+        : `模型「${effectiveModel}」在当前外部账户不可用，本轮已改用账户默认模型。`;
+    return { effectiveModel: undefined, notice, fallbackEffort, healedBot };
   }
   private readonly liveStreamingMessages = new Map<
     string,
@@ -2819,7 +2594,7 @@ export class CollabEngine implements HubBackendBridge {
         runtimeType,
         botRuntimeType: bot.runtimeType,
       });
-      const validatedModel = await this.validateAndHealModelBeforeTurn({
+      const validatedModel = this.resolveModelForExternalAccount({
         bot,
         channel,
         runtimeType,
@@ -2829,14 +2604,14 @@ export class CollabEngine implements HubBackendBridge {
         agentLocale,
       });
       const effectiveModel = validatedModel.effectiveModel;
-      const rawEffort = validatedModel.healedSession
-        ? validatedModel.healedSessionEffort ?? baseRuntimeConfig.reasoningEffort
+      const rawEffort = validatedModel.notice
+        ? validatedModel.fallbackEffort ?? baseRuntimeConfig.reasoningEffort
         : channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
       const effectiveEffort = this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
       const effectiveRuntimeConfig = {
         ...baseRuntimeConfig,
         reasoningEffort: effectiveEffort,
-        orchestrator: validatedModel.healedSession ? undefined : channel.session?.orchestrator,
+        orchestrator: validatedModel.notice ? undefined : channel.session?.orchestrator,
         binary: baseRuntimeConfig.binary || binaryOverride,
       };
       if (effectiveModel) {
@@ -4241,7 +4016,7 @@ export class CollabEngine implements HubBackendBridge {
       botRuntimeType: bot.runtimeType,
       remoteCli: Boolean(remoteHost),
     });
-    const validatedModel = await this.validateAndHealModelBeforeTurn({
+    const validatedModel = this.resolveModelForExternalAccount({
       bot,
       channel: params.channel,
       runtimeType,
@@ -4252,8 +4027,8 @@ export class CollabEngine implements HubBackendBridge {
       agentLocale: this.currentAgentLanguage(),
     });
     const effectiveModel = validatedModel.effectiveModel;
-    const rawEffort = validatedModel.healedSession
-      ? validatedModel.healedSessionEffort ?? baseRuntimeConfig.reasoningEffort
+    const rawEffort = validatedModel.notice
+      ? validatedModel.fallbackEffort ?? baseRuntimeConfig.reasoningEffort
       : params.channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
     const effectiveEffort = remoteHost ? rawEffort : this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
     const dispatchToken = params.channel.session?.primary ? crypto.randomBytes(32).toString("hex") : undefined;
@@ -4262,7 +4037,7 @@ export class CollabEngine implements HubBackendBridge {
       ...baseRuntimeConfig,
       ...(dispatchToken && { env: { ...baseRuntimeConfig.env, HAOAGENT_DISPATCH_AUTH: dispatchToken } }),
       reasoningEffort: effectiveEffort,
-      orchestrator: validatedModel.healedSession ? undefined : params.channel.session?.orchestrator,
+      orchestrator: validatedModel.notice ? undefined : params.channel.session?.orchestrator,
       binary: baseRuntimeConfig.binary || binaryOverride,
     };
     if (effectiveModel) {
@@ -4954,20 +4729,6 @@ export class CollabEngine implements HubBackendBridge {
       let runtimeSession = session;
       const wake = params.traceId.startsWith("wake_task_");
       const db = this.db;
-      const aiAccountStore = remoteHost ? undefined : this.aiAccountStore;
-      const runtimeManager = this.runtimeManager;
-      const eventBus = this.eventBus;
-      const currentBotId = bot.id;
-      const currentBotName = bot.name;
-      const trackSessionFn = (chId: string, s: RuntimeSession) => this.trackSession(chId, s);
-      const untrackSessionFn = (chId: string, s: RuntimeSession) => this.untrackSession(chId, s);
-      const onAccountChangedFn = this.onAccountChanged;
-      const reconcileModelsFn = (
-        provider: AiAccountProvider,
-        options: Parameters<CollabEngine["reconcileModelsForProvider"]>[1]
-      ) => this.reconcileModelsForProvider(provider, options);
-      const getChannelFn = (chId: string) => this.getChannel(chId);
-      const getBotFn = (bId: string) => this.botRegistry.getBot(bId);
       const getUiLocale = () => this.currentUiLocale();
       const effectiveApprovalPolicy = normalizeRuntimeApprovalPolicy(
         params.channel.session?.approvalPolicy ??
@@ -4995,25 +4756,15 @@ export class CollabEngine implements HubBackendBridge {
       activeTimers.add(turnTimer);
 
       this.emitChannelStats(params.channel.id, params.traceId);
-      // Keep the turn lock and original batch. Only repeat a clean, empty completion or a clean rate-limit auto-switch, never a tool run.
-      const MAX_ACCOUNT_SWITCH_HOPS = 2;
+      // Keep the turn lock and original batch. Only repeat a clean, empty completion, never a tool run.
       async function* guardedEvents(): AsyncGenerator<RuntimeEvent> {
         let unsafe = false;
-        let accountSwitchHops = 0;
         for (let attempt = 1; ; attempt++) {
           signal.throwIfAborted();
           let completion: Extract<RuntimeEvent, { type: "turn_complete" }> | undefined;
-          let hadTextOutput = false;
-          const bufferedErrors: Array<Extract<RuntimeEvent, { type: "error" }>> = [];
-          const canBufferForAutoSwitch = Boolean(
-            !historyLink && aiAccountStore?.getAutoSwitchEnabled() &&
-              isAiAccountProvider(runtimeType) &&
-              accountSwitchHops < MAX_ACCOUNT_SWITCH_HOPS
-          );
           const usage = new Map<string | number, { input: number; output: number }>();
           for await (const event of runtimeSession.sendTurn(turnPrompt, params.attachments)) {
             if (event.type === "turn_complete") { completion = event; continue; }
-            if (event.type === "text_delta" && event.text.trim()) hadTextOutput = true;
             if (
               event.type === "tool_call" ||
               event.type === "tool_output" ||
@@ -5021,10 +4772,6 @@ export class CollabEngine implements HubBackendBridge {
               (event.type === "runtime_activity" && !event.phase) ||
               event.type === "pty_data"
             ) unsafe = true;
-            if (event.type === "error" && canBufferForAutoSwitch && !unsafe && !hadTextOutput) {
-              bufferedErrors.push(event);
-              continue;
-            }
             if (event.type === "usage") {
               // Provisional streamed usage is display-only; only the turn-end roll-up is counted.
               if (!event.live) usage.set(event.key ?? usage.size, event.usage);
@@ -5033,134 +4780,6 @@ export class CollabEngine implements HubBackendBridge {
             yield event;
           }
           signal.throwIfAborted();
-          if (bufferedErrors.length > 0) {
-            const combinedError = bufferedErrors.map((e) => e.message).join("\n");
-            const rl = detectRateLimitError(combinedError);
-            if (rl.isRateLimit && aiAccountStore && isAiAccountProvider(runtimeType) && !unsafe && !hadTextOutput) {
-              let failover: FailoverResult;
-              try {
-                failover = await aiAccountStore.failoverAccount(
-                  runtimeType,
-                  rl.reason ?? "达到用量上限",
-                  rl.retryAfterMs ?? 15 * 60_000
-                );
-              } catch (failoverErr) {
-                // Never let a store-level failure escape the turn generator: surface it as a notice.
-                failover = {
-                  switched: false,
-                  reason: "switch_failed",
-                  detail: failoverErr instanceof Error ? failoverErr.message : String(failoverErr),
-                };
-              }
-              if (failover.switched) {
-                accountSwitchHops++;
-                let failoverModelSync: AiAccountModelSyncSummary | undefined;
-                if (onAccountChangedFn) {
-                  failoverModelSync = onAccountChangedFn(runtimeType, "auto-switch") ?? undefined;
-                } else {
-                  runtimeManager.invalidateHealthCache(runtimeType);
-                  const nextHint = aiAccountStore.getActiveAccountModelHint(runtimeType);
-                  failoverModelSync = reconcileModelsFn(runtimeType, {
-                    knownModelIds: nextHint.knownModelIds,
-                    quickModels: nextHint.quickModels,
-                    forceReset: nextHint.knownModelIds.length === 0 && nextHint.isCustomApi,
-                    fallbackDefaultModel: nextHint.defaultModel,
-                  });
-                }
-                eventBus.emit("*", params.traceId, {
-                  type: "accounts.updated",
-                  provider: runtimeType,
-                  activeAccountId: failover.toAccountId ?? null,
-                  reason: "auto-switch",
-                  ...(failoverModelSync ? { modelSync: failoverModelSync } : {}),
-                });
-                yield {
-                  type: "runtime_notice",
-                  message: `账号「${failover.fromLabel}」已达用量上限，已自动切换至「${failover.toLabel}」并重试…`,
-                };
-                try {
-                  untrackSessionFn(params.channel.id, runtimeSession);
-                  await runtimeSession.close().catch(() => {});
-                  const retryRuntimeConfig: typeof effectiveRuntimeConfig = { ...effectiveRuntimeConfig };
-                  const botSynced = Boolean(failoverModelSync?.botIds.includes(currentBotId));
-                  const channelSynced = Boolean(failoverModelSync?.channelIds.includes(params.channel.id));
-                  if (botSynced || channelSynced) {
-                    const refreshedBot = getBotFn(currentBotId);
-                    const refreshedChannel = getChannelFn(params.channel.id);
-                    const refreshedBotCfg =
-                      !remoteHost && refreshedBot?.runtimeType === runtimeType
-                        ? refreshedBot.runtimeConfig
-                        : undefined;
-                    const refreshedModel = resolveEffectiveModel({
-                      sessionModel: refreshedChannel?.session?.model,
-                      botModel: refreshedBotCfg?.model,
-                      runtimeType,
-                      botRuntimeType: refreshedBot?.runtimeType,
-                      remoteCli: Boolean(remoteHost),
-                    });
-                    if (refreshedModel) {
-                      retryRuntimeConfig.model = refreshedModel;
-                    } else {
-                      delete retryRuntimeConfig.model;
-                    }
-                    const refreshedEffort =
-                      refreshedChannel?.session?.reasoningEffort ?? refreshedBotCfg?.reasoningEffort;
-                    if (refreshedEffort) {
-                      retryRuntimeConfig.reasoningEffort = refreshedEffort;
-                    } else {
-                      delete retryRuntimeConfig.reasoningEffort;
-                    }
-                    retryRuntimeConfig.orchestrator = refreshedChannel?.session?.orchestrator;
-                  }
-                  const nextSession = await runtimeManager.createSession(runtimeType, {
-                    botId: currentBotId,
-                    botName: currentBotName,
-                    channelId: params.channel.id,
-                    cwd: sessionCwd,
-                    ...(params.channel.hostId ? { hostId: params.channel.hostId } : {}),
-                    ...(remoteTransport ? { transport: remoteTransport } : {}),
-                    ...(disallowedTools ? { disallowedTools } : {}),
-                    systemPrompt: systemPrompt + mcpContext + extraRemoteSystemPrompt,
-                    mcpServers: effectiveMcpServers,
-                    runtimeConfig: retryRuntimeConfig,
-                    approvalPolicy: effectiveApprovalPolicy,
-                  });
-                  runtimeSession = nextSession;
-                  session = nextSession;
-                  trackSessionFn(params.channel.id, nextSession);
-                  continue;
-                } catch (switchErr) {
-                  yield {
-                    type: "error",
-                    code: "ACCOUNT_SWITCH_RETRY_FAILED",
-                    message: `已切换至账号「${failover.toLabel}」，但重建会话失败：${switchErr instanceof Error ? switchErr.message : String(switchErr)}`,
-                    params: {
-                      toLabel: failover.toLabel ?? "",
-                      detail: switchErr instanceof Error ? switchErr.message : String(switchErr),
-                    },
-                  };
-                  yield { type: "turn_complete", stopReason: "error", finalText: "" };
-                  return;
-                }
-              }
-              if (failover.reason && failover.reason !== "disabled") {
-                const reasonText =
-                  failover.reason === "all_cooling_down"
-                    ? "所有已保存账号均处于冷却中，待额度恢复后可继续使用。"
-                    : failover.reason === "all_paused"
-                      ? "其他账号已暂停自动切换，可在「设置 → AI 账户」中恢复。"
-                      : failover.reason === "not_signed_in"
-                        ? "其他账号尚未完成登录，无法自动切换。"
-                        : failover.reason === "no_other_account"
-                          ? "当前仅配置了一个账号，无其他可切换账号。"
-                          : failover.detail || "未能切换至其他账号。";
-                yield { type: "runtime_notice", message: `自动切换账号未执行：${reasonText}` };
-              }
-            }
-            for (const errEv of bufferedErrors) yield errEv;
-            if (completion) yield completion;
-            return;
-          }
           if (finalStatus !== "done" || completion?.stopReason === "error" || completion?.stopReason === "cancelled" ||
               content.trim() || completion?.finalText.trim() || botMessage.attachments.length ||
               blocks.some(b => b.type === "subsession" || b.type === "bot_dispatch" || b.type === "steering") || (!wake && toolCallsMap.size)) {

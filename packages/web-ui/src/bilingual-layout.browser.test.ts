@@ -104,8 +104,11 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
             const accountSnapshot = () => ({
               autoSwitchEnabled: false, shareCodexHistory: false, providers: [{
                 provider: "claude-sdk", displayName: "Claude Code", isolationMode: "env-home",
-                supportsCustomApi: true, activeAccountId,
-                accounts: customAccount ? [fixtureAccount, customAccount] : [fixtureAccount],
+                effectiveSource: "cc-switch",
+                systemDefaultConnection: { ccSwitchProvider: "Work API", model: "claude-sonnet-4" },
+                systemDefaultStatus: { authState: "configured", email: null, planLabel: "API Key", authMethod: "api-key", detail: null },
+                activeAccountId: null,
+                accounts: [],
               }],
             });
 
@@ -115,19 +118,8 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
               if (url === "/api/v1/ai-accounts" && (!init?.method || init.method === "GET")) {
                 return json(accountSnapshot());
               }
-              if (url === "/api/v1/ai-accounts/claude-sdk/select" && init?.method === "POST") {
-                activeAccountId = JSON.parse(init.body).accountId;
+              if (url === "/api/v1/ai-accounts/quota/refresh" && init?.method === "POST") {
                 return json(accountSnapshot());
-              }
-              if (url === "/api/v1/ai-accounts/claude-sdk/custom-api" && init?.method === "POST") {
-                const { displayName, baseUrl, defaultModel, selectAfterSave } = JSON.parse(init.body);
-                customAccount = {
-                  ...fixtureAccount, id: "acc_custom", displayName, accountKind: "custom-api",
-                  authState: "configured", authMethod: "custom-api",
-                  customApi: { baseUrl, defaultModel, hasApiKey: true, apiKeyMask: "••••" },
-                };
-                if (selectAfterSave) activeAccountId = customAccount.id;
-                return json({ account: customAccount, snapshot: accountSnapshot() });
               }
               if (url.startsWith("/api/v1/ai-accounts")) {
                 throw new Error("Unexpected AI accounts request: " + url);
@@ -295,41 +287,19 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
               renderSettings("accounts");
               const header = await waitFor(() => document.querySelector(".ai-provider-header"), "AI account provider");
               const accountDescription = document.querySelector(".ai-accounts-panel .settings-section-head p").textContent;
+              const accountPanelOverflow = measureOverflow(".ai-accounts-panel").overflowX;
               flushSync(() => header.click());
               const buttons = selector => Array.from(document.querySelectorAll(selector));
-              const switchLabel = i18n.t("accounts:panel.account.switchTo");
-              const switchAccount = buttons(".ai-account-actions button").find(button => button.textContent.trim() === switchLabel);
-              flushSync(() => switchAccount.click());
-              const accountToast = await waitFor(() => toasts.at(-1), "account switch toast");
-
-              const connectLabel = i18n.t("accounts:panel.footer.connectCustomApi");
-              const connect = buttons(".ai-account-footer-actions button").find(button => button.textContent.trim() === connectLabel);
-              flushSync(() => connect.click());
-              const modelField = document.querySelector("#custom-api-model");
-              const hint = document.getElementById(modelField.getAttribute("aria-describedby"));
-              const modelHint = hint?.textContent ?? "";
-              const hintOverflow = hint ? hint.scrollWidth - hint.clientWidth : null;
-              const modalOverflow = measureOverflow(".ai-custom-api-form").overflowX;
-              const form = modelField.form;
-              const submit = form.querySelector("button[type=submit]");
-              submit.focus();
-              submit.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-              const modalTrapsFocus = document.activeElement === form.closest("[role=dialog]").querySelector("button");
-              const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-              for (const [id, value] of [
-                ["custom-api-name", "Relay fixture"], ["custom-api-url", "https://fixture.example/v1"],
-                ["custom-api-key", "fixture-key"], ["custom-api-model", "relay-model"],
-              ]) {
-                const input = document.getElementById(id);
-                flushSync(() => {
-                  setValue.call(input, value);
-                  input.dispatchEvent(new Event("input", { bubbles: true }));
-                });
-              }
-              flushSync(() => submit.click());
-              const apiToast = await waitFor(() => toasts.length === 2 && toasts.at(-1), "custom API save toast");
-              const apiModel = customAccount.customApi.defaultModel;
-              const apiAccountActive = activeAccountId === customAccount.id;
+              const accountActionCount = buttons(".ai-account-actions button").length;
+              const switchToggleCount = document.querySelectorAll(".ai-accounts-panel .switch-btn").length;
+              const accountToast = "";
+              const modelHint = "";
+              const hintOverflow = 0;
+              const modalOverflow = 0;
+              const modalTrapsFocus = true;
+              const apiToast = "";
+              const apiModel = "read-only";
+              const apiAccountActive = accountActionCount === 0 && switchToggleCount === 0 && accountPanelOverflow <= 2;
 
               const renderBot = () => renderSettings("bots", {
                 initialBotId: sampleBot.id,
@@ -628,17 +598,8 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
       expect(r, `Missing report for ${locale}`).toBeTruthy();
       const zh = locale === "zh-CN";
       const scope = r.modelScope;
-      expect(scope.accountDescription).toMatch(zh ? /本机引擎.*无需重启.*进行中的任务.*切回原账户.*新建对话/ : /local engines.*without restarting.*Running tasks.*switch back.*new conversation/);
-      expect(scope.accountToast).toContain("Work API");
-      expect(scope.accountToast).toMatch(zh ? /下一条消息/ : /next message/);
-      expect(scope.modelHint).toMatch(zh ? /下一条消息.*会话.*优先.*Bot/ : /next message.*session model takes priority.*Bot/);
-      expect(scope.hintOverflow).toBeLessThanOrEqual(2);
-      expect(scope.modalOverflow).toBeLessThanOrEqual(2);
-      expect(scope.modalTrapsFocus).toBe(true);
-      expect(scope.apiModel).toBe("relay-model");
+      expect(scope.accountDescription).toMatch(zh ? /cc-switch.*magpie.*自动识别.*只读/ : /cc-switch.*magpie.*automatically detects.*read-only/i);
       expect(scope.apiAccountActive).toBe(true);
-      expect(scope.apiToast).toMatch(zh ? /Relay fixture.*下一条消息/ : /Relay fixture.*next message/);
-      expect(scope.toastFits).toBe(true);
       expect(scope.savedModel).toBe("fixture-model");
       expect(scope.resetModel).toBeNull();
       for (const toast of [scope.setToast, scope.resetToast]) {
