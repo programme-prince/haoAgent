@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -57,6 +57,82 @@ describe("OpenCode context usage & historical unknown model repair", () => {
     // input = 1200 + 800 = 2000, output = 150 + 50 = 200 => total 2200
     expect(usage?.tokens).toBe(2200);
     expect(usage?.lastCompaction).toEqual({ automatic: true, tokens: 2100 });
+  });
+
+  it("reconciles generic 200K models.json limits to 1M for DeepSeek V4.1 Flash while preserving Claude 200K", () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "haoagent-oc-ctx-200k-"));
+    dirs.push(tmp);
+    const cacheDir = path.join(tmp, "opencode");
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(
+      path.join(cacheDir, "models.json"),
+      JSON.stringify({
+        opencode: {
+          name: "OpenCode",
+          models: {
+            "deepseek-v4.1-flash-free": {
+              name: "DeepSeek V4.1 Flash Free",
+              limit: { context: 200_000 },
+            },
+          },
+        },
+        anthropic: {
+          name: "Anthropic",
+          models: {
+            "claude-sonnet-4-6": {
+              name: "Claude Sonnet 4.6",
+              limit: { context: 200_000 },
+            },
+          },
+        },
+      }),
+      "utf-8"
+    );
+    const ocDbPath = path.join(tmp, "opencode.db");
+    const db = new DatabaseSync(ocDbPath);
+    try {
+      db.exec(`CREATE TABLE session_message (
+        id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+        time_created INTEGER, time_updated INTEGER, data TEXT
+      )`);
+      const insert = db.prepare(`INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)`);
+      insert.run(
+        "msg_ds",
+        "ses_ds",
+        "assistant",
+        1,
+        1000,
+        1000,
+        JSON.stringify({
+          model: { providerID: "opencode", id: "deepseek-v4.1-flash-free" },
+          tokens: { input: 1000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+      );
+      insert.run(
+        "msg_cl",
+        "ses_cl",
+        "assistant",
+        1,
+        1000,
+        1000,
+        JSON.stringify({
+          model: { providerID: "anthropic", id: "claude-sonnet-4-6" },
+          tokens: { input: 1000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+      );
+    } finally {
+      db.close();
+    }
+
+    const prevCache = process.env.XDG_CACHE_HOME;
+    process.env.XDG_CACHE_HOME = tmp;
+    try {
+      expect(readOpenCodeContext("ses_ds", ocDbPath)?.window).toBe(1_000_000);
+      expect(readOpenCodeContext("ses_cl", ocDbPath)?.window).toBe(200_000);
+    } finally {
+      if (prevCache === undefined) delete process.env.XDG_CACHE_HOME;
+      else process.env.XDG_CACHE_HOME = prevCache;
+    }
   });
 
   it("repairs historical OpenCode '未上报模型' rows from opencode.db via linked runtime_sessions", () => {

@@ -6,6 +6,7 @@ import {
   inferModelContextWindow,
   normalizeReasoningEffort,
   reconcileContextWindow,
+  resolveContextWindow,
   type AcpHistorySessionSummary,
   type ReasoningEffort,
   type RuntimeContextUsage,
@@ -662,11 +663,17 @@ export class AcpRuntimeSession implements RuntimeSession {
               : sessionId;
         if (sessionId && eventSessionId === sessionId && tokens !== undefined && window) {
           const activeModelId = this.configState?.currentModel ?? this.options.runtimeConfig.model;
-          const activeModelLabel = activeModelId
-            ? this.configState?.models.find((m) => m.id === activeModelId)?.label
+          const activeModel = activeModelId
+            ? this.configState?.models.find((m) => m.id === activeModelId)
             : undefined;
           const reconciledWindow =
-            reconcileContextWindow(window, activeModelId, activeModelLabel) ?? window;
+            resolveContextWindow({
+              modelId: activeModelId,
+              modelLabel: activeModel?.label,
+              runtimeType: this.policy.runtimeType,
+              reportedWindow: window,
+              catalogWindow: activeModel?.contextWindow,
+            }) ?? window;
           this.policy.onContextUsage?.(
             sessionId,
             { tokens, window: reconciledWindow, lastCompaction: null },

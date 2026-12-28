@@ -1,17 +1,18 @@
 export const DEFAULT_CONTEXT_WINDOW = 200_000;
 const ONE_MILLION_CONTEXT_WINDOW = 1_000_000;
 
+const EXPLICIT_1M_BRACKET_RE = /\[1m\]/i;
 const EXPLICIT_1M_RE = /(?:^|[^a-z0-9])1m(?:$|[^a-z0-9])/i;
 const EXPLICIT_K_BRACKET_RE = /\[(\d{2,4})k\]/i;
 const EXPLICIT_K_WORD_RE = /(?:^|[^a-z0-9])(\d{2,4})k(?:$|[^a-z0-9])/i;
 const DEEPSEEK_1M_RE =
   /(?:^|[^a-z0-9])deepseek[-_\s]?(?:v4(?:\.\d+|[-_]\d+)?(?:[-_\s]?flash|[-_\s]?pro)?|flash)(?:$|[^a-z0-9])/i;
 const DEEPSEEK_PROVIDER_1M_RE =
-  /(?:^|\/)deepseek(?:[-_][a-z0-9.-]+)?\/(?:v4(?:\.\d+|[-_]\d+)?(?:[-_\s]?flash|[-_\s]?pro)?|flash)(?:$|[-_.\s])/i;
+  /(?:^|\/)deepseek(?:[-_][a-z0-9.-]+)?\/(?:v4(?:\.\d+|[-_]\d+)?(?:[-_\s]?flash|[-_\s]?pro)?|flash)(?:$|[^a-z0-9])/i;
 const LEGACY_DEEPSEEK_RE =
   /(?:^|[^a-z0-9])deepseek(?:[-_\s][a-z0-9.-]+)?(?:$|[^a-z0-9])/i;
 const LEGACY_DEEPSEEK_PROVIDER_RE =
-  /(?:^|\/)deepseek(?:[-_][a-z0-9.-]+)?\/(?:v2(?:\.\d+)?|v3(?:\.\d+)?|r1|chat|reasoner|coder)(?:$|[-_.\s])/i;
+  /(?:^|\/)deepseek(?:[-_][a-z0-9.-]+)?\/(?:v2(?:\.\d+)?|v3(?:\.\d+)?|r1|chat|reasoner|coder)(?:$|[^a-z0-9])/i;
 
 function unwrapModelTuple(raw?: string): string {
   const trimmed = raw?.trim() ?? "";
@@ -24,7 +25,9 @@ function unwrapModelTuple(raw?: string): string {
       typeof tuple[0] === "string" &&
       typeof tuple[1] === "string"
     ) {
-      return tuple[1].trim();
+      const provider = tuple[0].trim();
+      const model = tuple[1].trim();
+      return provider && model ? `${provider}/${model}` : model;
     }
   } catch {
     // Keep opaque model identifiers if they are not JSON provider/model tuples.
@@ -48,9 +51,16 @@ export function inferExplicitContextWindow(modelId?: string, modelLabel?: string
   if (!unwrapped && !label) return null;
 
   const modelKey = `${extractModelSegment(unwrapped)} ${label}`.toLowerCase();
-  if (EXPLICIT_1M_RE.test(modelKey)) return 1_000_000;
+  if (EXPLICIT_1M_BRACKET_RE.test(modelKey)) return ONE_MILLION_CONTEXT_WINDOW;
+  const bracketK = modelKey.match(EXPLICIT_K_BRACKET_RE);
+  if (bracketK) {
+    const parsed = Number(bracketK[1]) * 1_000;
+    if (Number.isFinite(parsed) && parsed >= 16_000) return parsed;
+  }
 
-  const explicitK = modelKey.match(EXPLICIT_K_BRACKET_RE) ?? modelKey.match(EXPLICIT_K_WORD_RE);
+  if (EXPLICIT_1M_RE.test(modelKey)) return ONE_MILLION_CONTEXT_WINDOW;
+
+  const explicitK = modelKey.match(EXPLICIT_K_WORD_RE);
   if (explicitK) {
     const parsed = Number(explicitK[1]) * 1_000;
     if (Number.isFinite(parsed) && parsed >= 16_000) return parsed;

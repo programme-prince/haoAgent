@@ -65,7 +65,6 @@ import {
   normalizeMcpServerPayload,
   normalizeRuntimeApprovalPolicy,
   expandHomePath,
-  reconcileContextWindow,
   resolveContextWindow,
   resolveReasoningEffortForModel,
   RUNTIME_SHORT_LABELS,
@@ -2102,6 +2101,30 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
+  private resolveChannelContextWindow(
+    channel: ChannelRecord,
+    bot: BotConfig | null | undefined,
+    rt: RuntimeType,
+    reportedWindow: number | null | undefined
+  ): number | null {
+    const sessionMatchesRuntime =
+      !channel.session?.runtimeType || channel.session.runtimeType === rt;
+    const effectiveModel =
+      (sessionMatchesRuntime ? channel.session?.effectiveModel || channel.session?.model : undefined) ||
+      (bot?.runtimeType === rt ? bot.runtimeConfig.model : undefined);
+    const catalogModel = this.runtimeManager
+      .getCachedHealth([rt])[0]
+      ?.models?.find((m) => (effectiveModel ? m.id === effectiveModel : m.isDefault));
+    const modelForInference = effectiveModel ?? (rt === "dsh" ? catalogModel?.id : undefined);
+    return resolveContextWindow({
+      modelId: modelForInference,
+      modelLabel: catalogModel?.label,
+      runtimeType: rt,
+      reportedWindow,
+      catalogWindow: catalogModel?.contextWindow,
+    });
+  }
+
   async getGroupMasterContextUsage(groupChannelId: string) {
     const channel = this.getChannel(groupChannelId);
     if (!channel || channel.type !== "group") return null;
@@ -2130,22 +2153,7 @@ export class CollabEngine implements HubBackendBridge {
       env: bot?.runtimeConfig.env,
     });
     if (!usage) return null;
-    const sessionMatchesRuntime =
-      !channel.session?.runtimeType || channel.session.runtimeType === rt;
-    const effectiveModel =
-      (sessionMatchesRuntime ? channel.session?.effectiveModel || channel.session?.model : undefined) ||
-      bot?.runtimeConfig.model;
-    const catalogModel = this.runtimeManager
-      .getCachedHealth([rt])[0]
-      ?.models?.find((m) => (effectiveModel ? m.id === effectiveModel : m.isDefault));
-    const modelForInference = effectiveModel ?? (rt === "dsh" ? catalogModel?.id : undefined);
-    const resolvedWindow = resolveContextWindow({
-      modelId: modelForInference,
-      modelLabel: catalogModel?.label,
-      runtimeType: rt,
-      reportedWindow: usage.window,
-      catalogWindow: catalogModel?.contextWindow,
-    });
+    const resolvedWindow = this.resolveChannelContextWindow(channel, bot, rt, usage.window);
     return resolvedWindow !== null ? { ...usage, window: resolvedWindow } : usage;
   }
 
@@ -2327,21 +2335,10 @@ export class CollabEngine implements HubBackendBridge {
           env: bot?.runtimeType === rt ? bot.runtimeConfig.env : undefined,
         });
     if (!usage || usage.window == null) return usage;
-    const sessionMatchesRuntime =
-      !channel.session?.runtimeType || channel.session.runtimeType === rt;
-    const effectiveModel =
-      (sessionMatchesRuntime ? channel.session?.effectiveModel || channel.session?.model : undefined) ||
-      (bot?.runtimeType === rt ? bot.runtimeConfig.model : undefined);
-    const catalogModel = this.runtimeManager
-      .getCachedHealth([rt])[0]
-      ?.models?.find((m) => (effectiveModel ? m.id === effectiveModel : m.isDefault));
-    const modelForInference = effectiveModel ?? (rt === "dsh" ? catalogModel?.id : undefined);
-    const reconciledWindow = reconcileContextWindow(
-      usage.window,
-      modelForInference,
-      catalogModel?.label
-    );
-    return reconciledWindow !== usage.window ? { ...usage, window: reconciledWindow } : usage;
+    const resolvedWindow = this.resolveChannelContextWindow(channel, bot, rt, usage.window);
+    return resolvedWindow !== null && resolvedWindow !== usage.window
+      ? { ...usage, window: resolvedWindow }
+      : usage;
   }
 
   /** @deprecated Use `getChannelContextUsage` instead. */

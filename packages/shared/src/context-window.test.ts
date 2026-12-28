@@ -43,6 +43,11 @@ describe("context-window", () => {
       ["deepseek/flash"],
       ["openrouter/deepseek/v4-pro"],
       ["openrouter/deepseek/v4.1-flash"],
+      ["openrouter/deepseek/v4.1-flash:free"],
+      ["deepseek/flash:free"],
+      ["deepseek/v4-pro(preview)"],
+      ['["deepseek-official","v4.1-flash"]'],
+      ['["deepseek-official","flash"]'],
       ["deepseek_flash_max"],
       ["wb_deepseek_v4.1_flash"],
       ["deepseek-flash/"],
@@ -62,8 +67,11 @@ describe("context-window", () => {
     expect(inferModelContextWindow("deepseek-v4-flash-128k")).toBe(128_000);
     expect(inferModelContextWindow("deepseek-flash_128k")).toBe(128_000);
     expect(inferModelContextWindow("deepseek-chat[1m]")).toBe(1_000_000);
+    expect(inferModelContextWindow("deepseek-flash[200k]", "DeepSeek Flash (1M orig)")).toBe(200_000);
+    expect(inferModelContextWindow("deepseek-flash", "DeepSeek Flash [1m]")).toBe(1_000_000);
     expect(inferModelContextWindow("proxy-128k/deepseek-flash")).toBe(1_000_000);
     expect(inferModelContextWindow("proxy-1m/deepseek-chat")).toBe(128_000);
+    expect(inferModelContextWindow('["proxy-1m","deepseek-chat"]')).toBe(128_000);
     expect(inferExplicitContextWindow("proxy-1m/deepseek-chat")).toBeNull();
     expect(inferExplicitContextWindow("claude-opus-4-6[1m]")).toBe(1_000_000);
     expect(inferExplicitContextWindow("claude-sonnet-4-6")).toBeNull();
@@ -87,7 +95,11 @@ describe("context-window", () => {
       "deepseek/chat",
       "deepseek/v3",
       "openrouter/deepseek/r1",
+      "openrouter/deepseek/r1:free",
       "openrouter/deepseek/chat",
+      "deepseek/chat:beta",
+      '["deepseek-official","r1"]',
+      '["deepseek-official","chat"]',
       "deepseek-flash2",
       "deepseek-v40-custom",
       '["deepseek-official","deepseek-chat"]',

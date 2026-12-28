@@ -1291,6 +1291,41 @@ describe("DSH context window inference and usage calibration", () => {
       lastCompaction: null,
     });
     expect(getCachedDshModels().find((m) => m.id === FLASH_OFFICIAL)?.contextWindow).toBe(1_000_000);
+
+    // Explicit non-default catalog window (512K) beats a stale generic 200K usage_update.
+    const rpc2 = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") {
+        return {
+          sessionId: "sid-cal-512k",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              currentValue: FLASH_OFFICIAL,
+              options: [{ value: FLASH_OFFICIAL, name: "DeepSeek-V4.1-Flash", contextWindow: 512_000 }],
+            },
+          ],
+        };
+      }
+      if (method === "session/prompt") {
+        rpc2.getNotification()?.("session/update", {
+          sessionId: "sid-cal-512k",
+          update: { sessionUpdate: "usage_update", used: 10_000, size: 200_000 },
+        });
+        return { stopReason: "end_turn" };
+      }
+      return {};
+    });
+    const session2 = await adapter.createSession(startOptions());
+    await collectEvents(session2 as AcpRuntimeSession, "ping");
+    expect(await adapter.readContextUsage({ externalSessionId: "sid-cal-512k", cwd: startOptions().cwd })).toEqual({
+      tokens: 10_000,
+      window: 512_000,
+      lastCompaction: null,
+    });
   });
 
   it("calibrates cached DSH model contextWindow when usage_update reports a live window", async () => {
