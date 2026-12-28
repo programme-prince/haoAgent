@@ -7,7 +7,7 @@ import { FilePreviewThumbnail } from "./components/FilePreviewThumbnail.js";
 import Model3DViewer from "./components/Model3DViewer.js";
 import { i18n, initI18n } from "./i18n/index.js";
 
-const container = document.querySelector("#app")!;
+const container = document.querySelector<HTMLElement>("#app")!;
 const root = createRoot(container);
 initI18n();
 const raw = (path: string) => getChannelFileRawUrl("fixture", path, "workspace");
@@ -16,6 +16,23 @@ const documentPreview = (name: string, format: DocumentFormat, remote = true) =>
   render(<DocumentPreview name={name} format={format} url={raw(name)} remote={remote} />);
 const iframe = () => container.querySelector("iframe");
 const frameText = () => iframe()?.contentDocument?.body?.textContent;
+const toolbarButtons = () => [...container.querySelectorAll<HTMLButtonElement>(".doc-controls button")];
+const zoomLabel = () => toolbarButtons()[1]?.textContent?.trim();
+const afterPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+function wheel(frame: Document, deltaY: number, modifier?: "ctrlKey" | "metaKey", deltaMode = 0) {
+  const event = new WheelEvent("wheel", {
+    bubbles: true, cancelable: true, deltaY, deltaMode,
+    ...(modifier && { [modifier]: true }),
+  });
+  (frame.body ?? frame).dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+async function wheelTo(frame: Document, deltaY: number, label: string, modifier: "ctrlKey" | "metaKey" = "ctrlKey") {
+  if (!wheel(frame, deltaY, modifier)) throw new Error("Modified document wheel wasn't canceled");
+  await waitFor(label, () => zoomLabel() === label);
+}
 const requested = async (path: string) => (await (await fetch(`/seen?path=${path}`)).text()) === "true";
 const revoked = new Set<string>();
 const revoke = URL.revokeObjectURL.bind(URL);
@@ -52,11 +69,41 @@ async function run() {
   if (pdf.headers.get("Content-Type") !== "application/pdf" || !(await pdf.text()).startsWith("%PDF-1.4")) {
     throw new Error("Incorrect PDF Blob");
   }
+  container.dataset.pdfWheel = "ready";
+  await waitFor("native PDF wheel checks", () => container.dataset.pdfWheel === "done");
   documentPreview("word.docx", "docx");
   await waitFor("PDF URL revocation on file switch", () => revoked.has(src));
   await waitFor("Word content", () => frameText()?.includes("Remote Word fixture"));
+  await waitFor("Word preview ready", () => toolbarButtons()[0]?.disabled === false);
+  const word = iframe()!.contentDocument!;
+  const wordPage = word.querySelector("section.docx")!;
+  const wordWidth = wordPage.getBoundingClientRect().width;
+  const wordScroller = word.scrollingElement!;
+  wordScroller.scrollTop = 100;
+  const wordCenter = () => (wordScroller.scrollTop + wordScroller.clientHeight / 2) / wordScroller.scrollHeight;
+  const wordAnchor = wordCenter();
+  if (wheel(word, 120)) throw new Error("Word plain wheel was canceled");
+  await afterPaint();
+  if (zoomLabel() !== "Fit width") throw new Error("Word plain wheel changed the zoom");
+  await wheelTo(word, -120, "125%");
+  if (Math.abs(wordPage.getBoundingClientRect().width - wordWidth * 1.25) > 1) throw new Error("Word zoom did not reach the page");
+  if (Math.abs(wordCenter() - wordAnchor) > 0.01) throw new Error("Word scroll position shifted after zoom");
+  await wheelTo(word, 120, "Fit width", "metaKey");
+  if (!wheel(word, -1, "ctrlKey", 1) || !wheel(word, -2, "ctrlKey", 1)) throw new Error("Word line deltas were not canceled");
+  await waitFor("accumulated Word line deltas", () => zoomLabel() === "125%");
+  for (let zoom = 150; zoom <= 300; zoom += 25) await wheelTo(word, -120, `${zoom}%`);
+  if (!wheel(word, -120, "ctrlKey")) throw new Error("Word wheel at the upper limit escaped");
+  await afterPaint();
+  if (zoomLabel() !== "300%" || !toolbarButtons()[2].disabled) throw new Error("Word upper zoom limit was exceeded");
+  toolbarButtons()[1].click();
+  await waitFor("Word fit reset", () => zoomLabel() === "Fit width");
+  for (const label of ["75%", "50%"]) await wheelTo(word, 120, label);
+  if (!wheel(word, 120, "ctrlKey")) throw new Error("Word wheel at the lower limit escaped");
+  await afterPaint();
+  if (zoomLabel() !== "50%" || !toolbarButtons()[0].disabled) throw new Error("Word lower zoom limit was exceeded");
 
   documentPreview("slides.pptx", "pptx");
+  if (wheel(word, -120, "ctrlKey")) throw new Error("Word wheel listener survived the file switch");
   const pptxFrame = iframe()!;
   pptxFrame.style.cssText = "width: 640px; height: 380px; border: 0";
   await waitFor("PowerPoint preview ready", () => container.querySelector<HTMLButtonElement>(".doc-controls button")?.disabled === false);
@@ -86,10 +133,18 @@ async function run() {
   const fittedWidth = slideWidth(1);
   const frameWidth = pptxBody.clientWidth;
   if (frameWidth <= 0 || Math.abs(fittedWidth - frameWidth) > 1) throw new Error("PowerPoint slide did not fit the iframe width");
-  zoomIn.click();
-  await waitFor("PowerPoint zoom in", () => Math.abs(slideWidth(lastPage) - fittedWidth * 1.25) <= 1);
   await showSlide(lastPage);
-  zoomOut.click();
+  await wheelTo(pptxBody.ownerDocument, -120, "125%");
+  await waitFor("PowerPoint zoom in", () => Math.abs(slideWidth(lastPage) - fittedWidth * 1.25) <= 1);
+  await waitFor("PowerPoint slide position after wheel zoom", () => {
+    const rect = slide(lastPage)?.getBoundingClientRect();
+    return rect && rect.top < pptxBody.clientHeight && rect.bottom > 0;
+  });
+  await showSlide(lastPage);
+  if (wheel(pptxBody.ownerDocument, 120)) throw new Error("PowerPoint plain wheel was canceled");
+  await afterPaint();
+  if (zoomLabel() !== "125%") throw new Error("PowerPoint plain wheel changed the zoom");
+  await wheelTo(pptxBody.ownerDocument, 120, "Fit width", "metaKey");
   await waitFor("PowerPoint zoom out", () => Math.abs(slideWidth(lastPage) - fittedWidth) <= 1);
   zoomOut.click();
   await waitFor("PowerPoint zoom below fit", () => Math.abs(slideWidth(lastPage) - fittedWidth * 0.75) <= 1);
@@ -111,11 +166,15 @@ async function run() {
   await waitFor("PowerPoint zoom after iframe reload", () => Math.abs(slideWidth(lastPage) - resizedZoomWidth) <= 1);
   await showSlide(lastPage);
   if (originalPptxBody.childElementCount) throw new Error("PowerPoint slide elements survived the iframe reload");
+  if (wheel(originalPptxBody.ownerDocument, -120, "ctrlKey")) throw new Error("Old PowerPoint wheel listener survived reload");
+  await wheelTo(pptxBody.ownerDocument, -120, "150%");
 
   documentPreview("single-slide.pptx", "pptx");
   if (pptxBody.childElementCount) throw new Error("PowerPoint slide elements survived the file switch");
+  if (wheel(pptxBody.ownerDocument, -120, "ctrlKey")) throw new Error("PowerPoint wheel listener survived the file switch");
   await waitFor("single-slide PowerPoint content", () => frameText()?.includes("Remote PowerPoint fixture page 1"));
   if (iframe()?.contentDocument?.querySelectorAll("[data-slide-index]").length !== 1) throw new Error("Expected a single PowerPoint slide");
+  if (zoomLabel() !== "Fit width") throw new Error("PowerPoint zoom carried over to another file");
   documentPreview("sheet.xlsx", "xlsx");
   await waitFor("Excel cell", () => container.querySelector(".doc-sheet td")?.textContent === "Remote Excel fixture");
   documentPreview("legacy.xls", "xls");
