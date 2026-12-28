@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { setImmediate as flushImmediate } from "node:timers/promises";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
-import { buildSharedSystemPrompt, parseMcpServerInput, USER_MEMORY_SCOPE } from "@haoagent/shared";
+import { buildSharedSystemPrompt, buildTaskProgressPrompt, parseMcpServerInput, USER_MEMORY_SCOPE } from "@haoagent/shared";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { ModelPricingService } from "./core/model-pricing.js";
 import { MagpieUsageResolver } from "./core/magpie-usage.js";
@@ -116,6 +116,54 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(await assemble(isolated)).toBe(`${emptyPrompt}\n\n${notice}`);
     expect(await assemble(isolated)).toBe(emptyPrompt);
   });
+
+  it.each(["zh-CN", "en-US"] as const)(
+    "injects runtime-specific task progress guidance in the stable prefix and omits it when tools are disallowed (%s)",
+    async (locale) => {
+      const engine = daemon.collabEngine;
+      const bot = daemon.botRegistry.createBot({
+        id: "bot_plan_prompt",
+        name: "Plan Bot",
+        role: "Tester",
+        persona: "Persona fixture",
+        avatar: "",
+        runtimeType: "codex-app",
+        runtimeConfig: {},
+        workspaceRoot: tmpDir,
+        isMaster: false,
+        extraMcpServers: [],
+        approvalPolicy: "ask-all",
+      });
+      const channel = engine.createChannel({ type: "group", name: "Plan Prompt", memberBotIds: [bot.id] });
+      const assemble = (runtimeType: "claude-sdk" | "codex-app" | "opencode" | "antigravity" | "dsh" | "acp" | "pi" | "pty" | "mock", allowTools?: boolean) =>
+        engine["assembleSystemPrompt"](
+          bot,
+          channel,
+          "Run multi-step task",
+          0,
+          undefined,
+          undefined,
+          locale,
+          runtimeType,
+          allowTools === undefined ? undefined : { allowTools }
+        );
+
+      const base = buildSharedSystemPrompt(locale);
+      for (const runtimeType of ["claude-sdk", "codex-app", "opencode", "antigravity", "dsh", "acp"] as const) {
+        const prompt = await assemble(runtimeType);
+        const section = buildTaskProgressPrompt(runtimeType, locale);
+        expect(prompt.startsWith(`${base}\n\n${section}\n\n`)).toBe(true);
+
+        const disabledPrompt = await assemble(runtimeType, false);
+        expect(disabledPrompt).not.toContain(section);
+      }
+
+      for (const runtimeType of ["pi", "pty", "mock"] as const) {
+        const prompt = await assemble(runtimeType);
+        expect(prompt).not.toContain(locale === "en-US" ? "## Task Progress Tracking" : "## 任务进度展示");
+      }
+    }
+  );
 
   it("paginates message history by an exclusive cursor and bounds the page size", async () => {
     const group = daemon.collabEngine.createChannel({ type: "group", name: "History", memberBotIds: [] });

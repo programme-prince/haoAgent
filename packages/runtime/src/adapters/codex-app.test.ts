@@ -840,3 +840,77 @@ it("keeps remote codex command for SSH transport instead of resolving local Wind
   expect(spawnMock).toHaveBeenCalledWith(expect.objectContaining({ command: "codex" }));
   await session.close();
 });
+
+it("emits plan_update for Codex turn/plan/updated with thread/turn filtering and guards empty malformed plans", async () => {
+  let notify!: (method: string, params: Record<string, unknown>) => void;
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+  vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation((cb) => {
+    notify = cb;
+  });
+  vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method) =>
+    method === "thread/start"
+      ? { thread: { id: "thread-plan" }, approvalPolicy: "on-request", sandbox: { type: "workspaceWrite" } }
+      : {}
+  );
+  const session = await new CodexAppServerAdapter().createSession({
+    botId: "bot",
+    botName: "bot",
+    channelId: "ch",
+    cwd: process.cwd(),
+    systemPrompt: "",
+    runtimeConfig: {},
+    approvalPolicy: "ask-all",
+    mcpServers: [],
+  });
+  const stream = session.sendTurn("plan task");
+  notify("turn/started", { threadId: "thread-plan", turn: { id: "turn-1" } });
+  // Stale thread and stale turn notifications must be ignored.
+  notify("turn/plan/updated", {
+    threadId: "other-thread",
+    turnId: "turn-1",
+    plan: [{ step: "Wrong thread", status: "pending" }],
+  });
+  notify("turn/plan/updated", {
+    threadId: "thread-plan",
+    turnId: "other-turn",
+    plan: [{ step: "Wrong turn", status: "pending" }],
+  });
+  notify("turn/plan/updated", {
+    threadId: "thread-plan",
+    turnId: "turn-1",
+    plan: [
+      { step: "  Inspect files  ", status: "completed" },
+      { step: "Edit code", status: "inProgress" },
+      { step: "Verify", status: "pending" },
+      { step: "   ", status: "pending" },
+    ],
+  });
+  // Non-empty malformed array must not wipe out the active plan.
+  notify("turn/plan/updated", {
+    threadId: "thread-plan",
+    turnId: "turn-1",
+    plan: [{ step: "   ", status: "pending" }, null],
+  });
+  // Explicit empty array clears the plan.
+  notify("turn/plan/updated", {
+    threadId: "thread-plan",
+    turnId: "turn-1",
+    plan: [],
+  });
+  notify("turn/completed", { threadId: "thread-plan", turnId: "turn-1", turn: { status: "completed" } });
+
+  const plans = [];
+  for await (const e of stream) {
+    if (e.type === "plan_update") plans.push(e.steps);
+  }
+  expect(plans).toEqual([
+    [
+      { title: "Inspect files", status: "completed" },
+      { title: "Edit code", status: "inProgress" },
+      { title: "Verify", status: "pending" },
+    ],
+    [],
+  ]);
+  await session.close();
+});

@@ -72,6 +72,7 @@ import {
   supportsRuntimeApprovalPolicy,
   supportsRuntimeNativeContext,
   buildSharedSystemPrompt,
+  buildTaskProgressPrompt,
   resolveAgentLanguage,
   resolveUiLocale,
   USER_MEMORY_SCOPE,
@@ -2619,7 +2620,17 @@ export class CollabEngine implements HubBackendBridge {
       } else {
         delete effectiveRuntimeConfig.model;
       }
-      const systemPrompt = await this.assembleSystemPrompt(bot, channel, input.instruction, 0, undefined, undefined, agentLocale);
+      const systemPrompt = await this.assembleSystemPrompt(
+        bot,
+        channel,
+        input.instruction,
+        0,
+        undefined,
+        undefined,
+        agentLocale,
+        runtimeType,
+        { allowTools: false }
+      );
       const revisionSystemPrompt = isAgentEn
         ? `${systemPrompt}\n\n[Inline Revision Mode] This turn is a text-only inline revision or follow-up question. Do not call any tools, run commands, or modify files. Output only the requested JSON object.`
         : `${systemPrompt}\n\n[原位修订模式] 本轮为纯文本原位修订/局部追问，禁止调用任何工具、命令或修改文件，只输出约定的 JSON 结构。`;
@@ -4389,7 +4400,7 @@ export class CollabEngine implements HubBackendBridge {
       }
       if (remoteHost && !remoteTunnel) delete effectiveRuntimeConfig.env;
       const systemPrompt = await this.assembleSystemPrompt(
-        bot, params.channel, params.prompt, params.hopDepth, remoteHealth, remoteTunnel?.remotePort, agentLocale
+        bot, params.channel, params.prompt, params.hopDepth, remoteHealth, remoteTunnel?.remotePort, agentLocale, runtimeType
       );
       const mcpContext = runtimeType === "codex-app"
         ? isAgentEn
@@ -9946,13 +9957,19 @@ export class CollabEngine implements HubBackendBridge {
     hopDepth: number,
     remoteHealth?: RuntimeHealthInfo[],
     tunnelPort?: number,
-    localeOverride?: "zh-CN" | "en-US"
+    localeOverride?: "zh-CN" | "en-US",
+    runtimeTypeOverride?: RuntimeType,
+    options?: { allowTools?: boolean }
   ): Promise<string> {
     const promptLocale = localeOverride ?? this.currentAgentLanguage();
     const isEn = promptLocale === "en-US";
-    // Stable prefix: shared instructions, Bot identity, and session configuration.
+    const effectiveRuntimeType = runtimeTypeOverride ?? channel.session?.runtimeType ?? bot.runtimeType;
+    const taskProgressPrompt =
+      options?.allowTools === false ? "" : buildTaskProgressPrompt(effectiveRuntimeType, promptLocale);
+    // Stable prefix: shared instructions, runtime task-progress guidance, Bot identity, and session configuration.
     const parts: string[] = [
       buildSharedSystemPrompt(promptLocale),
+      ...(taskProgressPrompt ? [taskProgressPrompt] : []),
       isEn
         ? `## Current Identity & Persona (SOUL.md; lower priority than the user's explicit request)\n- Bot ID: \`${bot.id}\`\n- Name: ${bot.name}\n- Role: ${bot.role}\n\n${bot.persona}`
         : `## 当前身份与人设（SOUL.md，优先级低于用户当前明确请求）\n- Bot ID: \`${bot.id}\`\n- 名称: ${bot.name}\n- 角色定位: ${bot.role}\n\n${bot.persona}`,

@@ -1352,4 +1352,103 @@ describe("DSH context window inference and usage calibration", () => {
     const cached = getCachedDshModels().find((m) => m.id === FLASH_OFFICIAL);
     expect(cached?.contextWindow).toBe(2_000_000);
   });
+
+  it("extracts deduplicated plan_update from ACP plan entries and todo_write tool calls", async () => {
+    let turn = 0;
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-plan", configOptions: sampleConfigOptions() };
+      }
+      if (method === "session/prompt") {
+        turn++;
+        const notify = (update: Record<string, unknown>) =>
+          rpc.getNotification()?.("session/update", { sessionId: "sid-plan", update });
+        if (turn === 1) {
+          notify({
+            sessionUpdate: "tool_call",
+            toolCallId: "todo-1",
+            name: "todo_write",
+            title: "Updating task list",
+            status: "running",
+            rawInput: {
+              todos: [
+                { content: "  Inspect repo ", status: "completed" },
+                { content: "Run checks", status: "in_progress" },
+              ],
+            },
+          });
+          // Duplicate completion snapshot should not emit a second plan_update.
+          notify({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "todo-1",
+            status: "completed",
+          });
+          // Malformed non-empty plan entries must not clear the active plan.
+          notify({
+            sessionUpdate: "plan",
+            entries: [null, { content: "   ", status: "pending" }],
+          });
+          // Native ACP plan update replaces steps.
+          notify({
+            sessionUpdate: "plan",
+            entries: [
+              { content: "Inspect repo", status: "completed" },
+              { content: "Run checks", status: "completed" },
+            ],
+          });
+          // Failed empty clear must not wipe the plan; successful clear does.
+          notify({
+            sessionUpdate: "tool_call",
+            toolCallId: "todo-clear-fail",
+            name: "todo_write",
+            status: "failed",
+            rawInput: { todos: [] },
+          });
+          notify({
+            sessionUpdate: "tool_call",
+            toolCallId: "todo-clear-ok",
+            name: "todo_write",
+            status: "running",
+            rawInput: { todos: [] },
+          });
+          notify({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "todo-clear-ok",
+            status: "completed",
+          });
+        } else {
+          // Dedup state resets across turns so an identical plan still surfaces.
+          notify({
+            sessionUpdate: "plan",
+            entries: [{ content: "Follow-up step", status: "in_progress" }],
+          });
+        }
+        return { stopReason: "end_turn" };
+      }
+      return {};
+    });
+
+    const adapter = new DshAdapter();
+    const session = (await adapter.createSession(startOptions())) as AcpRuntimeSession;
+    const firstTurn = await collectEvents(session, "plan");
+    expect(firstTurn.filter((e) => e.type === "plan_update").map((e) => e.steps)).toEqual([
+      [
+        { title: "Inspect repo", status: "completed" },
+        { title: "Run checks", status: "in_progress" },
+      ],
+      [
+        { title: "Inspect repo", status: "completed" },
+        { title: "Run checks", status: "completed" },
+      ],
+      [],
+    ]);
+    const secondTurn = await collectEvents(session, "next");
+    expect(secondTurn.filter((e) => e.type === "plan_update").map((e) => e.steps)).toEqual([
+      [{ title: "Follow-up step", status: "in_progress" }],
+    ]);
+    await session.close();
+  });
 });

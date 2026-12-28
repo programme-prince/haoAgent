@@ -192,6 +192,20 @@ describe("Shared plan extraction & approval classification", () => {
       { title: "B", status: "pending" },
       { title: "B2", status: "pending" },
     ]);
+    tracker.onToolUse("num-create", "TaskCreate", { subject: "Numeric ID step" });
+    expect(tracker.onToolResult("num-create", { task: { id: 9 } })).toEqual([
+      { title: "A", status: "completed" },
+      { title: "B", status: "pending" },
+      { title: "B2", status: "pending" },
+      { title: "Numeric ID step", status: "pending" },
+    ]);
+    tracker.onToolUse("num-update", "TaskUpdate", { taskId: 9, status: "in_progress" });
+    expect(tracker.onToolResult("num-update", "ok")).toEqual([
+      { title: "A", status: "completed" },
+      { title: "B", status: "pending" },
+      { title: "B2", status: "pending" },
+      { title: "Numeric ID step", status: "in_progress" },
+    ]);
   });
 
   it("classifies approval actions consistently across tools and ACP kinds", () => {
