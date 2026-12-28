@@ -21,7 +21,7 @@ const MAX_PREVIEW_LINES_CHARS = 250_000;
 export interface OpenFileTab {
   jump?: { line: number };
   tabId: string;
-  scope?: "bot" | "channel" | "workspace" | "git-changes";
+  scope?: "bot" | "channel" | "workspace" | "group-attachment" | "git-changes";
   botId: string;
   botName: string;
   channelId?: string;
@@ -70,6 +70,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const [htmlPreviewUrl, setHtmlPreviewUrl] = useState("");
   const [htmlLocalFileUrl, setHtmlLocalFileUrl] = useState("");
   const [browserReloadNonce, setBrowserReloadNonce] = useState(0);
+  const [remoteFile, setRemoteFile] = useState(false);
   const [documentPreview, setDocumentPreview] = useState<{ format: DocumentFormat; url: string }>();
   const [isModel3d, setIsModel3d] = useState(false);
   const [modelFormat, setModelFormat] = useState<Model3dFormat>("glb");
@@ -106,13 +107,17 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
     setError("");
     try {
       const res = isChannelScope
-        ? await api.readChannelFile(props.tab.channelId!, props.tab.relPath, props.tab.scope === "workspace")
+        ? await api.readChannelFile(props.tab.channelId!, props.tab.relPath,
+          props.tab.scope === "group-attachment" ? "group" : props.tab.scope === "workspace")
         : await api.readBotFile(props.tab.botId, props.tab.relPath);
       if (seq !== loadSeqRef.current) return;
       const safeContent = typeof res.content === "string" ? res.content : "";
       setContent(safeContent);
       setSavedContent(safeContent);
-      setReadonly(Boolean(res.readonly));
+      const remote = "hostId" in res && Boolean(res.hostId);
+      const detached = Boolean(props.tab.channelId && window.__HAOAGENT_WINDOW__?.channelId === props.tab.channelId);
+      setReadonly(Boolean(res.readonly) || (remote && detached));
+      setRemoteFile(remote);
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
       setDocumentPreview(res.documentFormat && res.rawUrl
@@ -140,7 +145,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       setViewMode(
         htmlPreview && !props.tab.jump
           ? "browser"
-          : res.readonly
+          : res.readonly || (remote && detached)
             ? props.tab.jump && !model3d
               ? "edit"
               : "preview"
@@ -343,7 +348,9 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
         <ErrorBoundary variant="pane" resetKey={documentPreview.url} title={t("fileEditorPane.docPreviewErrorTitle")}
           onRetry={() => void load()} onClose={props.onClose}>
           <Suspense fallback={<div className="file-pane-empty">{t("fileEditorPane.loadingDocPreview")}</div>}>
-            <DocumentPreview key={documentPreview.url} {...documentPreview} name={props.tab.fileName} />
+            {(!remoteFile || !props.hidden) && (
+              <DocumentPreview key={documentPreview.url} {...documentPreview} name={props.tab.fileName} remote={remoteFile} />
+            )}
           </Suspense>
         </ErrorBoundary>
       ) : isImage ? (
@@ -359,13 +366,16 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
           onClose={props.onClose}
         >
           <Suspense fallback={<div className="file-pane-empty">{t("fileEditorPane.loadingModelPreview")}</div>}>
-            <Model3DViewer
-              url={modelUrl}
-              format={modelFormat}
-              fileName={props.tab.fileName}
-              fileSize={modelFileSize}
-              hidden={props.hidden}
-            />
+            {(!remoteFile || !props.hidden) && (
+              <Model3DViewer
+                url={modelUrl}
+                format={modelFormat}
+                fileName={props.tab.fileName}
+                fileSize={modelFileSize}
+                hidden={props.hidden}
+                remote={remoteFile}
+              />
+            )}
           </Suspense>
         </ErrorBoundary>
       ) : isBrowserView ? (

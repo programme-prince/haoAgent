@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { BrowserWindow, shell } from "electron";
 import type { SshDesktopAccess, WindowEvent, WindowHandoff, WindowInventory, WindowWorkspace } from "@haoagent/shared";
 import { registerBrowserBridge } from "./browser-bridge.js";
+import { remoteSocketUrl } from "./remote-terminal-host.js";
 import { registerTerminalBridge, type TerminalBridgePersistenceOptions } from "./terminal-bridge.js";
 
 type Host = {
@@ -81,6 +82,23 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
 
   // The native sender, not a channel supplied by the old UI, decides who can mutate.
   const request = main.webContents.session.webRequest;
+  const authorizeDetachedReads = entry.startsWith("file:") && remoteSocketUrl(options.baseUrl) && options.sshDesktop;
+  if (authorizeDetachedReads) {
+    request.onBeforeSendHeaders({ urls: [options.baseUrl + "/api/v1/channels/*"] }, (req, respond) => {
+      const host = hosts.get(req.webContentsId ?? -1);
+      const url = new URL(req.url);
+      const route = /^\/api\/v1\/channels\/([^/]+)\/(files|file|file\/raw)$/.exec(url.pathname);
+      if (url.origin !== options.baseUrl || req.method !== "GET" || req.resourceType !== "xhr" ||
+          !host?.channelId || host.released || owner(host.channelId) !== host ||
+          req.frame !== host.win.webContents.mainFrame || req.frame?.url !== entry ||
+          route?.[1] !== encodeURIComponent(host.channelId) || url.searchParams.get("scope") === "group" ||
+          !Object.keys(req.requestHeaders).some(name => name.toLowerCase() === "x-haoagent-locale")) {
+        return respond({});
+      }
+      const access = options.sshDesktop?.();
+      respond(access ? { requestHeaders: { ...req.requestHeaders, Authorization: "Bearer " + access.control } } : {});
+    });
+  }
   request.onBeforeRequest({ urls: [options.baseUrl + "/api/v1/*"] }, (req, respond) => {
     if (new URL(req.url).origin !== options.baseUrl) return respond({});
     const host = hosts.get(req.webContentsId ?? -1);
@@ -243,6 +261,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
     boundDaemon?.off("message", onProbe);
     boundDaemon = null;
     request.onBeforeRequest(null);
+    if (authorizeDetachedReads) request.onBeforeSendHeaders(null);
     for (const h of children.values()) h.win.destroy();
   });
   return { terminals, rebindDaemon, hasChildren: () => children.size > 0,

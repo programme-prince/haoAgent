@@ -160,9 +160,13 @@ interface AgentHistoryFilters {
   linked?: boolean;
 }
 
-export function getChannelFileRawUrl(channelId: string, relPath: string, scope?: "workspace"): string {
-  const scopeParam = scope === "workspace" ? "&scope=workspace" : "";
+export function getChannelFileRawUrl(channelId: string, relPath: string, scope?: "workspace" | "group"): string {
+  const scopeParam = scope ? `&scope=${scope}` : "";
   return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${scopeParam}`;
+}
+
+export function getBotFileRawUrl(botId: string, relPath: string): string {
+  return `${getApiBase()}/api/v1/bots/${encodeURIComponent(botId)}/file/raw?path=${encodeURIComponent(relPath)}`;
 }
 
 export function resolveApiUrl(pathOrUrl: string): string {
@@ -250,13 +254,21 @@ export async function sshControlAccess() {
   return await window.__HAOAGENT_TERMINAL__?.sshControl?.() ?? null;
 }
 
+export function isDetachedChannelFileRead(pathname: string): boolean {
+  const channelId = typeof window !== "undefined" ? window.__HAOAGENT_WINDOW__?.channelId : undefined;
+  if (!channelId) return false;
+  const route = /^\/api\/v1\/channels\/([^/]+)\/(?:files|file|file\/raw)$/.exec(pathname);
+  return route?.[1] === encodeURIComponent(channelId);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path)
     ? await sshControlAccess() : null;
   const resolvedLocale = resolveLocale(readLanguagePref());
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
-    ...(control ? { redirect: "error" } : {}),
+    ...(control || ((!init?.method || init.method === "GET") && isDetachedChannelFileRead(path.split("?")[0]!))
+      ? { redirect: "error" } : {}),
     headers: {
       "Content-Type": "application/json",
       "X-HaoAgent-Locale": resolvedLocale,
@@ -1148,10 +1160,11 @@ export const api = {
       writable?: boolean;
       hostId?: string;
     }>(`/api/v1/channels/${encodeURIComponent(channelId)}/files${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`),
-  readChannelFile: (channelId: string, relPath: string, workspacePreview = false) =>
+  readChannelFile: (channelId: string, relPath: string, workspacePreview: boolean | "group" = false) =>
     request<{
       path: string;
       name: string;
+      hostId?: string;
       readonly: boolean;
       isImage?: boolean;
       isHtml?: boolean;
@@ -1165,7 +1178,7 @@ export const api = {
       dataUrl?: string;
       content: string;
     }>(
-      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}${workspacePreview ? "&scope=workspace" : ""}`
+      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}${workspacePreview === "group" ? "&scope=group" : workspacePreview ? "&scope=workspace" : ""}`
     ),
   writeChannelFile: (channelId: string, relPath: string, content: string, workspaceOriginal?: string) =>
     request<{ ok: boolean; path: string }>(
