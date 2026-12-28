@@ -1109,23 +1109,12 @@ export function SettingsPage(props: {
         : ts("runtimes.login.fetchingLink")
       : isCredentialCli
         ? ts("runtimes.login.configureCredentials")
-        : rt.authStatus === "configured"
-          ? ts("runtimes.login.officialLogin")
-          : ts("runtimes.login.login");
-    const loginButtonTitle =
-      hasAuthenticatedAccount
-        ? authDetail
-          ? ts("runtimes.login.titleSwitchAccountDetail", { detail: authDetail })
-          : ts("runtimes.login.titleSwitchAccount")
-        : isCredentialCli
-          ? authDetail
-            ? ts("runtimes.login.titleCredentialCliDetail", { detail: authDetail })
-            : ts("runtimes.login.titleCredentialCli")
-          : rt.authStatus === "configured"
-            ? authDetail
-              ? ts("runtimes.login.titleConfiguredDetail", { detail: authDetail })
-              : ts("runtimes.login.titleConfigured")
-            : ts("runtimes.login.titleDefault");
+        : ts("runtimes.login.login");
+    const loginButtonTitle = isCredentialCli
+      ? authDetail
+        ? ts("runtimes.login.titleCredentialCliDetail", { detail: authDetail })
+        : ts("runtimes.login.titleCredentialCli")
+      : ts("runtimes.login.titleDefault");
     const runtimeName = localizeRuntimeDisplayName(rt.type, rt.displayName);
     const runtimeDescription = localizeRuntimeDescription(rt.type, rt.description);
     const localizedHint = rt.hintCode
@@ -1209,7 +1198,7 @@ export function SettingsPage(props: {
                     {isUpdating ? ts("runtimes.row.updating") : ts("runtimes.row.update")}
                   </button>
                 )}
-                {!hasAuthenticatedAccount && canLoginAction && (
+                {!hasAuthenticatedAccount && rt.authStatus !== "configured" && canLoginAction && (
                   <button
                     type="button"
                     className="btn sm"
@@ -1281,23 +1270,6 @@ export function SettingsPage(props: {
                       }}
                     >
                       {log.visible ? ts("runtimes.row.hideLog") : ts("runtimes.row.viewLog")}
-                    </button>
-                  )}
-                  {installed && hasAuthenticatedAccount && canLoginAction && (
-                    <button
-                      type="button"
-                      className="row-dropdown-item"
-                      disabled={cliUpdates.isBusy}
-                      title={loginButtonTitle}
-                      onClick={() =>
-                        void handleRuntimeLogin(rt, preferTerminalLogin ? "terminal" : "link")
-                      }
-                    >
-                      {isLoggingIn
-                        ? preferTerminalLogin
-                          ? ts("runtimes.login.openingTerminal")
-                          : ts("runtimes.login.fetchingLink")
-                        : ts("runtimes.row.switchAccount")}
                     </button>
                   )}
                   <button

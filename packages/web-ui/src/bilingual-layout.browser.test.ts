@@ -387,6 +387,44 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
                   };
                 }
 
+                // 1b. Runtimes tab must NOT expose switch-account / official-sign-in entries for
+                // already authenticated or configured CLIs, while preserving first-time login.
+                renderSettings("runtimes", {
+                  runtimes: [
+                    { ...sampleRuntimes[0], canLogin: true },
+                    {
+                      type: "codex-app",
+                      displayName: "Codex",
+                      description: "OpenAI Codex CLI",
+                      available: true,
+                      version: "0.1.0",
+                      authStatus: "configured",
+                      canLogin: true,
+                      models: [],
+                    },
+                    {
+                      type: "dsh",
+                      displayName: "DeepSeek Harness",
+                      description: "DSH CLI",
+                      available: true,
+                      version: "0.1.0",
+                      authStatus: "unauthenticated",
+                      canLogin: true,
+                      models: [],
+                    },
+                  ],
+                });
+                const moreBtn = document.querySelector(".cli-row .row-menu-anchor .icon-btn");
+                if (moreBtn) flushSync(() => moreBtn.click());
+                const runtimeButtons = Array.from(document.querySelectorAll(".cli-row-wrap button"))
+                  .map(el => (el.textContent || "").trim())
+                  .filter(Boolean);
+                locReport.runtimeAuthActions = {
+                  hasSwitchAccount: runtimeButtons.some(t => /切换账号|Switch account/i.test(t)),
+                  hasOfficialLogin: runtimeButtons.some(t => /官方登录|Official sign-in/i.test(t)),
+                  hasFirstTimeLogin: runtimeButtons.some(t => /^(登录|Sign in)$/.test(t)),
+                };
+
                 // 2. SubsessionCard across narrow (480), medium (900), wide (1280)
                 for (const width of [480, 900, 1280]) {
                   host.style.width = width + "px";
@@ -625,6 +663,11 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
           expect(s.unexpectedHan, `en-US SettingsPage@${width} Han leakage`).toEqual([]);
         }
       }
+      expect(r.runtimeAuthActions, `${locale} runtimes auth actions`).toEqual({
+        hasSwitchAccount: false,
+        hasOfficialLogin: false,
+        hasFirstTimeLogin: true,
+      });
 
       for (const width of [480, 900, 1280]) {
         const c = r[`subsessionCard_${width}`];
