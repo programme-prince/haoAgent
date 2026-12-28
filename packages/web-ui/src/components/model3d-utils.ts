@@ -87,6 +87,30 @@ export function resolveModelRelativeAssetUrl(modelRawUrl: string, assetPath: str
   return modelRawUrl.startsWith("/") ? `${nextUrl.pathname}${nextUrl.search}` : nextUrl.toString();
 }
 
+/** Resolve sidecars to the model's own raw endpoint or an external/embedded resource. */
+export function resolveRemoteModelAssetUrl(modelRawUrl: string, uri: string): { url: string; remote: boolean } | undefined {
+  const model = new URL(modelRawUrl);
+  const trimmed = uri.trim();
+  if (/^(?:data:|blob:)/i.test(trimmed)) return { url: trimmed, remote: false };
+  let absolute: URL | null = null;
+  if (/^(?:https?:)?\/\//i.test(trimmed)) {
+    try {
+      absolute = new URL(trimmed, model);
+    } catch {
+      return;
+    }
+  }
+  if (absolute) {
+    if (absolute.origin !== model.origin) return { url: absolute.href, remote: false };
+    const path = absolute.searchParams.get("path");
+    if (absolute.pathname !== model.pathname || !path || absolute.username || absolute.password) return;
+    model.searchParams.set("path", path);
+    return { url: model.href, remote: true };
+  }
+  const resolved = resolveModelRelativeAssetUrl(model.href, trimmed);
+  if (resolved !== trimmed) return { url: resolved, remote: true };
+}
+
 export interface CameraFit {
   distance: number;
   near: number;

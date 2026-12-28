@@ -804,6 +804,18 @@ function isWithinRealDir(baseDir: string, fullPath: string, stat: fs.Stats): boo
   return !(relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile());
 }
 
+function groupAttachmentDir(relPath: string): string | undefined {
+  if (/[\\:]/.test(relPath) || relPath.split("/").some(segment => segment === "." || segment === "..")) return;
+  return /^workspace\/(?:uploads|artifacts)(?=\/[^/])/.exec(relPath)?.[0];
+}
+
+function isWithinGroupAttachmentDir(groupDir: string, attachmentDir: string, file: string, stat: fs.Stats): boolean {
+  const realUploadDir = path.join(fs.realpathSync(groupDir), attachmentDir);
+  const relative = path.relative(realUploadDir, fs.realpathSync(file));
+  return stat.isFile() && Boolean(relative) && relative !== ".." &&
+    !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
 function isHtmlFile(filePath: string): boolean {
   const ext = path.extname(filePath).toLowerCase();
   return ext === ".html" || ext === ".htm";
@@ -1424,7 +1436,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     if (channel.type === "group") {
       collabEngine.ensureGroupScaffold(channel.id);
       const defaultWs = getGroupWorkspaceDir(channel.id, dataDir);
-      const custom = channel.workspaceRoot && path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+      const custom = !channel.hostId && channel.workspaceRoot && path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
       return {
         targetDir: path.join(custom ? channel.workspaceRoot : defaultWs, "uploads"),
         relPrefix: custom ? "uploads" : "workspace/uploads",
@@ -1438,6 +1450,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       relPrefix: "workspace/uploads",
     };
   };
+  const readRemotePreview = (hostId: string, root: string, file: string, readBytes: boolean) =>
+    ssh.withSftp(hostId, async (sftp) => {
+      const rfs = createRemoteWorkspaceFs(sftp);
+      await assertRemotePathWithinRoot(rfs, root, file);
+      const stat = await rfs.stat(file);
+      if (!stat.isFile) throw new CodedError("server.previewNotAFile", undefined, 400);
+      if (stat.size > MAX_PREVIEW_FILE_BYTES) throw new CodedError("server.fileTooLargePreview", undefined, 413);
+      const content = readBytes ? await rfs.readFile(file) : Buffer.alloc(0);
+      return { stat, content };
+    });
   const swarmPrefsInit = initialSettings.swarm;
   const swarmStallSentinel = new SwarmStallSentinel({
     stallThresholdMs: (swarmPrefsInit?.stallThresholdMinutes ?? 3) * 60_000,
@@ -3312,10 +3334,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           return value;
         };
+        const historyScope = (): AgentHistoryScope => {
+          const scope = param("scope", 16) ?? "project";
+          if (scope === "project" || scope === "worktree" || scope === "all") return scope;
+          throw AgentHistoryError.coded(400, "agentHistory.invalidScope");
+        };
+        const historyLocation = () => {
+          const projectId = param("projectId", 256);
+          if (projectId) return { projectId, scope: historyScope(), worktreePath: param("worktreePath", 4096) };
+        };
         try {
           if (historyProject && !historyProject[2] && req.method === "GET") {
-            const scope = param("scope", 16) ?? "project";
-            if (!["project", "worktree", "all"].includes(scope)) throw AgentHistoryError.coded(400, "agentHistory.invalidScope");
+            const scope = historyScope();
             const agents = param("agent", 80)?.split(",") ?? [];
             if (agents.some(agent => !LOCAL_HISTORY_AGENTS.some(known => known === agent))) {
               throw AgentHistoryError.coded(400, "agentHistory.invalidAgent");
@@ -3323,7 +3353,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             const projectId = decodeURIComponent(historyProject[1]);
             if (param("freshness", 30) === "wait-until-current") await agentHistory.waitForCurrent(projectId);
             return sendJson(res, 200, await agentHistory.list(projectId, {
-              scope: scope as AgentHistoryScope, worktreePath: param("worktreePath", 4096),
+              scope, worktreePath: param("worktreePath", 4096),
               query: param("query", 500)?.trim() ?? "", agents: LOCAL_HISTORY_AGENTS.filter(agent => agents.includes(agent)),
               limit: integer("limit", 100) ?? 50, cursor: param("cursor", 300),
               restorable: param("restorable", 1) === "1", linked: param("linked", 1) === "1",
@@ -3335,13 +3365,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             if (input?.freshness === "wait-until-current") {
               return sendJson(res, 200, { scan: await agentHistory.waitForCurrent(projectId) });
             }
-            return sendJson(res, 202, { scan: agentHistory.start(projectId) });
+            const scan = await agentHistory.start(projectId);
+            return sendJson(res, scan.remoteStatus ? 200 : 202, { scan });
           }
           if (historySession && !historySession[2] && req.method === "GET") {
-            return sendJson(res, 200, { session: agentHistory.detail(historySession[1]) });
+            return sendJson(res, 200, { session: await agentHistory.detail(historySession[1], historyLocation()) });
           }
           if (historySession?.[2] === "/messages" && req.method === "GET") {
-            return sendJson(res, 200, await agentHistory.messages(historySession[1], integer("before", 1e9), integer("limit", 100) ?? 40));
+            return sendJson(res, 200, await agentHistory.messages(
+              historySession[1], integer("before", 1e9), integer("limit", 100) ?? 40, historyLocation(),
+            ));
           }
           if (historySession?.[2] === "/restore" && req.method === "POST") {
             const input = await readJsonBody(req) as Record<string, unknown> | null;
@@ -3359,7 +3392,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             }
           }
           if (historyCache && req.method === "DELETE") {
-            agentHistory.clear(historyCache[1]);
+            await agentHistory.clear(historyCache[1], historyLocation());
             return sendJson(res, 200, { deleted: true });
           }
           return sendError(res, req, 405, "agentHistory.invalidOperation", undefined, resolveRequestLocale(req));
@@ -4689,6 +4722,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
         const relPath = url.searchParams.get("path") || "";
+        const groupAttachment = channel.type === "group" && url.searchParams.get("scope") === "group";
+        const attachmentDir = groupAttachment ? groupAttachmentDir(relPath) : undefined;
+        if (groupAttachment && !attachmentDir) return sendError(res, req, 403, "workspace.outsideRoot");
         if (url.searchParams.get("download") === "1") {
           const location = getChannelUploadLocation(channel);
           const name = path.posix.basename(relPath);
@@ -4710,33 +4746,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           res.end(await fs.promises.readFile(fullPath));
           return;
         }
-        if (channel.hostId) {
+        if (channel.hostId && !groupAttachment) {
           if (!ssh.authorized(req)) {
             return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
           }
           const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
-          if (!remotePath) return sendJson(res, 400, { error: "Invalid file path" });
+          if (!remotePath) return sendError(res, req, 400, "file.invalidPath", undefined, resolveRequestLocale(req));
           try {
-            const { stat, content } = await ssh.withSftp(channel.hostId, async (sftp) => {
-              const rfs = createRemoteWorkspaceFs(sftp);
-              await assertRemotePathWithinRoot(rfs, channel.workspaceRoot, remotePath);
-              const st = await rfs.stat(remotePath);
-              if (st.isDirectory) throw new SshError("config", "Target path is a directory");
-              if (st.size > MAX_PREVIEW_FILE_BYTES) throw new SshError("config", "文件过大，暂不支持预览");
-              const buf = await rfs.readFile(remotePath);
-              return { stat: st, content: buf };
-            });
+            const { content } = await readRemotePreview(channel.hostId, channel.workspaceRoot, remotePath, true);
             const format = documentFormat(remotePath);
             const mime = getRawPreviewMime(remotePath) ?? (format ? documentMimes.get(format) ?? null : null);
             res.statusCode = 200;
             res.setHeader("Content-Type", mime ?? "application/octet-stream");
-            res.setHeader("Content-Length", String(content.byteLength || stat.size));
-            if (mime) res.setHeader("Access-Control-Allow-Origin", "*");
+            res.setHeader("Content-Length", String(content.byteLength));
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            res.setHeader("X-Content-Type-Options", "nosniff");
             res.setHeader("Cache-Control", "no-store");
             res.end(content);
             return;
           } catch (error) {
-            return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法读取远程文件" });
+            if (error instanceof CodedError) return sendError(res, req, error.statusCode, error.code, error.params, resolveRequestLocale(req));
+            return sendError(res, req, 400, "server.remotePreviewReadFailed", undefined, resolveRequestLocale(req));
           }
         }
         const workspaceFile = url.searchParams.get("scope") === "workspace";
@@ -4752,7 +4782,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           collabEngine.ensureGroupScaffold(channelId);
           const groupDir = getGroupDir(channelId, dataDir);
           const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
-          const useCustomDir =
+          const useCustomDir = !groupAttachment &&
             Boolean(channel.workspaceRoot) &&
             path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
           const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
@@ -4801,12 +4831,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (stat.isDirectory()) {
           return sendJson(res, 400, { error: "Target path is a directory" });
         }
+        if (attachmentDir && containmentDir && !isWithinGroupAttachmentDir(containmentDir, attachmentDir, fullPath, stat)) {
+          return sendError(res, req, 403, "workspace.outsideRoot");
+        }
         const format = documentFormat(fullPath);
         if (format && containmentDir) return sendDocument(req, res, containmentDir, fullPath, stat, format);
         if (workspaceFile && containmentDir && !isWithinRealDir(containmentDir, fullPath, stat)) {
           return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
         }
-        if (workspaceFile && stat.size > MAX_PREVIEW_FILE_BYTES) {
+        if ((workspaceFile || groupAttachment) && stat.size > MAX_PREVIEW_FILE_BYTES) {
           return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
         }
         const mime = getRawPreviewMime(fullPath);
@@ -4825,13 +4858,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channelId = decodeURIComponent(chFileQueryMatch[1]);
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
-        if (channel.hostId) {
+        const relPath = url.searchParams.get("path") || "";
+        const groupAttachment = channel.type === "group" && url.searchParams.get("scope") === "group";
+        const attachmentDir = groupAttachment ? groupAttachmentDir(relPath) : undefined;
+        if (groupAttachment && req.method !== "GET") return sendError(res, req, 403, "server.artifactPreviewOnly", undefined, resolveRequestLocale(req));
+        if (groupAttachment && !attachmentDir) return sendError(res, req, 403, "workspace.outsideRoot");
+        if (channel.hostId && !groupAttachment) {
           if (!ssh.authorized(req)) {
             return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
           }
-          const relPath = url.searchParams.get("path") || "";
           const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
-          if (!remotePath) return sendJson(res, 400, { error: "Invalid file path" });
+          if (!remotePath) return sendError(res, req, 400, "file.invalidPath", undefined, resolveRequestLocale(req));
           if (req.method === "PUT") {
             const body = await readJsonBody(req) as { content?: unknown; originalContent?: unknown } | null;
             if (!body || typeof body.content !== "string") {
@@ -4875,15 +4912,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             const model3d = getModel3dInfo(remotePath);
             const format = documentFormat(remotePath);
             const needBytes = Boolean(imageMime) || (!model3d && !format);
-            const { stat, content } = await ssh.withSftp(channel.hostId, async (sftp) => {
-              const rfs = createRemoteWorkspaceFs(sftp);
-              await assertRemotePathWithinRoot(rfs, channel.workspaceRoot, remotePath);
-              const st = await rfs.stat(remotePath);
-              if (st.isDirectory) throw new SshError("config", "Target path is a directory");
-              if (st.size > MAX_PREVIEW_FILE_BYTES) throw new SshError("config", "文件过大，暂不支持预览");
-              const buf = needBytes ? await rfs.readFile(remotePath) : Buffer.alloc(0);
-              return { stat: st, content: buf };
-            });
+            const { stat, content } = await readRemotePreview(channel.hostId, channel.workspaceRoot, remotePath, needBytes);
             const baseResponse = {
               path: relPath,
               name: path.posix.basename(remotePath),
@@ -4919,16 +4948,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               binary,
             });
           } catch (error) {
-            return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法读取远程文件" });
+            if (error instanceof CodedError) return sendError(res, req, error.statusCode, error.code, error.params, resolveRequestLocale(req));
+            return sendError(res, req, 400, "server.remotePreviewReadFailed", undefined, resolveRequestLocale(req));
           }
         }
         if (channel.type === "group") {
           collabEngine.ensureGroupScaffold(channelId);
         }
-        const relPath = url.searchParams.get("path") || "";
         const groupDir = getGroupDir(channelId, dataDir);
         const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
-        const useCustomDir =
+        const useCustomDir = !groupAttachment &&
           Boolean(channel.workspaceRoot) &&
           path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
         const workspaceFile = url.searchParams.get("scope") === "workspace";
@@ -4981,8 +5010,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (stat.isDirectory()) {
             return sendJson(res, 400, { error: "Target path is a directory" });
           }
-          let readonly = isManagedReadonly || fellBackToGroupDir;
+          let readonly = groupAttachment || isManagedReadonly || fellBackToGroupDir;
           const model3d = getModel3dInfo(fullPath);
+          if (attachmentDir && !isWithinGroupAttachmentDir(browseDir, attachmentDir, fullPath, stat)) {
+            return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
+          }
           if (workspaceFile) {
             const relative = path.relative(fs.realpathSync(browseDir), fs.realpathSync(fullPath));
             if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile()) {
@@ -5029,7 +5061,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               isImage: false,
               ...(model3d ? { isModel3d: true, modelFormat: model3d.format } : { documentFormat: format }),
               fileSize: stat.size,
-              rawUrl: `/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${workspaceFile ? "&scope=workspace" : ""}`,
+              rawUrl: `/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${workspaceFile ? "&scope=workspace" : groupAttachment ? "&scope=group" : ""}`,
               content: "",
             });
           }
@@ -5057,7 +5089,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             fs.writeFileSync(fullPath, body.content, "utf8");
             return sendJson(res, 200, { ok: true, path: normRel });
           }
-          const htmlFile = isHtmlFile(fullPath);
+          const htmlFile = !groupAttachment && isHtmlFile(fullPath);
           return sendJson(res, 200, {
             path: relPath,
             name: path.basename(fullPath),

@@ -7,14 +7,17 @@ import {
   LOCAL_HISTORY_AGENTS,
   formatMessage,
   type AcpHistorySessionSummary,
-  type AgentHistoryList, type AgentHistoryScan, type AgentHistoryScope, type AgentHistoryTranscript,
+  type AgentHistoryList, type AgentHistoryLocation, type AgentHistoryScan, type AgentHistoryScope, type AgentHistoryTranscript,
   type ExternalAgentName, type ExternalAgentSessionRecord, type SharedMessageKey,
 } from "@haoagent/shared";
 import { listRegisteredWorktrees } from "../core/git-workspace.js";
 import { hasGroupPrompt, internalSession, runtimeTypeForAgent, sessionFrom } from "./internal.js";
+import { remoteListWorktrees } from "../core/ssh/ssh-git.js";
 import { canonicalDirectory, includesDirectory } from "./paths.js";
 import { HistoryReadError, withHistoryReader } from "./reader.js";
-import { RemoteHistoryScanner, type RemoteHistoryGateway } from "./remote-scanner.js";
+import {
+  REMOTE_TRANSCRIPT_LIMIT_MIB, RemoteHistoryScanner, RemoteTranscriptError, type RemoteHistoryGateway,
+} from "./remote-scanner.js";
 import { resolveHistoryHome, type HistorySource, type SourceSession } from "./sources.js";
 
 const NATIVE_RUNTIMES = {
@@ -60,6 +63,27 @@ type ListQuery = {
   scope: AgentHistoryScope; worktreePath?: string; query: string; agents: ExternalAgentName[];
   limit: number; cursor?: string; restorable: boolean; linked: boolean;
 };
+
+function includesRemoteDirectory(root: string, directory: string) {
+  if (!path.posix.isAbsolute(root) || !path.posix.isAbsolute(directory)) return false;
+  const base = path.posix.normalize(root).replace(/\/+$/, "");
+  const target = path.posix.normalize(directory).replace(/\/+$/, "");
+  return target === base || target.startsWith(base + "/");
+}
+
+function inRemoteScope(session: ExternalAgentSessionRecord, project: Project, { scope, worktreePath }: Pick<ListQuery, "scope" | "worktreePath">) {
+  if (scope === "all") return true;
+  const root = scope === "worktree" && worktreePath ? worktreePath : project.root;
+  if (!session.cwd) return scope === "project";
+  return includesRemoteDirectory(root, session.cwd);
+}
+
+function remoteRecord(session: ExternalAgentSessionRecord, project: Project, scope: AgentHistoryScope) {
+  if (!session.cwd && scope !== "all") {
+    return { ...session, projectId: project.id, title: session.providerSessionId, firstPrompt: undefined, transcriptAvailable: false };
+  }
+  return { ...session, projectId: project.id };
+}
 
 const IDLE: AgentHistoryScan = { status: "idle", filesSeen: 0, sessionsSeen: 0, errors: 0 };
 const sessionOrder = "CASE src.state WHEN 'indexed' THEN 0 WHEN 'unreadable' THEN 1 ELSE 2 END, s.updated_at DESC, src.path";
@@ -166,7 +190,16 @@ export class AgentHistoryService {
     return this.remoteScannerInstance.scanner;
   }
 
-  private async listRemote(project: Project, options: ListQuery, force = false): Promise<AgentHistoryList> {
+  private async validRemoteWorktree(project: Project, scope: AgentHistoryScope, worktreePath?: string) {
+    if (scope !== "worktree" || !worktreePath || includesRemoteDirectory(project.root, worktreePath)) return true;
+    const gateway = this.remoteScannerInstance?.gateway;
+    if (!project.host_id || !gateway?.execGit || !path.posix.isAbsolute(worktreePath)) return false;
+    const worktrees = await remoteListWorktrees(args => gateway.execGit!(project.host_id!, project.root, args));
+    this.checkRemoteBinding(project);
+    return worktrees.some(tree => includesRemoteDirectory(tree.path, worktreePath));
+  }
+
+  private async listRemote(project: Project, options: ListQuery): Promise<AgentHistoryList> {
     const hostId = project.host_id!;
     const scanner = this.getRemoteScanner();
     if (!scanner) {
@@ -178,7 +211,7 @@ export class AgentHistoryService {
         hostId,
       };
     }
-    const result = await scanner.scan(hostId, project.id, { force });
+    const result = await scanner.scan(hostId);
     if (result.status === "host_offline" || result.status === "remote_offline") {
       return {
         sessions: [],
@@ -190,22 +223,10 @@ export class AgentHistoryService {
         hostError: result.hostError,
       };
     }
-    let items = result.sessions.slice();
-    if (options.scope === "project") {
-      const rootNorm = project.root.replace(/\/+$/, "");
-      items = items.filter(s => {
-        if (!s.cwd) return true;
-        const cwdNorm = s.cwd.replace(/\/+$/, "");
-        return cwdNorm === rootNorm || cwdNorm.startsWith(rootNorm + "/");
-      });
-    } else if (options.scope === "worktree" && options.worktreePath) {
-      const wtNorm = options.worktreePath.replace(/\/+$/, "");
-      items = items.filter(s => {
-        if (!s.cwd) return false;
-        const cwdNorm = s.cwd.replace(/\/+$/, "");
-        return cwdNorm === wtNorm || cwdNorm.startsWith(wtNorm + "/");
-      });
-    }
+    this.checkRemoteBinding(project);
+    const validWorktree = await this.validRemoteWorktree(project, options.scope, options.worktreePath);
+    let items = validWorktree ? result.sessions.filter(session => inRemoteScope(session, project, options))
+      .map(session => remoteRecord(session, project, options.scope)) : [];
     if (options.agents.length) {
       const allow = new Set(options.agents);
       items = items.filter(s => allow.has(s.agent));
@@ -264,8 +285,19 @@ export class AgentHistoryService {
     };
   }
 
-  start(projectId: string): AgentHistoryScan {
-    if (this.project(projectId).host_id) throw AgentHistoryError.coded(409, "agentHistory.localScanOnly");
+  async start(projectId: string): Promise<AgentHistoryScan> {
+    const project = this.project(projectId);
+    if (project.host_id) return this.refreshRemote(project.host_id);
+    return this.startLocal();
+  }
+
+  private async refreshRemote(hostId: string): Promise<AgentHistoryScan> {
+    const result = await this.getRemoteScanner()?.scan(hostId, { force: true });
+    if (!result) return { ...IDLE, status: "partial", errors: 1, remoteOffline: true, remoteStatus: "host_offline" };
+    return { ...result.scan, remoteStatus: result.status };
+  }
+
+  private startLocal(): AgentHistoryScan {
     if (this.active) return this.scanStatus();
     const startedAt = new Date().toISOString();
     const finishedAt = this.scanStatus().finishedAt;
@@ -293,12 +325,8 @@ export class AgentHistoryService {
 
   async waitForCurrent(projectId: string) {
     const project = this.project(projectId);
-    if (project.host_id) {
-      const scanner = this.getRemoteScanner();
-      if (!scanner) return IDLE;
-      return (await scanner.scan(project.host_id, project.id, { force: true })).scan;
-    }
-    this.start(projectId);
+    if (project.host_id) return this.refreshRemote(project.host_id);
+    this.startLocal();
     const timer = new AbortController();
     try {
       await Promise.race([this.active, delay(12_000, undefined, { signal: timer.signal, ref: false })]);
@@ -579,7 +607,46 @@ export class AgentHistoryService {
     return row;
   }
 
-  detail(id: string) { return record(this.session(id)); }
+  private async remoteSession(id: string, location?: AgentHistoryLocation) {
+    this.assertOpen();
+    if (!location) throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
+    const project = this.project(location.projectId);
+    if (!project.host_id) throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
+    const hostId = project.host_id;
+    const scanner = this.getRemoteScanner();
+    if (!scanner) throw AgentHistoryError.coded(503, "agentHistory.remoteHostOffline");
+    let session = scanner.find(hostId, id);
+    if (!session) {
+      const result = await scanner.scan(hostId);
+      this.checkRemoteBinding(project);
+      if (result.status === "reader_unavailable") throw AgentHistoryError.coded(409, "agentHistory.remoteReaderUnavailable");
+      if (result.status === "error") throw AgentHistoryError.coded(502, "agentHistory.remoteReadFailed");
+      if (result.status !== "available") throw AgentHistoryError.coded(503, "agentHistory.remoteHostOffline");
+      session = scanner.find(hostId, id);
+    }
+    const scope = location.scope ?? "project";
+    if (!session || !inRemoteScope(session, project, { scope, worktreePath: location.worktreePath })
+      || !await this.validRemoteWorktree(project, scope, location.worktreePath)) {
+      throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
+    }
+    return { hostId, scanner, project, session: remoteRecord(session, project, scope) };
+  }
+
+  private checkRemoteBinding(project: Project) {
+    const current = this.project(project.id);
+    if (current.host_id !== project.host_id || current.root !== project.root) {
+      throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
+    }
+  }
+
+  private localSession(id: string, location?: AgentHistoryLocation) {
+    return location && this.project(location.projectId).host_id ? undefined : this.session(id);
+  }
+
+  async detail(id: string, location?: AgentHistoryLocation) {
+    const local = this.localSession(id, location);
+    return local ? record(local) : (await this.remoteSession(id, location)).session;
+  }
 
   private async read(row: SessionRow, before: number | undefined, limit: number): Promise<AgentHistoryTranscript> {
     if (row.state === "missing") throw AgentHistoryError.coded(409, "agentHistory.transcriptMissing");
@@ -609,14 +676,48 @@ export class AgentHistoryService {
     }
   }
 
-  async messages(id: string, before: number | undefined, limit: number): Promise<AgentHistoryTranscript> {
-    const page = await this.read(this.session(id), before, limit);
+  private async readRemote(id: string, before: number | undefined, limit: number, location?: AgentHistoryLocation) {
+    if (this.previewReaders >= 4 || this.stopping) throw AgentHistoryError.coded(429, "agentHistory.transcriptBusy");
+    this.previewReaders++;
+    try {
+      const { hostId, scanner, session, project } = await this.remoteSession(id, location);
+      if (!session.transcriptAvailable) throw AgentHistoryError.coded(409, "agentHistory.remoteTranscriptUnavailable");
+      const source = await scanner.readTranscript(hostId, id, this.shutdown.signal);
+      const page = await withHistoryReader(call => call<AgentHistoryTranscript>({
+        type: "readRemote", ...source, providerSessionId: session.providerSessionId, cwd: session.cwd, before, limit,
+      }), this.shutdown.signal);
+      this.checkRemoteBinding(project);
+      return page;
+    } catch (error) {
+      if (error instanceof AgentHistoryError) throw error;
+      if (error instanceof RemoteTranscriptError) {
+        switch (error.reason) {
+          case "unavailable": throw AgentHistoryError.coded(409, "agentHistory.remoteTranscriptUnavailable");
+          case "readerUnavailable": throw AgentHistoryError.coded(409, "agentHistory.remoteReaderUnavailable");
+          case "offline": throw AgentHistoryError.coded(503, "agentHistory.remoteHostOffline");
+          case "missing": throw AgentHistoryError.coded(409, "agentHistory.transcriptMissing");
+          case "tooLarge": throw AgentHistoryError.coded(413, "agentHistory.remoteTranscriptTooLarge", { limit: REMOTE_TRANSCRIPT_LIMIT_MIB });
+        }
+      }
+      throw AgentHistoryError.coded(502, "agentHistory.remoteReadFailed");
+    } finally {
+      this.previewReaders--;
+    }
+  }
+
+  async messages(id: string, before: number | undefined, limit: number, location?: AgentHistoryLocation): Promise<AgentHistoryTranscript> {
+    const local = this.localSession(id, location);
+    const page = local ? await this.read(local, before, limit) : await this.readRemote(id, before, limit, location);
     return { ...page, messages: page.messages.map(message => ({ ...message, content: publicText(message.content, 8_000) ?? "" })) };
   }
 
-  clear(id: string) {
+  async clear(id: string, location?: AgentHistoryLocation) {
+    if (!this.localSession(id, location)) {
+      const { hostId, scanner } = await this.remoteSession(id, location);
+      scanner.invalidate(hostId);
+      return;
+    }
     if (this.active) throw AgentHistoryError.coded(409, "agentHistory.scanInProgress");
-    this.session(id);
     this.db.prepare(`UPDATE external_agent_sources SET fingerprint='' WHERE path IN
       (SELECT source_path FROM external_agent_sessions WHERE id=?)`).run(id);
     this.db.prepare("DELETE FROM external_agent_sessions WHERE id=?").run(id);
