@@ -5,12 +5,84 @@ import type {
   GroupContextDigest,
   GroupEpochArchive,
   RuntimeContextUsage,
+  RuntimeHealthInfo,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { formatTokenCount, getContextLimit } from "./ContextMeter.js";
 
-function formatCompactTokens(n: number): string {
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
-  return String(Math.round(n));
+function positiveFinite(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function resolveGroupMasterWatermark(params: {
+  usage: RuntimeContextUsage | null;
+  modelId?: string;
+  modelLabel?: string;
+  runtimeType?: string;
+  runtime?: RuntimeHealthInfo;
+}): {
+  connected: boolean;
+  tokens: number;
+  windowLimit: number;
+  ratio: number;
+  percent: number;
+} {
+  const { usage, modelId, modelLabel, runtimeType, runtime } = params;
+  const catalogModel = runtime?.models?.find((m) =>
+    modelId ? m.id === modelId : m.isDefault
+  );
+  const contextModelId = modelId ?? (runtimeType === "dsh" ? catalogModel?.id : undefined);
+  const contextModelLabel = modelLabel ?? catalogModel?.label;
+  const declaredWindow =
+    positiveFinite(usage?.window) ?? positiveFinite(catalogModel?.contextWindow);
+  const windowLimit =
+    declaredWindow ?? getContextLimit(contextModelId, runtimeType, contextModelLabel);
+  const connected = usage?.tokens != null;
+  const tokens = usage?.tokens ?? 0;
+  const ratio = windowLimit > 0 ? Math.min(1, Math.max(0, tokens / windowLimit)) : 0;
+  const percent = Math.round(ratio * 100);
+  return { connected, tokens, windowLimit, ratio, percent };
+}
+
+export function GroupDigestMeter(props: {
+  epoch: number;
+  usage: RuntimeContextUsage | null;
+  masterModelId?: string;
+  masterModelLabel?: string;
+  masterRuntimeType?: string;
+  masterRuntime?: RuntimeHealthInfo;
+}) {
+  const { t } = useTranslation("projects");
+  const { connected, tokens, windowLimit, percent } = resolveGroupMasterWatermark({
+    usage: props.usage,
+    modelId: props.masterModelId,
+    modelLabel: props.masterModelLabel,
+    runtimeType: props.masterRuntimeType,
+    runtime: props.masterRuntime,
+  });
+
+  return (
+    <div className="group-digest-meter">
+      <div className="group-digest-meter-row">
+        <span>{t("digest.contextState")}</span>
+        <span>Epoch #{props.epoch}</span>
+      </div>
+      <div className="group-digest-meter-row">
+        <span>{t("digest.masterWatermark")}</span>
+        <span className="mono">
+          {connected
+            ? `${formatTokenCount(tokens)} / ${formatTokenCount(windowLimit)} (${percent}%)`
+            : t("digest.notConnected")}
+        </span>
+      </div>
+      <div className="group-digest-bar" aria-hidden="true">
+        <div
+          className="group-digest-bar-fill"
+          style={{ width: `${connected ? percent : 0}%` }}
+        />
+      </div>
+    </div>
+  );
 }
 
 export function GroupDigestEntry(props: {
@@ -66,10 +138,22 @@ export function GroupDigestEntry(props: {
 
 export function GroupDigestPanel(props: {
   channelId: string;
+  masterModelId?: string;
+  masterModelLabel?: string;
+  masterRuntimeType?: string;
+  masterRuntime?: RuntimeHealthInfo;
   onToast?: (msg: string) => void;
   onJumpToMessage?: (messageId: string) => void;
 }) {
-  const { channelId, onToast, onJumpToMessage } = props;
+  const {
+    channelId,
+    masterModelId,
+    masterModelLabel,
+    masterRuntimeType,
+    masterRuntime,
+    onToast,
+    onJumpToMessage,
+  } = props;
   const { t } = useTranslation("projects");
   const [digest, setDigest] = useState<GroupContextDigest | null>(null);
   const [archives, setArchives] = useState<GroupEpochArchive[]>([]);
@@ -114,10 +198,6 @@ export function GroupDigestPanel(props: {
     return () => window.removeEventListener("haoagent:group-digest-updated", onDigestUpdated);
   }, [channelId, editing, load]);
 
-  const tokens = usage?.tokens ?? 0;
-  const windowLimit = usage?.window ?? 200_000;
-  const ratio = windowLimit > 0 ? Math.min(1, tokens / windowLimit) : 0;
-  const percent = Math.round(ratio * 100);
   const epoch = digest?.epoch ?? 1;
 
   const handleSave = async () => {
@@ -153,26 +233,14 @@ export function GroupDigestPanel(props: {
 
   return (
     <section className="ins-section group-digest-panel" aria-label={t("digest.panelAria")}>
-      <div className="group-digest-meter">
-        <div className="group-digest-meter-row">
-          <span>{t("digest.contextState")}</span>
-          <span>Epoch #{epoch}</span>
-        </div>
-        <div className="group-digest-meter-row">
-          <span>{t("digest.masterWatermark")}</span>
-          <span className="mono">
-            {usage?.tokens != null
-              ? `${formatCompactTokens(tokens)} / ${formatCompactTokens(windowLimit)} (${percent}%)`
-              : t("digest.notConnected")}
-          </span>
-        </div>
-        <div className="group-digest-bar" aria-hidden="true">
-          <div
-            className="group-digest-bar-fill"
-            style={{ width: `${usage?.tokens != null ? percent : 0}%` }}
-          />
-        </div>
-      </div>
+      <GroupDigestMeter
+        epoch={epoch}
+        usage={usage}
+        masterModelId={masterModelId}
+        masterModelLabel={masterModelLabel}
+        masterRuntimeType={masterRuntimeType}
+        masterRuntime={masterRuntime}
+      />
 
       {editing ? (
         <>

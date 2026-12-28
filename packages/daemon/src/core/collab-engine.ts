@@ -58,6 +58,7 @@ import {
   getBotWorkspaceDir,
   getGroupDir,
   getGroupWorkspaceDir,
+  inferModelContextWindow,
   isInteractiveRuntimeType,
   isAntigravityOrchestrator,
   AntigravityOrchestratorSchema,
@@ -2120,13 +2121,34 @@ export class CollabEngine implements HubBackendBridge {
       | { external_session_id: string; cwd: string; created_at: string; last_active_at: string }
       | undefined;
     if (!row) return null;
-    return this.runtimeManager.readContextUsage(rt, {
+    const usage = await this.runtimeManager.readContextUsage(rt, {
       externalSessionId: row.external_session_id,
       cwd: row.cwd,
       createdAt: row.created_at,
       lastActiveAt: row.last_active_at,
       env: bot?.runtimeConfig.env,
     });
+    if (!usage || (typeof usage.window === "number" && Number.isFinite(usage.window) && usage.window > 0)) {
+      return usage;
+    }
+    const sessionMatchesRuntime =
+      !channel.session?.runtimeType || channel.session.runtimeType === rt;
+    const effectiveModel =
+      (sessionMatchesRuntime ? channel.session?.effectiveModel || channel.session?.model : undefined) ||
+      bot?.runtimeConfig.model;
+    const catalogModel = this.runtimeManager
+      .getCachedHealth([rt])[0]
+      ?.models?.find((m) => (effectiveModel ? m.id === effectiveModel : m.isDefault));
+    const modelForInference = effectiveModel ?? (rt === "dsh" ? catalogModel?.id : undefined);
+    const catalogWindow =
+      typeof catalogModel?.contextWindow === "number" &&
+      Number.isFinite(catalogModel.contextWindow) &&
+      catalogModel.contextWindow > 0
+        ? catalogModel.contextWindow
+        : null;
+    const inferredWindow =
+      catalogWindow ?? inferModelContextWindow(modelForInference, catalogModel?.label);
+    return inferredWindow !== null ? { ...usage, window: inferredWindow } : usage;
   }
 
   async getGroupDigestInfo(groupId: string): Promise<{

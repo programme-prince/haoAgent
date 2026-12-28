@@ -3,6 +3,7 @@ import { count, tokenUsage } from "../usage.js";
 import { classifyApprovalActionType } from "../shared/approval.js";
 import { truncateToolPreview } from "../preview.js";
 import {
+  inferModelContextWindow,
   normalizeReasoningEffort,
   type AcpHistorySessionSummary,
   type ReasoningEffort,
@@ -61,25 +62,7 @@ export function parsePositiveContextWindow(raw: Record<string, unknown>): number
 }
 
 export function inferDshModelContextWindow(rawModelId: string, label?: string): number | undefined {
-  const unwrapped = dshUsageModel(rawModelId) ?? rawModelId;
-  const combined = `${unwrapped} ${label ?? ""}`.toLowerCase();
-  if (combined.includes("[1m]") || /\b1m\b/.test(combined)) return 1_000_000;
-  const explicitK = combined.match(/\[(\d+)k\]/i) ?? combined.match(/\b(\d{2,4})k\b/i);
-  if (explicitK) {
-    const parsed = Number(explicitK[1]) * 1_000;
-    if (Number.isFinite(parsed) && parsed >= 16_000) return parsed;
-  }
-  if (
-    /^deepseek-(?:v4(?:\.\d+)?(?:-[a-z0-9-]+)?|flash)$/i.test(unwrapped.trim()) ||
-    /\bdeepseek[-_\s]?v4(?:\.\d+)?/i.test(combined) ||
-    /\bdeepseek-flash\b/i.test(combined)
-  ) {
-    return 1_000_000;
-  }
-  if (/\bdeepseek-(?:v2(?:\.\d+)?|v3(?:\.\d+)?|r1|chat|reasoner)\b/i.test(combined)) {
-    return 128_000;
-  }
-  return undefined;
+  return inferModelContextWindow(rawModelId, label) ?? undefined;
 }
 
 export interface AcpConfigOption {

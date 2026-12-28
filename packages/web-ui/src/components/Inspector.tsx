@@ -1873,11 +1873,33 @@ export function Inspector(props: {
                 onToast={props.onToast}
               />
 
-              <GroupDigestPanel
-                channelId={props.activeChannel.id}
-                onToast={props.onToast}
-                onJumpToMessage={props.onJumpToMessage}
-              />
+              {(() => {
+                const masterBot = botMap.get(
+                  props.activeChannel.masterBotId ?? props.activeChannel.memberBotIds[0] ?? ""
+                );
+                const masterRuntimeType = masterBot?.runtimeType;
+                const sessionMatchesRuntime =
+                  !props.activeChannel.session?.runtimeType ||
+                  !masterRuntimeType ||
+                  props.activeChannel.session.runtimeType === masterRuntimeType;
+                const masterModelId =
+                  (sessionMatchesRuntime
+                    ? props.activeChannel.session?.effectiveModel || props.activeChannel.session?.model
+                    : undefined) || masterBot?.runtimeConfig.model;
+                const masterRuntime = masterRuntimeType
+                  ? (props.sessionRuntimes ?? props.runtimes).find((item) => item.type === masterRuntimeType)
+                  : undefined;
+                return (
+                  <GroupDigestPanel
+                    channelId={props.activeChannel.id}
+                    masterModelId={masterModelId}
+                    masterRuntimeType={masterRuntimeType}
+                    masterRuntime={masterRuntime}
+                    onToast={props.onToast}
+                    onJumpToMessage={props.onJumpToMessage}
+                  />
+                );
+              })()}
 
               {/* Group Drill-Down Footer */}
               <div className="ins-home-footer">
