@@ -3,6 +3,7 @@ import {
   BOTTOM_STICK_THRESHOLD_PX,
   captureChannelScrollSnapshot,
   captureHistoryPrependScroll,
+  findUserMessageAtScrollAnchor,
   isNearBottom,
   resolveHistoryPrependScrollTop,
   resolveRestoredScrollTop,
@@ -48,7 +49,7 @@ function createMockContainer(params: {
       const msg = params.messages.find((item) => item.id === targetId);
       return msg ? (makeNode(msg) as unknown as T) : null;
     }),
-    querySelectorAll: (<T extends Element = HTMLElement>(): Iterable<T> =>
+    querySelectorAll: (<T extends Element = HTMLElement>(): ArrayLike<T> =>
       params.messages.map((msg) => makeNode(msg) as unknown as T)),
   };
   return container;
@@ -190,5 +191,88 @@ describe("channel-scroll", () => {
       messages: [{ id: "m2", topInContent: 50, height: 500 }] });
     const after = createMockContainer({ scrollHeight: 1400, clientHeight: 600, scrollTop: 55, messages: [] });
     expect(resolveHistoryPrependScrollTop(after, captureHistoryPrependScroll(before))).toBe(455);
+  });
+
+  it("finds the active user message anchor in O(log n) rect reads across a long transcript", () => {
+    const messages: MockMessageBox[] = Array.from({ length: 1200 }, (_, i) => ({
+      id: `u${i}`,
+      topInContent: i * 160,
+      height: 120,
+    }));
+    let rectReads = 0;
+    const viewportTop = 100;
+    const scrollTop = 123_400;
+    const rows = messages.map((msg) => ({
+      getAttribute: (name: string) => (name === "data-msg-id" ? msg.id : null),
+      getBoundingClientRect: () => {
+        rectReads += 1;
+        return {
+          top: viewportTop + msg.topInContent - scrollTop,
+          bottom: viewportTop + msg.topInContent + msg.height - scrollTop,
+        };
+      },
+    })) as unknown as HTMLElement[];
+    const container: ScrollableElementLike = {
+      scrollTop,
+      scrollHeight: 1200 * 160,
+      clientHeight: 600,
+      getBoundingClientRect: () => ({ top: viewportTop, bottom: viewportTop + 600 }),
+      querySelector: () => null,
+      querySelectorAll: (<T extends Element = HTMLElement>(): ArrayLike<T> => rows as unknown as T[]),
+    };
+    // offset=180 puts anchor at content y = 123580 -> index floor(123580 / 160) = 772
+    expect(findUserMessageAtScrollAnchor(container, 180)).toBe("u772");
+    expect(rectReads).toBeLessThanOrEqual(15);
+
+    // Before first message -> first message id
+    expect(findUserMessageAtScrollAnchor({
+      ...container,
+      scrollTop: 0,
+      querySelectorAll: (<T extends Element = HTMLElement>(): ArrayLike<T> =>
+        [{
+          dataset: { msgId: "u0" },
+          getBoundingClientRect: () => ({ top: viewportTop + 200, bottom: viewportTop + 300 }),
+        }] as unknown as T[]),
+    }, 50)).toBe("u0");
+
+    // Empty container -> undefined
+    expect(findUserMessageAtScrollAnchor({
+      ...container,
+      querySelectorAll: (<T extends Element = HTMLElement>(): ArrayLike<T> => [] as unknown as T[]),
+    }, 50)).toBeUndefined();
+  });
+
+  it("captures scroll snapshot in O(log n) rect reads and skips empty message ids", () => {
+    const messages: MockMessageBox[] = Array.from({ length: 1200 }, (_, i) => ({
+      id: i === 600 ? "" : `m${i}`,
+      topInContent: i * 100,
+      height: 80,
+    }));
+    let rectReads = 0;
+    const viewportTop = 40;
+    const scrollTop = 60_000;
+    const rows = messages.map((msg) => ({
+      dataset: { msgId: msg.id },
+      getAttribute: (name: string) => (name === "data-msg-id" ? msg.id : null),
+      getBoundingClientRect: () => {
+        rectReads += 1;
+        return {
+          top: viewportTop + msg.topInContent - scrollTop,
+          bottom: viewportTop + msg.topInContent + msg.height - scrollTop,
+        };
+      },
+    })) as unknown as HTMLElement[];
+    const container: ScrollableElementLike = {
+      scrollTop,
+      scrollHeight: 120_000,
+      clientHeight: 600,
+      getBoundingClientRect: () => ({ top: viewportTop, bottom: viewportTop + 600 }),
+      querySelector: () => null,
+      querySelectorAll: (<T extends Element = HTMLElement>(): ArrayLike<T> => rows as unknown as T[]),
+    };
+    const snapshot = captureChannelScrollSnapshot(container, false);
+    expect(snapshot.anchorMessageId).toBe("m601");
+    expect(snapshot.anchorOffsetTop).toBe(100);
+    expect(rectReads).toBeLessThanOrEqual(20);
   });
 });

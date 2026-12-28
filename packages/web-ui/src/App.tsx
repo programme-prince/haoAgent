@@ -3,6 +3,7 @@ import { host, child, ownsSession, useSessionWindow, type BufferState } from "./
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "./i18n/format.js";
+import { appendStreamChunk, type BufferedStreamChunk } from "./stream-chunks.js";
 import { i18n, readLanguagePref, useLocale, type ResolvedLocale } from "./i18n/index.js";
 import { formatMessageError, localizeDaemonError } from "./i18n/daemon-compat.js";
 import { localizeNotification } from "./i18n/localize-notification.js";
@@ -145,6 +146,7 @@ import { useIdleScrollbar } from "./use-idle-scrollbar.js";
 import {
   captureChannelScrollSnapshot,
   captureHistoryPrependScroll,
+  findUserMessageAtScrollAnchor,
   isNearBottom,
   resolveHistoryPrependScrollTop,
   resolveRestoredScrollTop,
@@ -365,6 +367,13 @@ function sidebarTime(iso: string): string {
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
+const CURRENT_YEAR_TIMESTAMP_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+};
+const OTHER_YEAR_TIMESTAMP_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+};
+
 function formatMessageTimestamp(iso?: string, locale: ResolvedLocale = "zh-CN"): string {
   if (!iso) return "";
   const date = new Date(iso);
@@ -374,8 +383,8 @@ function formatMessageTimestamp(iso?: string, locale: ResolvedLocale = "zh-CN"):
     date,
     locale,
     date.getFullYear() === now.getFullYear()
-      ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
-      : { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
+      ? CURRENT_YEAR_TIMESTAMP_OPTIONS
+      : OTHER_YEAR_TIMESTAMP_OPTIONS
   );
 }
 
@@ -485,6 +494,59 @@ export interface AppBootCallbacks {
   onBootProgress?: (event: BootProgressWsEvent) => void;
   onWsConnected?: () => void;
 }
+
+type TimelineProps = React.ComponentProps<typeof MessageTimeline>;
+
+interface ChatMessageRowData {
+  message: MessageRecord;
+  remoteChannel: boolean;
+  waitingFor?: string;
+  highlighted: boolean;
+  copied: boolean;
+  forking: boolean;
+  promptId?: string;
+  displayStatus: MessageRecord["status"];
+  sender?: BotConfig;
+  target?: BotConfig;
+  channelMap?: TimelineProps["channelMap"];
+  botMap?: TimelineProps["botMap"];
+  dispatchProgressMap?: TimelineProps["dispatchProgressMap"];
+  pendingApprovals?: TimelineProps["pendingApprovals"];
+  wsState?: WsConnectionState;
+  getToolOutput?: TimelineProps["getToolOutput"];
+  retryEmpty?: TimelineProps["onRetryEmpty"];
+  retryBusy?: TimelineProps["onRetryBusy"];
+  resumeTask?: TimelineProps["onResumeTask"];
+  revisionBusy: boolean;
+}
+
+const ChatMessageRow = React.memo(function ChatMessageRow({ render, ...row }: ChatMessageRowData & {
+  render: (row: ChatMessageRowData) => React.ReactNode;
+}) {
+  return render(row);
+}, (previous, next) =>
+  previous.render === next.render &&
+  previous.message === next.message &&
+  previous.remoteChannel === next.remoteChannel &&
+  previous.waitingFor === next.waitingFor &&
+  previous.highlighted === next.highlighted &&
+  previous.copied === next.copied &&
+  previous.forking === next.forking &&
+  previous.promptId === next.promptId &&
+  previous.displayStatus === next.displayStatus &&
+  previous.sender === next.sender &&
+  previous.target === next.target &&
+  previous.channelMap === next.channelMap &&
+  previous.botMap === next.botMap &&
+  previous.dispatchProgressMap === next.dispatchProgressMap &&
+  previous.pendingApprovals === next.pendingApprovals &&
+  previous.wsState === next.wsState &&
+  previous.getToolOutput === next.getToolOutput &&
+  previous.retryEmpty === next.retryEmpty &&
+  previous.retryBusy === next.retryBusy &&
+  previous.resumeTask === next.resumeTask &&
+  previous.revisionBusy === next.revisionBusy
+);
 
 export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}) {
   const bootCallbacksRef = useRef(bootCallbacks);
@@ -612,6 +674,16 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     () => messages.filter((message) => !isHiddenNoReplyMessage(message)),
     [messages]
   );
+  const userMessagesRef = useRef<MessageRecord[]>([]);
+  const userMessages = useMemo(() => {
+    const next = messages.filter((m) => m.senderType === "user");
+    const prev = userMessagesRef.current;
+    if (prev.length === next.length && prev.every((m, i) => m === next[i])) {
+      return prev;
+    }
+    userMessagesRef.current = next;
+    return next;
+  }, [messages]);
 
   const [creatingSession, setCreatingSession] = useState(false);
   const { list: approvals, update: setApprovals, refresh: refreshApprovals } = useLiveList<ApprovalRecord>();
@@ -782,7 +854,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const composerAssistPrefs = systemInfo?.settings.composerAssist ?? DEFAULT_COMPOSER_ASSIST_PREFERENCES;
   const completion = atDraftEnd && !composing && !hideSuggestion && !showMentionMenu && composerAssistPrefs.ghostCompletion
     ? suggestContinuation(draft, messages) : "";
-  const composerHistory = useMemo(() => collectComposerHistory(messages), [messages]);
+  const composerHistory = useMemo(() => collectComposerHistory(userMessages), [userMessages]);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [checkingCliUpdates, setCheckingCliUpdates] = useState(false);
   const [showNewSessionMenu, setShowNewSessionMenu] = useState(false);
@@ -837,17 +909,55 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   );
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
   const allChannelMap = useMemo(() => new Map([...channels, ...archivedChannels].map((c) => [c.id, c])), [channels, archivedChannels]);
-  const [dispatchProgressMap, setDispatchProgressMap] = useState<
-    Map<
-      string,
-      {
-        status: import("@haoagent/shared").BotDispatchStatus;
-        activity?: string;
-        pendingApprovals?: number;
-        needsHumanInput?: boolean;
+  type DispatchProgressEntry = {
+    status: import("@haoagent/shared").BotDispatchStatus;
+    activity?: string;
+    pendingApprovals?: number;
+    needsHumanInput?: boolean;
+  };
+  const dispatchProgressRef = useRef<Map<string, DispatchProgressEntry>>(new Map());
+  const [dispatchProgressMap, setDispatchProgressMap] = useState<Map<string, DispatchProgressEntry>>(
+    () => new Map()
+  );
+  const activeDispatchIdsRef = useRef<Set<string>>(new Set());
+  const activeDispatchIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const message of visibleMessages) {
+      if (message.senderType !== "bot" || !message.blocks) continue;
+      for (const block of message.blocks) {
+        if (block.type === "bot_dispatch") next.add(block.dispatchId);
       }
-    >
-  >(() => new Map());
+    }
+    const prev = activeDispatchIdsRef.current;
+    if (prev.size === next.size && [...prev].every((id) => next.has(id))) {
+      return prev;
+    }
+    activeDispatchIdsRef.current = next;
+    return next;
+  }, [visibleMessages]);
+  useEffect(() => {
+    if (activeDispatchIds.size === 0) return;
+    setDispatchProgressMap((prev) => {
+      let next: Map<string, DispatchProgressEntry> | null = null;
+      for (const id of activeDispatchIds) {
+        const latest = dispatchProgressRef.current.get(id);
+        if (!latest) continue;
+        const current = prev.get(id);
+        if (
+          current &&
+          current.status === latest.status &&
+          current.activity === latest.activity &&
+          current.pendingApprovals === latest.pendingApprovals &&
+          current.needsHumanInput === latest.needsHumanInput
+        ) {
+          continue;
+        }
+        if (!next) next = new Map(prev);
+        next.set(id, latest);
+      }
+      return next ?? prev;
+    });
+  }, [activeDispatchIds]);
   const [syncingToGroup, setSyncingToGroup] = useState(false);
   const away = !!activeChannelId && !ownsSession(activeChannelId);
   const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
@@ -2575,12 +2685,6 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   useEffect(() => {
     appUnmountedRef.current = false;
     void refreshCore();
-    type BufferedStreamChunk = {
-      channelId: string;
-      messageId: string;
-      kind: "delta" | "thought";
-      delta: string;
-    };
     let pendingStreamChunks: BufferedStreamChunk[] = [];
     let streamFlushTimer: number | null = null;
 
@@ -2634,17 +2738,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     };
 
     const enqueueStreamChunk = (chunk: BufferedStreamChunk) => {
-      const last = pendingStreamChunks[pendingStreamChunks.length - 1];
-      if (
-        last &&
-        last.channelId === chunk.channelId &&
-        last.messageId === chunk.messageId &&
-        last.kind === chunk.kind
-      ) {
-        last.delta += chunk.delta;
-      } else {
-        pendingStreamChunks.push(chunk);
-      }
+      appendStreamChunk(pendingStreamChunks, chunk);
       if (streamFlushTimer === null) {
         streamFlushTimer = window.setTimeout(flushStreamChunks, 48);
       }
@@ -2729,14 +2823,27 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       } else if (ev.type === "queue.updated") {
         setChannelQueues((prev) => ({ ...prev, [env.channelId]: ev.queue }));
       } else if (ev.type === "dispatch.progress") {
+        const existing = dispatchProgressRef.current.get(ev.dispatchId);
+        if (
+          existing &&
+          existing.status === ev.status &&
+          existing.activity === ev.activity &&
+          existing.pendingApprovals === ev.pendingApprovals &&
+          existing.needsHumanInput === ev.needsHumanInput
+        ) {
+          return;
+        }
+        const entry = {
+          status: ev.status,
+          activity: ev.activity,
+          pendingApprovals: ev.pendingApprovals,
+          needsHumanInput: ev.needsHumanInput,
+        };
+        dispatchProgressRef.current.set(ev.dispatchId, entry);
+        if (!activeDispatchIdsRef.current.has(ev.dispatchId)) return;
         setDispatchProgressMap((prev) => {
           const next = new Map(prev);
-          next.set(ev.dispatchId, {
-            status: ev.status,
-            activity: ev.activity,
-            pendingApprovals: ev.pendingApprovals,
-            needsHumanInput: ev.needsHumanInput,
-          });
+          next.set(ev.dispatchId, entry);
           return next;
         });
       } else if (ev.type === "approval.requested") {
@@ -3324,11 +3431,6 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     return () => cancelAnimationFrame(raf);
   }, [messageRows, visibleChatId, loadedChannelId, loadingOlder]);
 
-  const userMessages = useMemo(
-    () => messages.filter((m) => m.senderType === "user"),
-    [messages]
-  );
-
   const syncActiveJumpMessage = (el?: HTMLDivElement | null) => {
     const container = el ?? chatScrollRef.current;
     if (!container || userMessages.length === 0) {
@@ -3341,19 +3443,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       setActiveJumpMsgId((prev) => (prev === lastId ? prev : lastId));
       return;
     }
-    const containerTop = container.getBoundingClientRect().top;
     const anchorOffset = Math.min(180, container.clientHeight * 0.35);
-    let currentId = userMessages[0].id;
-    for (const msg of userMessages) {
-      const node = container.querySelector(`[data-msg-id="${msg.id}"]`) as HTMLElement | null;
-      if (!node) continue;
-      const relTop = node.getBoundingClientRect().top - containerTop;
-      if (relTop <= anchorOffset) {
-        currentId = msg.id;
-      } else {
-        break;
-      }
-    }
+    const currentId = findUserMessageAtScrollAnchor(container, anchorOffset) ?? userMessages[0].id;
     setActiveJumpMsgId((prev) => (prev === currentId ? prev : currentId));
   };
 
@@ -4225,16 +4316,6 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     });
   };
 
-  const handleJumpToPrompt = (messageIndex: number, fallbackMessageId: string) => {
-    let targetId = fallbackMessageId;
-    for (let i = messageIndex - 1; i >= 0; i--) {
-      if (messages[i].senderType === "user") {
-        targetId = messages[i].id;
-        break;
-      }
-    }
-    jumpToMessageById(targetId);
-  };
 
   useEffect(() => {
     if (!showMentionMenu) return;
@@ -4437,7 +4518,12 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     focusComposer: () => requestAnimationFrame(() => composerRef.current?.focus()),
     onToast: showToastMsg,
   });
-  const lastReply = messages.slice().reverse().find(m => m.senderType !== "system");
+  const lastReply = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].senderType !== "system") return messages[i];
+    }
+    return undefined;
+  }, [messages]);
   const effectiveMessageStatus = (message: MessageRecord): MessageRecord["status"] => {
     if (
       message.status === "streaming" &&
@@ -5423,10 +5509,586 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const sideVisible = !!visibleChatId && sideSource?.parent === visibleChatId;
   const openSideChat = (msg: MessageRecord, selection?: string) =>
     setSideSource({ parent: msg.channelId, messageId: msg.id, selection });
-  const sideAction = (msg: MessageRecord) => msg.content.trim() && (
-    <button type="button" className="msg-action-btn" title={tc("message.sideChatTitle")} aria-label={tc("message.sideChatTitle")}
-      onClick={() => openSideChat(msg)}><IconChat size={14} /></button>
-  );
+  const openAttachment = (attachment: AttachmentRecord) => {
+    if (!activeChannel) return;
+    if (attachment.scope === "workspace") {
+      void openChannelFileInCenter(activeChannel, attachment.path, true, "workspace");
+    } else if (activeChannel.type === "group") {
+      void openChannelFileInCenter(activeChannel, attachment.path, true, activeChannel.hostId ? "group-attachment" : "channel");
+    } else if (activeDmBot) {
+      void openFileInCenter(activeDmBot, attachment.path, true);
+    }
+  };
+  const stopAndRetry = (message: MessageRecord) => {
+    if (!activeChannel) return;
+    const channelId = activeChannel.id;
+    const parent = visibleMessages.find((item) => item.id === message.parentMessageId)
+      ?? previousUserMessages.get(message.id);
+    void (async () => {
+      try {
+        await api.cancelChannel(channelId);
+        if (parent?.senderType === "user") {
+          await api.sendMessage(channelId, parent.content, [], parent.attachments, "normal");
+          showToastMsg(tc("toast.stoppedAndResent"));
+        } else {
+          showToastMsg(tc("toast.stoppedCurrentRun"));
+        }
+      } catch (err) {
+        showToastMsg(err instanceof Error ? err.message : tc("toast.stopRetryFailed"));
+      }
+    })();
+  };
+  const actions = {
+    openSideChat, openAttachment, stopAndRetry, openChatFile, messageAttachmentSource, openMessageImageLightbox, openToolImageLightbox,
+    openToolOutput: toolOutputs.openOutput, handleReconnectNow, handleRefreshProgress, handleCopyMessage,
+    handleQuoteMessage, handleForkFromMessage, handleRevertRevision, handleLocateRevision,
+    jumpToMessage, jumpToMessageById, jumpToSession, setDraft, showToastMsg,
+  };
+  const messageActions = useRef(actions);
+  useLayoutEffect(() => { messageActions.current = actions; });
+
+  const renderMessage = useCallback(({
+    message: m, remoteChannel, waitingFor, highlighted, copied, forking, promptId, displayStatus, sender, target,
+    channelMap, botMap, dispatchProgressMap, pendingApprovals, wsState, getToolOutput,
+    retryEmpty, retryBusy, resumeTask, revisionBusy,
+  }: ChatMessageRowData) => {
+    const channelId = m.channelId;
+    const sideAction = (message: MessageRecord) => message.content.trim() && (
+      <button type="button" className="msg-action-btn" title={tc("message.sideChatTitle")} aria-label={tc("message.sideChatTitle")}
+        onClick={() => messageActions.current.openSideChat(message)}><IconChat size={14} /></button>
+    );
+    if (m.senderType === "user") {
+      return (
+        <div
+                    data-msg-id={m.id}
+          className={`msg-row user ${highlighted ? "msg-jump-highlight" : ""}`}
+        >
+          <div className="msg-user-bubble">
+            <MarkdownContent
+              content={m.content}
+              mentionTokens={mentionTokens}
+              preserveLineBreaks
+              className="md-body-user"
+            />
+            {m.attachments && m.attachments.length > 0 && (
+              <div className="msg-user-attachments">
+                {m.attachments.map((att, idx) => {
+                  const imgAtt = isImageAttachment(att);
+                  const sizeText = formatFileSize(att.size);
+                  if (m.sourceGateway === "feishu" && /^(audio|video)\//i.test(att.mimeType ?? "")) {
+                    const name = att.name || att.path;
+                    return (
+                      <button
+                        key={`${att.path}-${idx}`}
+                        type="button"
+                        className="msg-att-chip"
+                        title={tc("message.downloadAttachmentTitle", { name })}
+                        onClick={() => {
+                          const url = getChannelFileRawUrl(channelId, att.path, att.scope);
+                          const remote = remoteChannel && att.scope === "workspace";
+                          void downloadAttachment(remote ? url : `${url}&download=1`, name, remote)
+                            .catch((error) => messageActions.current.showToastMsg(error instanceof Error ? error.message : tc("message.attachmentDownloadFailed")));
+                        }}
+                      >
+                        <IconArrowDown size={11} />
+                        <span>{name}</span>
+                        {sizeText && <em className="msg-att-chip-size">{sizeText}</em>}
+                      </button>
+                    );
+                  }
+                  if (imgAtt) {
+                    const source = messageActions.current.messageAttachmentSource(channelId, att);
+                    return (
+                      <button
+                        key={`${att.path}-${idx}`}
+                        type="button"
+                        className="msg-att-image-card"
+                        title={tc("message.viewLargeImageTitle", { name: att.name || att.path, size: sizeText ? ` (${sizeText})` : "" })}
+                        onClick={() =>
+                          messageActions.current.openMessageImageLightbox(channelId, m.attachments, idx)
+                        }
+                      >
+                        <FilePreviewThumbnail
+                          {...source}
+                          alt={att.name || tc("message.imageAttachmentAlt")}
+                          className="msg-att-image-thumb"
+                        />
+                        {sizeText && <span className="msg-att-image-size">{sizeText}</span>}
+                      </button>
+                    );
+                  }
+                  return (
+                    <button
+                      key={`${att.path}-${idx}`}
+                      type="button"
+                      className="msg-att-chip"
+                      title={tc("message.previewFileTitle", { path: att.path })}
+                      onClick={() => messageActions.current.openAttachment(att)}
+                    >
+                      <IconPaperclip size={11} />
+                      <span>{att.name || att.path}</span>
+                      {sizeText && <em className="msg-att-chip-size">{sizeText}</em>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <div className="msg-actions-bar user-bar">
+            {(() => {
+              const dispatchBlock = m.blocks?.find(
+                (b): b is Extract<typeof b, { type: "bot_dispatch" }> =>
+                  b.type === "bot_dispatch" && Boolean(b.sourceGroupId)
+              );
+              if (!dispatchBlock?.sourceGroupId) return null;
+              return (
+                <button
+                  type="button"
+                  className="msg-action-btn msg-action-text"
+                  title={tc("message.viewGroupOriginal")}
+                  aria-label={tc("message.viewGroupOriginal")}
+                  onClick={() =>
+                    dispatchBlock.originMessageId
+                      ? void messageActions.current.jumpToMessage(dispatchBlock.sourceGroupId!, dispatchBlock.originMessageId)
+                      : messageActions.current.jumpToSession(dispatchBlock.sourceGroupId!)
+                  }
+                >
+                  <span>{tc("message.viewGroupOriginalArrow")}</span>
+                </button>
+              );
+            })()}
+            {sideAction(m)}
+            <span
+              className="msg-timestamp"
+              title={m.createdAt ? formatDateTime(m.createdAt, locale) : ""}
+            >
+              {formatMessageTimestamp(m.createdAt, locale)}
+            </span>
+            <button
+              type="button"
+              className={`msg-action-btn ${copied ? "copied" : ""}`}
+              title={copied ? tc("message.copied") : tc("message.copy")}
+              aria-label={tc("message.copyMessageAria")}
+              onClick={() => void messageActions.current.handleCopyMessage(m)}
+            >
+              {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+            </button>
+            <button
+              type="button"
+              className="msg-action-btn"
+              title={tc("message.quoteReply")}
+              aria-label={tc("message.quoteReply")}
+              onClick={() => messageActions.current.handleQuoteMessage(m, tc("message.senderYou"))}
+            >
+              <IconReply size={13} />
+            </button>
+          </div>
+        </div>
+      );
+    }
+    if (m.senderType === "system") {
+      const milestoneBlock = m.blocks?.find(
+        (b): b is import("@haoagent/shared").GroupMilestoneTimelineBlock =>
+          b.type === "group_milestone"
+      );
+      if (milestoneBlock) {
+        return (
+          <div
+                        data-msg-id={m.id}
+            className={`msg-row system-notice ${highlighted ? "msg-jump-highlight" : ""}`}
+          >
+            <div className="group-milestone-card">
+              <div className="group-milestone-head">
+                <span className="group-milestone-badge">Epoch #{milestoneBlock.epoch}</span>
+                <span className="group-milestone-title">{milestoneBlock.title}</span>
+                <span className="group-milestone-meta">
+                  {tc("message.archivedMessages", { count: milestoneBlock.archivedMessageCount })}
+                </span>
+              </div>
+              {milestoneBlock.summary && (
+                <div className="group-milestone-summary">
+                  <MarkdownContent content={milestoneBlock.summary} mentionTokens={mentionTokens} />
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      }
+      const parsedNotice = channelMap && parseSystemSubsessionNotice(m, channelMap, channelId);
+      if (parsedNotice) {
+        return (
+          <div
+                        data-msg-id={m.id}
+            className={`msg-row system-subsession ${highlighted ? "msg-jump-highlight" : ""}`}
+          >
+            <SubsessionCard
+              block={parsedNotice.block}
+              revealFullText={highlighted}
+              targetChannel={channelMap?.get(parsedNotice.block.sessionId)}
+              fullText={parsedNotice.fullText}
+              mentionTokens={mentionTokens}
+              onJumpToSession={id => messageActions.current.jumpToSession(id)}
+            />
+          </div>
+        );
+      }
+      return (
+        <div
+                    data-msg-id={m.id}
+          className={`msg-row system-notice ${highlighted ? "msg-jump-highlight" : ""}`}
+        >
+          <div className="msg-system-card">
+            <MarkdownContent content={m.content} mentionTokens={mentionTokens} />
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div
+                data-msg-id={m.id}
+        className={`msg-row bot ${highlighted ? "msg-jump-highlight" : ""}`}
+      >
+        <div className="msg-bot-wrap">
+          <BotAvatar value={sender?.avatar} size="sm" />
+          <div className="msg-bot-body">
+            <div className="msg-bot-head">
+              <span className="msg-bot-name">
+                {sender?.name || m.senderBotId || "Bot"}
+              </span>
+              {(m.groupReplyMode ? displayStatus === "done" || displayStatus === "error" : displayStatus !== "streaming") && (
+                <span className="msg-work-duration">{formatWorkDuration(m.createdAt, m.updatedAt)}</span>
+              )}
+              {displayStatus === "queued" && <span className="pill-tag">{waitingFor ? tc("message.waitingFor", { target: waitingFor }) : tc("message.queued")}</span>}
+              {displayStatus === "blocked" && <span className="pill-tag pill-warn">{tc("message.blocked")}</span>}
+              {m.groupReplyMode && displayStatus === "done" && <span className="pill-tag">{tc("message.done")}</span>}
+              {m.groupReplyMode && displayStatus === "error" && <span className="pill-tag pill-err">{tc("message.error")}</span>}
+              {target && (
+                <span className="mention-tag">→ @{target.name}</span>
+              )}
+              {displayStatus === "streaming" && (
+                <span
+                  className={`pill-tag ${
+                    wsState?.phase === "reconnecting" ||
+                    (m.runtimeNotice &&
+                      m.runtimeNoticeMeta?.kind !== "stall_tool" &&
+                      m.runtimeNoticeMeta?.kind !== "thinking" &&
+                      m.runtimeNoticeMeta?.kind !== "compacting")
+                      ? "pill-warn"
+                      : wsState?.phase === "disconnected"
+                        ? "pill-err"
+                        : ""
+                  }`}
+                >
+                  {wsState?.phase === "reconnecting"
+                    ? tc("message.statusReconnecting")
+                    : wsState?.phase === "disconnected"
+                      ? tc("message.statusDisconnected")
+                    : m.runtimeNoticeMeta?.kind === "compacting"
+                      ? tc("message.statusCompacting")
+                    : m.runtimeNoticeMeta?.kind === "thinking"
+                      ? tc("message.statusThinking")
+                    : m.runtimeNoticeMeta?.kind === "stall_tool"
+                      ? tc("message.statusStallTool")
+                    : m.runtimeNoticeMeta?.kind === "stall_model"
+                      ? tc("message.statusStallModel")
+                    : m.runtimeNotice ? tc("message.statusWaitingAgent") : m.groupReplyMode ? tc("message.statusGenerating") : tc("message.statusProcessing")}
+                </span>
+              )}
+              {displayStatus === "cancelled" && (
+                <span className="pill-tag">{tc("message.stopped")}</span>
+              )}
+            </div>
+            <MessageTimeline
+              onRetryEmpty={retryEmpty}
+              onRetryBusy={retryBusy}
+              onResumeTask={resumeTask}
+              workspace={chatWorkspace}
+              fileIndex={fileIndex}
+              onOpenFile={(path, line) => messageActions.current.openChatFile(path, line)}
+              imageRoots={toolImageRoots}
+              onOpenImage={(target, group) => messageActions.current.openToolImageLightbox(target, group)}
+              getToolOutput={getToolOutput}
+              onOpenToolOutput={(messageId, tc) => {
+                                messageActions.current.openToolOutput({
+                  channelId: channelId,
+                  messageId,
+                  traceId: m.traceId,
+                  botId: m.senderBotId || "",
+                  toolCall: tc,
+                });
+              }}
+              messageId={m.id}
+              status={displayStatus}
+              content={m.content}
+              thought={m.thought}
+              toolCalls={m.toolCalls}
+              blocks={m.blocks}
+              error={m.error}
+              revisions={m.revisions}
+              onClickRevision={(revisionId, rect) =>
+                setInspectedRevision({ messageId: m.id, revisionId, rect })
+              }
+              hasAttachments={m.attachments.length > 0}
+              mentionTokens={mentionTokens}
+              channelMap={channelMap}
+              botMap={botMap}
+              dispatchProgressMap={dispatchProgressMap}
+              pendingApprovals={pendingApprovals}
+              onCancelDispatch={
+                async (dispatchId) => {
+                  await api.cancelGroupDispatch(channelId, dispatchId);
+                  messageActions.current.showToastMsg(tc("toast.dispatchCancelled"));
+                }
+              }
+              onOpenApproval={setSelectedPromptId}
+              onReworkDispatch={(block) => {
+                const targetBot = botMap?.get(block.targetBotId);
+                const name = targetBot?.name || block.targetBotId;
+                const hint = block.targetChannelId
+                  ? tc("message.reworkInSession", { name, sessionId: block.targetChannelId })
+                  : tc("message.rework", { name });
+                messageActions.current.setDraft((prev) => (prev ? `${prev}\n${hint}` : hint));
+              }}
+              onJumpToSession={(sessionId, messageId) => {
+                if (messageId) {
+                  void messageActions.current.jumpToMessage(sessionId, messageId);
+                } else {
+                  messageActions.current.jumpToSession(sessionId);
+                }
+              }}
+              onJumpToMessage={(channelId, messageId) => void messageActions.current.jumpToMessage(channelId, messageId)}
+              connectionState={wsState}
+              runtimeNotice={m.runtimeNotice}
+              runtimeNoticeMeta={m.runtimeNoticeMeta}
+              onReconnectNow={() => messageActions.current.handleReconnectNow()}
+              onRefreshProgress={() => void messageActions.current.handleRefreshProgress()}
+              onCopyPartial={() => void messageActions.current.handleCopyMessage(m)}
+              onStopTurn={
+                displayStatus === "streaming"
+                  ? () => void api.cancelChannel(channelId)
+                  : undefined
+              }
+              onStopAndRetry={displayStatus === "streaming" ? () => messageActions.current.stopAndRetry(m) : undefined}
+            />
+            {m.attachments && m.attachments.length > 0 && (
+              <div className="msg-bot-attachments">
+                {m.attachments.map((att, idx) => {
+                  const imgAtt = isImageAttachment(att);
+                  const sizeText = formatFileSize(att.size);
+                  if (imgAtt) {
+                    const source = messageActions.current.messageAttachmentSource(channelId, att);
+                    return (
+                      <button
+                        key={`${att.path}-${idx}`}
+                        type="button"
+                        className="msg-att-image-card"
+                        title={tc("message.viewLargeImageTitle", { name: att.name || att.path, size: sizeText ? ` (${sizeText})` : "" })}
+                        onClick={() =>
+                          messageActions.current.openMessageImageLightbox(channelId, m.attachments, idx)
+                        }
+                      >
+                        <FilePreviewThumbnail
+                          {...source}
+                          alt={att.name || tc("message.imageAttachmentAlt")}
+                          className="msg-att-image-thumb"
+                        />
+                        {sizeText && <span className="msg-att-image-size">{sizeText}</span>}
+                      </button>
+                    );
+                  }
+                  return (
+                    <button
+                      key={`${att.path}-${idx}`}
+                      type="button"
+                      className="btn xs"
+                      style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+                      title={tc("message.previewFileTitle", { path: att.path })}
+                      onClick={() => messageActions.current.openAttachment(att)}
+                    >
+                      <IconFile size={12} /> {att.name || att.path}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {displayStatus !== "streaming" && displayStatus !== "queued" && displayStatus !== "blocked" &&
+              (!m.groupReplyMode || Boolean(m.content || m.error || m.attachments.length || m.blocks?.length)) && (
+              <div className="msg-actions-bar">
+                {sideAction(m)}
+                <button
+                  type="button"
+                  className={`msg-action-btn ${copied ? "copied" : ""}`}
+                  title={copied ? tc("message.copied") : tc("message.copyReply")}
+                  aria-label={tc("message.copyReply")}
+                  onClick={() => void messageActions.current.handleCopyMessage(m)}
+                >
+                  {copied ? (
+                    <IconCheck size={14} />
+                  ) : (
+                    <IconCopy size={14} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="msg-action-btn"
+                  title={tc("message.quoteReply")}
+                  aria-label={tc("message.quoteReply")}
+                  onClick={() =>
+                    messageActions.current.handleQuoteMessage(m, sender?.name || m.senderBotId || tc("message.senderAssistant"))
+                  }
+                >
+                  <IconReply size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="msg-action-btn"
+                  title={tc("message.branchSession")}
+                  aria-label={tc("message.branchSession")}
+                  disabled={forking}
+                  onClick={() => void messageActions.current.handleForkFromMessage(m)}
+                >
+                  <IconGitFork size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="msg-action-btn"
+                  title={promptId ? tc("message.jumpToPrompt") : tc("message.jumpToTop")}
+                  aria-label={promptId ? tc("message.jumpToPrompt") : tc("message.jumpToTop")}
+                  onClick={() => messageActions.current.jumpToMessageById(promptId ?? m.id)}
+                >
+                  <IconArrowUp size={14} />
+                </button>
+                <span
+                  className="msg-timestamp"
+                  title={
+                    m.updatedAt || m.createdAt
+                      ? formatDateTime(m.updatedAt || m.createdAt, locale)
+                      : ""
+                  }
+                >
+                  {formatMessageTimestamp(m.updatedAt || m.createdAt, locale)}
+                </span>
+              </div>
+            )}
+            {m.status === "done" && m.revisions && m.revisions.length > 0 && (
+              <MessageRevisionDrawer
+                message={m}
+                busy={revisionBusy}
+                onRevert={(id, revision) => messageActions.current.handleRevertRevision(id, revision)}
+                onLocateRevision={(id, revision, patch) => messageActions.current.handleLocateRevision(id, revision, patch)}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }, [tc, locale, mentionTokens, chatWorkspace, fileIndex, toolImageRoots]);
+
+  const previousUserMessagesRef = useRef<Map<string, MessageRecord>>(new Map());
+  const previousUserMessages = useMemo(() => {
+    const next = new Map<string, MessageRecord>();
+    let user: MessageRecord | undefined;
+    for (const message of visibleMessages) {
+      if (user) next.set(message.id, user);
+      if (message.senderType === "user") user = message;
+    }
+    const prev = previousUserMessagesRef.current;
+    if (prev.size === next.size) {
+      let same = true;
+      for (const [id, msg] of next) {
+        if (prev.get(id) !== msg) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    previousUserMessagesRef.current = next;
+    return next;
+  }, [visibleMessages]);
+  const visibleMessageIdsRef = useRef<Set<string>>(new Set());
+  const visibleMessageIds = useMemo(() => {
+    const next = new Set(visibleMessages.map(message => message.id));
+    const prev = visibleMessageIdsRef.current;
+    if (prev.size === next.size && [...prev].every((id) => next.has(id))) {
+      return prev;
+    }
+    visibleMessageIdsRef.current = next;
+    return next;
+  }, [visibleMessages]);
+  const pendingDispatchApprovals = useMemo(() => approvals.filter(approval =>
+    approval.originGroupChannelId === activeChannelId || approval.channelId === activeChannelId
+  ), [approvals, activeChannelId]);
+
+  const activeChannelIsRemote = Boolean(activeChannel?.hostId);
+  const activeChannelIsDm = activeChannel?.type === "dm";
+  const activeChannelSessionBusy = activeChannel?.session?.busy;
+  const lastReplyId = lastReply?.id;
+  const lastReplyRetryEmpty = lastReply ? retryEmptyReply(lastReply) : undefined;
+  const lastReplyRetryBusy = lastReply ? retryBusyThread(lastReply) : undefined;
+  const lastReplyResumeTask = lastReply ? resumeInterruptedTask(lastReply) : undefined;
+  const hasLastReplyRetryEmpty = Boolean(lastReplyRetryEmpty);
+  const hasLastReplyRetryBusy = Boolean(lastReplyRetryBusy);
+  const hasLastReplyResumeTask = Boolean(lastReplyResumeTask);
+  const lastReplyActionRef = useRef({
+    retryEmpty: lastReplyRetryEmpty,
+    retryBusy: lastReplyRetryBusy,
+    resumeTask: lastReplyResumeTask,
+  });
+  useLayoutEffect(() => {
+    lastReplyActionRef.current = {
+      retryEmpty: lastReplyRetryEmpty,
+      retryBusy: lastReplyRetryBusy,
+      resumeTask: lastReplyResumeTask,
+    };
+  });
+  const onLastReplyRetryEmpty = useCallback(async () => {
+    await lastReplyActionRef.current.retryEmpty?.();
+  }, []);
+  const onLastReplyRetryBusy = useCallback(async () => {
+    await lastReplyActionRef.current.retryBusy?.();
+  }, []);
+  const onLastReplyResumeTask = useCallback(async () => {
+    await lastReplyActionRef.current.resumeTask?.();
+  }, []);
+
+  const renderMessageRow = useCallback((message: MessageRecord, _index: number, waitingFor?: string) => {
+    const bot = message.senderType === "bot";
+    const hasDispatch = bot && message.blocks?.some(block => block.type === "bot_dispatch");
+    const hasSubsession = bot && message.blocks?.some(block => block.type === "subsession");
+    const status =
+      message.status === "streaming" &&
+      activeChannelIsDm &&
+      activeChannelSessionBusy === false &&
+      lastReplyId &&
+      lastReplyId !== message.id
+        ? "cancelled"
+        : message.status;
+    const promptId = message.groupReplyMode && message.parentMessageId && visibleMessageIds.has(message.parentMessageId)
+      ? message.parentMessageId : previousUserMessages.get(message.id)?.id;
+    const last = bot && lastReplyId === message.id;
+    return <ChatMessageRow key={message.id} render={renderMessage} message={message} remoteChannel={activeChannelIsRemote} waitingFor={waitingFor}
+      highlighted={highlightedMessageId === message.id} copied={copiedMessageId === message.id}
+      forking={bot && forkingMessageId === message.id} promptId={bot ? promptId : undefined} displayStatus={status}
+      sender={bot && message.senderBotId ? botMap.get(message.senderBotId) : undefined}
+      target={bot && message.targetBotId ? botMap.get(message.targetBotId) : undefined}
+      channelMap={message.senderType === "system" || hasDispatch || hasSubsession ? channelMap : undefined}
+      botMap={hasDispatch ? botMap : undefined} dispatchProgressMap={hasDispatch ? dispatchProgressMap : undefined}
+      pendingApprovals={hasDispatch ? pendingDispatchApprovals : undefined}
+      wsState={status === "streaming" ? wsState : undefined}
+      getToolOutput={bot && message.toolCalls.length ? toolOutputs.getEntry : undefined}
+      retryEmpty={last && hasLastReplyRetryEmpty ? onLastReplyRetryEmpty : undefined}
+      retryBusy={last && hasLastReplyRetryBusy ? onLastReplyRetryBusy : undefined}
+      resumeTask={last && hasLastReplyResumeTask ? onLastReplyResumeTask : undefined}
+      revisionBusy={Boolean(message.revisions?.length) && isStreaming}
+    />;
+  }, [
+    renderMessage, activeChannelIsRemote, activeChannelIsDm, activeChannelSessionBusy, lastReplyId,
+    highlightedMessageId, copiedMessageId, forkingMessageId, visibleMessageIds, previousUserMessages,
+    botMap, channelMap, dispatchProgressMap, pendingDispatchApprovals, wsState, toolOutputs.getEntry,
+    isStreaming, hasLastReplyRetryEmpty, hasLastReplyRetryBusy, hasLastReplyResumeTask,
+    onLastReplyRetryEmpty, onLastReplyRetryBusy, onLastReplyResumeTask,
+  ]);
   const inspectorVisible = (!away || Boolean(historyProjectId))
     && showInspector && !showSettings && workspaceView === "chat";
   const daemonEndpointLabel = (() => {
@@ -7410,506 +8072,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                         </div>)}
                       <div className="search-history-end">{tc("message.searchHistoryEnd")}</div>
                     </>}
-                    <GroupReplyList messages={visibleMessages} grouped={activeChannel.type === "group"} bots={botMap} renderMessage={(m, msgIndex, waitingFor) => {
-                      if (m.senderType === "user") {
-                        return (
-                          <div
-                            key={m.id}
-                            data-msg-id={m.id}
-                            className={`msg-row user ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
-                          >
-                            <div className="msg-user-bubble">
-                              <MarkdownContent
-                                content={m.content}
-                                mentionTokens={mentionTokens}
-                                preserveLineBreaks
-                                className="md-body-user"
-                              />
-                              {m.attachments && m.attachments.length > 0 && (
-                                <div className="msg-user-attachments">
-                                  {m.attachments.map((att, idx) => {
-                                    const imgAtt = isImageAttachment(att);
-                                    const sizeText = formatFileSize(att.size);
-                                    if (m.sourceGateway === "feishu" && /^(audio|video)\//i.test(att.mimeType ?? "")) {
-                                      const name = att.name || att.path;
-                                      return (
-                                        <button
-                                          key={`${att.path}-${idx}`}
-                                          type="button"
-                                          className="msg-att-chip"
-                                          title={tc("message.downloadAttachmentTitle", { name })}
-                                          onClick={() => {
-                                            const url = getChannelFileRawUrl(activeChannel.id, att.path, att.scope);
-                                            const remote = Boolean(activeChannel.hostId && att.scope === "workspace");
-                                            void downloadAttachment(remote ? url : `${url}&download=1`, name, remote)
-                                              .catch((error) => showToastMsg(error instanceof Error ? error.message : tc("message.attachmentDownloadFailed")));
-                                          }}
-                                        >
-                                          <IconArrowDown size={11} />
-                                          <span>{name}</span>
-                                          {sizeText && <em className="msg-att-chip-size">{sizeText}</em>}
-                                        </button>
-                                      );
-                                    }
-                                    if (imgAtt) {
-                                      const source = messageAttachmentSource(activeChannel.id, att);
-                                      return (
-                                        <button
-                                          key={`${att.path}-${idx}`}
-                                          type="button"
-                                          className="msg-att-image-card"
-                                          title={tc("message.viewLargeImageTitle", { name: att.name || att.path, size: sizeText ? ` (${sizeText})` : "" })}
-                                          onClick={() =>
-                                            openMessageImageLightbox(activeChannel.id, m.attachments, idx)
-                                          }
-                                        >
-                                          <FilePreviewThumbnail
-                                            {...source}
-                                            alt={att.name || tc("message.imageAttachmentAlt")}
-                                            className="msg-att-image-thumb"
-                                          />
-                                          {sizeText && <span className="msg-att-image-size">{sizeText}</span>}
-                                        </button>
-                                      );
-                                    }
-                                    return (
-                                      <button
-                                        key={`${att.path}-${idx}`}
-                                        type="button"
-                                        className="msg-att-chip"
-                                        title={tc("message.previewFileTitle", { path: att.path })}
-                                        onClick={() => {
-                                          if (att.scope === "workspace") {
-                                            void openChannelFileInCenter(activeChannel, att.path, true, "workspace");
-                                          } else if (activeChannel.type === "group") {
-                                            void openChannelFileInCenter(activeChannel, att.path, true, activeChannel.hostId ? "group-attachment" : "channel");
-                                          } else if (activeDmBot) {
-                                            void openFileInCenter(activeDmBot, att.path, true);
-                                          }
-                                        }}
-                                      >
-                                        <IconPaperclip size={11} />
-                                        <span>{att.name || att.path}</span>
-                                        {sizeText && <em className="msg-att-chip-size">{sizeText}</em>}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                            <div className="msg-actions-bar user-bar">
-                              {(() => {
-                                const dispatchBlock = m.blocks?.find(
-                                  (b): b is Extract<typeof b, { type: "bot_dispatch" }> =>
-                                    b.type === "bot_dispatch" && Boolean(b.sourceGroupId)
-                                );
-                                if (!dispatchBlock?.sourceGroupId) return null;
-                                return (
-                                  <button
-                                    type="button"
-                                    className="msg-action-btn msg-action-text"
-                                    title={tc("message.viewGroupOriginal")}
-                                    aria-label={tc("message.viewGroupOriginal")}
-                                    onClick={() =>
-                                      dispatchBlock.originMessageId
-                                        ? void jumpToMessage(dispatchBlock.sourceGroupId!, dispatchBlock.originMessageId)
-                                        : jumpToSession(dispatchBlock.sourceGroupId!)
-                                    }
-                                  >
-                                    <span>{tc("message.viewGroupOriginalArrow")}</span>
-                                  </button>
-                                );
-                              })()}
-                              {sideAction(m)}
-                              <span
-                                className="msg-timestamp"
-                                title={m.createdAt ? formatDateTime(m.createdAt, locale) : ""}
-                              >
-                                {formatMessageTimestamp(m.createdAt, locale)}
-                              </span>
-                              <button
-                                type="button"
-                                className={`msg-action-btn ${copiedMessageId === m.id ? "copied" : ""}`}
-                                title={copiedMessageId === m.id ? tc("message.copied") : tc("message.copy")}
-                                aria-label={tc("message.copyMessageAria")}
-                                onClick={() => void handleCopyMessage(m)}
-                              >
-                                {copiedMessageId === m.id ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                              </button>
-                              <button
-                                type="button"
-                                className="msg-action-btn"
-                                title={tc("message.quoteReply")}
-                                aria-label={tc("message.quoteReply")}
-                                onClick={() => handleQuoteMessage(m, tc("message.senderYou"))}
-                              >
-                                <IconReply size={13} />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      }
-                      if (m.senderType === "system") {
-                        const milestoneBlock = m.blocks?.find(
-                          (b): b is import("@haoagent/shared").GroupMilestoneTimelineBlock =>
-                            b.type === "group_milestone"
-                        );
-                        if (milestoneBlock) {
-                          return (
-                            <div
-                              key={m.id}
-                              data-msg-id={m.id}
-                              className={`msg-row system-notice ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
-                            >
-                              <div className="group-milestone-card">
-                                <div className="group-milestone-head">
-                                  <span className="group-milestone-badge">Epoch #{milestoneBlock.epoch}</span>
-                                  <span className="group-milestone-title">{milestoneBlock.title}</span>
-                                  <span className="group-milestone-meta">
-                                    {tc("message.archivedMessages", { count: milestoneBlock.archivedMessageCount })}
-                                  </span>
-                                </div>
-                                {milestoneBlock.summary && (
-                                  <div className="group-milestone-summary">
-                                    <MarkdownContent content={milestoneBlock.summary} mentionTokens={mentionTokens} />
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        }
-                        const parsedNotice = parseSystemSubsessionNotice(m, channelMap, activeChannel.id);
-                        if (parsedNotice) {
-                          return (
-                            <div
-                              key={m.id}
-                              data-msg-id={m.id}
-                              className={`msg-row system-subsession ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
-                            >
-                              <SubsessionCard
-                                block={parsedNotice.block}
-                                revealFullText={highlightedMessageId === m.id}
-                                targetChannel={channelMap.get(parsedNotice.block.sessionId)}
-                                fullText={parsedNotice.fullText}
-                                mentionTokens={mentionTokens}
-                                onJumpToSession={jumpToSession}
-                              />
-                            </div>
-                          );
-                        }
-                        return (
-                          <div
-                            key={m.id}
-                            data-msg-id={m.id}
-                            className={`msg-row system-notice ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
-                          >
-                            <div className="msg-system-card">
-                              <MarkdownContent content={m.content} mentionTokens={mentionTokens} />
-                            </div>
-                          </div>
-                        );
-                      }
-                      const sender = m.senderBotId ? botMap.get(m.senderBotId) : null;
-                      const target = m.targetBotId ? botMap.get(m.targetBotId) : null;
-                      const displayStatus = effectiveMessageStatus(m);
-                      const parentId = m.groupReplyMode && m.parentMessageId &&
-                        visibleMessages.some((message) => message.id === m.parentMessageId) ? m.parentMessageId : null;
-                      const hasPrevUserMsg = parentId || visibleMessages
-                        .slice(0, msgIndex)
-                        .some((prev) => prev.senderType === "user");
-                      return (
-                        <div
-                          key={m.id}
-                          data-msg-id={m.id}
-                          className={`msg-row bot ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
-                        >
-                          <div className="msg-bot-wrap">
-                            <BotAvatar value={sender?.avatar} size="sm" />
-                            <div className="msg-bot-body">
-                              <div className="msg-bot-head">
-                                <span className="msg-bot-name">
-                                  {sender?.name || m.senderBotId || "Bot"}
-                                </span>
-                                {(m.groupReplyMode ? displayStatus === "done" || displayStatus === "error" : displayStatus !== "streaming") && (
-                                  <span className="msg-work-duration">{formatWorkDuration(m.createdAt, m.updatedAt)}</span>
-                                )}
-                                {displayStatus === "queued" && <span className="pill-tag">{waitingFor ? tc("message.waitingFor", { target: waitingFor }) : tc("message.queued")}</span>}
-                                {displayStatus === "blocked" && <span className="pill-tag pill-warn">{tc("message.blocked")}</span>}
-                                {m.groupReplyMode && displayStatus === "done" && <span className="pill-tag">{tc("message.done")}</span>}
-                                {m.groupReplyMode && displayStatus === "error" && <span className="pill-tag pill-err">{tc("message.error")}</span>}
-                                {target && (
-                                  <span className="mention-tag">→ @{target.name}</span>
-                                )}
-                                {displayStatus === "streaming" && (
-                                  <span
-                                    className={`pill-tag ${
-                                      wsState.phase === "reconnecting" ||
-                                      (m.runtimeNotice &&
-                                        m.runtimeNoticeMeta?.kind !== "stall_tool" &&
-                                        m.runtimeNoticeMeta?.kind !== "thinking" &&
-                                        m.runtimeNoticeMeta?.kind !== "compacting")
-                                        ? "pill-warn"
-                                        : wsState.phase === "disconnected"
-                                          ? "pill-err"
-                                          : ""
-                                    }`}
-                                  >
-                                    {wsState.phase === "reconnecting"
-                                      ? tc("message.statusReconnecting")
-                                      : wsState.phase === "disconnected"
-                                        ? tc("message.statusDisconnected")
-                                      : m.runtimeNoticeMeta?.kind === "compacting"
-                                        ? tc("message.statusCompacting")
-                                      : m.runtimeNoticeMeta?.kind === "thinking"
-                                        ? tc("message.statusThinking")
-                                      : m.runtimeNoticeMeta?.kind === "stall_tool"
-                                        ? tc("message.statusStallTool")
-                                      : m.runtimeNoticeMeta?.kind === "stall_model"
-                                        ? tc("message.statusStallModel")
-                                      : m.runtimeNotice ? tc("message.statusWaitingAgent") : m.groupReplyMode ? tc("message.statusGenerating") : tc("message.statusProcessing")}
-                                  </span>
-                                )}
-                                {displayStatus === "cancelled" && (
-                                  <span className="pill-tag">{tc("message.stopped")}</span>
-                                )}
-                              </div>
-                              <MessageTimeline
-                                onRetryEmpty={retryEmptyReply(m)}
-                                onRetryBusy={retryBusyThread(m)}
-                                onResumeTask={resumeInterruptedTask(m)}
-                                workspace={chatWorkspace}
-                                fileIndex={fileIndex}
-                                onOpenFile={openChatFile}
-                                imageRoots={toolImageRoots}
-                                onOpenImage={openToolImageLightbox}
-                                getToolOutput={toolOutputs.getEntry}
-                                onOpenToolOutput={(messageId, tc) => {
-                                  if (!activeChannel) return;
-                                  toolOutputs.openOutput({
-                                    channelId: activeChannel.id,
-                                    messageId,
-                                    traceId: m.traceId,
-                                    botId: m.senderBotId || "",
-                                    toolCall: tc,
-                                  });
-                                }}
-                                messageId={m.id}
-                                status={displayStatus}
-                                content={m.content}
-                                thought={m.thought}
-                                toolCalls={m.toolCalls}
-                                blocks={m.blocks}
-                                error={m.error}
-                                revisions={m.revisions}
-                                onClickRevision={(revisionId, rect) =>
-                                  setInspectedRevision({ messageId: m.id, revisionId, rect })
-                                }
-                                hasAttachments={m.attachments.length > 0}
-                                mentionTokens={mentionTokens}
-                                channelMap={channelMap}
-                                botMap={botMap}
-                                dispatchProgressMap={dispatchProgressMap}
-                                pendingApprovals={
-                                  activeChannel
-                                    ? approvals.filter(
-                                        (a) =>
-                                          a.originGroupChannelId === activeChannel.id ||
-                                          a.channelId === activeChannel.id
-                                      )
-                                    : undefined
-                                }
-                                onCancelDispatch={
-                                  activeChannel
-                                    ? async (dispatchId) => {
-                                        await api.cancelGroupDispatch(activeChannel.id, dispatchId);
-                                        showToastMsg(tc("toast.dispatchCancelled"));
-                                      }
-                                    : undefined
-                                }
-                                onOpenApproval={setSelectedPromptId}
-                                onReworkDispatch={(block) => {
-                                  const targetBot = botMap.get(block.targetBotId);
-                                  const name = targetBot?.name || block.targetBotId;
-                                  const hint = block.targetChannelId
-                                    ? tc("message.reworkInSession", { name, sessionId: block.targetChannelId })
-                                    : tc("message.rework", { name });
-                                  setDraft((prev) => (prev ? `${prev}\n${hint}` : hint));
-                                }}
-                                onJumpToSession={(sessionId, messageId) => {
-                                  if (messageId) {
-                                    void jumpToMessage(sessionId, messageId);
-                                  } else {
-                                    jumpToSession(sessionId);
-                                  }
-                                }}
-                                onJumpToMessage={(channelId, messageId) => void jumpToMessage(channelId, messageId)}
-                                connectionState={wsState}
-                                runtimeNotice={m.runtimeNotice}
-                                runtimeNoticeMeta={m.runtimeNoticeMeta}
-                                onReconnectNow={handleReconnectNow}
-                                onRefreshProgress={() => void handleRefreshProgress()}
-                                onCopyPartial={() => void handleCopyMessage(m)}
-                                onStopTurn={
-                                  displayStatus === "streaming" && activeChannel
-                                    ? () => void api.cancelChannel(activeChannel.id)
-                                    : undefined
-                                }
-                                onStopAndRetry={
-                                  displayStatus === "streaming" && activeChannel
-                                    ? () => {
-                                        const chId = activeChannel.id;
-                                        const idx = visibleMessages.findIndex((item) => item.id === m.id);
-                                        const parentMsg =
-                                          (m.parentMessageId
-                                            ? visibleMessages.find((item) => item.id === m.parentMessageId)
-                                            : undefined) ??
-                                          (idx > 0
-                                            ? [...visibleMessages.slice(0, idx)].reverse().find((item) => item.senderType === "user")
-                                            : undefined);
-                                        void (async () => {
-                                          try {
-                                            await api.cancelChannel(chId);
-                                            if (parentMsg && parentMsg.senderType === "user") {
-                                              await api.sendMessage(
-                                                chId,
-                                                parentMsg.content,
-                                                [],
-                                                parentMsg.attachments,
-                                                "normal"
-                                              );
-                                              showToastMsg(tc("toast.stoppedAndResent"));
-                                            } else {
-                                              showToastMsg(tc("toast.stoppedCurrentRun"));
-                                            }
-                                          } catch (err) {
-                                            showToastMsg(err instanceof Error ? err.message : tc("toast.stopRetryFailed"));
-                                          }
-                                        })();
-                                      }
-                                    : undefined
-                                }
-                              />
-                              {m.attachments && m.attachments.length > 0 && (
-                                <div className="msg-bot-attachments">
-                                  {m.attachments.map((att, idx) => {
-                                    const imgAtt = isImageAttachment(att);
-                                    const sizeText = formatFileSize(att.size);
-                                    if (imgAtt) {
-                                      const source = messageAttachmentSource(activeChannel.id, att);
-                                      return (
-                                        <button
-                                          key={`${att.path}-${idx}`}
-                                          type="button"
-                                          className="msg-att-image-card"
-                                          title={tc("message.viewLargeImageTitle", { name: att.name || att.path, size: sizeText ? ` (${sizeText})` : "" })}
-                                          onClick={() =>
-                                            openMessageImageLightbox(activeChannel.id, m.attachments, idx)
-                                          }
-                                        >
-                                          <FilePreviewThumbnail
-                                            {...source}
-                                            alt={att.name || tc("message.imageAttachmentAlt")}
-                                            className="msg-att-image-thumb"
-                                          />
-                                          {sizeText && <span className="msg-att-image-size">{sizeText}</span>}
-                                        </button>
-                                      );
-                                    }
-                                    return (
-                                      <button
-                                        key={`${att.path}-${idx}`}
-                                        type="button"
-                                        className="btn xs"
-                                        style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
-                                        title={tc("message.previewFileTitle", { path: att.path })}
-                                        onClick={() => {
-                                          if (att.scope === "workspace") {
-                                            void openChannelFileInCenter(activeChannel, att.path, true, "workspace");
-                                          } else if (activeChannel.type === "group") {
-                                            void openChannelFileInCenter(activeChannel, att.path, true, activeChannel.hostId ? "group-attachment" : "channel");
-                                          } else if (activeDmBot) {
-                                            void openFileInCenter(activeDmBot, att.path, true);
-                                          }
-                                        }}
-                                      >
-                                        <IconFile size={12} /> {att.name || att.path}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                              {displayStatus !== "streaming" && displayStatus !== "queued" && displayStatus !== "blocked" &&
-                                (!m.groupReplyMode || Boolean(m.content || m.error || m.attachments.length || m.blocks?.length)) && (
-                                <div className="msg-actions-bar">
-                                  {sideAction(m)}
-                                  <button
-                                    type="button"
-                                    className={`msg-action-btn ${copiedMessageId === m.id ? "copied" : ""}`}
-                                    title={copiedMessageId === m.id ? tc("message.copied") : tc("message.copyReply")}
-                                    aria-label={tc("message.copyReply")}
-                                    onClick={() => void handleCopyMessage(m)}
-                                  >
-                                    {copiedMessageId === m.id ? (
-                                      <IconCheck size={14} />
-                                    ) : (
-                                      <IconCopy size={14} />
-                                    )}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="msg-action-btn"
-                                    title={tc("message.quoteReply")}
-                                    aria-label={tc("message.quoteReply")}
-                                    onClick={() =>
-                                      handleQuoteMessage(m, sender?.name || m.senderBotId || tc("message.senderAssistant"))
-                                    }
-                                  >
-                                    <IconReply size={14} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="msg-action-btn"
-                                    title={tc("message.branchSession")}
-                                    aria-label={tc("message.branchSession")}
-                                    disabled={forkingMessageId !== null}
-                                    onClick={() => void handleForkFromMessage(m)}
-                                  >
-                                    <IconGitFork size={14} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="msg-action-btn"
-                                    title={hasPrevUserMsg ? tc("message.jumpToPrompt") : tc("message.jumpToTop")}
-                                    aria-label={hasPrevUserMsg ? tc("message.jumpToPrompt") : tc("message.jumpToTop")}
-                                    onClick={() => parentId ? jumpToMessageById(parentId) : handleJumpToPrompt(msgIndex, m.id)}
-                                  >
-                                    <IconArrowUp size={14} />
-                                  </button>
-                                  <span
-                                    className="msg-timestamp"
-                                    title={
-                                      m.updatedAt || m.createdAt
-                                        ? formatDateTime(m.updatedAt || m.createdAt, locale)
-                                        : ""
-                                    }
-                                  >
-                                    {formatMessageTimestamp(m.updatedAt || m.createdAt, locale)}
-                                  </span>
-                                </div>
-                              )}
-                              {m.status === "done" && m.revisions && m.revisions.length > 0 && (
-                                <MessageRevisionDrawer
-                                  message={m}
-                                  busy={isStreaming}
-                                  onRevert={handleRevertRevision}
-                                  onLocateRevision={handleLocateRevision}
-                                />
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    }} />
+                    <GroupReplyList messages={visibleMessages} grouped={activeChannel.type === "group"}
+                      bots={botMap} renderMessage={renderMessageRow} />
                     {(pendingSteeringsByChannel[activeChannel.id] ?? []).map((pending) => (
                       <div key={pending.tempId} className="msg-row user">
                         <div className="msg-user-bubble">

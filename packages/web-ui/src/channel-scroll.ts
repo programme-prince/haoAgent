@@ -13,7 +13,32 @@ export interface ScrollableElementLike {
   clientHeight: number;
   getBoundingClientRect(): { top: number; bottom: number };
   querySelector<T extends Element = HTMLElement>(selectors: string): T | null;
-  querySelectorAll<T extends Element = HTMLElement>(selectors: string): Iterable<T>;
+  querySelectorAll<T extends Element = HTMLElement>(selectors: string): ArrayLike<T>;
+}
+
+// Transcript rows are vertically ordered in normal flow, including nested group replies.
+function firstRowAfter(
+  rows: ArrayLike<HTMLElement>, edge: "top" | "bottom", viewportY: number,
+): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (rows[middle].getBoundingClientRect()[edge] <= viewportY) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function getRowMessageId(row: HTMLElement): string {
+  return row.dataset?.msgId ?? row.getAttribute?.("data-msg-id") ?? "";
+}
+
+export function findUserMessageAtScrollAnchor(container: ScrollableElementLike, offset: number): string | undefined {
+  const rows = container.querySelectorAll<HTMLElement>(".msg-row.user[data-msg-id]");
+  if (!rows.length) return;
+  const after = firstRowAfter(rows, "top", container.getBoundingClientRect().top + offset);
+  return getRowMessageId(rows[Math.max(0, after - 1)]) || undefined;
 }
 
 export function isNearBottom(
@@ -46,15 +71,16 @@ export function captureChannelScrollSnapshot(
   const containerTop = container.getBoundingClientRect().top;
   let anchorMessageId: string | undefined;
   let anchorOffsetTop: number | undefined;
-  for (const node of container.querySelectorAll<HTMLElement>("[data-msg-id]")) {
-    const id = node.dataset?.msgId ?? node.getAttribute?.("data-msg-id") ?? "";
+  const rows = container.querySelectorAll<HTMLElement>("[data-msg-id]");
+  const first = firstRowAfter(rows, "bottom", containerTop);
+  // Empty IDs are ignored, as they cannot be restored after a prepend or switch.
+  for (let i = first; i < rows.length; i++) {
+    const row = rows[i];
+    const id = getRowMessageId(row);
     if (!id) continue;
-    const rect = node.getBoundingClientRect();
-    if (rect.bottom > containerTop) {
-      anchorMessageId = id;
-      anchorOffsetTop = rect.top - containerTop;
-      break;
-    }
+    anchorMessageId = id;
+    anchorOffsetTop = row.getBoundingClientRect().top - containerTop;
+    break;
   }
   return {
     scrollTop,
