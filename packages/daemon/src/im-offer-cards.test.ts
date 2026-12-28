@@ -250,6 +250,103 @@ describe("IM proposal cards through the daemon", () => {
     }
   });
 
+  it("writes a hook only when a hook_change offer is accepted", async () => {
+    const bot = daemon.botRegistry.createBot(CreateBotInputSchema.parse({
+      id: "hook_master", name: "Hook master", role: "Test", persona: "Test", runtimeType: "mock", isMaster: true,
+    }));
+    const group = daemon.collabEngine.createChannel({
+      type: "group", name: "Hooks", masterBotId: bot.id, memberBotIds: [bot.id, "offer_owner"], workspaceRoot: "", maxHops: 4,
+    });
+    const rule = { event: "board.card_moved", command: "node", args: ["notify.js"], timeoutMs: 5000, enabled: true };
+    async function call(botId: string, channelId: string, name: string, args: Record<string, unknown>) {
+      const token = daemon.tokenRegistry.issue({ channelId, botId, traceId: "hooks", hopDepth: 0 });
+      const response = await fetch(`${daemon.baseUrl}/mcp`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      const rpc = await response.json();
+      return JSON.parse(rpc.result.content[0].text);
+    }
+    const forbidden = await call("offer_owner", group.id, "create_hook", { scope: "global", rule, bot_id: bot.id, channel_id: group.id });
+    expect(forbidden.code).toBe("hooks.permissionDenied");
+    expect((await call(bot.id, group.id, "propose_action", {
+      kind: "hook_change", title: "Hook", payload: { action: "create", scope: "workspace", workspaceRoot: path.join(temp, "unregistered"), rule },
+    })).code).toBe("hooks.workspaceNotRegistered");
+    const proposed = await call(bot.id, group.id, "create_hook", { scope: "global", rule });
+    expect(proposed).toMatchObject({ pending_confirmation: true, applied: false });
+    expect(daemon.userHooksRunner.listStoredHooks()).toHaveLength(0);
+    const decide = (id: string, decision: "accept" | "reject", authorization?: string, origin?: string) =>
+      fetch(`${daemon.baseUrl}/api/v1/offers/${id}/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(authorization ? { authorization } : {}), ...(origin ? { origin } : {}) },
+        body: JSON.stringify({ decision }),
+      });
+    const desktop = `Bearer ${daemon.sshDesktop.control}`;
+    expect((await decide(proposed.offer_id, "accept")).status).toBe(403);
+    expect((await decide(proposed.offer_id, "accept", desktop, "https://untrusted.example")).status).toBe(403);
+    expect((await decide(proposed.offer_id, "accept", desktop)).status).toBe(200);
+    expect((await decide(proposed.offer_id, "accept", desktop)).status).toBe(409);
+    expect(JSON.parse(fs.readFileSync(path.join(temp, "hooks.json"), "utf8"))).toMatchObject({ version: 2, hooks: [{ createdBy: bot.id }] });
+    expect(daemon.userHooksRunner.listStoredHooks()).toMatchObject([
+      { event: "board.card_moved", command: "node", args: ["notify.js"], revision: 1, enabled: true },
+    ]);
+    expect(daemon.userHooksRunner.getAudit()).toMatchObject([{ action: "create", scope: "global", offerId: proposed.offer_id, proposedBy: bot.id }]);
+    const id = daemon.userHooksRunner.listStoredHooks()[0].id;
+    const groupLead = daemon.collabEngine.createChannel({
+      type: "group", name: "Group lead", masterBotId: "offer_owner", memberBotIds: ["offer_owner"], workspaceRoot: "", maxHops: 4,
+    });
+    const stale = await call("offer_owner", groupLead.id, "update_hook", { id, patch: { command: "python" } });
+    expect(daemon.offerHub.getOffer(stale.offer_id)?.payload).toMatchObject({ expectedRevision: 1, rule: { command: "python", args: ["notify.js"] } });
+    const rejected = await call(bot.id, group.id, "delete_hook", { id, expected_revision: 1 });
+    expect((await decide(rejected.offer_id, "reject", desktop)).status).toBe(200);
+    expect((await decide(rejected.offer_id, "accept", desktop)).status).toBe(409);
+    const response = await fetch(`${daemon.baseUrl}/api/v1/hooks/${id}/disable`, {
+      method: "POST", headers: { authorization: desktop, "if-match": '"1"' },
+    });
+    expect(response.status).toBe(200);
+    expect((await decide(stale.offer_id, "accept", desktop)).status).toBe(409);
+    expect((await call(bot.id, group.id, "delete_hook", { id, expected_revision: 1 })).code).toBe("hooks.conflict");
+    const expired = await call(bot.id, group.id, "delete_hook", { id });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 24 * 60 * 60_000);
+    expect(await (await decide(expired.offer_id, "accept", desktop)).json()).toMatchObject({ code: "hooks.offerExpired" });
+    vi.mocked(Date.now).mockRestore();
+    expect(daemon.userHooksRunner.listStoredHooks()).toMatchObject([{ id, enabled: false, command: "node", revision: 2 }]);
+
+    const workspaceRoot = fs.realpathSync(temp);
+    const workspaceChannel = daemon.collabEngine.createChannel({
+      type: "group", name: "Workspace hooks", masterBotId: "offer_owner", memberBotIds: ["offer_owner", bot.id], workspaceRoot, maxHops: 4,
+    });
+    const workspaceArgs = { scope: "workspace", workspace_root: workspaceRoot, rule };
+    expect((await call("offer_owner", workspaceChannel.id, "create_hook", workspaceArgs)).code).toBe("hooks.workspaceNotTrusted");
+    expect((await call("offer_owner", groupLead.id, "create_hook", workspaceArgs)).code).toBe("hooks.permissionDenied");
+    const trust = (trusted: boolean, auth?: string) => fetch(`${daemon.baseUrl}/api/v1/hooks/trust-workspace`, {
+      method: "POST", headers: { "Content-Type": "application/json", ...(auth ? { authorization: auth } : {}) },
+      body: JSON.stringify({ workspaceRoot, trusted }),
+    });
+    expect((await trust(true)).status).toBe(403);
+    expect((await trust(true, desktop)).status).toBe(200);
+    const workspaceOffer = await call("offer_owner", workspaceChannel.id, "create_hook", workspaceArgs);
+    expect(workspaceOffer.pending_confirmation).toBe(true);
+    expect((await trust(false, desktop)).status).toBe(200);
+    expect(await (await decide(workspaceOffer.offer_id, "accept", desktop)).json()).toMatchObject({ code: "hooks.workspaceNotTrusted" });
+    expect(fs.existsSync(path.join(workspaceRoot, ".haoagent", "hooks.json"))).toBe(false);
+
+    const disabled = daemon.userHooksRunner.getAudit()[0];
+    const restore = await fetch(`${daemon.baseUrl}/api/v1/hooks/audit/${disabled.id}/restore`, {
+      method: "POST", headers: { authorization: desktop },
+    });
+    expect(restore.status).toBe(200);
+    expect(await restore.json()).toMatchObject({ hook: { id, enabled: true, revision: 3 } });
+    const concurrent = await Promise.all(["enable", "disable"].map((action) =>
+      fetch(`${daemon.baseUrl}/api/v1/hooks/${id}/${action}`, {
+        method: "POST", headers: { authorization: desktop, "if-match": '"3"' },
+      })));
+    expect(concurrent.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(daemon.userHooksRunner.listStoredHooks()).toMatchObject([{ id, revision: 4 }]);
+    expect(feishuSends).toHaveLength(0);
+    expect(telegramSends).toHaveLength(0);
+  });
+
   it("reconciles a late send with a desktop decision and retries a failed edit after gateway reconfiguration", async () => {
     let release!: () => void;
     beforeFeishuSend = () => new Promise<void>((resolve) => { release = resolve; });

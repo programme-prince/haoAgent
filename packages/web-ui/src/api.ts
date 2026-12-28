@@ -45,6 +45,8 @@ import type {
   GlobalMcpServerRecord,
   HookEventName,
   HookExecutionLogEntry,
+  HookAuditEntry,
+  StoredHookRule,
   HooksListResponse,
   FeishuChatSummary,
   ImChannelMappingRecord,
@@ -275,7 +277,7 @@ export function isDetachedChannelFileRead(pathname: string): boolean {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path)
+  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|offers(?:\?|$|\/[^/]+\/decide$)|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path)
     ? await sshControlAccess() : null;
   const resolvedLocale = resolveLocale(readLanguagePref());
   const pathname = path.split("?")[0]!;
@@ -1364,6 +1366,20 @@ export const api = {
     }),
   getHooksLog: () =>
     request<{ entries: HookExecutionLogEntry[] }>("/api/v1/hooks/log"),
+  getHooksAudit: (limit = 100) =>
+    request<{ entries: HookAuditEntry[] }>(`/api/v1/hooks/audit?limit=${encodeURIComponent(String(limit))}`),
+  createGlobalHook: (rule: UserHookRule) =>
+    request<{ hook: StoredHookRule }>("/api/v1/hooks", { method: "POST", body: JSON.stringify({ scope: "global", rule }) }),
+  setGlobalHookEnabled: (hook: StoredHookRule, enabled: boolean) =>
+    request<{ hook: StoredHookRule }>(`/api/v1/hooks/${encodeURIComponent(hook.id)}/${enabled ? "enable" : "disable"}`, {
+      method: "POST", body: JSON.stringify({ expectedRevision: hook.revision }),
+    }),
+  deleteGlobalHook: (hook: StoredHookRule) =>
+    request<{ deleted: boolean }>(`/api/v1/hooks/${encodeURIComponent(hook.id)}`, {
+      method: "DELETE", body: JSON.stringify({ expectedRevision: hook.revision }),
+    }),
+  restoreHook: (auditId: string) =>
+    request<{ hook: StoredHookRule }>(`/api/v1/hooks/audit/${encodeURIComponent(auditId)}/restore`, { method: "POST" }),
 
   // ── Alma P2: After-turn Skill Candidates & Briefs ──
   listSkillCandidates: (status?: "pending" | "accepted" | "dismissed") =>

@@ -19,6 +19,7 @@ export const EN_US_MESSAGES: Record<SharedMessageKey, string> = {
   "imOffer.kind.create_automation": "Create automation",
   "imOffer.kind.human_decision": "Decision requested",
   "imOffer.kind.draft_issue": "Review issue draft",
+  "imOffer.kind.hook_change": "Change hook",
   "imOffer.confirm": "Confirm and run",
   "imOffer.confirmDecision": "Confirm decision",
   "imOffer.confirmDraft": "Confirm draft",

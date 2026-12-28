@@ -897,7 +897,7 @@ export class ImGatewayManager {
   }
 
   async broadcastOffer(offer: OfferRecord, locale: ResolvedUiLocale, store: ImOfferStore): Promise<void> {
-    if (getImOfferStatus(offer) !== "pending") return;
+    if (offer.kind === "hook_change" || getImOfferStatus(offer) !== "pending") return;
     await Promise.all(this.listMappingsForChannel(offer.channelId).map((mapping) => {
       const key = `${offer.id}:${mapping.id}`;
       const inFlight = this.offerSends.get(key);
@@ -943,7 +943,7 @@ export class ImGatewayManager {
     ).get(event.offerId, event.platform, accountId, mapping.externalId, event.messageId);
     if (!sent) return "notInChat";
     const offer = store.getOffer(event.offerId);
-    if (!offer || offer.channelId !== mapping.channelId) return "notInChat";
+    if (!offer || offer.kind === "hook_change" || offer.channelId !== mapping.channelId) return "notInChat";
     if (offer.status !== "pending") {
       // Retry a card edit that may have failed when the proposal was settled.
       void this.updateOfferStatus(offer, locale).catch(() => {});

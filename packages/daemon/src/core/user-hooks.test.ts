@@ -6,7 +6,7 @@ import { UserHooksRunner } from "./user-hooks.js";
 
 describe("UserHooksRunner", () => {
   it("runs global hooks with shell:false and refuses untrusted workspace hooks", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-hooks-"));
+    const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "hao-hooks-"));
     try {
       const markerGlobal = path.join(tmp, "global.txt");
       const markerProj = path.join(tmp, "proj.txt");

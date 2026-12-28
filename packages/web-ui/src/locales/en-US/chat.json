@@ -297,7 +297,8 @@
       "add_mcp_server": "Configure MCP",
       "create_automation": "Create automation",
       "human_decision": "Confirm decision",
-      "draft_issue": "Product feedback"
+      "draft_issue": "Product feedback",
+      "hook_change": "Hook change"
     },
     "pendingPrefix": "Pending · {{state}}",
     "notWritten": "Not written yet",

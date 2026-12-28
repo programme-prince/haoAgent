@@ -18,6 +18,7 @@ export const ZH_CN_MESSAGES = {
   "imOffer.kind.create_automation": "创建自动化",
   "imOffer.kind.human_decision": "等待决策",
   "imOffer.kind.draft_issue": "审阅反馈草稿",
+  "imOffer.kind.hook_change": "变更 Hook",
   "imOffer.confirm": "确认并执行",
   "imOffer.confirmDecision": "确认决策",
   "imOffer.confirmDraft": "确认草稿",

@@ -3,8 +3,10 @@ import { useTranslation } from "react-i18next";
 import {
   HOOK_EVENTS,
   type HookEventName,
+  type HookAuditEntry,
   type HookExecutionLogEntry,
-  type UserHookRule,
+  type OfferRecord,
+  type StoredHookRule,
   type UserHookRuleWithSource,
 } from "@haoagent/shared";
 import { api } from "../api.js";
@@ -12,6 +14,8 @@ import { IconPlus, IconRefresh, IconTrash } from "../icons.js";
 import { formatTime } from "../i18n/format.js";
 import { resolveLocale, readLanguagePref } from "../i18n/index.js";
 import { InspectorCompactSelect } from "./InspectorSelect.js";
+import { DecisionPrompt } from "./DecisionPrompt.js";
+import { HookOfferDetails } from "./HookOfferDetails.js";
 import "./hooks-settings.css";
 
 export function HooksSettings(props: { onToast: (msg: string) => void }) {
@@ -24,11 +28,15 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
   onToastRef.current = props.onToast;
   const loadSeqRef = useRef(0);
   const [rules, setRules] = useState<UserHookRuleWithSource[]>([]);
+  const [effectiveHooks, setEffectiveHooks] = useState<StoredHookRule[]>([]);
   const [trustedWorkspaces, setTrustedWorkspaces] = useState<string[]>([]);
   const [workspaceTrusted, setWorkspaceTrusted] = useState(false);
   const [workspaces, setWorkspaces] = useState<string[]>([]);
   const [selectedWs, setSelectedWs] = useState("");
   const [logs, setLogs] = useState<HookExecutionLogEntry[]>([]);
+  const [audit, setAudit] = useState<HookAuditEntry[]>([]);
+  const [restoreEntry, setRestoreEntry] = useState<HookAuditEntry>();
+  const [pendingOffers, setPendingOffers] = useState<OfferRecord[]>([]);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -42,10 +50,10 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
       const [projRes, chRes] = await Promise.all([api.listProjects(), api.listChannels()]);
       const set = new Set<string>();
       for (const p of projRes.projects ?? []) {
-        if (p.root?.trim()) set.add(p.root.trim());
+        if (!p.hostId && p.root?.trim()) set.add(p.root.trim());
       }
       for (const c of chRes.channels ?? []) {
-        if (c.workspaceRoot?.trim()) set.add(c.workspaceRoot.trim());
+        if (!c.hostId && c.workspaceRoot?.trim()) set.add(c.workspaceRoot.trim());
       }
       const list = [...set].sort((a, b) => a.localeCompare(b));
       setWorkspaces(list);
@@ -59,15 +67,20 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const [hooksRes, logRes] = await Promise.all([
+      const [hooksRes, logRes, auditRes, offersRes] = await Promise.all([
         api.listHooks(ws || undefined),
         api.getHooksLog(),
+        api.getHooksAudit(100),
+        api.listOffers({ status: "pending", allPending: true }),
       ]);
       if (seq !== loadSeqRef.current) return;
       setRules(hooksRes.rules);
+      setEffectiveHooks(hooksRes.hooks ?? []);
       setTrustedWorkspaces(hooksRes.trustedWorkspaces);
       setWorkspaceTrusted(hooksRes.workspaceTrusted);
       setLogs(logRes.entries);
+      setAudit(auditRes.entries);
+      setPendingOffers(offersRes.offers.filter((offer) => offer.kind === "hook_change"));
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       onToastRef.current(err instanceof Error ? err.message : t("hooks.toasts.loadFailed"));
@@ -76,21 +89,44 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
     }
   }, [t]);
 
+  const resolveOffer = async (offer: OfferRecord, decision: "accept" | "reject") => {
+    await api.decideOffer(offer.id, decision);
+    onToastRef.current(decision === "accept" ? t("hooks.toasts.offerAccepted") : t("hooks.toasts.offerRejected"));
+    await loadHooks(selectedWs);
+  };
+
   useEffect(() => {
     void loadWorkspaces();
   }, [loadWorkspaces]);
 
   useEffect(() => {
     void loadHooks(selectedWs);
+    const refreshHooks = () => void loadHooks(selectedWs);
+    window.addEventListener("haoagent:hooks-changed", refreshHooks);
+    return () => window.removeEventListener("haoagent:hooks-changed", refreshHooks);
   }, [loadHooks, selectedWs]);
 
-  const globalRules = rules.filter((r) => r.source === "global");
+  const globalRules = effectiveHooks.filter((hook) => hook.scope === "global");
   const workspaceRules = rules.filter((r) => r.source === "workspace");
+  const latestExecutionFor = (hook: StoredHookRule) => logs.find((entry) =>
+    entry.hookId === hook.id && entry.scope === hook.scope &&
+    (hook.scope !== "workspace" || entry.workspaceRoot === hook.workspaceRoot)
+  );
+  const riskLabel = (risk?: string) => risk === "high" ? t("hooks.risk.high") : risk === "medium" ? t("hooks.risk.medium") : t("hooks.risk.low");
+  const auditActionLabel = (action: HookAuditEntry["action"]) => ({
+    create: t("hooks.auditActions.create"),
+    update: t("hooks.auditActions.update"),
+    delete: t("hooks.auditActions.delete"),
+    enable: t("hooks.auditActions.enable"),
+    disable: t("hooks.auditActions.disable"),
+    migrate: t("hooks.auditActions.migrate"),
+    restore: t("hooks.auditActions.restore"),
+  })[action];
 
-  const persistGlobal = async (next: UserHookRule[]): Promise<boolean> => {
+  const persistGlobal = async (change: () => Promise<unknown>): Promise<boolean> => {
     setSaving(true);
     try {
-      await api.saveGlobalHooks(next);
+      await change();
       onToastRef.current(t("hooks.toasts.saved"));
       await loadHooks(selectedWs);
       return true;
@@ -111,29 +147,13 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
       .map((s) => s.trim())
       .filter(Boolean);
     const timeoutMs = Math.min(120_000, Math.max(500, Math.round((Number(newTimeoutSec) || 30) * 1000)));
-    const next: UserHookRule[] = [
-      ...globalRules.map(({ source: _s, ...r }) => r),
+    const ok = await persistGlobal(() => api.createGlobalHook(
       { event: newEvent, command: cmd, ...(args.length ? { args } : {}), timeoutMs, enabled: true },
-    ];
-    const ok = await persistGlobal(next);
+    ));
     if (ok) {
       setNewCommand("");
       setNewArgs("");
     }
-  };
-
-  const handleToggleRule = async (idx: number) => {
-    const next: UserHookRule[] = globalRules.map(({ source: _s, ...r }, i) =>
-      i === idx ? { ...r, enabled: r.enabled === false } : r
-    );
-    await persistGlobal(next);
-  };
-
-  const handleDeleteRule = async (idx: number) => {
-    const next: UserHookRule[] = globalRules
-      .filter((_, i) => i !== idx)
-      .map(({ source: _s, ...r }) => r);
-    await persistGlobal(next);
   };
 
   const handleReload = async () => {
@@ -172,6 +192,81 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
 
       <div className="hooks-security-note">{t("hooks.securityHint")}</div>
 
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("hooks.pendingTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("hooks.pendingDesc")}</p>
+          </div>
+        </div>
+        <div className="hooks-card-body">
+          {pendingOffers.length === 0 ? (
+            <div className="hooks-hint-text">{t("hooks.emptyPending")}</div>
+          ) : (
+            <div className="hooks-list">
+              {pendingOffers.map((offer) => (
+                <DecisionPrompt
+                  key={offer.id}
+                  label={t("hooks.pendingTitle")}
+                  heading={offer.title}
+                  summary={t("hooks.createdBy", { actor: offer.botId })}
+                  confirmLabel={t("hooks.accept")}
+                  rejectLabel={t("hooks.reject")}
+                  onConfirm={() => resolveOffer(offer, "accept")}
+                  onReject={() => resolveOffer(offer, "reject")}
+                >
+                  {offer.summary && <p className="question-detail">{offer.summary}</p>}
+                  <HookOfferDetails offer={offer} />
+                </DecisionPrompt>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("hooks.effectiveTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("hooks.effectiveDesc")}</p>
+          </div>
+        </div>
+        <div className="hooks-card-body">
+          {effectiveHooks.length === 0 ? (
+            <div className="hooks-hint-text">{t("hooks.emptyEffective")}</div>
+          ) : (
+            <div className="hooks-list">
+              {effectiveHooks.map((hook) => {
+                const latest = latestExecutionFor(hook);
+                return (
+                  <div key={`${hook.scope}:${hook.id}`} className="hooks-row">
+                    <div className="hooks-row-main">
+                      <div className="hooks-row-line">
+                        <span className="pill-tag hooks-event-pill">{t(`hooks.events.${hook.event}`)}</span>
+                        <span className="pill-tag">{hook.scope === "workspace" ? t("hooks.workspaceScope") : t("hooks.globalScope")}</span>
+                        <span className={`status-pill hooks-risk-${hook.riskLevel}`}>{riskLabel(hook.riskLevel)}</span>
+                        <span className={`status-pill ${hook.enabled ? "ok" : "error"}`}>{hook.enabled ? t("hooks.enabled") : t("hooks.disabled")}</span>
+                      </div>
+                      <code className="hooks-code">{hook.command}{hook.args?.length ? ` ${hook.args.join(" ")}` : ""}</code>
+                      <span className="hooks-meta">
+                        {t("hooks.createdBy", { actor: hook.createdBy })} · {t("hooks.modifiedAt", { time: formatTime(hook.updatedAt, resolveLocale(readLanguagePref())) })}
+                      </span>
+                      <span className="hooks-meta">
+                        {latest ? t("hooks.lastResult", { result: latest.ok ? t("hooks.ok") : t("hooks.failed"), time: formatTime(latest.at, resolveLocale(readLanguagePref())) }) : t("hooks.noResult")}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Global hooks */}
       <div className="settings-card">
         <div className="settings-card-head">
@@ -190,8 +285,8 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
             <div className="hooks-state-text">{t("hooks.emptyGlobal")}</div>
           ) : (
             <div className="hooks-list">
-              {globalRules.map((rule, idx) => (
-                <div key={`${rule.event}-${rule.command}-${idx}`} className="hooks-row">
+              {globalRules.map((rule) => (
+                <div key={rule.id} className="hooks-row">
                   <div className="hooks-row-main">
                     <div className="hooks-row-line">
                       <span className="pill-tag hooks-event-pill">{t(`hooks.events.${rule.event}`)}</span>
@@ -210,7 +305,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                         type="checkbox"
                         checked={rule.enabled !== false}
                         disabled={saving}
-                        onChange={() => void handleToggleRule(idx)}
+                        onChange={() => void persistGlobal(() => api.setGlobalHookEnabled(rule, !rule.enabled))}
                       />
                       <span>{rule.enabled === false ? t("hooks.disabled") : t("hooks.enabled")}</span>
                     </label>
@@ -220,7 +315,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                       disabled={saving}
                       title={t("hooks.delete")}
                       aria-label={t("hooks.delete")}
-                      onClick={() => void handleDeleteRule(idx)}
+                      onClick={() => void persistGlobal(() => api.deleteGlobalHook(rule))}
                     >
                       <IconTrash size={14} />
                     </button>
@@ -343,6 +438,62 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
           {trustedWorkspaces.length > 0 && (
             <div className="hooks-footnote">
               {t("hooks.trustedCount", { count: trustedWorkspaces.length })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("hooks.auditTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("hooks.auditDesc")}</p>
+          </div>
+        </div>
+        <div className="hooks-card-body">
+          {restoreEntry?.before && (
+            <DecisionPrompt
+              label={t("hooks.restore")}
+              heading={t("hooks.restore")}
+              summary={t("hooks.restoreDetail")}
+              confirmLabel={t("hooks.restore")}
+              rejectLabel={t("hooks.cancel")}
+              onConfirm={async () => {
+                await api.restoreHook(restoreEntry.id);
+                setRestoreEntry(undefined);
+                await loadHooks(selectedWs);
+              }}
+              onReject={async () => setRestoreEntry(undefined)}
+            >
+              <HookOfferDetails offer={{ payload: {
+                action: "restore", scope: restoreEntry.scope, workspaceRoot: restoreEntry.workspaceRoot,
+                rule: restoreEntry.before, riskLevel: restoreEntry.before.riskLevel,
+              } }} />
+            </DecisionPrompt>
+          )}
+          {audit.length === 0 ? (
+            <div className="hooks-hint-text">{t("hooks.emptyAudit")}</div>
+          ) : (
+            <div className="hooks-list">
+              {audit.slice(0, 50).map((entry) => (
+                <div key={entry.id} className="hooks-row">
+                  <div className="hooks-row-main">
+                    <div className="hooks-row-line">
+                      <span className="pill-tag">{auditActionLabel(entry.action)}</span>
+                      <span className="pill-tag">{entry.scope === "workspace" ? t("hooks.workspaceScope") : t("hooks.globalScope")}</span>
+                    </div>
+                    <span className="hooks-meta">{t("hooks.auditActor", { actor: entry.actor })}</span>
+                    {entry.workspaceRoot && <span className="hooks-meta">{entry.workspaceRoot}</span>}
+                    {(entry.after ?? entry.before)?.command && <code className="hooks-code">{(entry.after ?? entry.before)?.command}</code>}
+                  </div>
+                  <div className="hooks-row-actions">
+                    <span className="hooks-log-time">{formatTime(entry.at, resolveLocale(readLanguagePref()))}</span>
+                    {entry.before && <button type="button" className="btn sm" onClick={() => setRestoreEntry(entry)}>{t("hooks.restore")}</button>}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>

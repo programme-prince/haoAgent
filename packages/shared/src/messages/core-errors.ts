@@ -181,6 +181,17 @@ export const ZH_CN_CORE_ERRORS = {
 
   // offer-hub.ts
   "core.offerNotFound": "提议卡片不存在: {{id}}",
+  "hooks.proposalTitle": "Hook 变更提议",
+  "hooks.permissionDenied": "当前操作需要 Hook 管理权限。",
+  "hooks.desktopOnly": "请通过本机桌面主窗口确认或修改 Hook。",
+  "hooks.workspaceNotRegistered": "请选择已注册的工作区。",
+  "hooks.workspaceNotTrusted": "请先信任该工作区。",
+  "hooks.unsafePath": "Hook 配置必须位于真实的工作区目录，且不能使用符号链接。",
+  "hooks.invalidRule": "Hook 规则、操作或修订号无效。",
+  "hooks.notFound": "找不到该 Hook 或审计记录。",
+  "hooks.conflict": "Hook 已发生变化。请刷新列表或重新提交提议。",
+  "hooks.offerExpired": "Hook 提议已过期。请重新提交提议。",
+  "hooks.unavailable": "Hook 管理暂不可用。",
   "core.offerAlreadyHandled": "提议卡片 {{id}} 已处理（当前状态: {{status}}）",
 
   // project-runs.ts
@@ -407,6 +418,17 @@ export const EN_US_CORE_ERRORS: Record<keyof typeof ZH_CN_CORE_ERRORS, string> =
 
   // offer-hub.ts
   "core.offerNotFound": "Proposal card not found: {{id}}",
+  "hooks.proposalTitle": "Hook change proposal",
+  "hooks.permissionDenied": "This operation requires hook management permission.",
+  "hooks.desktopOnly": "Use the local desktop main window to approve or modify hooks.",
+  "hooks.workspaceNotRegistered": "Choose a registered workspace.",
+  "hooks.workspaceNotTrusted": "Trust this workspace before changing its hooks.",
+  "hooks.unsafePath": "Hook configuration must be inside the real workspace directory and must not use symbolic links.",
+  "hooks.invalidRule": "The hook rule, action, or revision is invalid.",
+  "hooks.notFound": "The hook or audit entry could not be found.",
+  "hooks.conflict": "The hook has changed. Refresh the list or submit a new proposal.",
+  "hooks.offerExpired": "This hook proposal has expired. Submit a new proposal.",
+  "hooks.unavailable": "Hook management is temporarily unavailable.",
   "core.offerAlreadyHandled": "Proposal card {{id}} has already been handled (status: {{status}})",
 
   // project-runs.ts

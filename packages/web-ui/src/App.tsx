@@ -2927,10 +2927,16 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         setSelectedPromptId(current => current === ev.approvalId ? "" : current);
         setNeedsYouRefreshSignal((n) => n + 1);
       } else if (ev.type === "offer.created") {
-        setOffers((prev) => [ev.offer, ...prev.filter((o) => o.id !== ev.offer.id)]);
+        if (ev.offer.kind === "hook_change" && !ev.offer.payload.action) {
+          void refreshOffers(async () => (await api.listOffers({ status: "pending", allPending: true })).offers).catch(() => {});
+          window.dispatchEvent(new Event("haoagent:hooks-changed"));
+        } else {
+          setOffers((prev) => [ev.offer, ...prev.filter((o) => o.id !== ev.offer.id)]);
+        }
       } else if (ev.type === "offer.resolved") {
         setOffers((prev) => prev.filter((o) => o.id !== ev.offer.id));
         setSelectedPromptId(current => current === ev.offer.id ? "" : current);
+        if (ev.offer.kind === "hook_change") window.dispatchEvent(new Event("haoagent:hooks-changed"));
         if (ev.offer.status === "accepted") {
           void refreshCore();
           setAutomationsRefreshSignal((n) => n + 1);
