@@ -39,6 +39,9 @@ import {
   WorkItemComment,
   WorkItemRecord,
   WorkItemStatus,
+  HookScope,
+  StoredHookRule,
+  HookAuditEntry,
 } from "@haoagent/shared";
 import type { HubCallerContext } from "./auth.js";
 import { HUB_TOOL_DESCRIPTIONS_EN } from "./tool-descriptions-en.js";
@@ -293,6 +296,13 @@ export interface HubBackendBridge {
     params: { question: string; options: string[]; timeoutSec: number; asyncMode?: boolean }
   ): Promise<Record<string, unknown>>;
   proposeAction(ctx: HubCallerContext, input: CreateOfferInput): Promise<OfferRecord>;
+  listHooks?(ctx: HubCallerContext, workspaceRoot?: string): Promise<StoredHookRule[]>;
+  validateHook?(ctx: HubCallerContext, rule: unknown): Promise<Record<string, unknown>>;
+  createHook?(ctx: HubCallerContext, params: { scope: HookScope; workspaceRoot?: string; rule: unknown }): Promise<Record<string, unknown>>;
+  updateHook?(ctx: HubCallerContext, params: { id: string; patch: Record<string, unknown>; expectedRevision?: number; workspaceRoot?: string }): Promise<Record<string, unknown>>;
+  deleteHook?(ctx: HubCallerContext, params: { id: string; expectedRevision?: number; workspaceRoot?: string }): Promise<Record<string, unknown>>;
+  setHookEnabled?(ctx: HubCallerContext, params: { id: string; enabled: boolean; expectedRevision?: number; workspaceRoot?: string }): Promise<Record<string, unknown>>;
+  getHookAudit?(ctx: HubCallerContext, limit?: number): Promise<HookAuditEntry[]>;
   sendArtifact(
     ctx: HubCallerContext,
     params: { path?: string; filename?: string; content?: string; caption?: string }
@@ -1225,6 +1235,41 @@ export const HUB_MCP_TOOLS = [
     },
   },
   {
+    name: "list_hooks",
+    description: "List effective lifecycle hooks and their metadata.",
+    inputSchema: { type: "object", additionalProperties: false, properties: { workspace_root: { type: "string" } } },
+  },
+  {
+    name: "validate_hook",
+    description: "Validate a hook rule and return risk analysis without executing it.",
+    inputSchema: { type: "object", required: ["rule"], additionalProperties: false, properties: { rule: { type: "object" } } },
+  },
+  {
+    name: "create_hook",
+    description: "Propose a lifecycle hook change. The hook is written only after user confirmation.",
+    inputSchema: { type: "object", required: ["scope", "rule"], additionalProperties: false, properties: { scope: { type: "string", enum: ["global", "workspace"] }, workspace_root: { type: "string" }, rule: { type: "object" } } },
+  },
+  {
+    name: "update_hook",
+    description: "Propose an update to a lifecycle hook using optimistic revision locking.",
+    inputSchema: { type: "object", required: ["id", "patch"], additionalProperties: false, properties: { id: { type: "string" }, patch: { type: "object" }, expected_revision: { type: "integer", minimum: 1 }, workspace_root: { type: "string" } } },
+  },
+  {
+    name: "delete_hook",
+    description: "Propose deletion of a lifecycle hook using optimistic revision locking.",
+    inputSchema: { type: "object", required: ["id"], additionalProperties: false, properties: { id: { type: "string" }, expected_revision: { type: "integer", minimum: 1 }, workspace_root: { type: "string" } } },
+  },
+  {
+    name: "set_hook_enabled",
+    description: "Propose enabling or disabling a lifecycle hook.",
+    inputSchema: { type: "object", required: ["id", "enabled"], additionalProperties: false, properties: { id: { type: "string" }, enabled: { type: "boolean" }, expected_revision: { type: "integer", minimum: 1 }, workspace_root: { type: "string" } } },
+  },
+  {
+    name: "get_hook_audit",
+    description: "Read lifecycle hook change audit entries.",
+    inputSchema: { type: "object", additionalProperties: false, properties: { limit: { type: "integer", minimum: 1, maximum: 500 } } },
+  },
+  {
     name: "propose_action",
     description:
       "向用户呈现可视化确认卡片（Offer Card），用户一键确认后由 Daemon 执行。支持 create_bot / create_group / add_mcp_server（配置全局 MCP 服务器，自动兼容标准 mcpServers JSON、单条对象或命令行，同名覆盖更新）/ create_automation / human_decision / draft_issue（将 haoAgent 产品反馈整理为可编辑 GitHub Issue 草稿，title 为问题标题，payload.body 为正文）。",
@@ -1234,7 +1279,7 @@ export const HUB_MCP_TOOLS = [
       properties: {
         kind: {
           type: "string",
-          enum: ["create_bot", "create_group", "add_mcp_server", "create_automation", "human_decision", "draft_issue"],
+          enum: ["create_bot", "create_group", "add_mcp_server", "create_automation", "human_decision", "draft_issue", "hook_change"],
         },
         title: { type: "string", description: "卡片标题（自然语言，一目了然）" },
         summary: { type: "string", description: "向用户解释提议背景与影响" },
@@ -2626,6 +2671,43 @@ export class HubMcpHandler {
           timeoutSec: Number(args.timeout_sec) || 600,
           asyncMode: Boolean(args.async),
         });
+      }
+      case "list_hooks": {
+        if (!this.bridge.listHooks) throw new Error("Hook management is unavailable in this environment.");
+        return { hooks: await this.bridge.listHooks(ctx, typeof args.workspace_root === "string" ? args.workspace_root.trim() : undefined) };
+      }
+      case "validate_hook": {
+        if (!this.bridge.validateHook) throw new Error("Hook management is unavailable in this environment.");
+        if (!args.rule || typeof args.rule !== "object") throw new Error("rule is required");
+        return this.bridge.validateHook(ctx, args.rule);
+      }
+      case "create_hook": {
+        if (!this.bridge.createHook) throw new Error("Hook management is unavailable in this environment.");
+        const scope = args.scope === "workspace" ? "workspace" : args.scope === "global" ? "global" : "";
+        if (!scope || !args.rule || typeof args.rule !== "object") throw new Error("scope and rule are required");
+        return this.bridge.createHook(ctx, { scope, workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root.trim() : undefined, rule: args.rule });
+      }
+      case "update_hook": {
+        if (!this.bridge.updateHook) throw new Error("Hook management is unavailable in this environment.");
+        const id = String(args.id || "").trim();
+        if (!id || !args.patch || typeof args.patch !== "object") throw new Error("id and patch are required");
+        return this.bridge.updateHook(ctx, { id, patch: args.patch as Record<string, unknown>, expectedRevision: typeof args.expected_revision === "number" ? args.expected_revision : undefined, workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root.trim() : undefined });
+      }
+      case "delete_hook": {
+        if (!this.bridge.deleteHook) throw new Error("Hook management is unavailable in this environment.");
+        const id = String(args.id || "").trim();
+        if (!id) throw new Error("id is required");
+        return this.bridge.deleteHook(ctx, { id, expectedRevision: typeof args.expected_revision === "number" ? args.expected_revision : undefined, workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root.trim() : undefined });
+      }
+      case "set_hook_enabled": {
+        if (!this.bridge.setHookEnabled) throw new Error("Hook management is unavailable in this environment.");
+        const id = String(args.id || "").trim();
+        if (!id || typeof args.enabled !== "boolean") throw new Error("id and enabled are required");
+        return this.bridge.setHookEnabled(ctx, { id, enabled: args.enabled, expectedRevision: typeof args.expected_revision === "number" ? args.expected_revision : undefined, workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root.trim() : undefined });
+      }
+      case "get_hook_audit": {
+        if (!this.bridge.getHookAudit) throw new Error("Hook management is unavailable in this environment.");
+        return { entries: await this.bridge.getHookAudit(ctx, Math.max(1, Math.min(500, Number(args.limit) || 100))) };
       }
       case "propose_action": {
         const kind = String(args.kind || "").trim() as CreateOfferInput["kind"];

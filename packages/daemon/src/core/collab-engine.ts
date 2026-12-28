@@ -119,6 +119,10 @@ import {
   type GroupDigestMilestone,
   type GroupEpochArchive,
   type GroupMilestoneTimelineBlock,
+  type HookAuditEntry,
+  type HookScope,
+  type StoredHookRule,
+  type UserHookRule,
   type GroupReplyInput,
   type InteractiveRuntimeType,
   type McpServerConfig,
@@ -933,6 +937,14 @@ export class CollabEngine implements HubBackendBridge {
         payload: Record<string, unknown>,
         options?: { workspaceRoot?: string }
       ) => Promise<unknown>;
+      listStoredHooks?: (workspaceRoot?: string) => StoredHookRule[];
+      validateHook?: (rule: unknown) => { ok: true; rule: UserHookRule; riskLevel: "low" | "medium" | "high"; warnings: string[] } | { ok: false; error: string };
+      createHook?: (params: { scope: HookScope; workspaceRoot?: string; rule: unknown; actor: string }) => StoredHookRule;
+      updateHook?: (id: string, patch: Record<string, unknown>, expectedRevision: number | undefined, actor: string, workspaceRoot?: string) => StoredHookRule;
+      deleteHook?: (id: string, expectedRevision: number | undefined, actor: string, workspaceRoot?: string) => void;
+      setHookEnabled?: (id: string, enabled: boolean, expectedRevision: number | undefined, actor: string, workspaceRoot?: string) => StoredHookRule;
+      getAudit?: (limit?: number) => HookAuditEntry[];
+      isWorkspaceTrusted?: (workspaceRoot: string) => boolean;
     };
     mcpOAuthManager?: {
       ensureFreshToken: (
@@ -3510,6 +3522,27 @@ export class CollabEngine implements HubBackendBridge {
         selectedOption: input.selectedOption ?? "",
         note: input.note ?? "",
       };
+    } else if (offer.kind === "hook_change") {
+      const runner = this.almaExtensions.userHooksRunner;
+      if (!runner?.createHook || !runner?.updateHook || !runner?.deleteHook || !runner?.setHookEnabled) {
+        throw new Error("hooks_not_ready");
+      }
+      const action = String(payload.action || "");
+      const scope = payload.scope === "workspace" ? "workspace" : "global";
+      const workspaceRoot = typeof payload.workspaceRoot === "string" ? payload.workspaceRoot : undefined;
+      const actor = `user:${offer.channelId}`;
+      if (action === "create") {
+        result = { hook: runner.createHook({ scope, workspaceRoot, rule: payload.rule, actor }) };
+      } else if (action === "update") {
+        result = { hook: runner.updateHook(String(payload.id || ""), (payload.patch && typeof payload.patch === "object" ? payload.patch : {}) as Record<string, unknown>, typeof payload.expectedRevision === "number" ? payload.expectedRevision : undefined, actor, workspaceRoot) };
+      } else if (action === "delete") {
+        runner.deleteHook(String(payload.id || ""), typeof payload.expectedRevision === "number" ? payload.expectedRevision : undefined, actor, workspaceRoot);
+        result = { deleted: true, id: String(payload.id || "") };
+      } else if (action === "enable" || action === "disable") {
+        result = { hook: runner.setHookEnabled(String(payload.id || ""), action === "enable", typeof payload.expectedRevision === "number" ? payload.expectedRevision : undefined, actor, workspaceRoot) };
+      } else {
+        throw new Error("invalid_hook_action");
+      }
     }
 
     const note = [input.selectedOption, input.note].filter(Boolean).join(" — ");
@@ -9242,6 +9275,7 @@ export class CollabEngine implements HubBackendBridge {
 
   async proposeAction(ctx: HubCallerContext, input: CreateOfferInput): Promise<OfferRecord> {
     if (!this.offerHub) throw new CodedError("collab.offerHubNotReady", undefined, 500);
+    if (input.kind === "hook_change") this.assertHookManager(ctx);
     let normalizedPayload = input.payload;
     let summary = input.summary;
     if (input.kind === "add_mcp_server") {
@@ -9260,6 +9294,92 @@ export class CollabEngine implements HubBackendBridge {
       summary,
       payload: normalizedPayload,
     });
+  }
+
+  private assertHookManager(ctx: HubCallerContext): void {
+    const caller = this.botRegistry.getBot(ctx.botId);
+    const channel = this.getChannel(ctx.channelId);
+    if (!caller || !(caller.isMaster || (channel?.type === "group" && channel.masterBotId === ctx.botId))) {
+      throw new Error("permission_denied");
+    }
+  }
+
+  private assertKnownHookWorkspace(workspaceRoot: string, trustedRequired = true): string {
+    const resolved = path.resolve(workspaceRoot);
+    const known = this.db.prepare("SELECT 1 AS ok FROM projects WHERE root = ? LIMIT 1").get(resolved) as { ok?: number } | undefined;
+    const channelKnown = this.db.prepare("SELECT 1 AS ok FROM channels WHERE workspace_root = ? LIMIT 1").get(resolved) as { ok?: number } | undefined;
+    if (!known?.ok && !channelKnown?.ok) throw new Error("workspace_not_registered");
+    if (trustedRequired && !this.almaExtensions.userHooksRunner?.isWorkspaceTrusted?.(resolved)) throw new Error("workspace_not_trusted");
+    return resolved;
+  }
+
+  async listHooks(ctx: HubCallerContext, workspaceRoot?: string): Promise<StoredHookRule[]> {
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.listStoredHooks) throw new Error("hooks_not_ready");
+    const resolved = workspaceRoot ? this.assertKnownHookWorkspace(workspaceRoot, false) : undefined;
+    return runner.listStoredHooks(resolved);
+  }
+
+  async validateHook(ctx: HubCallerContext, rule: unknown): Promise<Record<string, unknown>> {
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.validateHook) throw new Error("hooks_not_ready");
+    const result = runner.validateHook(rule);
+    if (!result.ok) throw new Error(`invalid_rule: ${result.error}`);
+    return result;
+  }
+
+  async createHook(ctx: HubCallerContext, params: { scope: HookScope; workspaceRoot?: string; rule: unknown }): Promise<Record<string, unknown>> {
+    this.assertHookManager(ctx);
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.validateHook) throw new Error("hooks_not_ready");
+    const validation = runner.validateHook(params.rule);
+    if (!validation.ok) throw new Error(`invalid_rule: ${validation.error}`);
+    const workspaceRoot = params.scope === "workspace" ? this.assertKnownHookWorkspace(params.workspaceRoot || "") : undefined;
+    const offer = await this.proposeAction(ctx, { kind: "hook_change", title: `Create ${params.scope} hook`, summary: `Create ${validation.rule.event} hook (${validation.riskLevel} risk)`, payload: { action: "create", scope: params.scope, workspaceRoot, rule: validation.rule, riskLevel: validation.riskLevel, warnings: validation.warnings } });
+    return { created: false, pending_confirmation: true, offer_id: offer.id, risk_level: validation.riskLevel };
+  }
+
+  async updateHook(ctx: HubCallerContext, params: { id: string; patch: Record<string, unknown>; expectedRevision?: number; workspaceRoot?: string }): Promise<Record<string, unknown>> {
+    this.assertHookManager(ctx);
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.listStoredHooks || !runner?.validateHook) throw new Error("hooks_not_ready");
+    const workspaceRoot = params.workspaceRoot ? this.assertKnownHookWorkspace(params.workspaceRoot) : undefined;
+    const current = runner.listStoredHooks(workspaceRoot).find((hook) => hook.id === params.id);
+    if (!current) throw new Error("not_found");
+    if (params.expectedRevision !== undefined && current.revision !== params.expectedRevision) throw new Error("conflict");
+    const validation = runner.validateHook({ ...current, ...params.patch });
+    if (!validation.ok) throw new Error(`invalid_rule: ${validation.error}`);
+    const offer = await this.proposeAction(ctx, { kind: "hook_change", title: "Update hook", summary: `Update ${current.event} hook (${validation.riskLevel} risk)`, payload: { action: "update", scope: current.scope, workspaceRoot: current.workspaceRoot, id: current.id, expectedRevision: params.expectedRevision, patch: params.patch, riskLevel: validation.riskLevel, warnings: validation.warnings } });
+    return { updated: false, pending_confirmation: true, offer_id: offer.id, risk_level: validation.riskLevel };
+  }
+
+  async deleteHook(ctx: HubCallerContext, params: { id: string; expectedRevision?: number; workspaceRoot?: string }): Promise<Record<string, unknown>> {
+    this.assertHookManager(ctx);
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.listStoredHooks) throw new Error("hooks_not_ready");
+    const workspaceRoot = params.workspaceRoot ? this.assertKnownHookWorkspace(params.workspaceRoot) : undefined;
+    const current = runner.listStoredHooks(workspaceRoot).find((hook) => hook.id === params.id);
+    if (!current) throw new Error("not_found");
+    const offer = await this.proposeAction(ctx, { kind: "hook_change", title: "Delete hook", summary: `Delete ${current.event} hook`, payload: { action: "delete", scope: current.scope, workspaceRoot: current.workspaceRoot, id: current.id, expectedRevision: params.expectedRevision, riskLevel: current.riskLevel } });
+    return { deleted: false, pending_confirmation: true, offer_id: offer.id, risk_level: current.riskLevel };
+  }
+
+  async setHookEnabled(ctx: HubCallerContext, params: { id: string; enabled: boolean; expectedRevision?: number; workspaceRoot?: string }): Promise<Record<string, unknown>> {
+    this.assertHookManager(ctx);
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.listStoredHooks) throw new Error("hooks_not_ready");
+    const workspaceRoot = params.workspaceRoot ? this.assertKnownHookWorkspace(params.workspaceRoot) : undefined;
+    const current = runner.listStoredHooks(workspaceRoot).find((hook) => hook.id === params.id);
+    if (!current) throw new Error("not_found");
+    const action = params.enabled ? "enable" : "disable";
+    const offer = await this.proposeAction(ctx, { kind: "hook_change", title: `${params.enabled ? "Enable" : "Disable"} hook`, summary: `${params.enabled ? "Enable" : "Disable"} ${current.event} hook`, payload: { action, scope: current.scope, workspaceRoot: current.workspaceRoot, id: current.id, expectedRevision: params.expectedRevision, riskLevel: current.riskLevel } });
+    return { enabled: false, pending_confirmation: true, offer_id: offer.id, risk_level: current.riskLevel };
+  }
+
+  async getHookAudit(ctx: HubCallerContext, limit = 100): Promise<HookAuditEntry[]> {
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.getAudit) throw new Error("hooks_not_ready");
+    return runner.getAudit(limit);
   }
 
   /**

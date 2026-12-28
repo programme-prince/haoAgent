@@ -21,8 +21,10 @@ export function OfferPrompt({ offer, botName, mcpNames, onResolved }: {
 }) {
   const { t } = useTranslation("chat");
   const isMcp = offer.kind === "add_mcp_server";
-  const options = offer.kind === "human_decision" ? offer.payload.options : undefined;
-  const hasOptions = Array.isArray(options) && options.some(option => typeof option === "string");
+  const options = offer.kind === "human_decision" && Array.isArray(offer.payload.options)
+    ? offer.payload.options.filter((option): option is string => typeof option === "string")
+    : undefined;
+  const hasOptions = Boolean(options && options.length > 0);
   const heading = t(`offers.kind.${offer.kind}`);
   const mcpPreview = readMcpPreview(offer);
 

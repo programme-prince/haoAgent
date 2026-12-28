@@ -297,7 +297,8 @@
       "add_mcp_server": "配置 MCP",
       "create_automation": "创建自动化",
       "human_decision": "确认决策",
-      "draft_issue": "产品反馈"
+      "draft_issue": "产品反馈",
+      "hook_change": "Hook 变更"
     },
     "pendingPrefix": "待确认 · {{state}}",
     "notWritten": "尚未写入",

@@ -22,11 +22,52 @@ export type UserHookRule = z.infer<typeof UserHookRuleSchema>;
 
 export interface UserHookRuleWithSource extends UserHookRule {
   source: "global" | "workspace";
+  id?: string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  revision?: number;
+  riskLevel?: "low" | "medium" | "high";
+}
+
+export const HookScopeSchema = z.enum(["global", "workspace"]);
+export type HookScope = z.infer<typeof HookScopeSchema>;
+
+export const HookRiskLevelSchema = z.enum(["low", "medium", "high"]);
+export type HookRiskLevel = z.infer<typeof HookRiskLevelSchema>;
+
+export interface StoredHookRule extends UserHookRule {
+  id: string;
+  scope: HookScope;
+  workspaceRoot?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  revision: number;
+  enabled: boolean;
+  riskLevel: HookRiskLevel;
+}
+
+export interface HookAuditEntry {
+  id: string;
+  hookId?: string;
+  action: "create" | "update" | "delete" | "enable" | "disable" | "migrate";
+  actor: string;
+  at: string;
+  scope: HookScope;
+  workspaceRoot?: string;
+  revision?: number;
+  detail?: string;
 }
 
 export interface HooksConfigFile {
   version?: number;
   hooks: UserHookRule[];
+}
+
+export interface HooksConfigFileV2 {
+  version: 2;
+  hooks: StoredHookRule[];
 }
 
 export interface HookExecutionResult {
@@ -91,6 +132,7 @@ export function mergeHooksPreferences(
 export interface HooksListResponse {
   events: readonly HookEventName[];
   rules: UserHookRuleWithSource[];
+  hooks?: StoredHookRule[];
   trustedWorkspaces: string[];
   workspaceTrusted: boolean;
 }

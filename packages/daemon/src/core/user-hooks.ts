@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -7,6 +8,11 @@ import {
   type HookExecutionLogEntry,
   type HookExecutionResult,
   type HooksConfigFile,
+  type HooksConfigFileV2,
+  type HookAuditEntry,
+  type HookRiskLevel,
+  type HookScope,
+  type StoredHookRule,
   type UserHookRule,
   type UserHookRuleWithSource,
 } from "@haoagent/shared";
@@ -16,6 +22,22 @@ export { HOOK_EVENTS, type HookEventName, type UserHookRule, type HooksConfigFil
 const DEFAULT_HOOK_TIMEOUT_MS = 30_000;
 const MAX_EXECUTION_LOG = 50;
 const VALID_HOOK_EVENT_SET = new Set<string>(HOOK_EVENTS);
+
+type HookMutation = Partial<Pick<StoredHookRule, "event" | "command" | "args" | "timeoutMs" | "enabled">>;
+
+function migratedId(raw: unknown, index: number): string {
+  return `user-migrated-${crypto.createHash("sha256").update(JSON.stringify([raw, index])).digest("hex").slice(0, 16)}`;
+}
+
+function riskForCommand(command: string, args: string[] = []): { riskLevel: HookRiskLevel; warnings: string[] } {
+  const text = `${command} ${args.join(" ")}`.toLowerCase();
+  const high = /(^|[\\/])(?:rm|del|format|shutdown|reboot|curl|wget|powershell|pwsh|cmd)(\.exe)?\b|(?:invoke-expression|iex|remove-item|set-content|reg\s+delete)/i.test(text);
+  const medium = /\b(?:git|npm|pnpm|yarn|python|node|bash|sh)\b/i.test(text);
+  return {
+    riskLevel: high ? "high" : medium ? "medium" : "low",
+    warnings: high ? ["Command matches a potentially destructive or network-capable pattern."] : [],
+  };
+}
 
 function readHooksFile(filePath: string): UserHookRule[] {
   if (!fs.existsSync(filePath)) return [];
@@ -42,6 +64,36 @@ function readHooksFile(filePath: string): UserHookRule[] {
           : {}),
         ...(h.enabled !== undefined ? { enabled: Boolean(h.enabled) } : {}),
       }));
+  } catch {
+    return [];
+  }
+}
+
+function readStoredHooksFile(filePath: string, scope: HookScope, workspaceRoot?: string): StoredHookRule[] {
+  if (!fs.existsSync(filePath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as HooksConfigFile | HooksConfigFileV2;
+    if (!parsed || !Array.isArray(parsed.hooks)) return [];
+    const now = new Date().toISOString();
+    return parsed.hooks.flatMap((raw, index) => {
+      const validation = validateHookRules([raw]);
+      if (!validation.ok || validation.rules.length === 0) return [];
+      const rule = validation.rules[0];
+      const source = raw as Partial<StoredHookRule>;
+      const risk = riskForCommand(rule.command, rule.args);
+      return [{
+        ...rule,
+        id: typeof source.id === "string" && source.id.trim() ? source.id : migratedId(raw, index),
+        scope,
+        ...(workspaceRoot ? { workspaceRoot } : {}),
+        createdBy: typeof source.createdBy === "string" && source.createdBy.trim() ? source.createdBy : "user-migrated",
+        createdAt: typeof source.createdAt === "string" ? source.createdAt : now,
+        updatedAt: typeof source.updatedAt === "string" ? source.updatedAt : now,
+        revision: Number.isInteger(source.revision) && Number(source.revision) > 0 ? Number(source.revision) : 1,
+        enabled: rule.enabled !== false,
+        riskLevel: source.riskLevel === "high" || source.riskLevel === "medium" || source.riskLevel === "low" ? source.riskLevel : risk.riskLevel,
+      } satisfies StoredHookRule];
+    });
   } catch {
     return [];
   }
@@ -107,6 +159,7 @@ export class UserHooksRunner {
   private readonly cachedRules = new Map<string, UserHookRule[]>();
   private globalAllRules: UserHookRule[] = [];
   private readonly executionLog: HookExecutionLogEntry[] = [];
+  private readonly auditPath: string;
   private onEmit?: (event: HookEventName, channelId?: string, failed?: boolean) => void;
 
   constructor(options: {
@@ -115,6 +168,7 @@ export class UserHooksRunner {
     onEmit?: (event: HookEventName, channelId?: string, failed?: boolean) => void;
   }) {
     this.globalHooksPath = options.globalHooksPath;
+    this.auditPath = `${options.globalHooksPath}.audit.json`;
     this.onEmit = options.onEmit;
     for (const ws of options.trustedWorkspaces ?? []) {
       const trimmed = ws.trim();
@@ -162,11 +216,155 @@ export class UserHooksRunner {
     if (!validation.ok) throw new Error(validation.error);
     fs.mkdirSync(path.dirname(this.globalHooksPath), { recursive: true });
     const tmpPath = `${this.globalHooksPath}.${process.pid}.${Date.now()}.tmp`;
-    const payload: HooksConfigFile = { version: 1, hooks: validation.rules };
+    const existing = readStoredHooksFile(this.globalHooksPath, "global");
+    const usedIds = new Set<string>();
+    const now = new Date().toISOString();
+    const payload: HooksConfigFileV2 = {
+      version: 2,
+      hooks: validation.rules.map((rule, index) => {
+        const prev = existing.find((candidate) => {
+          if (usedIds.has(candidate.id)) return false;
+          return candidate.event === rule.event && candidate.command === rule.command && JSON.stringify(candidate.args ?? []) === JSON.stringify(rule.args ?? []);
+        }) ?? existing[index];
+        if (prev) usedIds.add(prev.id);
+        return {
+          ...rule,
+          id: prev?.id ?? `hook_${crypto.randomBytes(8).toString("hex")}`,
+          scope: "global",
+          createdBy: prev?.createdBy ?? "user",
+          createdAt: prev?.createdAt ?? now,
+          updatedAt: now,
+          revision: (prev?.revision ?? 0) + 1,
+          enabled: rule.enabled !== false,
+          riskLevel: riskForCommand(rule.command, rule.args).riskLevel,
+        };
+      }),
+    };
     fs.writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
     fs.renameSync(tmpPath, this.globalHooksPath);
+    this.appendAudit({
+      id: `aud_${crypto.randomBytes(8).toString("hex")}`,
+      action: "update",
+      actor: "user",
+      at: now,
+      scope: "global",
+      detail: `saved ${payload.hooks.length} hooks`,
+    });
     this.reload();
     return this.globalAllRules;
+  }
+
+  listStoredHooks(workspaceRoot?: string): StoredHookRule[] {
+    const out = readStoredHooksFile(this.globalHooksPath, "global");
+    if (workspaceRoot && this.isWorkspaceTrusted(workspaceRoot)) {
+      const resolved = path.resolve(workspaceRoot);
+      out.push(...readStoredHooksFile(path.join(resolved, ".haoagent", "hooks.json"), "workspace", resolved));
+    }
+    return out;
+  }
+
+  validateHook(rule: unknown): { ok: true; rule: UserHookRule; riskLevel: HookRiskLevel; warnings: string[] } | { ok: false; error: string } {
+    const validation = validateHookRules([rule]);
+    if (!validation.ok) return validation;
+    const normalized = validation.rules[0];
+    const risk = riskForCommand(normalized.command, normalized.args);
+    return { ok: true, rule: normalized, ...risk };
+  }
+
+  createHook(params: { scope: HookScope; workspaceRoot?: string; rule: unknown; actor: string }): StoredHookRule {
+    const validation = this.validateHook(params.rule);
+    if (!validation.ok) throw new Error(validation.error);
+    const file = this.resolveHookPath(params.scope, params.workspaceRoot);
+    const existing = readStoredHooksFile(file, params.scope, params.workspaceRoot ? path.resolve(params.workspaceRoot) : undefined);
+    const now = new Date().toISOString();
+    const stored: StoredHookRule = {
+      ...validation.rule,
+      id: `hook_${crypto.randomBytes(8).toString("hex")}`,
+      scope: params.scope,
+      ...(params.workspaceRoot ? { workspaceRoot: path.resolve(params.workspaceRoot) } : {}),
+      createdBy: params.actor,
+      createdAt: now,
+      updatedAt: now,
+      revision: 1,
+      enabled: validation.rule.enabled !== false,
+      riskLevel: validation.riskLevel,
+    };
+    this.writeStoredHooksFile(file, [...existing, stored]);
+    this.appendAudit({ id: `aud_${crypto.randomBytes(8).toString("hex")}`, hookId: stored.id, action: "create", actor: params.actor, at: now, scope: stored.scope, workspaceRoot: stored.workspaceRoot, revision: 1 });
+    this.reload();
+    return stored;
+  }
+
+  updateHook(id: string, patch: HookMutation, expectedRevision: number | undefined, actor: string, workspaceRoot?: string): StoredHookRule {
+    const found = this.findStoredHook(id, workspaceRoot);
+    if (!found) throw new Error("not_found");
+    if (expectedRevision !== undefined && found.hook.revision !== expectedRevision) throw new Error("conflict");
+    const validation = this.validateHook({ ...found.hook, ...patch });
+    if (!validation.ok) throw new Error(validation.error);
+    const next: StoredHookRule = { ...found.hook, ...validation.rule, updatedAt: new Date().toISOString(), revision: found.hook.revision + 1, enabled: validation.rule.enabled !== false, riskLevel: validation.riskLevel };
+    const rules = found.rules.map((r) => (r.id === id ? next : r));
+    this.writeStoredHooksFile(found.file, rules);
+    this.appendAudit({ id: `aud_${crypto.randomBytes(8).toString("hex")}`, hookId: id, action: "update", actor, at: next.updatedAt, scope: next.scope, workspaceRoot: next.workspaceRoot, revision: next.revision });
+    this.reload();
+    return next;
+  }
+
+  deleteHook(id: string, expectedRevision: number | undefined, actor: string, workspaceRoot?: string): void {
+    const found = this.findStoredHook(id, workspaceRoot);
+    if (!found) throw new Error("not_found");
+    if (expectedRevision !== undefined && found.hook.revision !== expectedRevision) throw new Error("conflict");
+    this.writeStoredHooksFile(found.file, found.rules.filter((r) => r.id !== id));
+    this.appendAudit({ id: `aud_${crypto.randomBytes(8).toString("hex")}`, hookId: id, action: "delete", actor, at: new Date().toISOString(), scope: found.hook.scope, workspaceRoot: found.hook.workspaceRoot, revision: found.hook.revision });
+    this.reload();
+  }
+
+  setHookEnabled(id: string, enabled: boolean, expectedRevision: number | undefined, actor: string, workspaceRoot?: string): StoredHookRule {
+    return this.updateHook(id, { enabled }, expectedRevision, actor, workspaceRoot);
+  }
+
+  getAudit(limit = 100): HookAuditEntry[] {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.auditPath, "utf8")) as unknown;
+      return Array.isArray(parsed) ? (parsed.filter((x) => x && typeof x === "object").slice(-Math.max(1, Math.min(500, limit))).reverse() as HookAuditEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private resolveHookPath(scope: HookScope, workspaceRoot?: string): string {
+    if (scope === "global") return this.globalHooksPath;
+    if (!workspaceRoot || !this.isWorkspaceTrusted(workspaceRoot)) throw new Error("workspace_not_trusted");
+    return path.join(path.resolve(workspaceRoot), ".haoagent", "hooks.json");
+  }
+
+  private writeStoredHooksFile(file: string, rules: StoredHookRule[]): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ version: 2, hooks: rules }, null, 2)}\n`, "utf8");
+    fs.renameSync(tmp, file);
+  }
+
+  private appendAudit(entry: HookAuditEntry): void {
+    const entries = this.getAudit(500);
+    entries.push(entry);
+    fs.mkdirSync(path.dirname(this.auditPath), { recursive: true });
+    const tmp = `${this.auditPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(entries.slice(-500), null, 2)}\n`, "utf8");
+    fs.renameSync(tmp, this.auditPath);
+  }
+
+  private findStoredHook(id: string, workspaceRoot?: string): { hook: StoredHookRule; rules: StoredHookRule[]; file: string } | null {
+    const global = readStoredHooksFile(this.globalHooksPath, "global");
+    const globalHook = global.find((r) => r.id === id);
+    if (globalHook) return { hook: globalHook, rules: global, file: this.globalHooksPath };
+    if (workspaceRoot && this.isWorkspaceTrusted(workspaceRoot)) {
+      const resolved = path.resolve(workspaceRoot);
+      const file = path.join(resolved, ".haoagent", "hooks.json");
+      const rules = readStoredHooksFile(file, "workspace", resolved);
+      const hook = rules.find((r) => r.id === id);
+      if (hook) return { hook, rules, file };
+    }
+    return null;
   }
 
   listGlobalRules(): UserHookRule[] {
