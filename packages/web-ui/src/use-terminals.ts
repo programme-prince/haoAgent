@@ -80,6 +80,10 @@ export interface RemoteTerminalContext {
   onHostUnavailable?: () => void;
 }
 
+export function floatingScopeKey(channelId: string, hostId?: string): string {
+  return JSON.stringify([channelId, hostId ?? ""]);
+}
+
 export function resolveRemoteTerminalDir(directory?: string, fallbackCwd?: string): string {
   if (validRemoteCwd(directory)) return directory;
   if (validRemoteCwd(fallbackCwd)) return fallbackCwd;
@@ -130,6 +134,16 @@ export function pickFloatingToggleTarget(
     (fallbackLastVisibleId ? candidates.find(t => t.id === fallbackLastVisibleId) : undefined) ??
     candidates[candidates.length - 1]
   );
+}
+
+export function pickNextFloatingTabAfterClose(
+  remaining: Group[],
+  closingHostId?: string
+): Group | undefined {
+  const candidates = closingHostId
+    ? remaining.filter(t => t.panes.some(p => p.hostId === closingHostId))
+    : remaining.filter(t => !t.panes.some(p => p.hostId));
+  return candidates.at(-1);
 }
 
 export function resolveSplitPaneSpec(
@@ -279,9 +293,18 @@ export function useTerminals(
       })),
     });
   }, [floating, groups, selected, expanded, dockHeight]);
-  const select = (id: string, full = false, targetKey = key) => {
+  const select = (id: string, full = false, targetKey = key, hostId?: string) => {
     if (id) {
-      lastVisible.current.set(targetKey, id);
+      const group = floating && hostId === undefined ? groups.find(g => g.id === id) : undefined;
+      const resolvedHostId = hostId !== undefined
+        ? hostId
+        : group
+          ? (group.panes.find(p => p.id === group.focus)?.hostId ?? group.panes.find(p => p.hostId)?.hostId)
+          : undefined;
+      const visibleKey = floating && resolvedHostId
+        ? floatingScopeKey(channelId, resolvedHostId)
+        : targetKey;
+      lastVisible.current.set(visibleKey, id);
       onActivate?.();
       setTabs(prev => prev.map(g => g.id === id
         ? { ...g, panes: g.panes.map(p => p.id === g.focus && p.activity.unread ? { ...p, activity: { ...p.activity, unread: false } } : p) }
@@ -290,9 +313,9 @@ export function useTerminals(
     setSelected(prev => ({ ...prev, [targetKey]: id }));
     setExpanded(full ? id : "");
   };
-  function newPane(shell: TerminalShell): Pane {
+  function newPane(shell: TerminalShell, titleOverride?: string): Pane {
     const id = crypto.randomUUID();
-    const title = `${shellNames[shell]} ${++counter.current}`;
+    const title = titleOverride ?? `${shellNames[shell]} ${++counter.current}`;
     return { id, channelId, cwd, shell, title, status: "starting", activity: createInitialTerminalActivity(), controlOwner: "user", recoveryKind: "live" };
   }
   function change(id: string, edit: (g: Group) => Group) {
@@ -302,7 +325,7 @@ export function useTerminals(
     if (!active) return;
     const currentPane = active.panes.find(p => p.id === active.focus)!;
     const spec = resolveSplitPaneSpec(currentPane, defaultShell, active.cwd);
-    const base = newPane(spec.shell);
+    const base = newPane(spec.shell, spec.hostId ? spec.title : undefined);
     const pane: Pane = {
       ...base,
       cwd: spec.cwd,
@@ -368,23 +391,23 @@ export function useTerminals(
     if (plan.kind !== "local") return;
     const pane = { ...newPane(plan.shell), cwd: plan.cwd }, id = pane.id;
     setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: plan.cwd, layout: id, focus: id, panes: [pane] }]);
-    select(id, !!expanded);
+    select(id, !!expanded, key, "");
   }
   function createRemote(host: RemoteHostSummary, directory: string, options?: { persist?: boolean; leaseId?: string }) {
     if (!bridge || !channelId || child) return;
     const targetDir = resolveRemoteTerminalDir(directory, cwd);
     const persist = options?.persist ?? host.persistTerminals;
+    const title = "SSH · " + host.label + " · " + host.username + "@" + host.host + ":" + host.port;
     const pane: Pane = {
-      ...newPane("ssh"),
+      ...newPane("ssh", title),
       cwd: targetDir,
       hostId: host.id,
       ...(persist ? { persist: true } : {}),
       ...(options?.leaseId ? { leaseId: options.leaseId } : {}),
-      title: "SSH · " + host.label + " · " + host.username + "@" + host.host + ":" + host.port,
     };
     const id = pane.id;
     setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: targetDir, layout: id, focus: id, panes: [pane] }]);
-    select(id, !!expanded);
+    select(id, !!expanded, key, host.id);
   }
   function createAgent(options: CreateAgentTerminalOptions) {
     const directory = (options.cwd ?? cwd).trim();
@@ -412,21 +435,22 @@ export function useTerminals(
         sourceChannelName: options.sourceChannelName,
       },
     };
-    setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
-    select(id, Boolean(options.expand) || !!expanded);
+    setTabs(prev => [...prev, { id, channelId, root: floating ? directory : cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
+    select(id, Boolean(options.expand) || !!expanded, key, "");
   }
   function toggle() {
     if (active) {
-      const activeHostId = active.panes.find(p => p.id === active.focus)?.hostId;
-      const scopeKey = floating && activeHostId ? JSON.stringify([channelId, activeHostId]) : key;
+      const activeHostId = active.panes.find(p => p.id === active.focus)?.hostId ?? active.panes.find(p => p.hostId)?.hostId;
+      const scopeKey = floating && activeHostId ? floatingScopeKey(channelId, activeHostId) : key;
       lastVisible.current.set(scopeKey, active.id);
       select("");
       return;
     }
+    const targetKey = remoteContext?.hostId ? floatingScopeKey(channelId, remoteContext.hostId) : key;
     const target = floating
       ? pickFloatingToggleTarget(
           local,
-          lastVisible.current.get(remoteContext?.hostId ? JSON.stringify([channelId, remoteContext.hostId]) : key),
+          lastVisible.current.get(targetKey),
           remoteContext?.hostId,
           lastVisible.current.get(key)
         )
@@ -453,7 +477,16 @@ export function useTerminals(
       return false;
     }
     setTabs(prev => prev.filter(t => !ids.includes(t.id)));
-    if (active && ids.includes(active.id)) select(local.filter(t => !ids.includes(t.id)).at(-1)?.id ?? "", false);
+    if (active && ids.includes(active.id)) {
+      const remaining = local.filter(t => !ids.includes(t.id));
+      if (floating) {
+        const closingHostId = active.panes.find(p => p.id === active.focus)?.hostId ?? active.panes.find(p => p.hostId)?.hostId;
+        const next = pickNextFloatingTabAfterClose(remaining, closingHostId);
+        select(next?.id ?? "", false, key, closingHostId ?? "");
+      } else {
+        select(remaining.at(-1)?.id ?? "", false);
+      }
+    }
     return true;
   }
   function update(id: string, patch: Partial<Pane>) {

@@ -3,7 +3,9 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DesktopTerminal, RemoteHostSummary } from "@haoagent/shared";
 import {
+  floatingScopeKey,
   pickFloatingToggleTarget,
+  pickNextFloatingTabAfterClose,
   resolveRemoteTerminalDir,
   resolveSplitPaneSpec,
   resolveTerminalCreatePlan,
@@ -233,6 +235,36 @@ describe("floating and remote terminal logic", () => {
       shell: "powershell",
       cwd: "D:\\work",
     });
+  });
+
+  it("keeps floating close fallback and scope keys isolated per host", () => {
+    expect(floatingScopeKey("floating")).toBe(JSON.stringify(["floating", ""]));
+    expect(floatingScopeKey("floating", hostA.id)).toBe(JSON.stringify(["floating", hostA.id]));
+
+    const localTab1 = makeGroup(makePane({ title: "PowerShell 1" }), "local-1");
+    const localTab2 = makeGroup(makePane({ title: "PowerShell 2" }), "local-2");
+    const hostATab1 = makeGroup(
+      makePane({ shell: "ssh", hostId: hostA.id, cwd: "/home/dev/a", title: "SSH · Prod" }),
+      "ssh-a-1"
+    );
+    const hostATab2 = makeGroup(
+      makePane({ shell: "ssh", hostId: hostA.id, cwd: "/home/dev/b", title: "SSH · Prod" }),
+      "ssh-a-2"
+    );
+    const hostBTab = makeGroup(
+      makePane({ shell: "ssh", hostId: hostB.id, cwd: "/srv/b", title: "SSH · Staging" }),
+      "ssh-b-1"
+    );
+
+    // Closing one remote tab selects another tab for the same host.
+    expect(pickNextFloatingTabAfterClose([localTab1, hostATab1, hostBTab], hostA.id)?.id).toBe("ssh-a-1");
+    // Closing the last tab for a host collapses instead of jumping to local or another host.
+    expect(pickNextFloatingTabAfterClose([localTab1, hostBTab], hostA.id)).toBeUndefined();
+    // Closing the last local tab collapses instead of jumping to a remote SSH tab.
+    expect(pickNextFloatingTabAfterClose([hostATab1, hostBTab], undefined)).toBeUndefined();
+    // Closing one local tab selects the previous local tab even when SSH tabs exist.
+    expect(pickNextFloatingTabAfterClose([localTab1, hostATab2, hostBTab], undefined)?.id).toBe("local-1");
+    expect(pickNextFloatingTabAfterClose([localTab1, localTab2, hostATab1], undefined)?.id).toBe("local-2");
   });
 
   it("exposes remote availability and reports missing host instead of opening local shell in floating hook", () => {
