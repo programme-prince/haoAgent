@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { formatMessage } from "@haoagent/shared";
+import { resolveApiErrorMessage } from "../api.js";
 import { i18n } from "./index.js";
 import {
   formatMessageError,
@@ -24,6 +25,14 @@ afterEach(async () => {
 });
 
 describe("daemon compat localization", () => {
+  it.each(["zh-CN", "en-US"] as const)("renders internal history restore errors in %s", async locale => {
+    await i18n.changeLanguage(locale);
+    const code = "agentHistory.internalSession";
+    const legacyText = formatMessage(code, "zh-CN");
+    expect(resolveApiErrorMessage({ code, error: "fallback" }, 409)).toBe(formatMessage(code, locale));
+    expect(resolveApiErrorMessage({ error: legacyText }, 409)).toBe(formatMessage(code, locale));
+  });
+
   it.each(["zh-CN", "en-US"] as const)("localizes the npm installation guidance in %s", async (locale) => {
     await i18n.changeLanguage(locale);
     const code = "runtime.install.npmUnavailable";
