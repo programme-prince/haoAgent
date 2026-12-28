@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DocumentFormat } from "../api.js";
+import { fetchPreviewFile, previewReadError } from "../file-preview.js";
+import { useFilePreviewUrl } from "../use-file-preview-url.js";
 
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview.js"));
 
@@ -11,7 +13,22 @@ const surface = `<!doctype html><html><head>
   <style>body { margin: 0; } .docx-wrapper { padding: 12px !important; background: transparent !important; align-items: safe center !important; }</style>
 </head><body></body></html>`;
 
-export default function DocumentPreview({ format, url, name }: { format: DocumentFormat; url: string; name: string }) {
+export default function DocumentPreview({ format, url, name, remote }: {
+  format: DocumentFormat; url: string; name: string; remote?: boolean;
+}) {
+  const { t } = useTranslation("inspector");
+  const { src, error } = useFilePreviewUrl(format === "pdf" ? url : undefined, remote, "application/pdf");
+  if (format !== "pdf") {
+    return <OfficePreview key={`${format}:${url}:${Boolean(remote)}`} format={format} url={url} name={name} remote={remote} />;
+  }
+  if (error) return <div className="file-pane-empty" role="alert">{error}</div>;
+  if (!src) return <div className="file-pane-empty">{t("documentPreview.loading", { name })}</div>;
+  return <iframe className="document-surface" title={name} src={`${src}#navpanes=0&view=FitH`} />;
+}
+
+function OfficePreview({ format, url, name, remote }: {
+  format: Exclude<DocumentFormat, "pdf">; url: string; name: string; remote?: boolean;
+}) {
   const { t } = useTranslation("inspector");
   const [workbook, setWorkbook] = useState<ArrayBuffer>();
   const [frame, setFrame] = useState<Document | null>(null);
@@ -23,13 +40,18 @@ export default function DocumentPreview({ format, url, name }: { format: Documen
   const paged = format === "docx" || format === "pptx";
 
   useEffect(() => {
-    if (format === "pdf" || (paged && !frame)) return;
+    if (paged && !frame) return;
     const controller = new AbortController();
     const { signal } = controller;
     const load = async () => {
-      const response = await fetch(url, { signal, cache: "no-store" });
-      if (!response.ok) throw new Error(t("documentPreview.readFailed"));
-      const bytes = await response.arrayBuffer();
+      let bytes: ArrayBuffer;
+      try {
+        const response = await fetchPreviewFile(url, { remote, signal, cache: "no-store" });
+        bytes = await response.arrayBuffer();
+      } catch (error) {
+        if (!signal.aborted) setError(previewReadError(error));
+        return;
+      }
       if (signal.aborted) return;
       if (!frame) return setWorkbook(bytes);
       const target = frame.body;
@@ -69,7 +91,7 @@ export default function DocumentPreview({ format, url, name }: { format: Documen
       slides.current?.destroy();
       slides.current = null;
     };
-  }, [url, format, paged, frame]);
+  }, [url, remote, format, paged, frame]);
 
   useEffect(() => {
     if (!ready || !frame) return;
@@ -77,8 +99,7 @@ export default function DocumentPreview({ format, url, name }: { format: Documen
     else void slides.current?.setZoom(zoom);
   }, [ready, frame, format, fit, zoom]);
 
-  if (format === "pdf") return <iframe className="document-surface" title={name} src={`${url}#navpanes=0&view=FitH`} />;
-  if (error) return <div className="file-pane-empty">{error}</div>;
+  if (error) return <div className="file-pane-empty" role="alert">{error}</div>;
   const loading = <div className="file-pane-empty">{t("documentPreview.loading", { name })}</div>;
   if (!paged) return workbook
     ? <Suspense fallback={loading}><SpreadsheetPreview bytes={workbook} /></Suspense> : loading;

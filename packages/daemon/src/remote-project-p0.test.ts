@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { remoteProjectRoot } from "@haoagent/shared";
 import { openDaemonDatabase } from "./db/schema.js";
 import {
@@ -11,6 +11,8 @@ import {
   type WorkspaceFs,
 } from "./core/workspace-fs.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
+import { SshGateway } from "./core/ssh/ssh-gateway.js";
+import type { SFTPWrapper } from "ssh2";
 
 let temp: string;
 let daemon: DaemonInstance;
@@ -174,7 +176,68 @@ describe("M2 remote project P0", () => {
     // Remote group files/file/raw without desktop token -> 403
     expect((await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/files`)).status).toBe(403);
     expect((await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=README.md`)).status).toBe(403);
-    expect((await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=README.md`)).status).toBe(403);
+    const file = `${daemon.baseUrl}/api/v1/channels/${group.id}/file`;
+    const raw = `${file}/raw?path=`;
+    const denied = await fetch(`${raw}project.pdf`);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ code: "server.remoteFilesReadDesktopOnly" });
+
+    const bytes = Buffer.from("fixture contents");
+    const sftp = {
+      realpath: (target: string, cb: (error: null, path: string) => void) => cb(null, target),
+      stat: (target: string, cb: (error: null, info: { size: number; mode: number; mtime: number }) => void) =>
+        cb(null, { size: target.endsWith("/large.pdf") ? 51 * 1024 * 1024 : bytes.length, mode: 0o100644, mtime: 0 }),
+      readFile: (target: string, cb: (error: Error | null, content?: Buffer) => void) => {
+        if (target.endsWith("/denied.pdf")) return cb(new Error("SFTP fixture permission denied"));
+        cb(null, target.endsWith("/empty.pdf") ? Buffer.alloc(0) : bytes);
+      },
+    } as unknown as SFTPWrapper;
+    const withSftp = vi.spyOn(SshGateway.prototype, "withSftp").mockImplementation((_id, run) => run(sftp));
+    try {
+      const headers = { Authorization: `Bearer ${daemon.sshDesktop.control}`, Origin: "null" };
+      const metadata = await fetch(`${file}?path=project.pdf&scope=workspace`, { headers });
+      expect(metadata.status).toBe(200);
+      expect(await metadata.json()).toMatchObject({ hostId, documentFormat: "pdf", rawUrl: expect.stringContaining("/file/raw?") });
+      for (const [name, mime] of [["project.pdf", "application/pdf"], ["texture.ktx2", "application/octet-stream"]]) {
+        const response = await fetch(raw + name, { headers });
+        expect(response.status).toBe(200);
+        expect(response.headers.get("Content-Type")).toBe(mime);
+        expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
+        expect(await response.text()).toBe(bytes.toString());
+      }
+      const empty = await fetch(raw + "empty.pdf", { headers });
+      expect(empty.headers.get("Content-Length")).toBe("0");
+      expect(await empty.text()).toBe("");
+      for (const locale of ["zh-CN", "en-US"] as const) {
+        const localizedHeaders = { ...headers, "X-HaoAgent-Locale": locale };
+        const deniedRead = await fetch(raw + "denied.pdf", { headers: localizedHeaders });
+        expect(deniedRead.status).toBe(400);
+        expect(await deniedRead.json()).toMatchObject({
+          code: "server.remotePreviewReadFailed",
+          error: expect.stringContaining(locale === "zh-CN" ? "无法读取远程文件" : "Unable to read the remote file"),
+        });
+        const large = await fetch(`${file}?path=large.pdf`, { headers: localizedHeaders });
+        expect(large.status).toBe(413);
+        expect(await large.json()).toMatchObject({ code: "server.fileTooLargePreview" });
+      }
+      const uploaded = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ files: [{ name: "attached.pdf", dataBase64: Buffer.from("local attachment").toString("base64") }] }),
+      });
+      expect(uploaded.status).toBe(201);
+      const { attachments: [attachment] } = await uploaded.json();
+      expect(attachment.path).toBe("workspace/uploads/attached.pdf");
+      const localFile = await fetch(`${file}?path=${encodeURIComponent(attachment.path)}&scope=group`);
+      expect(localFile.status).toBe(200);
+      const localMetadata = await localFile.json();
+      expect(localMetadata).toMatchObject({ readonly: true, documentFormat: "pdf", rawUrl: expect.stringContaining("scope=group") });
+      const localRaw = await fetch(daemon.baseUrl + localMetadata.rawUrl);
+      expect(await localRaw.text()).toBe("local attachment");
+      expect((await fetch(raw + "SOUL.md&scope=group")).status).toBe(403);
+    } finally {
+      withSftp.mockRestore();
+    }
   });
 
   it("validates remote project paths and builds lazy remote file trees", async () => {

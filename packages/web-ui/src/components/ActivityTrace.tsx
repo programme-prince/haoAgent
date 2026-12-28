@@ -52,6 +52,7 @@ import type {
 import { ThoughtBody } from "./ThoughtTranslation.js";
 import { formatByteCount, formatInlineOutputPreview, type ToolOutputEntry } from "../tool-outputs.js";
 import { isToolImagePath, resolveToolImage, type ToolImageRoots, type ToolImageTarget } from "../tool-image.js";
+import { FilePreviewThumbnail } from "./FilePreviewThumbnail.js";
 import {
   extractPlanStepsFromArgs,
   FOCUS_TOOL_NAME_RE,
@@ -1087,10 +1088,10 @@ function TraceImageThumb({ target, group, onOpen }: {
       aria-label={t("trace.images.thumbAria", { name: target.name })}
       onClick={() => onOpen?.(target, group)}
     >
-      <img
-        src={target.url}
+      <FilePreviewThumbnail
+        url={target.url}
+        remote={target.remote}
         alt={target.name}
-        loading="lazy"
         decoding="async"
         onError={() => setFailed(true)}
       />

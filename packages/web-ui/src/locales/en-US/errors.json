@@ -219,6 +219,8 @@
     "jsonRequestRequired": "Please send a JSON request",
     "remoteFilesDesktopOnly": "Manage remote project files from the main desktop window",
     "remoteFilesReadDesktopOnly": "Access remote project files from the main desktop window",
+    "remotePreviewReadFailed": "Unable to read the remote file. Check the SSH connection, whether the file exists, and its read permissions.",
+    "previewNotAFile": "Only regular files can be previewed.",
     "workspaceRequired": "Please specify a session workspace",
     "workspaceReadOnly": "The current session workspace is read-only",
     "fileTooLargePreview": "File is too large to preview. Reveal it in the desktop app.",

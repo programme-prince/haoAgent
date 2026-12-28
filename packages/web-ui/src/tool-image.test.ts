@@ -45,6 +45,13 @@ describe("resolveToolImage", () => {
     );
   });
 
+  it("marks SSH workspace images for authorized loads while leaving bot file URLs local", () => {
+    const remoteRoots = { ...roots, workspace: "/srv/project", remoteWorkspace: true };
+    expect(resolveToolImage("./docs/figure.png", remoteRoots)?.remote).toBe(true);
+    expect(resolveToolImage("C:/Users/me/.haoagent/bots/maomao/workspace/uploads/shot.png", remoteRoots)?.remote)
+      .toBeUndefined();
+  });
+
   it("accepts file URLs, forward slashes, and line suffixes", () => {
     expect(normalizeToolPath("file:///D:/Desktop/Agent/haoAgent/docs/figure.png")).toBe(
       "D:/Desktop/Agent/haoAgent/docs/figure.png"
