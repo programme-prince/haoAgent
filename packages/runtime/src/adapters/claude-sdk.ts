@@ -221,11 +221,19 @@ class ClaudeCodeSession implements RuntimeSession {
       const configuredModel =
         this.options.runtimeConfig.model?.trim() || reviewSettings?.model || undefined;
       const isRemoteTransport = Boolean(this.options.transport);
+      const runtimeEnv = this.options.runtimeConfig.env;
+      // Claude Code keeps connecting in the background after this initial wait.
+      // Apply it to fresh, local chats with registered stdio servers, preserving explicit overrides.
+      const shortMcpStartupWait = !resumed && !this.options.reviewOnly && !this.options.hostId
+        && !isRemoteTransport && this.options.mcpServers.some((server) => server.transport === "stdio" && server.command);
       const options: Options = {
         cwd: this.options.cwd,
         env: isRemoteTransport
-          ? { ...(reviewSettings?.env ?? {}), ...(this.options.runtimeConfig.env ?? {}) }
-          : withoutElectronRunAsNode({ ...process.env, ...reviewSettings?.env, ...this.options.runtimeConfig.env }),
+          ? { ...reviewSettings?.env, ...runtimeEnv }
+          : withoutElectronRunAsNode({
+              ...(shortMcpStartupWait && { CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "750" }),
+              ...process.env, ...reviewSettings?.env, ...runtimeEnv,
+            }),
         pathToClaudeCodeExecutable: this.binary,
         ...(this.options.transport
           ? {
