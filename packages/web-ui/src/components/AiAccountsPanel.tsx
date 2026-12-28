@@ -11,6 +11,7 @@ import type {
   AiQuotaBucket,
   CcSwitchProviderSummary,
   RuntimeHealthInfo,
+  RuntimeType,
 } from "@haoagent/shared";
 import { api, type RuntimeLoginMode } from "../api.js";
 import { confirmDialog, promptDialog } from "../app-dialog.js";
@@ -64,7 +65,7 @@ import {
 
 interface AiAccountsPanelProps {
   runtimes: RuntimeHealthInfo[];
-  onRefreshRuntimes: (forceRefresh?: boolean) => Promise<unknown>;
+  onRefreshRuntimes: (forceRefresh?: boolean, types?: RuntimeType[]) => Promise<unknown>;
   onToast: (message: string) => void;
 }
 
@@ -289,8 +290,8 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             stopPolling(provider);
             await loadSnapshot(true);
             if (login.status === "success") {
-              await onRefreshRuntimes(true);
               onToast(t("panel.toasts.loginSuccessAutoSwitch"));
+              void onRefreshRuntimes(false, [provider]);
             }
           }
         } catch {
@@ -344,8 +345,8 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       if (result.status === "waiting" && result.mode !== "terminal") {
         startPolling(provider);
       } else if (result.status === "success") {
-        await loadSnapshot(true);
-        await onRefreshRuntimes(true);
+        void loadSnapshot(true);
+        void onRefreshRuntimes(false, [provider]);
         onToast(t("panel.toasts.loginDone"));
       } else if (result.mode === "terminal") {
         onToast(localizeCodedText(result.messageCode, result.messageParams, result.message));
@@ -390,12 +391,12 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         }
       }
       applyQuotaSnapshot(latestSnapshot);
-      await onRefreshRuntimes(true);
       onToast(
         provider === "antigravity"
           ? t("panel.toasts.savedAntigravity", { label: accountPrimaryLabel(importedAccount) })
           : t("panel.toasts.importedManaged", { label: accountPrimaryLabel(importedAccount) })
       );
+      void onRefreshRuntimes(false, [provider]);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -408,14 +409,45 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     try {
       const nextSnapshot = await api.selectAiAccount(provider, accountId);
       setSnapshot(nextSnapshot);
-      await onRefreshRuntimes(true);
       const group = nextSnapshot.providers.find((p) => p.provider === provider);
       const label = accountId
         ? group?.accounts.find((a) => a.id === accountId)
           ? accountPrimaryLabel(group.accounts.find((a) => a.id === accountId)!)
           : accountId
         : t("panel.account.systemDefault");
-      onToast(t("panel.toasts.switchedAccount", { provider: group?.displayName ?? provider, label }));
+      const providerName = group?.displayName ?? provider;
+      const sync = nextSnapshot.modelSync;
+      if (sync && sync.updatedBots > 0 && sync.updatedSessions > 0) {
+        onToast(
+          t("panel.toasts.switchedAccountSyncedBoth", {
+            provider: providerName,
+            label,
+            botCount: sync.updatedBots,
+            sessionCount: sync.updatedSessions,
+          })
+        );
+      } else if (sync && sync.updatedBots > 0) {
+        onToast(
+          t("panel.toasts.switchedAccountSyncedBots", {
+            provider: providerName,
+            label,
+            botCount: sync.updatedBots,
+          })
+        );
+      } else if (sync && sync.updatedSessions > 0) {
+        onToast(
+          t("panel.toasts.switchedAccountSyncedSessions", {
+            provider: providerName,
+            label,
+            sessionCount: sync.updatedSessions,
+          })
+        );
+      } else {
+        onToast(t("panel.toasts.switchedAccount", { provider: providerName, label }));
+      }
+      // Daemon kicks off a single-engine background probe and emits runtimes.updated when ready.
+      // Trigger a non-blocking targeted read so quickModels reflect immediately without waiting.
+      void onRefreshRuntimes(false, [provider]);
     } catch (err) {
       onToast(t("panel.toasts.switchFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
@@ -548,8 +580,8 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     try {
       const { snapshot: nextSnapshot } = await api.removeAiAccount(provider, account.id);
       setSnapshot(nextSnapshot);
-      await onRefreshRuntimes(true);
       onToast(t("panel.toasts.removed", { label: accountPrimaryLabel(account) }));
+      void onRefreshRuntimes(false, [provider]);
     } catch (err) {
       onToast(t("panel.toasts.removeFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
@@ -1378,7 +1410,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             setSnapshot(nextSnapshot);
             setExpanded((prev) => ({ ...prev, [customApiModal.provider]: true }));
             setCustomApiModal(null);
-            void onRefreshRuntimes(true);
+            void onRefreshRuntimes(false, [savedAccount.provider]);
             onToast(isActive ? t("panel.toasts.customApiActive", { base }) : base);
           }}
         />

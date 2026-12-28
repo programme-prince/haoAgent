@@ -33,6 +33,7 @@ import {
   InteractiveRuntimeTypeSchema,
   type InteractiveRuntimeType,
   type RuntimeHealthInfo,
+  type RuntimeType,
   type SystemInfoResponse,
   type TerminalBotOperationRequest,
   type TerminalGrantRecord,
@@ -650,6 +651,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   activeFileTabIdRef.current = activeFileTabId;
   const refreshCoreSeqRef = useRef(0);
   const refreshRuntimesSeqRef = useRef(0);
+  const refreshRuntimeTypeSeqRef = useRef<Partial<Record<RuntimeType, number>>>({});
   const runtimesInFlightCountRef = useRef(0);
   const hasAppliedRuntimesRef = useRef(false);
   const runtimesRetryTimerRef = useRef<number | null>(null);
@@ -2557,20 +2559,68 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       runtimesRetryTimerRef.current = null;
     }
   };
-  const refreshRuntimes = async (forceRefresh = false): Promise<boolean> => {
-    clearRuntimesRetry();
+  const refreshRuntimes = async (
+    forceRefresh = false,
+    types?: RuntimeType[]
+  ): Promise<boolean> => {
+    const uniqueTypes =
+      types && types.length > 0 ? Array.from(new Set(types)) : undefined;
+    if (!uniqueTypes) clearRuntimesRetry();
     const reqSeq = ++refreshRuntimesSeqRef.current;
+    if (uniqueTypes) {
+      for (const rt of uniqueTypes) {
+        refreshRuntimeTypeSeqRef.current[rt] = reqSeq;
+      }
+    }
     runtimesInFlightCountRef.current += 1;
     try {
-      const rRes = await api.getRuntimesHealth(forceRefresh);
-      if (reqSeq !== refreshRuntimesSeqRef.current) return true;
-      setRuntimes(rRes.runtimes);
-      hasAppliedRuntimesRef.current = true;
-      runtimesRetryAttemptRef.current = 0;
-      bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
+      const rRes = await api.getRuntimesHealth(forceRefresh, uniqueTypes);
+      if (uniqueTypes) {
+        const targetSet = new Set(uniqueTypes);
+        setRuntimes((prev) => {
+          const next = new Map(prev.map((item) => [item.type, item]));
+          for (const item of rRes.runtimes) {
+            if (!targetSet.has(item.type)) {
+              if (!next.has(item.type)) next.set(item.type, item);
+              continue;
+            }
+            if ((refreshRuntimeTypeSeqRef.current[item.type] ?? 0) === reqSeq) {
+              next.set(item.type, item);
+            }
+          }
+          return Array.from(next.values());
+        });
+        return true;
+      }
+      setRuntimes((prev) => {
+        const prevMap = new Map(prev.map((item) => [item.type, item]));
+        const next: RuntimeHealthInfo[] = [];
+        const seen = new Set<RuntimeType>();
+        for (const item of rRes.runtimes) {
+          seen.add(item.type);
+          const typeSeq = refreshRuntimeTypeSeqRef.current[item.type] ?? 0;
+          if (typeSeq > reqSeq && prevMap.has(item.type)) {
+            next.push(prevMap.get(item.type)!);
+          } else {
+            next.push(item);
+          }
+        }
+        for (const item of prev) {
+          if (!seen.has(item.type) && (refreshRuntimeTypeSeqRef.current[item.type] ?? 0) > reqSeq) {
+            next.push(item);
+          }
+        }
+        return next;
+      });
+      if (reqSeq === refreshRuntimesSeqRef.current) {
+        hasAppliedRuntimesRef.current = true;
+        runtimesRetryAttemptRef.current = 0;
+        bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
+      }
       return true;
     } catch {
       if (
+        !uniqueTypes &&
         !appUnmountedRef.current &&
         reqSeq === refreshRuntimesSeqRef.current &&
         !hasAppliedRuntimesRef.current &&
@@ -2871,13 +2921,23 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         setAutomationsRefreshSignal((n) => n + 1);
       } else if (ev.type === "accounts.updated") {
         window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", { detail: ev }));
-        if (ev.reason === "auto-switch" || ev.reason === "selected") {
-          void refreshRuntimes(false);
+        if (
+          ev.reason === "auto-switch" ||
+          ev.reason === "selected" ||
+          ev.reason === "login-completed" ||
+          ev.reason === "custom-api-created" ||
+          ev.reason === "custom-api-updated" ||
+          ev.reason === "imported" ||
+          ev.reason === "removed" ||
+          ev.reason === "external" ||
+          ev.reason === "system-write"
+        ) {
+          void refreshRuntimes(false, ev.provider ? [ev.provider] : undefined);
         }
       } else if (ev.type === "group.digest.updated") {
         window.dispatchEvent(new CustomEvent("haoagent:group-digest-updated", { detail: ev }));
       } else if (ev.type === "runtimes.updated") {
-        void refreshRuntimes(false);
+        void refreshRuntimes(false, ev.types && ev.types.length > 0 ? ev.types : undefined);
       } else if (ev.type === "boot.progress") {
         bootCallbacksRef.current?.onBootProgress?.(ev);
         if (

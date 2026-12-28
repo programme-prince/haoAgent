@@ -355,6 +355,7 @@
       "modelCliDefault": "跟随默认模型",
       "modelCliDefaultDesc": "使用账户或 CLI 的默认模型",
       "modelCliDefaultDescCurrent": "使用账户或 CLI 的默认模型（{{model}}）",
+      "modelUnavailableTag": "{{model}}（当前账户不可用）",
       "modelDefaultBadge": "默认",
       "modelPopoverTitle": "选择默认模型",
       "modelSearchPlaceholder": "搜索模型...",

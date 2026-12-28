@@ -355,6 +355,7 @@
       "modelCliDefault": "Inherit default",
       "modelCliDefaultDesc": "Use the account or CLI default",
       "modelCliDefaultDescCurrent": "Use the account or CLI default ({{model}})",
+      "modelUnavailableTag": "{{model}} (unavailable on active account)",
       "modelDefaultBadge": "Default",
       "modelPopoverTitle": "Select default model",
       "modelSearchPlaceholder": "Search models...",

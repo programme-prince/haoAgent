@@ -608,10 +608,17 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
-  getRuntimesHealth: (forceRefresh = false) =>
-    request<{ runtimes: RuntimeHealthInfo[] }>(
-      `/api/v1/runtimes/health${forceRefresh ? "?refresh=1" : ""}`
-    ),
+  getRuntimesHealth: (forceRefresh = false, types?: RuntimeType[]) => {
+    const params = new URLSearchParams();
+    if (forceRefresh) params.set("refresh", "1");
+    if (types && types.length > 0) {
+      params.set(types.length === 1 ? "type" : "types", types.join(","));
+    }
+    const qs = params.toString();
+    return request<{ runtimes: RuntimeHealthInfo[] }>(
+      `/api/v1/runtimes/health${qs ? `?${qs}` : ""}`
+    );
+  },
   getAntigravitySubagentTrace: async (
     conversationId: string,
     logUri?: string

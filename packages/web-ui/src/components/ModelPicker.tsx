@@ -235,12 +235,22 @@ export function ModelPicker(props: {
     };
   }, []);
 
-  // Clear local optimistic preview once prop catches up
+  // Clear local optimistic preview once prop catches up or model disappears after an account switch
   useEffect(() => {
-    if (previewModel && configuredModel === previewModel.model) {
+    if (!previewModel) return;
+    if (configuredModel === previewModel.model) {
       setPreviewModel(null);
+      return;
     }
-  }, [configuredModel, previewModel]);
+    if (
+      previewModel.model &&
+      allModels.length > 0 &&
+      !allModels.some((m) => m.id === previewModel.model)
+    ) {
+      setPreviewModel(null);
+      setPreviewEffort(null);
+    }
+  }, [allModels, configuredModel, previewModel]);
 
   useEffect(() => {
     if (!isDraggingEffort && previewEffort && configuredEffort === previewEffort) {
