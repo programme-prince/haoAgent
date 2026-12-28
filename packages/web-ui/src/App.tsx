@@ -3,6 +3,7 @@ import { host, child, ownsSession, useSessionWindow, type BufferState } from "./
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "./i18n/format.js";
+import { appendStreamChunk, type BufferedStreamChunk } from "./stream-chunks.js";
 import { i18n, readLanguagePref, useLocale, type ResolvedLocale } from "./i18n/index.js";
 import { formatMessageError, localizeDaemonError } from "./i18n/daemon-compat.js";
 import { localizeNotification } from "./i18n/localize-notification.js";
@@ -2684,13 +2685,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   useEffect(() => {
     appUnmountedRef.current = false;
     void refreshCore();
-    type BufferedStreamChunk = {
-      channelId: string;
-      messageId: string;
-      kind: "delta" | "thought";
-      delta: string;
-    };
-    const pendingStreamChunks = new Map<string, BufferedStreamChunk>();
+    let pendingStreamChunks: BufferedStreamChunk[] = [];
     let streamFlushTimer: number | null = null;
 
     const flushStreamChunks = () => {
@@ -2698,9 +2693,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         window.clearTimeout(streamFlushTimer);
         streamFlushTimer = null;
       }
-      if (pendingStreamChunks.size === 0) return;
-      const batch = [...pendingStreamChunks.values()];
-      pendingStreamChunks.clear();
+      if (pendingStreamChunks.length === 0) return;
+      const batch = pendingStreamChunks;
+      pendingStreamChunks = [];
       const activeId = activeChannelRef.current;
       const relevant = batch.filter((item) => item.channelId === activeId);
       if (relevant.length === 0) return;
@@ -2743,10 +2738,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     };
 
     const enqueueStreamChunk = (chunk: BufferedStreamChunk) => {
-      const key = `${chunk.channelId}:${chunk.messageId}:${chunk.kind}`;
-      const pending = pendingStreamChunks.get(key);
-      if (pending) pending.delta += chunk.delta;
-      else pendingStreamChunks.set(key, chunk);
+      appendStreamChunk(pendingStreamChunks, chunk);
       if (streamFlushTimer === null) {
         streamFlushTimer = window.setTimeout(flushStreamChunks, 48);
       }
@@ -3097,7 +3089,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         window.clearTimeout(streamFlushTimer);
         streamFlushTimer = null;
       }
-      pendingStreamChunks.clear();
+      pendingStreamChunks = [];
       if (reconnectBannerTimerRef.current) {
         clearTimeout(reconnectBannerTimerRef.current);
         reconnectBannerTimerRef.current = null;

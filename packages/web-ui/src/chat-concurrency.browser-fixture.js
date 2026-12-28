@@ -157,7 +157,42 @@ async function run() {
   await paint();
   const prependDrift = Math.abs(oldRow.getBoundingClientRect().top - beforePrepend);
   const afterPrependScroll = container.scrollTop;
+
+  // Flush an alternating stream through App's real WebSocket handler. The
+  // completed process must keep the same order after its disclosure is opened.
+  const orderedReply = { ...row(9999), id: "stream-order-regression", content: "", status: "streaming" };
+  emit(channel.id, { type: "message.created", message: orderedReply });
+  emit(channel.id, { type: "message.thought", messageId: orderedReply.id, delta: "ORDER_THOUGHT_ONE" });
+  emit(children[0].id, { type: "message.delta", messageId: "background", delta: "background" });
+  emit(channel.id, { type: "message.delta", messageId: orderedReply.id, delta: "ORDER_TEXT_ONE" });
+  emit(channel.id, { type: "message.thought", messageId: orderedReply.id, delta: "ORDER_THOUGHT_TWO" });
+  emit(channel.id, { type: "message.delta", messageId: orderedReply.id, delta: "ORDER_TEXT_TWO" });
+  emit(channel.id, { type: "message.done", messageId: orderedReply.id, status: "done" });
+  const orderedRow = () => container.querySelector(`[data-msg-id="${orderedReply.id}"]`);
+  await until(() => orderedRow()?.textContent.includes("ORDER_TEXT_TWO"), "alternating stream");
+  orderedRow().querySelectorAll('.activity-summary-btn[aria-expanded="false"]').forEach(button => button.click());
+  await paint();
+  const streamOrder = [...orderedRow().querySelectorAll(".trace-row-preview, .trace-intermediate-note, .msg-timeline > .msg-bot-text")]
+    .flatMap(element => element.textContent.match(/ORDER_[A-Z_]+/g) ?? []);
+
+  emit(channel.id, { type: "message.updated", message: { ...row(800), content: "Edited completed message" } });
+  await until(() => oldRow.textContent.includes("Edited completed message"), "completed message edit");
+  const completedEditVisible = oldRow.textContent.includes("Edited completed message");
+
+  const dispatchId = "late-visible-dispatch";
+  emit(channel.id, { type: "dispatch.progress", dispatchId, status: "running", activity: "Cached activity" });
+  const dispatchReply = { ...row(9997), blocks: [{ type: "bot_dispatch", dispatchId, kind: "sent",
+    targetBotId: "lead", targetChannelId: children[0].id, status: "running" }] };
+  emit(channel.id, { type: "message.created", message: dispatchReply });
+  const dispatchRow = () => container.querySelector(`[data-msg-id="${dispatchReply.id}"]`);
+  await until(() => dispatchRow()?.textContent.includes("Cached activity"), "cached dispatch progress");
+  emit(channel.id, { type: "dispatch.progress", dispatchId, status: "running", activity: "Cached activity" });
+  emit(children[1].id, { type: "dispatch.progress", dispatchId: "unrelated", status: "running", activity: "Unrelated activity" });
+  emit(channel.id, { type: "dispatch.progress", dispatchId, status: "running", activity: "Updated activity" });
+  await until(() => dispatchRow()?.textContent.includes("Updated activity"), "changed dispatch progress");
+  const dispatchProgressVisible = !dispatchRow().textContent.includes("Unrelated activity");
   return { typed, input, tick, historyCount, railCount, scrollHeld, prependDrift, counts,
+    streamOrder, completedEditVisible, dispatchProgressVisible,
     scrollable: container.scrollHeight > container.clientHeight,
     scrollHeight: container.scrollHeight, clientHeight: container.clientHeight,
     inputP95: percentile(inputTimes, 0.95), scrollP95: percentile(scrollTimes, 0.95), beforePrependScroll, afterPrependScroll,

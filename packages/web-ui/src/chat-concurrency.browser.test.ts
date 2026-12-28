@@ -100,6 +100,9 @@ it("keeps typing, live Markdown and history navigation usable during concurrent 
       expect(result.railCount).toBe(606);
       expect(result.scrollHeld).toBe(true);
       expect(result.prependDrift).toBeLessThan(2);
+      expect(result.streamOrder).toEqual(["ORDER_THOUGHT_ONE", "ORDER_TEXT_ONE", "ORDER_THOUGHT_TWO", "ORDER_TEXT_TWO"]);
+      expect(result.completedEditVisible).toBe(true);
+      expect(result.dispatchProgressVisible).toBe(true);
       expect(result.counts.dateFormats).toBeLessThanOrEqual(10);
       expect(result.counts.rowRects).toBeLessThan(2500);
       expect(result.counts.list).toBeLessThan(80);
