@@ -1,6 +1,10 @@
 import os from "node:os";
 import path from "node:path";
-import { inferModelContextWindow, type RuntimeContextUsage } from "@haoagent/shared";
+import {
+  inferExplicitContextWindow,
+  inferModelContextWindow,
+  type RuntimeContextUsage,
+} from "@haoagent/shared";
 import { IncrementalJsonlReader } from "../shared/jsonl-tail.js";
 
 type ClaudeEntry = {
@@ -31,8 +35,9 @@ function applyEntry(state: RuntimeContextUsage, entry: ClaudeEntry) {
     if (input <= 0 || !Number.isSafeInteger(total) || total <= 0) return;
     state.tokens = total;
     state.window =
-      inferModelContextWindow(entry.requestedModel) ??
-      inferModelContextWindow(entry.message?.model);
+      inferExplicitContextWindow(entry.requestedModel) ??
+      inferModelContextWindow(entry.message?.model) ??
+      inferModelContextWindow(entry.requestedModel);
   }
 }
 

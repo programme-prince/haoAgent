@@ -8730,55 +8730,58 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                           </button>
                         </>
                       ) : null}
-                      <ContextMeter
-                        key={activeChannel.id}
-                        channelId={activeChannel.id}
-                        busy={isStreaming}
-                        messages={messages}
-                        nativeContextEnabled={activeChannel.type === "group"}
-                        remoteCli={remoteCli}
-                        modelId={
-                          activeChannel.session?.effectiveModel ||
-                          activeChannel.session?.model ||
-                          (!remoteCli &&
-                          activeDmBot &&
-                          (!activeChannel.session?.runtimeType ||
-                            activeChannel.session.runtimeType === activeDmBot.runtimeType)
-                            ? activeDmBot.runtimeConfig.model
-                            : undefined) ||
-                          (activeChannel.type === "group"
-                            ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeConfig.model
-                            : undefined)
-                        }
-                        runtimeType={
-                          activeRuntime ||
-                          activeDmBot?.runtimeType ||
-                          (activeChannel.type === "group"
-                            ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeType
-                            : undefined)
-                        }
-                        runtime={sessionHealth.find(
-                          (item) =>
-                            item.type ===
-                            (activeRuntime ||
-                              activeDmBot?.runtimeType ||
-                              (activeChannel.type === "group"
-                                ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeType
-                                : undefined))
-                        )}
-                        stats={channelStats?.channelId === activeChannel.id ? channelStats : null}
-                        currency={costCurrency}
-                        onToggleCurrency={toggleCostCurrency}
-                        systemPromptText={
-                          activeDmBot
-                            ? `${activeDmBot.role}\n${activeDmBot.persona}`
-                            : activeGroupBots.map((b) => `${b.role}\n${b.persona}`).join("\n")
-                        }
-                        mcpServerCount={
-                          mcpServers.filter((s) => s.enabled).length +
-                          (activeDmBot?.extraMcpServers?.length ?? 0)
-                        }
-                      />
+                      {(() => {
+                        const groupMasterBot =
+                          activeChannel.type === "group"
+                            ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")
+                            : undefined;
+                        const meterRuntimeType =
+                          activeChannel.type === "group"
+                            ? groupMasterBot?.runtimeType || activeRuntime
+                            : activeRuntime || activeDmBot?.runtimeType;
+                        const sessionMatchesMeterRuntime =
+                          !activeChannel.session?.runtimeType ||
+                          !meterRuntimeType ||
+                          activeChannel.session.runtimeType === meterRuntimeType;
+                        const meterModelId =
+                          activeChannel.type === "group"
+                            ? (sessionMatchesMeterRuntime
+                                ? activeChannel.session?.effectiveModel || activeChannel.session?.model
+                                : undefined) || groupMasterBot?.runtimeConfig.model
+                            : activeChannel.session?.effectiveModel ||
+                              activeChannel.session?.model ||
+                              (!remoteCli &&
+                              activeDmBot &&
+                              (!activeChannel.session?.runtimeType ||
+                                activeChannel.session.runtimeType === activeDmBot.runtimeType)
+                                ? activeDmBot.runtimeConfig.model
+                                : undefined);
+                        return (
+                          <ContextMeter
+                            key={activeChannel.id}
+                            channelId={activeChannel.id}
+                            busy={isStreaming}
+                            messages={messages}
+                            nativeContextEnabled={activeChannel.type === "group"}
+                            remoteCli={remoteCli}
+                            modelId={meterModelId}
+                            runtimeType={meterRuntimeType}
+                            runtime={sessionHealth.find((item) => item.type === meterRuntimeType)}
+                            stats={channelStats?.channelId === activeChannel.id ? channelStats : null}
+                            currency={costCurrency}
+                            onToggleCurrency={toggleCostCurrency}
+                            systemPromptText={
+                              activeDmBot
+                                ? `${activeDmBot.role}\n${activeDmBot.persona}`
+                                : activeGroupBots.map((b) => `${b.role}\n${b.persona}`).join("\n")
+                            }
+                            mcpServerCount={
+                              mcpServers.filter((s) => s.enabled).length +
+                              (activeDmBot?.extraMcpServers?.length ?? 0)
+                            }
+                          />
+                        );
+                      })()}
                       {isStreaming && !draft.trim() && !channelAttachments.length && !codeRefs.items.length ? (
                         <button type="button" className="send-circle stop" title={tc("composer.stopRunning")} aria-label={tc("composer.stopRunning")}
                           onClick={() => void api.cancelChannel(activeChannel.id)}><IconStop size={11} /></button>

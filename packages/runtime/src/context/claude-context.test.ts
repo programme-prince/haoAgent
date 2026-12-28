@@ -49,6 +49,27 @@ describe("parseClaudeContext", () => {
     expect(parsed?.window).toBe(1_000_000);
   });
 
+  it("prefers actual served message.model over untagged requestedModel alias while honoring explicit tags", () => {
+    expect(
+      parseClaudeContext(
+        [assistantEntry({ requestedModel: "claude-sonnet-4-6", messageModel: "deepseek-flash" })],
+        SID
+      )?.window
+    ).toBe(1_000_000);
+    expect(
+      parseClaudeContext(
+        [assistantEntry({ requestedModel: "claude-opus-4-6[1m]", messageModel: "claude-opus-4-6" })],
+        SID
+      )?.window
+    ).toBe(1_000_000);
+    expect(
+      parseClaudeContext(
+        [assistantEntry({ requestedModel: "deepseek-flash", messageModel: "group/opaque" })],
+        SID
+      )?.window
+    ).toBe(1_000_000);
+  });
+
   it("keeps [1m] at 1M, legacy DeepSeek at 128K, Claude at 200K, and unknown at null", () => {
     expect(parseClaudeContext([assistantEntry({ requestedModel: "routing[1m]" })], SID)?.window).toBe(1_000_000);
     expect(parseClaudeContext([assistantEntry({ requestedModel: "deepseek-chat" })], SID)?.window).toBe(128_000);

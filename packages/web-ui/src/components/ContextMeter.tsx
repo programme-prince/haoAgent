@@ -91,7 +91,11 @@ export function computeContextBreakdown(params: {
     declaredWindow,
   } = params;
 
-  const limit = declaredWindow || getContextLimit(modelId, runtimeType, modelLabel);
+  const validDeclaredWindow =
+    typeof declaredWindow === "number" && Number.isFinite(declaredWindow) && declaredWindow > 0
+      ? declaredWindow
+      : null;
+  const limit = validDeclaredWindow ?? getContextLimit(modelId, runtimeType, modelLabel);
 
   const baseSystem =
     runtimeType === "claude-sdk" ? 1500 : runtimeType === "codex-app" ? 1200 : 1000;
@@ -211,11 +215,16 @@ export function ContextMeter(props: MeterProps) {
     Boolean(props.nativeContextEnabled) ||
     supportsRuntimeNativeContext(props.runtimeType, props.runtime?.capabilities)
   );
-  const catalogModel = props.remoteCli || props.runtimeType === "dsh"
-    ? props.runtime?.models?.find(m => props.modelId ? m.id === props.modelId : m.isDefault)
-    : undefined;
+  const catalogModel = props.runtime?.models?.find((m) =>
+    props.modelId ? m.id === props.modelId : m.isDefault
+  );
   const contextModelId = props.modelId ?? (props.runtimeType === "dsh" ? catalogModel?.id : undefined);
-  const catalogWindow = catalogModel?.contextWindow;
+  const catalogWindow =
+    typeof catalogModel?.contextWindow === "number" &&
+    Number.isFinite(catalogModel.contextWindow) &&
+    catalogModel.contextWindow > 0
+      ? catalogModel.contextWindow
+      : undefined;
   const { channelId, runtimeType } = props;
   const [nativeReading, setNativeReading] = useState<{
     channelId: string;

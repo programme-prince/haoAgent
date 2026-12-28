@@ -1,15 +1,16 @@
 export const DEFAULT_CONTEXT_WINDOW = 200_000;
 
-const EXPLICIT_1M_RE = /\[1m\]|\b1m\b/i;
+const EXPLICIT_1M_RE = /(?:^|[^a-z0-9])1m(?:$|[^a-z0-9])/i;
 const EXPLICIT_K_BRACKET_RE = /\[(\d{2,4})k\]/i;
-const EXPLICIT_K_WORD_RE = /\b(\d{2,4})k\b/i;
+const EXPLICIT_K_WORD_RE = /(?:^|[^a-z0-9])(\d{2,4})k(?:$|[^a-z0-9])/i;
 const DEEPSEEK_1M_RE =
-  /\bdeepseek[-_\s]?v4(?:\.\d+|[-_]\d+)?(?:[-_\s][a-z0-9.-]+)?\b|\bdeepseek[-_\s]?flash\b/i;
+  /(?:^|[^a-z0-9])deepseek[-_\s]?(?:v4(?:\.\d+|[-_]\d+)?|flash)(?:$|[^a-z0-9])/i;
 const DEEPSEEK_PROVIDER_1M_RE =
-  /^deepseek(?:[-_][a-z0-9.-]+)?\/(?:v4(?:\.\d+|[-_]\d+)?|flash)(?:$|[-_.\s])/i;
-const LEGACY_DEEPSEEK_RE = /\bdeepseek(?:[-_][a-z0-9.-]+)?\b/i;
+  /(?:^|\/)deepseek(?:[-_][a-z0-9.-]+)?\/(?:v4(?:\.\d+|[-_]\d+)?|flash)(?:$|[-_.\s])/i;
+const LEGACY_DEEPSEEK_RE =
+  /(?:^|[^a-z0-9])deepseek(?:[-_\s][a-z0-9.-]+)?(?:$|[^a-z0-9])/i;
 const LEGACY_DEEPSEEK_PROVIDER_RE =
-  /^deepseek(?:[-_][a-z0-9.-]+)?\/(?:v2(?:\.\d+)?|v3(?:\.\d+)?|r1|chat|reasoner|coder)(?:$|[-_.\s])/i;
+  /(?:^|\/)deepseek(?:[-_][a-z0-9.-]+)?\/(?:v2(?:\.\d+)?|v3(?:\.\d+)?|r1|chat|reasoner|coder)(?:$|[-_.\s])/i;
 
 function unwrapModelTuple(raw?: string): string {
   const trimmed = raw?.trim() ?? "";
@@ -31,8 +32,30 @@ function unwrapModelTuple(raw?: string): string {
 }
 
 function extractModelSegment(unwrapped: string): string {
-  const slashIdx = unwrapped.lastIndexOf("/");
-  return slashIdx >= 0 ? unwrapped.slice(slashIdx + 1).trim() : unwrapped;
+  const normalized = unwrapped.replace(/\/+$/, "");
+  const slashIdx = normalized.lastIndexOf("/");
+  return slashIdx >= 0 ? normalized.slice(slashIdx + 1).trim() : normalized;
+}
+
+/**
+ * Extracts only an explicit context-window tag (e.g. `[1m]`, `_1m`, `[200k]`, `-128k`)
+ * from the model segment or label, ignoring provider prefixes.
+ */
+export function inferExplicitContextWindow(modelId?: string, modelLabel?: string): number | null {
+  const unwrapped = unwrapModelTuple(modelId);
+  const label = modelLabel?.trim() ?? "";
+  if (!unwrapped && !label) return null;
+
+  const modelKey = `${extractModelSegment(unwrapped)} ${label}`.toLowerCase();
+  if (EXPLICIT_1M_RE.test(modelKey)) return 1_000_000;
+
+  const explicitK = modelKey.match(EXPLICIT_K_BRACKET_RE) ?? modelKey.match(EXPLICIT_K_WORD_RE);
+  if (explicitK) {
+    const parsed = Number(explicitK[1]) * 1_000;
+    if (Number.isFinite(parsed) && parsed >= 16_000) return parsed;
+  }
+
+  return null;
 }
 
 /**
@@ -45,26 +68,21 @@ export function inferModelContextWindow(modelId?: string, modelLabel?: string): 
   const label = modelLabel?.trim() ?? "";
   if (!unwrapped && !label) return null;
 
-  const fullKey = `${unwrapped} ${label}`.toLowerCase();
-  if (EXPLICIT_1M_RE.test(fullKey)) return 1_000_000;
+  const explicit = inferExplicitContextWindow(modelId, modelLabel);
+  if (explicit !== null) return explicit;
 
-  const explicitK = fullKey.match(EXPLICIT_K_BRACKET_RE) ?? fullKey.match(EXPLICIT_K_WORD_RE);
-  if (explicitK) {
-    const parsed = Number(explicitK[1]) * 1_000;
-    if (Number.isFinite(parsed) && parsed >= 16_000) return parsed;
-  }
-
-  const segment = extractModelSegment(unwrapped);
+  const normalizedUnwrapped = unwrapped.replace(/\/+$/, "");
+  const segment = extractModelSegment(normalizedUnwrapped);
   const modelKey = `${segment} ${label}`.toLowerCase();
 
   if (/\bgemini\b/i.test(modelKey)) return 1_000_000;
 
   // DeepSeek V4 / V4.1 Flash / Pro natively support a 1M context window;
   // older V2 / V3 / R1 / chat / reasoner models are 128K.
-  if (DEEPSEEK_1M_RE.test(modelKey) || DEEPSEEK_PROVIDER_1M_RE.test(unwrapped)) {
+  if (DEEPSEEK_1M_RE.test(modelKey) || DEEPSEEK_PROVIDER_1M_RE.test(normalizedUnwrapped)) {
     return 1_000_000;
   }
-  if (LEGACY_DEEPSEEK_RE.test(modelKey) || LEGACY_DEEPSEEK_PROVIDER_RE.test(unwrapped)) {
+  if (LEGACY_DEEPSEEK_RE.test(modelKey) || LEGACY_DEEPSEEK_PROVIDER_RE.test(normalizedUnwrapped)) {
     return 128_000;
   }
 

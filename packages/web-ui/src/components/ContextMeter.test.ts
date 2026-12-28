@@ -91,6 +91,34 @@ describe("ContextMeter", () => {
     }));
     expect(html).toContain("256K");
   });
+
+  it("honors catalog contextWindow for non-DSH runtimes and ignores invalid declaredWindow values", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ContextMeter, {
+        channelId: "ch1",
+        messages: [makeMsg("hello")],
+        busy: false,
+        runtimeType: "claude-sdk",
+        modelId: "deepseek-flash",
+        runtime: {
+          type: "claude-sdk",
+          available: true,
+          models: [{ id: "deepseek-flash", label: "DeepSeek-V4.1-Flash", contextWindow: 512_000 }],
+        },
+      })
+    );
+    expect(html).toContain("512K");
+
+    const invalid = computeContextBreakdown({
+      messages: [makeMsg("hello")],
+      runtimeType: "claude-sdk",
+      modelId: "deepseek-flash",
+      actualTokens: 185_000,
+      declaredWindow: -100,
+    });
+    expect(invalid.limit).toBe(1_000_000);
+    expect(invalid.percent).toBe(19);
+  });
   it("labels remote estimates without claiming a missing route for direct usage", () => {
     const render = (remoteCli: boolean) => renderToStaticMarkup(React.createElement(ContextMeter, {
       channelId: "ch1", messages: [makeMsg("hello")], busy: false, remoteCli, runtimeType: "codex-app",

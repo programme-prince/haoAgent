@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CONTEXT_WINDOW,
   getContextLimit,
+  inferExplicitContextWindow,
   inferModelContextWindow,
 } from "./context-window.js";
 
@@ -25,6 +26,11 @@ describe("context-window", () => {
       ['["deepseek-account","deepseek-flash"]', "DeepSeek-V4.1-Flash"],
       ["deepseek/v4-pro"],
       ["deepseek/flash"],
+      ["openrouter/deepseek/v4-pro"],
+      ["openrouter/deepseek/v4.1-flash"],
+      ["deepseek_flash_max"],
+      ["wb_deepseek_v4.1_flash"],
+      ["deepseek-flash/"],
     ];
     for (const [modelId, label] of cases) {
       expect(inferModelContextWindow(modelId, label), modelId).toBe(1_000_000);
@@ -36,9 +42,18 @@ describe("context-window", () => {
     expect(inferModelContextWindow("routing[1m]")).toBe(1_000_000);
     expect(inferModelContextWindow("claude-opus-4-6[1m]")).toBe(1_000_000);
     expect(inferModelContextWindow("model-1m")).toBe(1_000_000);
+    expect(inferModelContextWindow("deepseek-chat_1m")).toBe(1_000_000);
     expect(inferModelContextWindow("deepseek-flash[200k]")).toBe(200_000);
     expect(inferModelContextWindow("deepseek-v4-flash-128k")).toBe(128_000);
+    expect(inferModelContextWindow("deepseek-flash_128k")).toBe(128_000);
     expect(inferModelContextWindow("deepseek-chat[1m]")).toBe(1_000_000);
+    expect(inferModelContextWindow("proxy-128k/deepseek-flash")).toBe(1_000_000);
+    expect(inferModelContextWindow("proxy-1m/deepseek-chat")).toBe(128_000);
+    expect(inferExplicitContextWindow("proxy-1m/deepseek-chat")).toBeNull();
+    expect(inferExplicitContextWindow("claude-opus-4-6[1m]")).toBe(1_000_000);
+    expect(inferExplicitContextWindow("claude-sonnet-4-6")).toBeNull();
+    expect(inferModelContextWindow("model-21m")).toBeNull();
+    expect(inferModelContextWindow("model-1mb")).toBeNull();
     expect(inferModelContextWindow("custom-16k")).toBe(16_000);
     expect(inferModelContextWindow("custom-8k")).toBeNull();
   });
@@ -56,6 +71,9 @@ describe("context-window", () => {
       "deepseek-coder",
       "deepseek/chat",
       "deepseek/v3",
+      "openrouter/deepseek/r1",
+      "openrouter/deepseek/chat",
+      "deepseek-flash2",
       "deepseek-v40-custom",
       '["deepseek-official","deepseek-chat"]',
     ];
