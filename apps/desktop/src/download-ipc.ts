@@ -54,6 +54,8 @@ export interface DownloadIpcDeps {
   /** Returns the daemon SSH desktop capability token, or null when unavailable. */
   getCapability: () => string | null;
   daemonBaseUrl: string;
+  /** Detached session windows may only download files from their bound channel. */
+  allowedChannelId?: string;
   stat?: (targetPath: string) => Promise<{ isFile(): boolean; isDirectory(): boolean } | null>;
   tmpSuffix?: string;
   platform?: NodeJS.Platform;
@@ -95,8 +97,16 @@ export function registerDownloadFileIpc(ipc: DownloadIpcRegistrar, deps: Downloa
       throw new Error(formatMessage("file.invalidPath", deps.getLocale()));
     }
     // Only this daemon, only the streaming download route, no credentials in the URL.
-    if (target.origin !== deps.daemonBaseUrl || target.username || target.password ||
-        !/^\/api\/v1\/channels\/[^/]+\/file\/download$/.test(target.pathname)) {
+    if (target.origin !== deps.daemonBaseUrl || target.username || target.password) {
+      throw new Error(formatMessage("file.invalidPath", deps.getLocale()));
+    }
+    const routeMatch = /^\/api\/v1\/channels\/([^/]+)\/file\/download$/.exec(target.pathname);
+    if (!routeMatch) throw new Error(formatMessage("file.invalidPath", deps.getLocale()));
+    let requestedChannelId: string;
+    try { requestedChannelId = decodeURIComponent(routeMatch[1]); } catch {
+      throw new Error(formatMessage("file.invalidPath", deps.getLocale()));
+    }
+    if (deps.allowedChannelId !== undefined && requestedChannelId !== deps.allowedChannelId) {
       throw new Error(formatMessage("file.invalidPath", deps.getLocale()));
     }
     // A capability token must ride the Authorization header from the main

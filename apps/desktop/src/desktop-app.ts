@@ -952,7 +952,7 @@ async function createMainWindow(
     ? registerSessionWindows(win, entryUrl.href, {
         getDaemon: () => daemonProc, baseUrl: DAEMON_URL, icon: APP_ICON, terminalHost,
         sshDesktop: () => daemonProc?.connected ? sshAccess.get(daemonProc) : undefined,
-        registerChildDownloads: (child, childEntry) => registerDownloadFileIpc(child.webContents.ipc, {
+        registerChildDownloads: (child, childEntry, childChannelId) => registerDownloadFileIpc(child.webContents.ipc, {
           isTrustedFrame: (frame) => frame === child.webContents.mainFrame && frame?.url === childEntry,
           getLocale: getDesktopLocale,
           saveDialogTitle: dtCurrent("dialog.saveRemoteFileTitle"),
@@ -972,6 +972,7 @@ async function createMainWindow(
             return sshAccess.get(daemonProc)?.control ?? null;
           },
           daemonBaseUrl: DAEMON_URL,
+          allowedChannelId: childChannelId,
         }),
         persistence: { stateDir: app.getPath("userData"), daemonPath: terminalDaemon },
       })

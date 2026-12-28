@@ -78,6 +78,19 @@ describe("haoagent:download-remote-file", () => {
     expect(showSaveDialog).not.toHaveBeenCalled();
   });
 
+  it("binds detached-window IPC to its owning channel", async () => {
+    const showSaveDialog = vi.fn(async () => null);
+    const handlers = setup({ showSaveDialog, allowedChannelId: "ch_owner" });
+    const download = handlers.get("haoagent:download-remote-file")!;
+    await expect(download(trustedEvent(), {
+      url: "http://127.0.0.1:18790/api/v1/channels/ch_other/file/download?path=x",
+    })).rejects.toThrow();
+    expect(showSaveDialog).not.toHaveBeenCalled();
+    await expect(download(trustedEvent(), {
+      url: "http://127.0.0.1:18790/api/v1/channels/ch_owner/file/download?path=x",
+    })).resolves.toEqual({ saved: false, canceled: true });
+  });
+
   it("returns canceled when the user dismisses the save dialog", async () => {
     const handlers = setup();
     const result = await handlers.get("haoagent:download-remote-file")!(

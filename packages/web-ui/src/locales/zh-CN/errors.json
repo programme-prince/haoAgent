@@ -220,6 +220,8 @@
     "remoteFilesDesktopOnly": "请通过本机桌面主窗口操作远程项目文件",
     "remoteFilesReadDesktopOnly": "请通过本机桌面主窗口访问远程项目文件",
     "remotePreviewReadFailed": "无法读取远程文件。请检查 SSH 连接、文件是否存在及读取权限。",
+    "remoteDownloadFailed": "远程文件下载失败：{{detail}}",
+    "remoteDownloadNameInvalid": "远程文件名不安全，已拒绝下载",
     "previewNotAFile": "只能预览普通文件。",
     "workspaceRequired": "请指定会话工作区",
     "workspaceReadOnly": "当前会话工作区仅供浏览",
