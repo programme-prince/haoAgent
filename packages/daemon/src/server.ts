@@ -39,6 +39,7 @@ import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   AiAccountProviderSchema,
+  ImportCcSwitchProviderInputSchema,
   AnswerWorkItemInputSchema,
   BatchPrivatizeInputSchema,
   CelebrateTokenMilestoneInputSchema,
@@ -2963,6 +2964,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/ai-accounts" && req.method === "GET") {
         const snapshot = await aiAccountStore.getSnapshot();
         sendJson(res, 200, snapshot);
+        return;
+      }
+
+      if (pathname === "/api/v1/ai-accounts/cc-switch" && req.method === "GET") {
+        sendJson(res, 200, { providers: aiAccountStore.listCcSwitchProviders() });
+        return;
+      }
+
+      if (pathname === "/api/v1/ai-accounts/cc-switch/import" && req.method === "POST") {
+        const input = ImportCcSwitchProviderInputSchema.parse(await readJsonBody(req));
+        const account = await aiAccountStore.importCcSwitchProvider(input);
+        eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider: account.provider, reason: "cc-switch-import" });
+        sendJson(res, 201, { accountId: account.id });
         return;
       }
 
@@ -6344,7 +6358,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   }
   const aiAccountWatcher = startAiAccountWatcher({
     files: aiAccountStore.getExternalWatchFiles(),
-    getSnapshot: () => aiAccountStore.getSnapshot(),
+    getSnapshot: () => aiAccountStore.getSnapshot({ externalOnly: true }),
     onChange: () => eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "external" }),
   });
   return {

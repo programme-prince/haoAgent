@@ -24,10 +24,9 @@ function fileFingerprint({ file, metadataOnly }: AiAccountWatchFile): string {
 
 function snapshotFingerprint(snapshot: AiAccountsSnapshot): string {
   // Ignore usage, quota and timestamps that can change independently of these files.
-  const defaults = snapshot.providers.map(({ provider, systemDefaultStatus }) => {
-    if (!systemDefaultStatus) return [provider];
-    const { quota: _quota, ...auth } = systemDefaultStatus;
-    return [provider, auth];
+  const defaults = snapshot.providers.map(({ provider, systemDefaultStatus, systemDefaultConnection }) => {
+    const { quota: _quota, ...auth } = systemDefaultStatus ?? {};
+    return [provider, auth, systemDefaultConnection];
   });
   return createHash("sha256").update(JSON.stringify(defaults)).digest("hex");
 }

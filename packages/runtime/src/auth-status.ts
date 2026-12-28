@@ -382,14 +382,17 @@ function parseTomlBoolValue(line: string, key: string): boolean | undefined {
   return m[1] === "true";
 }
 
-export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomProviderInfo | null {
+/** Reads connection fields for local use. Bearer token values must stay server-side. */
+export function parseCodexProviderSettings(tomlContent: string) {
   const lines = tomlContent.split(/\r?\n/);
 
   let provider: string | undefined;
   let topLevelOpenAiBaseUrl: string | undefined;
+  let model: string | undefined;
   for (const line of lines) {
     if (/^\s*\[/.test(line)) break;
     if (/^\s*(?:#|$)/.test(line)) continue;
+    model ??= parseTomlStringValue(line, "model");
     if (provider === undefined) {
       const parsed = parseTomlStringValue(line, "model_provider");
       if (parsed !== undefined) {
@@ -404,7 +407,7 @@ export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomPr
       }
     }
   }
-  if (!provider || provider === "openai") return null;
+  if (!provider || provider === "openai") return { provider: "openai", baseUrl: topLevelOpenAiBaseUrl, model };
 
   const escaped = provider.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const isBareKey = /^[A-Za-z0-9_-]+$/.test(provider);
@@ -426,10 +429,12 @@ export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomPr
   let envKey: string | undefined;
   let experimentalBearerToken: string | undefined;
   let requiresOpenAiAuth: boolean | undefined;
+  let wireApi: string | undefined;
 
   for (let i = sectionStart; i < lines.length; i++) {
     const line = lines[i];
     if (/^\s*\[/.test(line)) break;
+    wireApi ??= parseTomlStringValue(line, "wire_api");
     if (/^\s*(?:#|$)/.test(line)) continue;
     const parsedBaseUrl = parseTomlStringValue(line, "base_url");
     if (parsedBaseUrl !== undefined) {
@@ -467,7 +472,18 @@ export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomPr
   return {
     provider,
     baseUrl: baseUrl ?? (requiresOpenAiAuth === true ? topLevelOpenAiBaseUrl : undefined),
+    model,
+    wireApi,
+    envKey,
+    experimentalBearerToken,
+    requiresOpenAiAuth,
   };
+}
+
+export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomProviderInfo | null {
+  const settings = parseCodexProviderSettings(tomlContent);
+  if (!settings || settings.provider === "openai") return null;
+  return { provider: settings.provider, baseUrl: settings.baseUrl };
 }
 
 export function parseCodexCustomProvider(tomlContent: string): string | null {

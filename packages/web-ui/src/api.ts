@@ -22,6 +22,8 @@ import type {
   AiAccountRecord,
   AiCustomApiTestResult,
   AiAccountsSnapshot,
+  CcSwitchProviderSummary,
+  ImportCcSwitchProviderInput,
   AppSettings,
   ApprovalRecord,
   AttachmentRecord,
@@ -650,6 +652,12 @@ export const api = {
     ),
 
   getAiAccounts: () => request<AiAccountsSnapshot>("/api/v1/ai-accounts"),
+  listCcSwitchProviders: () => request<{ providers: CcSwitchProviderSummary[] }>("/api/v1/ai-accounts/cc-switch"),
+  importCcSwitchProvider: (input: ImportCcSwitchProviderInput) =>
+    request<{ accountId: string }>("/api/v1/ai-accounts/cc-switch/import", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   refreshAllAiAccountsQuota: (force = false) =>
     request<AiAccountsSnapshot>("/api/v1/ai-accounts/quota/refresh", {
       method: "POST",

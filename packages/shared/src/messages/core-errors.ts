@@ -10,6 +10,13 @@ export const ZH_CN_CORE_ERRORS = {
   "core.aiAccountNotFound": "未找到指定的 AI 账户",
   "core.officialAccountNotEditable": "该账户为官方登录账户，不能按第三方 API 配置编辑",
   "core.apiKeyRequired": "请填写 API Key",
+  "core.ccSwitchMissing": "未找到 cc-switch 数据库。",
+  "core.ccSwitchUnreadable": "无法读取 cc-switch 数据库。请检查访问权限和 cc-switch 版本。",
+  "core.ccSwitchProviderMissing": "这个供应商已从 cc-switch 移除。请重新打开列表。",
+  "core.ccSwitchOAuth": "官方 OAuth 登录不能导入。请在托管账号中单独登录。",
+  "core.ccSwitchUnsupported": "暂时只支持导入 Codex 和 Claude Code 的供应商。",
+  "core.ccSwitchIncomplete": "这个供应商没有可导入的 API Key 和兼容的接口配置。",
+  "core.ccSwitchImportFailed": "无法保存托管账号。请检查 haoAgent 数据目录的写入权限。",
   "core.antigravitySnapshotMissing": "该 Antigravity 账号缺少已保存的凭证快照，请重新登录并保存。",
 
   // antigravity-credential-bridge.ts
@@ -221,6 +228,13 @@ export const EN_US_CORE_ERRORS: Record<keyof typeof ZH_CN_CORE_ERRORS, string> =
   "core.aiAccountNotFound": "AI account not found",
   "core.officialAccountNotEditable": "This is an official sign-in account and cannot be edited as a third-party API config",
   "core.apiKeyRequired": "Please enter an API key",
+  "core.ccSwitchMissing": "The cc-switch database could not be found.",
+  "core.ccSwitchUnreadable": "Could not read the cc-switch database. Check its permissions and cc-switch version.",
+  "core.ccSwitchProviderMissing": "This provider has been removed from cc-switch. Reopen the list to refresh it.",
+  "core.ccSwitchOAuth": "Official OAuth sign-ins cannot be imported. Sign in separately with a managed account.",
+  "core.ccSwitchUnsupported": "Only Codex and Claude Code providers can be imported.",
+  "core.ccSwitchIncomplete": "This provider needs an API key and a compatible endpoint configuration.",
+  "core.ccSwitchImportFailed": "Could not save the managed account. Check write permissions for the haoAgent data directory.",
   "core.antigravitySnapshotMissing": "This Antigravity account is missing a saved credential snapshot. Sign in and save again.",
 
   // antigravity-credential-bridge.ts

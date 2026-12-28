@@ -7,6 +7,7 @@ import type { AiAccountWatchFile } from "./ai-account-watcher.js";
 import { getMagpieConfigDir } from "./magpie-usage.js";
 import {
   AI_ACCOUNT_PROVIDERS,
+  type AiAccountConnection,
   type AiAccountAuthState,
   type AiAccountKind,
   type AiAccountProvider,
@@ -18,6 +19,7 @@ import {
   type AiNativeCurrentAccountInfo,
   type AiProviderAccountGroup,
   type AiSystemDefaultAccountStatus,
+  type ImportCcSwitchProviderInput,
   type RuntimeType,
   type TestCustomApiConnectionInput,
   type UpdateAiAccountInput,
@@ -37,6 +39,17 @@ import {
   writeCustomApiAccountFiles,
   type StoredCustomApiConfig,
 } from "./ai-account-custom-api.js";
+import {
+  accountEndpointOrigin,
+  getActiveCcSwitchProviders,
+  getCcSwitchImport,
+  listCcSwitchProviders,
+  publicAccountModel,
+  readAccountConfigJson,
+  readAccountConfigText,
+  readClaudeConnection,
+  readCodexConnection,
+} from "./cc-switch-accounts.js";
 import {
   NativeAntigravityCredentialBridge,
   parseAntigravityCredential,
@@ -321,7 +334,7 @@ export function parseCodexAuthFile(authFilePath: string): ParsedCodexAuth {
           try {
             host = new URL(customInfo.baseUrl).host;
           } catch {
-            host = customInfo.baseUrl;
+            // Invalid URLs can contain credentials. Never display the original text.
           }
         }
         return {
@@ -445,7 +458,7 @@ export function parseClaudeAccountDir(configDir: string, systemHomeDir?: string)
   );
   const hasAnyCreds = Boolean(creds && Object.keys(creds).length > 0);
 
-  if (hasOAuthCred || hasAnyCreds) {
+  if (!(apiKey || authToken) && (hasOAuthCred || hasAnyCreds)) {
     return {
       authState: "authenticated",
       email,
@@ -455,7 +468,7 @@ export function parseClaudeAccountDir(configDir: string, systemHomeDir?: string)
       detail: email ? `已登录（${email}）` : "官方 OAuth 已登录",
     };
   }
-  if (email && providerAccountId) {
+  if (!(apiKey || authToken) && email && providerAccountId) {
     // On macOS, OAuth tokens can live in Keychain while `.claude.json` holds `oauthAccount`.
     return {
       authState: "authenticated",
@@ -473,7 +486,7 @@ export function parseClaudeAccountDir(configDir: string, systemHomeDir?: string)
       providerAccountId: null,
       planLabel: baseUrl ? "自定义接口" : "API Key",
       authMethod: baseUrl ? "custom-endpoint" : "api-key",
-      detail: baseUrl ? `自定义接口 (${baseUrl})` : "已配置 Anthropic API Key / Token",
+      detail: baseUrl ? `自定义接口 (${accountEndpointOrigin(baseUrl) ?? ""})` : "已配置 Anthropic API Key / Token",
     };
   }
   return {
@@ -839,6 +852,50 @@ export class AiAccountStore {
   private getCcSwitchDbPath(): string {
     const dir = this.env.CC_SWITCH_CONFIG_DIR?.trim() || path.join(this.homeDir, ".cc-switch");
     return path.join(dir, "cc-switch.db");
+  }
+
+  listCcSwitchProviders() {
+    return listCcSwitchProviders(this.getCcSwitchDbPath());
+  }
+
+  async importCcSwitchProvider(input: ImportCcSwitchProviderInput): Promise<AiAccountRecord> {
+    const { provider, name, config } = getCcSwitchImport(this.getCcSwitchDbPath(), input);
+    try {
+      return await this.upsertCustomApiAccount(provider, {
+        ...config,
+        displayName: name,
+        selectAfterSave: false,
+      });
+    } catch {
+      throw new CodedError("core.ccSwitchImportFailed", undefined, 500);
+    }
+  }
+
+  private getSystemConnection(
+    provider: AiAccountProvider,
+    activeProviders: ReturnType<typeof getActiveCcSwitchProviders>,
+  ): AiAccountConnection | undefined {
+    let connection;
+    if (provider === "codex-app") {
+      const dir = this.getSystemCodexHome();
+      connection = readCodexConnection(
+        readAccountConfigJson(path.join(dir, "auth.json")),
+        readAccountConfigText(path.join(dir, "config.toml")),
+      );
+    } else if (provider === "claude-sdk") {
+      connection = readClaudeConnection(readAccountConfigJson(path.join(this.getSystemClaudeConfigDir(), "settings.json")));
+    } else {
+      return undefined;
+    }
+    const endpointOrigin = accountEndpointOrigin(connection.baseUrl);
+    const model = connection.apiKey && connection.model?.includes(connection.apiKey)
+      ? undefined : publicAccountModel(connection.model);
+    const ccSwitchProvider = activeProviders.find(({ summary, config }) =>
+      summary.provider === provider && config && connection.apiKey === config.apiKey &&
+      connection.baseUrl && normalizeCustomBaseUrl(connection.baseUrl) === config.baseUrl,
+    )?.summary.name;
+    if (!endpointOrigin && !model && !ccSwitchProvider) return undefined;
+    return { endpointOrigin, model, ccSwitchProvider };
   }
 
   getExternalWatchFiles(): AiAccountWatchFile[] {
@@ -1391,26 +1448,30 @@ export class AiAccountStore {
     this.saveState();
   }
 
-  async getSnapshot(): Promise<AiAccountsSnapshot> {
-    let stateDirty = this.pruneExpiredCooldowns();
+  async getSnapshot(options?: { externalOnly?: boolean }): Promise<AiAccountsSnapshot> {
+    let stateDirty = false;
 
-    // Refresh env-isolated accounts from local auth files
-    for (const provider of ["codex-app", "claude-sdk", "opencode", "dsh"] as const) {
-      for (const acc of this.state.accounts[provider]) {
-        const before = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
-        this.refreshEnvIsolatedAccount(acc);
-        const after = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
-        if (before !== after) {
-          acc.updatedAt = new Date(this.now()).toISOString();
-          stateDirty = true;
+    if (!options?.externalOnly) {
+      stateDirty = this.pruneExpiredCooldowns();
+      // The file watcher only needs the external projection and must not refresh
+      // managed credentials or wait for the OS keychain to establish its baseline.
+      for (const provider of ["codex-app", "claude-sdk", "opencode", "dsh"] as const) {
+        for (const acc of this.state.accounts[provider]) {
+          const before = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
+          this.refreshEnvIsolatedAccount(acc);
+          const after = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
+          if (before !== after) {
+            acc.updatedAt = new Date(this.now()).toISOString();
+            stateDirty = true;
+          }
         }
       }
     }
 
     // Reconcile Antigravity native credential with vault
-    const agyState = await this.reconcileAntigravityLive();
-    if (agyState.stateDirty) stateDirty = true;
-    const currentNativeAccount: AiNativeCurrentAccountInfo | null = agyState.live
+    const agyState = options?.externalOnly ? null : await this.reconcileAntigravityLive();
+    if (agyState?.stateDirty) stateDirty = true;
+    const currentNativeAccount: AiNativeCurrentAccountInfo | null = agyState?.live
       ? {
           email: agyState.live.email,
           subject: agyState.live.subject,
@@ -1426,21 +1487,29 @@ export class AiAccountStore {
       this.saveState();
     }
 
-    const todayTokens = this.queryTodayTokensByRuntime();
+    const todayTokens = options?.externalOnly ? null : this.queryTodayTokensByRuntime();
+    const activeCcSwitchProviders = getActiveCcSwitchProviders(this.getCcSwitchDbPath());
     const providers: AiProviderAccountGroup[] = AI_ACCOUNT_PROVIDERS.map((provider) => {
       const meta = PROVIDER_META[provider];
       const accounts: AiAccountRecord[] = this.state.accounts[provider].map((a) => ({ ...a }));
+      const activeAccountId = this.state.activeAccountIds[provider] ?? null;
+      const active = accounts.find((account) => account.id === activeAccountId);
+      const systemDefaultConnection = this.getSystemConnection(provider, activeCcSwitchProviders);
       return {
         provider,
         displayName: meta.displayName,
         subtitle: meta.subtitle,
         isolationMode: meta.isolationMode,
-        activeAccountId: this.state.activeAccountIds[provider] ?? null,
+        activeAccountId,
+        effectiveSource: active ? (active.accountKind === "custom-api" ? "custom-api" : "managed")
+          : meta.isolationMode === "native-vault" ? "native"
+          : systemDefaultConnection?.ccSwitchProvider ? "cc-switch" : "system-default",
+        systemDefaultConnection,
         ...(meta.isolationMode === "env-home"
           ? { systemDefaultStatus: this.getSystemDefaultStatus(provider) }
           : { currentNativeAccount }),
         accounts,
-        todayTokens: todayTokens.get(provider) ?? 0,
+        todayTokens: todayTokens?.get(provider) ?? 0,
         supportsDeviceLogin: meta.supportsDeviceLogin,
         supportsTerminalLogin: meta.supportsTerminalLogin,
         supportsCustomApi: meta.supportsCustomApi,

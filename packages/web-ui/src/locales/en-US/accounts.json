@@ -96,7 +96,30 @@
   },
   "panel": {
     "title": "AI Accounts",
-    "description": "For local engines, account changes apply from the next message without restarting. Running tasks keep their account. If you can't resume a conversation after switching, switch back or start a new conversation.",
+    "description": "The selected account applies when the local engine starts for the next message. Running tasks keep their account. If an existing conversation can't resume, switch back or open a new conversation.",
+    "sources": {
+      "effective": "Effective account · {{account}} ({{source}})",
+      "system-default": "System default",
+      "managed": "Managed sign-in",
+      "custom-api": "Managed third-party API",
+      "cc-switch": "cc-switch",
+      "native": "Native sign-in"
+    },
+    "ccSwitch": {
+      "title": "Import from cc-switch",
+      "description": "Import a Codex or Claude Code API provider into a separate haoAgent account. Use “Switch to” after import to activate it.",
+      "providers": "cc-switch providers",
+      "loading": "Reading providers…",
+      "empty": "No cc-switch providers for this engine.",
+      "current": "Selected in cc-switch",
+      "writtenBy": "cc-switch · {{name}}",
+      "oauth": "Official OAuth. Sign in separately with a managed account.",
+      "unsupported": "Import is unavailable for this engine.",
+      "incomplete": "Requires an API key and a compatible endpoint.",
+      "import": "Import provider",
+      "importing": "Importing…",
+      "imported": "Provider imported. Select “Switch to” to activate it."
+    },
     "authBadge": {
       "authenticated": "Signed in",
       "configured": "Configured",

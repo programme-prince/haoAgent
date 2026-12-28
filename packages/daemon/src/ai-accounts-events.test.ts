@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AiAccountRecord, AiAccountsSnapshot } from "@haoagent/shared";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
@@ -108,5 +109,83 @@ describe("ai account update events", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("matches cc-switch against live settings and imports only compatible API providers", async () => {
+    const home = path.join(temp, "home");
+    const switchDir = path.join(home, ".cc-switch");
+    const codexDir = path.join(home, ".codex");
+    const claudeDir = path.join(home, ".claude");
+    fs.mkdirSync(switchDir);
+    fs.mkdirSync(claudeDir);
+    const dbPath = path.join(switchDir, "cc-switch.db");
+    const ccSwitch = new DatabaseSync(dbPath);
+    ccSwitch.exec("CREATE TABLE providers(id TEXT, app_type TEXT, name TEXT, settings_config TEXT, is_current INTEGER, PRIMARY KEY(id, app_type))");
+    const insert = ccSwitch.prepare("INSERT INTO providers VALUES (?, ?, ?, ?, ?)");
+    const codexSecret = "relay-codex-very-secret-123";
+    const claudeSecret = "relay-claude-very-secret-456";
+    const codexConfig = [
+      'model = "relay-model"',
+      'model_provider = "custom"',
+      "[model_providers.custom]",
+      'base_url = "https://codex.test/v1"',
+      'wire_api = "responses"',
+    ].join("\n");
+    const claudeSettings = {
+      env: { ANTHROPIC_BASE_URL: "https://claude.test/api", ANTHROPIC_AUTH_TOKEN: claudeSecret, ANTHROPIC_MODEL: "relay-claude" },
+      hooks: { ignored: "cc-switch-exclusive-hook" },
+    };
+    insert.run("relay", "codex", "Codex relay", JSON.stringify({ auth: { OPENAI_API_KEY: codexSecret }, config: codexConfig }), 1);
+    insert.run("relay", "claude", "Claude relay", JSON.stringify(claudeSettings), 1);
+    insert.run("other", "dsh", "DSH relay", "{}", 0);
+    insert.run("official", "codex", "Official", JSON.stringify({ auth: { tokens: { refresh_token: "oauth-private" } } }), 0);
+    ccSwitch.close();
+    fs.writeFileSync(path.join(codexDir, "config.toml"), codexConfig);
+    fs.writeFileSync(path.join(codexDir, "auth.json"), JSON.stringify({ OPENAI_API_KEY: codexSecret }));
+    fs.writeFileSync(path.join(claudeDir, "settings.json"), JSON.stringify(claudeSettings));
+    fs.writeFileSync(path.join(claudeDir, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "stale-oauth" } }));
+
+    const initial = await apiReq<AiAccountsSnapshot>("ai-accounts");
+    expect(initial.providers.find((group) => group.provider === "codex-app")).toMatchObject({
+      effectiveSource: "cc-switch", systemDefaultConnection: { ccSwitchProvider: "Codex relay", model: "relay-model" },
+    });
+    expect(initial.providers.find((group) => group.provider === "claude-sdk")).toMatchObject({
+      effectiveSource: "cc-switch", systemDefaultStatus: { authState: "configured" },
+    });
+    fs.writeFileSync(path.join(codexDir, "auth.json"), '{"OPENAI_API_KEY":"different-key-same-endpoint"}');
+    const changed = await apiReq<AiAccountsSnapshot>("ai-accounts");
+    expect(changed.providers.find((group) => group.provider === "codex-app")?.effectiveSource).toBe("system-default");
+
+    const priorDb = fs.readFileSync(dbPath);
+    const listed = await apiReq<{ providers: unknown[] }>("ai-accounts/cc-switch");
+    expect(listed.providers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ appType: "codex", id: "relay", endpointOrigin: "https://codex.test", importStatus: "ready" }),
+      expect.objectContaining({ appType: "claude", id: "relay", endpointOrigin: "https://claude.test", importStatus: "ready" }),
+      expect.objectContaining({ appType: "dsh", importStatus: "unsupported" }),
+      expect.objectContaining({ id: "official", importStatus: "oauth" }),
+    ]));
+    expect(JSON.stringify(listed)).not.toMatch(/very-secret|oauth-private|exclusive-hook/);
+
+    const oauth = await fetch(`${daemon.baseUrl}/api/v1/ai-accounts/cc-switch/import`, {
+      method: "POST", headers: { "Content-Type": "application/json", "Accept-Language": "en-US" },
+      body: JSON.stringify({ id: "official", appType: "codex" }),
+    });
+    expect(oauth.status).toBe(400);
+    expect(await oauth.json()).toMatchObject({ code: "core.ccSwitchOAuth" });
+
+    const codex = await apiReq<{ accountId: string }>("ai-accounts/cc-switch/import", { id: "relay", appType: "codex" });
+    const claude = await apiReq<{ accountId: string }>("ai-accounts/cc-switch/import", { id: "relay", appType: "claude" });
+    expect(JSON.stringify([codex, claude])).not.toMatch(/very-secret|oauth-private/);
+    const snapshot = await apiReq<AiAccountsSnapshot>("ai-accounts");
+    const imported = snapshot.providers.find((group) => group.provider === "claude-sdk")!;
+    expect(imported.activeAccountId).toBeNull();
+    const managedHome = imported.accounts.find((account) => account.id === claude.accountId)!.homeDir!;
+    expect(fs.readFileSync(path.join(managedHome, "settings.json"), "utf8")).toContain(claudeSecret);
+    expect(fs.readFileSync(path.join(managedHome, "settings.json"), "utf8")).not.toContain("cc-switch-exclusive-hook");
+    expect(JSON.stringify(snapshot)).not.toMatch(/very-secret|oauth-private|stale-oauth/);
+    expect(fs.readFileSync(dbPath)).toEqual(priorDb);
+    await apiReq("ai-accounts/codex-app/select", { accountId: codex.accountId });
+    const selected = await apiReq<AiAccountsSnapshot>("ai-accounts");
+    expect(selected.providers.find((group) => group.provider === "codex-app")?.effectiveSource).toBe("custom-api");
   });
 });
