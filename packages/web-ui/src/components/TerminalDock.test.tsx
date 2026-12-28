@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DesktopTerminal, RemoteHostSummary } from "@haoagent/shared";
-import TerminalDock from "./TerminalDock.js";
+import TerminalDock, { terminalSelectionTheme } from "./TerminalDock.js";
 import type { Group, Pane, TerminalState } from "../use-terminals.js";
 import type { TerminalPreferences } from "../terminal-preferences.js";
 import { createInitialTerminalActivity } from "../terminal-status.js";
@@ -121,7 +121,37 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function contrastRatio(foreground: string, background: string): number {
+  const luminance = (hex: string) => {
+    const channels = [0, 2, 4].map(offset => Number.parseInt(hex.slice(offset + 1, offset + 3), 16) / 255);
+    const linear = channels.map(channel => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  };
+  const lighter = Math.max(luminance(foreground), luminance(background));
+  const darker = Math.min(luminance(foreground), luminance(background));
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
 describe("TerminalDock floating remote terminal UI", () => {
+  it("uses a visible dark terminal selection for focused and inactive selections", () => {
+    const colors: Record<string, string> = {
+      "accent-ring": "rgba(20, 20, 19, 0.18)",
+      "accent-soft": "#f6ded7",
+      primary: "#161616",
+    };
+    const color = (name: string) => colors[name] ?? "";
+
+    expect(terminalSelectionTheme(true, color)).toEqual({
+      selectionBackground: "#f6ded7",
+      selectionForeground: "#161616",
+      selectionInactiveBackground: "#f6ded7",
+    });
+    expect(terminalSelectionTheme(true, color).selectionBackground).not.toMatch(/rgba\([^)]*,\s*0(?:\.0+)?\s*\)$/);
+    expect(contrastRatio("#f6ded7", "#161616")).toBeGreaterThan(3);
+    expect(contrastRatio("#161616", "#f6ded7")).toBeGreaterThan(4.5);
+    expect(terminalSelectionTheme(false, color)).toEqual({ selectionBackground: "rgba(20, 20, 19, 0.18)" });
+  });
+
   it("labels the floating new-terminal button honestly for remote, missing remote, and local contexts", () => {
     vi.stubGlobal("window", { __HAOAGENT_TERMINAL__: makeBridge(), innerWidth: 1280, innerHeight: 800 });
 
