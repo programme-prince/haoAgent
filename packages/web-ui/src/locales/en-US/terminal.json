@@ -516,6 +516,7 @@
     },
     "toolbar": {
       "newRemoteTitle": "New remote terminal (SSH · {{label}})",
+      "newRemoteUnavailableTitle": "New remote terminal (remote host unavailable)",
       "newLocalTitle": "New terminal (default {{shell}})",
       "newAria": "New terminal",
       "agentTitle": "Launch agent CLI (Codex / Claude Code / OpenCode / Pi)",

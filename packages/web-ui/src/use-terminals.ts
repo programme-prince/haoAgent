@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import type {
-  DesktopTerminal,
-  RemoteHostSummary,
-  TerminalActivitySnapshot,
-  TerminalAgentId,
-  TerminalAgentLaunch,
-  TerminalAgentSessionMode,
-  TerminalControlOwner,
-  TerminalRecoveryKind,
-  TerminalShell,
+import {
+  validRemoteCwd,
+  type DesktopTerminal,
+  type RemoteHostSummary,
+  type TerminalActivitySnapshot,
+  type TerminalAgentId,
+  type TerminalAgentLaunch,
+  type TerminalAgentSessionMode,
+  type TerminalControlOwner,
+  type TerminalRecoveryKind,
+  type TerminalShell,
 } from "@haoagent/shared";
 import { matchShortcutEvent } from "./shortcuts/registry.js";
 import { shellNames } from "./terminal-preferences.js";
@@ -77,6 +78,72 @@ export interface RemoteTerminalContext {
   hostId?: string;
   host?: RemoteHostSummary;
   onHostUnavailable?: () => void;
+}
+
+export function resolveRemoteTerminalDir(directory?: string, fallbackCwd?: string): string {
+  if (validRemoteCwd(directory)) return directory;
+  if (validRemoteCwd(fallbackCwd)) return fallbackCwd;
+  return "/";
+}
+
+export type TerminalCreatePlan =
+  | { kind: "noop" }
+  | { kind: "host-unavailable" }
+  | { kind: "remote"; host: RemoteHostSummary; cwd: string }
+  | { kind: "local"; shell: TerminalShell; cwd: string };
+
+export function resolveTerminalCreatePlan(input: {
+  hasBridge: boolean;
+  channelId: string;
+  cwd: string;
+  shell: TerminalShell;
+  directory: string;
+  child?: string;
+  remoteContext?: RemoteTerminalContext;
+}): TerminalCreatePlan {
+  if (!input.hasBridge || !input.channelId) return { kind: "noop" };
+  if (input.remoteContext?.hostId) {
+    if (input.child) return { kind: "noop" };
+    if (!input.remoteContext.host) return { kind: "host-unavailable" };
+    return {
+      kind: "remote",
+      host: input.remoteContext.host,
+      cwd: resolveRemoteTerminalDir(input.directory, input.cwd),
+    };
+  }
+  if (!input.cwd || input.shell === "ssh") return { kind: "noop" };
+  return { kind: "local", shell: input.shell, cwd: input.directory };
+}
+
+export function pickFloatingToggleTarget(
+  localTabs: Group[],
+  lastVisibleId: string | undefined,
+  hostId?: string,
+  fallbackLastVisibleId?: string
+): Group | undefined {
+  const candidates = hostId
+    ? localTabs.filter(t => t.panes.some(p => p.hostId === hostId))
+    : localTabs.filter(t => !t.panes.some(p => p.hostId));
+  if (candidates.length === 0) return undefined;
+  return (
+    candidates.find(t => t.id === lastVisibleId) ??
+    (fallbackLastVisibleId ? candidates.find(t => t.id === fallbackLastVisibleId) : undefined) ??
+    candidates[candidates.length - 1]
+  );
+}
+
+export function resolveSplitPaneSpec(
+  currentPane: Pane,
+  defaultShell: TerminalShell,
+  fallbackCwd: string
+): Pick<Pane, "shell" | "cwd"> & Partial<Pick<Pane, "hostId" | "title" | "persist">> {
+  const shell = currentPane.agent ? defaultShell : currentPane.shell;
+  return {
+    shell,
+    cwd: currentPane.cwd || fallbackCwd,
+    ...(currentPane.hostId ? { hostId: currentPane.hostId, title: currentPane.title } : {}),
+    ...(currentPane.persist ? { persist: true } : {}),
+  };
 }
 
 export function useTerminals(
@@ -234,9 +301,14 @@ export function useTerminals(
   function split(axis: Axis) {
     if (!active) return;
     const currentPane = active.panes.find(p => p.id === active.focus)!;
-    const nextShell = currentPane.agent ? defaultShell : currentPane.shell;
-    const pane = { ...newPane(nextShell), cwd: currentPane.cwd || active.cwd,
-      ...(currentPane.hostId ? { hostId: currentPane.hostId, title: currentPane.title } : {}) };
+    const spec = resolveSplitPaneSpec(currentPane, defaultShell, active.cwd);
+    const base = newPane(spec.shell);
+    const pane: Pane = {
+      ...base,
+      cwd: spec.cwd,
+      ...(spec.hostId ? { hostId: spec.hostId, title: spec.title ?? base.title } : {}),
+      ...(spec.persist ? { persist: true } : {}),
+    };
     change(active.id, g => ({ ...g, layout: splitPane(g.layout, g.focus, pane.id, axis), focus: pane.id, panes: [...g.panes, pane] }));
   }
   function focus(id: string) {
@@ -276,31 +348,42 @@ export function useTerminals(
     });
   }
   function create(shell: TerminalShell = defaultShell, directory = cwd) {
-    if (!bridge || !channelId) return;
-    if (remoteContext?.hostId) {
-      const targetDir = directory || cwd || "/";
-      if (remoteContext.host) createRemote(remoteContext.host, targetDir);
-      else remoteContext.onHostUnavailable?.();
+    const plan = resolveTerminalCreatePlan({
+      hasBridge: Boolean(bridge),
+      channelId,
+      cwd,
+      shell,
+      directory,
+      child,
+      remoteContext,
+    });
+    if (plan.kind === "host-unavailable") {
+      remoteContext?.onHostUnavailable?.();
       return;
     }
-    if (!cwd || shell === "ssh") return;
-    const pane = { ...newPane(shell), cwd: directory }, id = pane.id;
-    setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
+    if (plan.kind === "remote") {
+      createRemote(plan.host, plan.cwd);
+      return;
+    }
+    if (plan.kind !== "local") return;
+    const pane = { ...newPane(plan.shell), cwd: plan.cwd }, id = pane.id;
+    setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: plan.cwd, layout: id, focus: id, panes: [pane] }]);
     select(id, !!expanded);
   }
   function createRemote(host: RemoteHostSummary, directory: string, options?: { persist?: boolean; leaseId?: string }) {
-    if (!bridge || !channelId || floating || child) return;
+    if (!bridge || !channelId || child) return;
+    const targetDir = resolveRemoteTerminalDir(directory, cwd);
     const persist = options?.persist ?? host.persistTerminals;
     const pane: Pane = {
       ...newPane("ssh"),
-      cwd: directory,
+      cwd: targetDir,
       hostId: host.id,
       ...(persist ? { persist: true } : {}),
       ...(options?.leaseId ? { leaseId: options.leaseId } : {}),
       title: "SSH · " + host.label + " · " + host.username + "@" + host.host + ":" + host.port,
     };
     const id = pane.id;
-    setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
+    setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: targetDir, layout: id, focus: id, panes: [pane] }]);
     select(id, !!expanded);
   }
   function createAgent(options: CreateAgentTerminalOptions) {
@@ -333,8 +416,22 @@ export function useTerminals(
     select(id, Boolean(options.expand) || !!expanded);
   }
   function toggle() {
-    if (active) { lastVisible.current.set(key, active.id); select(""); }
-    else if (local.length) select(local.find(t => t.id === lastVisible.current.get(key))?.id ?? local[local.length - 1].id);
+    if (active) {
+      const activeHostId = active.panes.find(p => p.id === active.focus)?.hostId;
+      const scopeKey = floating && activeHostId ? JSON.stringify([channelId, activeHostId]) : key;
+      lastVisible.current.set(scopeKey, active.id);
+      select("");
+      return;
+    }
+    const target = floating
+      ? pickFloatingToggleTarget(
+          local,
+          lastVisible.current.get(remoteContext?.hostId ? JSON.stringify([channelId, remoteContext.hostId]) : key),
+          remoteContext?.hostId,
+          lastVisible.current.get(key)
+        )
+      : (local.find(t => t.id === lastVisible.current.get(key)) ?? local[local.length - 1]);
+    if (target) select(target.id);
     else create();
   }
   async function close(ids: string[]): Promise<boolean> {
@@ -465,6 +562,6 @@ export function useTerminals(
     });
     setExpanded("");
   }
-  return { groups, receive, floating, split, focus, resize, closePane, restartPane, clearRecoveryHistory, clearPaneHistory, dockHeight, setDockHeight, inUse, available, tabs, local, active, expanded, setExpanded, create, createRemote, createAgent, select, toggle, close, update, remoteHost: remoteContext?.host };
+  return { groups, receive, floating, split, focus, resize, closePane, restartPane, clearRecoveryHistory, clearPaneHistory, dockHeight, setDockHeight, inUse, available, tabs, local, active, expanded, setExpanded, create, createRemote, createAgent, select, toggle, close, update, remoteHost: remoteContext?.host, remoteHostId: remoteContext?.hostId };
 }
 export type TerminalState = ReturnType<typeof useTerminals>;

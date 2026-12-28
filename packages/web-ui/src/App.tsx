@@ -108,7 +108,7 @@ import { CliUpdateStatusBar } from "./components/CliUpdateStatusBar.js";
 import { summarizeCliUpdateCheck, useCliUpdates } from "./use-cli-updates.js";
 import { shortCommandTitle } from "./tool-outputs.js";
 import { summarizeActivities } from "./terminal-status.js";
-import { useTerminals, type ShellTab } from "./use-terminals.js";
+import { useTerminals, resolveRemoteTerminalDir, type ShellTab } from "./use-terminals.js";
 import { useCostCurrency } from "./session-stats.js";
 import { useToolOutputs } from "./use-tool-outputs.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
@@ -1017,30 +1017,6 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     terminalSettingsConfig?.workspaceShellHistory,
   ]);
   const { prefs: chatAppearance } = useChatAppearance();
-  const floating = useTerminals("floating", terminalPrefs.value.directory || terminalPrefs.home, true, terminalPrefs.value.shell, true);
-  useEffect(() => {
-    if (!floating.available) return;
-    const configured = resolveShortcutChord("terminal.toggleFloating", shortcutPrefs);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.getModifierState("AltGraph") || document.querySelector('[aria-modal="true"]')) return;
-      const matched = configured
-        ? matchShortcutEvent(e, configured)
-        : Boolean(
-            terminalPrefs.value.key &&
-              !e.metaKey &&
-              !e.shiftKey &&
-              e.ctrlKey &&
-              e.altKey &&
-              e.code === `Key${terminalPrefs.value.key}`
-          );
-      if (!matched) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (!e.repeat) floating.toggle();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [floating.available, floating.toggle, shortcutPrefs, terminalPrefs.value.key]);
   const toolOutputsRef = useRef<ReturnType<typeof useToolOutputs> | null>(null);
   const terminalOpHandlerRef = useRef<((op: TerminalBotOperationRequest) => void) | null>(null);
   const remote = useRemoteHosts(op => {
@@ -1079,6 +1055,47 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     ? remote.hosts.find(h => h.id === parent.hostId) : undefined, parent?.id);
   const remoteChildChoices = isRemoteCli(parent) ? remoteChoices(childPool.runtimes) : undefined;
   const activeTerminalDir = activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir;
+  const activeChannelRemoteContext = activeChannel?.hostId ? {
+    hostId: activeChannel.hostId,
+    host: activeChannelRemoteHost,
+    onHostUnavailable: () => showToastMsg(tc("toast.remoteHostNotFound")),
+  } : undefined;
+  const floatingLocalDir = terminalPrefs.value.directory || terminalPrefs.home;
+  const floatingCwd = activeChannel?.hostId
+    ? resolveRemoteTerminalDir(activeChannel.workspaceRoot)
+    : floatingLocalDir;
+  const floating = useTerminals(
+    "floating",
+    floatingCwd,
+    true,
+    terminalPrefs.value.shell,
+    true,
+    undefined,
+    activeChannelRemoteContext
+  );
+  useEffect(() => {
+    if (!floating.available) return;
+    const configured = resolveShortcutChord("terminal.toggleFloating", shortcutPrefs);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.getModifierState("AltGraph") || document.querySelector('[aria-modal="true"]')) return;
+      const matched = configured
+        ? matchShortcutEvent(e, configured)
+        : Boolean(
+            terminalPrefs.value.key &&
+              !e.metaKey &&
+              !e.shiftKey &&
+              e.ctrlKey &&
+              e.altKey &&
+              e.code === `Key${terminalPrefs.value.key}`
+          );
+      if (!matched) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) floating.toggle();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [floating.available, floating.toggle, shortcutPrefs, terminalPrefs.value.key]);
   const terminals = useTerminals(
     activeChannelId,
     activeTerminalDir,
@@ -1086,11 +1103,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     terminalPrefs.value.shell,
     false,
     () => toolOutputsRef.current?.select(""),
-    activeChannel?.hostId ? {
-      hostId: activeChannel.hostId,
-      host: activeChannelRemoteHost,
-      onHostUnavailable: () => showToastMsg(tc("toast.remoteHostNotFound")),
-    } : undefined,
+    activeChannelRemoteContext,
     hasOwnBinding(shortcutPrefs, "terminal.toggleDock")
       ? resolveShortcutChord("terminal.toggleDock", shortcutPrefs)
       : undefined
@@ -1180,13 +1193,13 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     const presets: TerminalAgentDirectoryPreset[] = [];
     const floatDir = (terminalPrefs.value.directory || terminalPrefs.home || "").trim();
     if (floatDir) presets.push({ label: tc("terminal.floatingDir"), path: floatDir });
-    if (workspaceDir && workspaceDir !== floatDir) presets.push({ label: tc("terminal.currentWorkspace"), path: workspaceDir });
+    if (!activeChannel?.hostId && workspaceDir && workspaceDir !== floatDir) presets.push({ label: tc("terminal.currentWorkspace"), path: workspaceDir });
     return {
       directoryPresets: presets,
       binaryOverrides: terminalBinaryOverrides,
       onOpenRuntimeSettings: () => openSettings("runtimes"),
     };
-  }, [terminalPrefs.value.directory, terminalPrefs.home, workspaceDir, terminalBinaryOverrides, tc]);
+  }, [activeChannel?.hostId, terminalPrefs.value.directory, terminalPrefs.home, workspaceDir, terminalBinaryOverrides, tc]);
   const backgroundTerminalItems = useMemo<BackgroundTaskStatusItem[]>(() => {
     const list: BackgroundTaskStatusItem[] = [];
     for (const tab of terminals.tabs) {
@@ -5448,17 +5461,24 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     try { await api.connectRemoteHost(hostId); }
     finally { await remote.refresh(); }
   };
-  const openRemoteTerminal = async (host: RemoteHostSummary) => {
+  const openRemoteTerminal = async (host: RemoteHostSummary, target: "dock" | "floating" = "dock") => {
     setShowNewSessionMenu(false);
     if (!canCreateRemoteTerminal) return showToastMsg(remoteTerminalUnavailableHint);
+    const defaultDir = target === "floating" && activeChannel?.hostId === host.id
+      ? resolveRemoteTerminalDir(activeChannel.workspaceRoot)
+      : "/";
     const cwd = await promptDialog(
       tc("confirm.sshPromptMessage", { target: host.username + "@" + host.host + ":" + host.port }),
-      "/", { title: tc("confirm.sshPromptTitle"), confirmLabel: tc("confirm.openTerminalAction"), placeholder: "/home/user/project" }
+      defaultDir, { title: tc("confirm.sshPromptTitle"), confirmLabel: tc("confirm.openTerminalAction"), placeholder: "/home/user/project" }
     );
     if (cwd === null) return;
     if (!validRemoteCwd(cwd)) return showToastMsg(tc("toast.invalidRemoteCwd"));
     if (!ownsSession(activeChannelId)) return showToastMsg(tc("toast.openTerminalInOwningWindow"));
     closeSettings();
+    if (target === "floating") {
+      floating.createRemote(host, cwd);
+      return;
+    }
     setWorkspaceView("chat");
     setActiveFileTabId("");
     setActiveBrowserTabId("");
@@ -9006,7 +9026,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
           />
         )}
 
-        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
+        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
+          remoteHosts={remote.hosts} onOpenRemoteTerminal={canCreateRemoteTerminal ? (host) => openRemoteTerminal(host, "floating") : undefined}
+          onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         {/* Right Inspector Panel */}
         {sideVisible && sideSource && activeChannel && (
           <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name}
