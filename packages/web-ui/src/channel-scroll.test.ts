@@ -48,7 +48,7 @@ function createMockContainer(params: {
       const msg = params.messages.find((item) => item.id === targetId);
       return msg ? (makeNode(msg) as unknown as T) : null;
     }),
-    querySelectorAll: (<T extends Element = HTMLElement>(): Iterable<T> =>
+    querySelectorAll: (<T extends Element = HTMLElement>(): ArrayLike<T> =>
       params.messages.map((msg) => makeNode(msg) as unknown as T)),
   };
   return container;

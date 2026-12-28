@@ -1,5 +1,10 @@
 import type { ResolvedLocale } from "./language-prefs.js";
 
+const DEFAULT_DATE_TIME_OPTIONS: Intl.DateTimeFormatOptions = {
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+};
+const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+
 function toDate(value: Date | string | number): Date | null {
   const d = value instanceof Date ? value : new Date(value);
   return Number.isNaN(d.getTime()) ? null : d;
@@ -31,20 +36,18 @@ export function formatTime(
 export function formatDateTime(
   value: Date | string | number,
   locale: ResolvedLocale,
-  options?: Intl.DateTimeFormatOptions
+  options = DEFAULT_DATE_TIME_OPTIONS,
 ): string {
   const d = toDate(value);
   if (!d) return "";
-  return new Intl.DateTimeFormat(
-    locale,
-    options ?? {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    }
-  ).format(d);
+  const key = `${locale}:${JSON.stringify(options)}`;
+  let formatter = dateTimeFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    if (dateTimeFormatters.size >= 32) dateTimeFormatters.clear();
+    dateTimeFormatters.set(key, formatter);
+  }
+  return formatter.format(d);
 }
 
 export function formatNumber(
