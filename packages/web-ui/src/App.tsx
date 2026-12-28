@@ -554,6 +554,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const [startupPreviewOpen, setStartupPreviewOpen] = useState(false);
   const { t } = useTranslation("common");
   const { t: tc } = useTranslation("chat");
+  const { t: tm } = useTranslation("misc");
   const locale = useLocale();
   const [leftPanelWidth, setLeftPanelWidth] = usePanelWidth("left");
   const [rightPanelWidth, setRightPanelWidth] = usePanelWidth("right");
@@ -1041,7 +1042,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const terminalOpHandlerRef = useRef<((op: TerminalBotOperationRequest) => void) | null>(null);
   const remote = useRemoteHosts(op => {
     if (op.hostId && ownsSession(op.channelId)) terminalOpHandlerRef.current?.(op);
-  });
+  }, Boolean(child));
   const activateRemoteHost = useRemoteHostAutoConnect(
     remote,
     activeChannel?.archived ? undefined : activeChannel?.hostId,
@@ -1055,6 +1056,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   useRemotePoolHosts(remote.hosts);
   const remoteCli = isRemoteCli(activeChannel);
   const activePool = useRemotePool(remoteCli ? activeChannelRemoteHost : undefined, activeChannelId);
+  const detachedHostLoading = Boolean(child && activeChannel?.hostId && !remote.ready && !remote.error);
+  const remotePoolLoading = detachedHostLoading || activePool.loading;
   const activeRuntime = activeChannel?.session?.runtimeType;
   const syncComposerBotDefault = Boolean(
     !remoteCli && activeChannel && activeDmBot &&
@@ -1062,7 +1065,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   );
   const sessionHealth = remoteCli ? activePool.runtimes : runtimes;
   const activeHealth = sessionHealth.find(r => r.type === activeRuntime);
-  const remoteIssue = remoteCli && !activePool.loading
+  const remoteIssue = remoteCli && !remotePoolLoading
     ? activePool.error || remoteRuntimeIssue(activeHealth)
     : "";
   const menuTarget = sidebarContextMenu?.target;
@@ -3944,19 +3947,20 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       showToastMsg(tc("toast.attachmentUploadingWait"));
       return;
     }
-    if (activeChannel?.hostId && !activeChannelRemoteHost) {
-      showToastMsg(tc("toast.linkedRemoteHostNotFound"));
-      return;
-    }
-    if (activeChannelRemoteHost) {
+    if (activeChannel?.hostId) {
+      const hostId = activeChannel.hostId;
       preparingRemoteSends.current.add(activeChannelId);
       try {
-        if (activeChannelRemoteHost.state !== "connected") {
-          try { await api.connectRemoteHost(activeChannelRemoteHost.id, "demand"); }
+        const hosts = child ? await remote.refresh() : remote.hosts;
+        if (!hosts) return showToastMsg(tm("remoteHostsLib.readHostFailed"));
+        const remoteHost = hosts.find(host => host.id === hostId);
+        if (!remoteHost) return showToastMsg(tc("toast.linkedRemoteHostNotFound"));
+        if (remoteHost.state !== "connected") {
+          try { await api.connectRemoteHost(remoteHost.id, "demand"); }
           finally { await remote.refresh(); }
         }
         if (remoteCli) {
-          const pool = await loadRemotePool(activeChannelRemoteHost);
+          const pool = await loadRemotePool(remoteHost);
           const runtime = pool.runtimes.find(r => r.type === activeRuntime);
           const issue = pool.error || remoteRuntimeIssue(runtime);
           if (issue) return showToastMsg(issue);
@@ -4888,8 +4892,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     isChatWorkspace && (showInspector || !activeFileTab || activeFileTab.scope === "git-changes")
       ? activeChannel?.id : undefined,
     workspaceDir, `${lastDone ?? ""}|${projectRefresh}`);
+  const canReadProjectTree = !child || !activeChannel?.hostId || activeChannelRemoteHost?.state === "connected";
   useEffect(() => {
-    if (!dmId) return;
+    if (!dmId || !canReadProjectTree) return;
     let cancelled = false;
     const reqKey = projectKey;
     const expandedSnapshot =
@@ -4917,7 +4922,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         }
       });
     return () => { cancelled = true; };
-  }, [projectKey, lastDone, projectRefresh]);
+  }, [projectKey, lastDone, projectRefresh, canReadProjectTree]);
   const currentProject = project?.key === projectKey ? project.data : undefined;
   const fileIndex = useMemo(() => currentProject && indexProject(currentProject.dir, currentProject.tree), [currentProject]);
   const chatWorkspace = currentProject?.dir || workspaceDir;
@@ -5372,15 +5377,15 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     activeChannel?.projectId || activeChannel?.worktreeBranch ? activeChannel : null;
   const terminalBridgeAvailable = Boolean(window.__HAOAGENT_TERMINAL__);
   const canCreateTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId && activeTerminalDir);
-  const canCreateRemoteTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId);
+  const canCreateRemoteTerminal = Boolean(!child && !away && terminalBridgeAvailable && activeChannelId);
   const terminalUnavailableHint = away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionFirst") : tc("terminal.missingWorkDir");
   const remoteTerminalUnavailableHint = away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionWindowFirst") : tc("terminal.desktopUnsupported");
   const terminalShellChoices = (Object.keys(shellNames) as Array<keyof typeof shellNames>)
     .filter((shell) => shell !== "ssh" && (window.__HAOAGENT_TERMINAL__?.windows ? shell !== "shell" : shell === "shell"))
     .map((shell) => ({ shell, available: terminalPrefs.shells.includes(shell) }));
   const connectRemoteHostById = async (hostId: string) => {
-    await api.connectRemoteHost(hostId);
-    await remote.refresh();
+    try { await api.connectRemoteHost(hostId); }
+    finally { await remote.refresh(); }
   };
   const openRemoteTerminal = async (host: RemoteHostSummary) => {
     setShowNewSessionMenu(false);
@@ -7565,7 +7570,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               cliUpdates={cliUpdates}
               mcpServers={mcpServers}
               remoteHosts={remote.hosts}
-              onRemoteHostsChange={remote.refresh}
+              onRemoteHostsChange={async () => { await remote.refresh(); }}
               remoteReady={remote.ready}
               remoteError={remote.error}
               onRemoteRetry={remote.retry}
@@ -8139,7 +8144,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               {/* Floating Composer */}
               <div className="composer-outer">
                 {conversationPrompts}
-                {activeChannel?.hostId && activeChannelRemoteHost?.state !== "connected" && (
+                {activeChannel?.hostId && !detachedHostLoading && activeChannelRemoteHost?.state !== "connected" && (
                   <div className="composer-remote-status" role="status" aria-live="polite">
                     <div className="composer-remote-offline-card">
                       <div className="composer-remote-text">
@@ -8152,7 +8157,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                         <span className="composer-remote-offline-sub">
                           {activeChannelRemoteHost?.error
                             ? localizeDaemonError(activeChannelRemoteHost.error)
-                            : tc("remoteBanner.offlineHint")}
+                            : (child && !activeChannelRemoteHost && remote.error) || tc("remoteBanner.offlineHint")}
                         </span>
                       </div>
                       <div className="composer-remote-actions">
@@ -8653,7 +8658,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                           remote={remoteCli ? {
                             host: activeChannelRemoteHost?.label,
                             issue: remoteIssue,
-                            loading: activePool.loading,
+                            loading: remotePoolLoading,
                             refresh: activePool.connected ? activePool.refresh : undefined,
                           } : undefined}
                           modelGovernance={remoteCli ? undefined : systemInfo?.settings.subsessionRouting?.modelGovernance}

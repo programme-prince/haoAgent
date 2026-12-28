@@ -68,7 +68,7 @@ export function useRemoteHostAutoConnect(
 }
 
 /** One owner in App. The prompts survive closing Settings, but never a socket change. */
-export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationRequest) => void) {
+export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationRequest) => void, detached = false) {
   const operation = useRef(onTerminalOperation);
   operation.current = onTerminalOperation;
   const [hosts, setHosts] = useState<RemoteHostSummary[]>([]);
@@ -85,13 +85,19 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
       if (v === version.current) {
         setHosts(list.hosts);
         setError("");
+        if (detached) setReady(true);
       }
+      return list.hosts;
     } catch {
       if (v === version.current) setError(tr("misc:remoteHostsLib.readHostFailed"));
     }
-  }, []);
+  }, [detached]);
 
   useEffect(() => {
+    if (detached) {
+      const stop = watchDetachedRemoteHosts(refresh);
+      return () => { stop(); ++version.current; };
+    }
     let socket: WebSocket | undefined;
     let cancelled = false;
     const waiting = new Map<string, (error?: string, result?: unknown) => void>();
@@ -182,7 +188,27 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
       for (const finish of waiting.values()) finish(tr("misc:remoteHostsLib.channelClosed"));
       socket?.close();
     };
-  }, [attempt, refresh]);
+  }, [attempt, detached, refresh]);
 
   return { hosts, refresh, ready, retry, error, prompt: prompts[0] as SshPrompt | undefined };
+}
+
+// Detached windows leave the daemon's single control socket with the main window.
+export function watchDetachedRemoteHosts(refresh: () => Promise<unknown>) {
+  let pending = false;
+  const update = async () => {
+    if (pending || document.visibilityState === "hidden") return;
+    pending = true;
+    try { await refresh(); }
+    finally { pending = false; }
+  };
+  void update();
+  const timer = window.setInterval(update, 3000);
+  window.addEventListener("focus", update);
+  document.addEventListener("visibilitychange", update);
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", update);
+    document.removeEventListener("visibilitychange", update);
+  };
 }
