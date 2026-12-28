@@ -42,19 +42,33 @@ async function runTurn(overrides: Partial<StartSessionOptions> = {}) {
 it("shortens the initial MCP wait while still registering both stdio and Hub tools", async () => {
   vi.stubEnv(waitKey, undefined);
   const options = await runTurn();
-  expect(options?.env?.[waitKey]).toBe("750");
+  expect(options?.env?.[waitKey]).toBe("2000");
   expect(options?.mcpServers).toEqual(nativeServers);
 });
 
-it("honors an explicit process or runtime startup wait override", async () => {
+it("also bounds MCP startup wait on resumed local sessions since each turn spawns a new CLI", async () => {
+  vi.stubEnv(waitKey, undefined);
+  const options = await runTurn({ resumeExternalSessionId: "previous" });
+  expect(options?.env?.[waitKey]).toBe("2000");
+  expect(options?.mcpServers).toEqual(nativeServers);
+});
+
+it("honors explicit process, empty-string, case-insensitive, or runtime startup wait overrides", async () => {
   vi.stubEnv(waitKey, "1800");
   expect((await runTurn())?.env?.[waitKey]).toBe("1800");
   expect((await runTurn({ runtimeConfig: { binary: process.execPath, env: { [waitKey]: "2200" } } }))?.env?.[waitKey])
     .toBe("2200");
+  vi.stubEnv(waitKey, "");
+  expect((await runTurn())?.env?.[waitKey]).toBe("");
+  vi.stubEnv(waitKey, undefined);
+  const lower = waitKey.toLowerCase();
+  const options = await runTurn({ runtimeConfig: { binary: process.execPath, env: { [lower]: "1500" } } });
+  expect(options?.env?.[lower]).toBe("1500");
+  expect(options?.env?.[waitKey]).toBeUndefined();
 });
 
 it.each<{ name: string; overrides: Partial<StartSessionOptions>; expectedServers: unknown }>([
-  { name: "a resumed native session", overrides: { resumeExternalSessionId: "previous" }, expectedServers: nativeServers },
+  { name: "a local session with no MCP servers", overrides: { mcpServers: [] }, expectedServers: {} },
   { name: "an SSH local-proxy session", overrides: { hostId: "host" }, expectedServers: nativeServers },
   { name: "an SSH remote CLI session", overrides: {
     hostId: "host", transport: { spawn: vi.fn() }, mcpServers: [hub],

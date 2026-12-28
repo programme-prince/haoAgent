@@ -46,7 +46,7 @@ const server = http.createServer(async (req, res) => {
   for await (const chunk of req) body += chunk;
   const request = JSON.parse(body);
   const toolName = onRequest(request);
-  const block = toolName ? { type: "tool_use", id: `tool_${toolName}`, name: toolName, input: {} } : { type: "text", text: "" };
+  const block = toolName ? { type: "tool_use", id: toolName.id, name: toolName.name, input: {} } : { type: "text", text: "" };
   const stop = toolName ? "tool_use" : "end_turn";
   const events = [
     ["message_start", { message: { id: `msg_bench_${++messageIndex}`, type: "message", role: "assistant", model: request.model,
@@ -68,10 +68,12 @@ try {
     headers: { Authorization: "Bearer local-benchmark" } }, fast: mock("fast") };
   const mcpServers = { ...healthy, slow: mock("slow"), hang: mock("hang") };
   const measurements = [];
-  for (const [label, servers, env] of [
-    ["healthy MCPs only", healthy, {}],
-    ["baseline with slow and hung MCPs", mcpServers, {}],
-    ["short startup wait", mcpServers, { CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "750" }],
+  let resumedSessionId;
+  for (const [label, servers, env, resume] of [
+    ["healthy MCPs only", healthy, {}, false],
+    ["baseline with slow and hung MCPs", mcpServers, {}, false],
+    ["short startup wait", mcpServers, { CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "2000" }, false],
+    ["resumed session with short startup wait", mcpServers, { CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "2000" }, true],
   ]) {
     await writeFile(trace, "");
     const startedAt = Date.now();
@@ -95,10 +97,10 @@ try {
         }
       }
       if (!optimized) return;
-      const name = results === 0 ? "mcp__haoagent-hub__echo" : "mcp__slow__echo";
+      const name = resume ? "mcp__slow__echo" : results === 0 ? "mcp__haoagent-hub__echo" : "mcp__slow__echo";
       if (!tools.includes(name) || requestedTools.has(name)) return;
       requestedTools.add(name);
-      return name;
+      return { id: `tool_${resume ? "resumed" : "fresh"}_${name}`, name };
     };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 48_000);
@@ -138,7 +140,8 @@ try {
       mcpServers: servers,
       settingSources: [],
       strictMcpConfig: true,
-      persistSession: false,
+      persistSession: optimized,
+      ...(resume ? { resume: resumedSessionId } : {}),
       includePartialMessages: true,
       model: "claude-sonnet-4-6",
       thinking: { type: "disabled" },
@@ -157,11 +160,12 @@ try {
           phases.initialize = stamp();
           firstStatus = message.mcp_servers;
           version = message.claude_code_version;
+          if (optimized && !resume) resumedSessionId = message.session_id;
         }
         if (message.type === "stream_event" && message.event.delta?.type === "text_delta") phases.firstText ??= stamp();
         if (message.type === "result") {
           assert.equal(message.is_error, false, JSON.stringify(message));
-          if (++results === 2 || !optimized) {
+          if (++results === 2 || !optimized || resume) {
             finalStatus = await active.mcpServerStatus();
             break;
           }
@@ -170,12 +174,19 @@ try {
         }
       }
       assert(phases.firstText !== undefined, "No assistant delta");
-      if (optimized) {
+      if (optimized && !resume) {
         assert(firstStatus.some(({ name, status }) => name === "hang" && status === "pending"));
-        assert(finalStatus.some(({ name, status }) => name === "slow" && status === "connected"));
+        assert(finalStatus?.some(({ name, status }) => name === "slow" && status === "connected"));
+        assert(offered[0].includes("mcp__haoagent-hub__echo"), "Hub tool was unavailable on the first request");
         assert(offered[0].includes("mcp__fast__echo"), "Fast stdio tool was unavailable on the first request");
-        assert(toolResults.has("tool_mcp__haoagent-hub__echo"), "Hub tool call did not succeed");
-        assert(toolResults.has("tool_mcp__slow__echo"), "Slow stdio tool call did not succeed");
+        assert(toolResults.has("tool_fresh_mcp__haoagent-hub__echo"), "Hub tool call did not succeed");
+        assert(toolResults.has("tool_fresh_mcp__slow__echo"), "Slow stdio tool call did not succeed");
+      }
+      if (resume) {
+        assert(firstStatus.some(({ name, status }) => name === "hang" && status === "pending"));
+        assert(offered[0].includes("mcp__haoagent-hub__echo"), "Hub tool was unavailable on resumed first request");
+        assert(offered[0].includes("mcp__fast__echo"), "Fast stdio tool was unavailable on resumed first request");
+        assert(toolResults.has("tool_resumed_mcp__slow__echo"), "Slow stdio tool call did not succeed on resumed session");
       }
       measurements.push(phases.firstText - phases.spawn);
       const mcpTiming = (await readFile(trace, "utf8")).trim().split("\n").filter(Boolean).map((line) => {
@@ -183,7 +194,7 @@ try {
         return { name, stage, ms: time - startedAt };
       });
       console.log(JSON.stringify({ label, version, milliseconds: phases, firstStatus,
-        finalStatus: finalStatus.map(({ name, status }) => ({ name, status })), mcpTiming, offered, toolResults: [...toolResults] }));
+        finalStatus: finalStatus?.map(({ name, status }) => ({ name, status })), mcpTiming, offered, toolResults: [...toolResults] }));
     } catch (error) {
       throw new Error(`Benchmark failed in "${label}": ${JSON.stringify({ phases, offered, results })} ${stderr}`, { cause: error });
     } finally {
@@ -194,6 +205,7 @@ try {
     }
   }
   assert(measurements[2] < measurements[1] / 2, "Short startup wait did not cut the blocked first-response time in half");
+  assert(measurements[3] < measurements[1] / 2, "Short startup wait did not cut the resumed first-response time in half");
 } finally {
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
