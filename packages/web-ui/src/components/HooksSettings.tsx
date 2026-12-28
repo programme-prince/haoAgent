@@ -3,7 +3,10 @@ import { useTranslation } from "react-i18next";
 import {
   HOOK_EVENTS,
   type HookEventName,
+  type HookAuditEntry,
   type HookExecutionLogEntry,
+  type OfferRecord,
+  type StoredHookRule,
   type UserHookRule,
   type UserHookRuleWithSource,
 } from "@haoagent/shared";
@@ -24,11 +27,14 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
   onToastRef.current = props.onToast;
   const loadSeqRef = useRef(0);
   const [rules, setRules] = useState<UserHookRuleWithSource[]>([]);
+  const [effectiveHooks, setEffectiveHooks] = useState<StoredHookRule[]>([]);
   const [trustedWorkspaces, setTrustedWorkspaces] = useState<string[]>([]);
   const [workspaceTrusted, setWorkspaceTrusted] = useState(false);
   const [workspaces, setWorkspaces] = useState<string[]>([]);
   const [selectedWs, setSelectedWs] = useState("");
   const [logs, setLogs] = useState<HookExecutionLogEntry[]>([]);
+  const [audit, setAudit] = useState<HookAuditEntry[]>([]);
+  const [pendingOffers, setPendingOffers] = useState<OfferRecord[]>([]);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
 
@@ -59,15 +65,20 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const [hooksRes, logRes] = await Promise.all([
+      const [hooksRes, logRes, auditRes, offersRes] = await Promise.all([
         api.listHooks(ws || undefined),
         api.getHooksLog(),
+        api.getHooksAudit(100),
+        api.listOffers({ status: "pending", allPending: true }),
       ]);
       if (seq !== loadSeqRef.current) return;
       setRules(hooksRes.rules);
+      setEffectiveHooks(hooksRes.hooks ?? []);
       setTrustedWorkspaces(hooksRes.trustedWorkspaces);
       setWorkspaceTrusted(hooksRes.workspaceTrusted);
       setLogs(logRes.entries);
+      setAudit(auditRes.entries);
+      setPendingOffers(offersRes.offers.filter((offer) => offer.kind === "hook_change"));
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       onToastRef.current(err instanceof Error ? err.message : t("hooks.toasts.loadFailed"));
@@ -75,6 +86,35 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
       if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [t]);
+
+  const resolveOffer = async (offer: OfferRecord, decision: "accept" | "reject") => {
+    setSaving(true);
+    try {
+      await api.decideOffer(offer.id, decision);
+      onToastRef.current(decision === "accept" ? t("hooks.toasts.offerAccepted") : t("hooks.toasts.offerRejected"));
+      await loadHooks(selectedWs);
+    } catch (err) {
+      onToastRef.current(err instanceof Error ? err.message : t("hooks.toasts.offerFailed"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const formatOfferRule = (offer: OfferRecord): { event?: HookEventName; command?: string; scope?: string; risk?: string; workspaceRoot?: string } => {
+    const payload = offer.payload ?? {};
+    const rawRule = payload.rule && typeof payload.rule === "object" ? payload.rule as Record<string, unknown> :
+      payload.patch && typeof payload.patch === "object" ? payload.patch as Record<string, unknown> : {};
+    const event = typeof rawRule.event === "string" && HOOK_EVENTS.includes(rawRule.event as HookEventName) ? rawRule.event as HookEventName : undefined;
+    const command = typeof rawRule.command === "string" ? rawRule.command : undefined;
+    const args = Array.isArray(rawRule.args) ? rawRule.args.filter((arg): arg is string => typeof arg === "string") : [];
+    return {
+      event,
+      command: command ? `${command}${args.length ? ` ${args.join(" ")}` : ""}` : undefined,
+      scope: payload.scope === "workspace" ? t("hooks.workspaceScope") : t("hooks.globalScope"),
+      risk: typeof payload.riskLevel === "string" ? payload.riskLevel : undefined,
+      workspaceRoot: typeof payload.workspaceRoot === "string" ? payload.workspaceRoot : undefined,
+    };
+  };
 
   useEffect(() => {
     void loadWorkspaces();
@@ -86,6 +126,19 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
 
   const globalRules = rules.filter((r) => r.source === "global");
   const workspaceRules = rules.filter((r) => r.source === "workspace");
+  const latestExecutionFor = (hook: StoredHookRule) => logs.find((entry) =>
+    entry.event === hook.event && entry.command === hook.command &&
+    (hook.scope !== "workspace" || entry.workspaceRoot === hook.workspaceRoot)
+  );
+  const riskLabel = (risk?: string) => risk === "high" ? t("hooks.risk.high") : risk === "medium" ? t("hooks.risk.medium") : t("hooks.risk.low");
+  const auditActionLabel = (action: HookAuditEntry["action"]) => ({
+    create: t("hooks.auditActions.create"),
+    update: t("hooks.auditActions.update"),
+    delete: t("hooks.auditActions.delete"),
+    enable: t("hooks.auditActions.enable"),
+    disable: t("hooks.auditActions.disable"),
+    migrate: t("hooks.auditActions.migrate"),
+  })[action];
 
   const persistGlobal = async (next: UserHookRule[]): Promise<boolean> => {
     setSaving(true);
@@ -171,6 +224,87 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
       </div>
 
       <div className="hooks-security-note">{t("hooks.securityHint")}</div>
+
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("hooks.pendingTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("hooks.pendingDesc")}</p>
+          </div>
+        </div>
+        <div className="hooks-card-body">
+          {pendingOffers.length === 0 ? (
+            <div className="hooks-hint-text">{t("hooks.emptyPending")}</div>
+          ) : (
+            <div className="hooks-list">
+              {pendingOffers.map((offer) => {
+                const detail = formatOfferRule(offer);
+                return (
+                  <div key={offer.id} className="hooks-row hooks-pending-row">
+                    <div className="hooks-row-main">
+                      <div className="hooks-row-line">
+                        {detail.event && <span className="pill-tag hooks-event-pill">{t(`hooks.events.${detail.event}`)}</span>}
+                        {detail.scope && <span className="pill-tag">{detail.scope}</span>}
+                        {detail.risk && <span className={`status-pill hooks-risk-${detail.risk}`}>{riskLabel(detail.risk)}</span>}
+                      </div>
+                      {detail.command && <code className="hooks-code">{detail.command}</code>}
+                      <span className="hooks-meta">{offer.summary || t("hooks.pendingImpact")}</span>
+                      {detail.workspaceRoot && <span className="hooks-meta">{detail.workspaceRoot}</span>}
+                    </div>
+                    <div className="hooks-row-actions">
+                      <button type="button" className="btn primary sm" disabled={saving} onClick={() => void resolveOffer(offer, "accept")}>{t("hooks.accept")}</button>
+                      <button type="button" className="btn sm" disabled={saving} onClick={() => void resolveOffer(offer, "reject")}>{t("hooks.reject")}</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("hooks.effectiveTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("hooks.effectiveDesc")}</p>
+          </div>
+        </div>
+        <div className="hooks-card-body">
+          {effectiveHooks.length === 0 ? (
+            <div className="hooks-hint-text">{t("hooks.emptyEffective")}</div>
+          ) : (
+            <div className="hooks-list">
+              {effectiveHooks.map((hook) => {
+                const latest = latestExecutionFor(hook);
+                return (
+                  <div key={hook.id} className="hooks-row">
+                    <div className="hooks-row-main">
+                      <div className="hooks-row-line">
+                        <span className="pill-tag hooks-event-pill">{t(`hooks.events.${hook.event}`)}</span>
+                        <span className="pill-tag">{hook.scope === "workspace" ? t("hooks.workspaceScope") : t("hooks.globalScope")}</span>
+                        <span className={`status-pill hooks-risk-${hook.riskLevel}`}>{riskLabel(hook.riskLevel)}</span>
+                        <span className={`status-pill ${hook.enabled ? "ok" : "error"}`}>{hook.enabled ? t("hooks.enabled") : t("hooks.disabled")}</span>
+                      </div>
+                      <code className="hooks-code">{hook.command}{hook.args?.length ? ` ${hook.args.join(" ")}` : ""}</code>
+                      <span className="hooks-meta">
+                        {t("hooks.createdBy", { actor: hook.createdBy })} · {t("hooks.modifiedAt", { time: formatTime(hook.updatedAt, resolveLocale(readLanguagePref())) })}
+                      </span>
+                      <span className="hooks-meta">
+                        {latest ? t("hooks.lastResult", { result: latest.ok ? t("hooks.ok") : t("hooks.failed"), time: formatTime(latest.at, resolveLocale(readLanguagePref())) }) : t("hooks.noResult")}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Global hooks */}
       <div className="settings-card">
@@ -343,6 +477,37 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
           {trustedWorkspaces.length > 0 && (
             <div className="hooks-footnote">
               {t("hooks.trustedCount", { count: trustedWorkspaces.length })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-card-title-row">
+              <span className="settings-card-title">{t("hooks.auditTitle")}</span>
+            </div>
+            <p className="settings-card-desc">{t("hooks.auditDesc")}</p>
+          </div>
+        </div>
+        <div className="hooks-card-body">
+          {audit.length === 0 ? (
+            <div className="hooks-hint-text">{t("hooks.emptyAudit")}</div>
+          ) : (
+            <div className="hooks-list">
+              {audit.slice(0, 50).map((entry) => (
+                <div key={entry.id} className="hooks-row">
+                  <div className="hooks-row-main">
+                    <div className="hooks-row-line">
+                      <span className="pill-tag">{auditActionLabel(entry.action)}</span>
+                      <span className="pill-tag">{entry.scope === "workspace" ? t("hooks.workspaceScope") : t("hooks.globalScope")}</span>
+                    </div>
+                    <span className="hooks-meta">{t("hooks.auditActor", { actor: entry.actor })}{entry.detail ? ` · ${entry.detail}` : ""}</span>
+                  </div>
+                  <span className="hooks-log-time">{formatTime(entry.at, resolveLocale(readLanguagePref()))}</span>
+                </div>
+              ))}
             </div>
           )}
         </div>

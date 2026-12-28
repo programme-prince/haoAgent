@@ -45,6 +45,7 @@ import type {
   GlobalMcpServerRecord,
   HookEventName,
   HookExecutionLogEntry,
+  HookAuditEntry,
   HooksListResponse,
   FeishuChatSummary,
   ImChannelMappingRecord,
@@ -1364,6 +1365,8 @@ export const api = {
     }),
   getHooksLog: () =>
     request<{ entries: HookExecutionLogEntry[] }>("/api/v1/hooks/log"),
+  getHooksAudit: (limit = 100) =>
+    request<{ entries: HookAuditEntry[] }>(`/api/v1/hooks/audit?limit=${encodeURIComponent(String(limit))}`),
 
   // ── Alma P2: After-turn Skill Candidates & Briefs ──
   listSkillCandidates: (status?: "pending" | "accepted" | "dismissed") =>

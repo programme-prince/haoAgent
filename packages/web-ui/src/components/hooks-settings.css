@@ -105,6 +105,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+.hooks-pending-row {
+  align-items: flex-start;
+}
+
+.hooks-risk-low {
+  color: var(--color-success);
+}
+
+.hooks-risk-medium {
+  color: var(--color-warning);
+}
+
+.hooks-risk-high {
+  color: var(--color-error);
+}
+
 .hooks-toggle-label {
   display: inline-flex;
   align-items: center;

@@ -250,6 +250,30 @@ describe("IM proposal cards through the daemon", () => {
     }
   });
 
+  it("writes a hook only when a hook_change offer is accepted", async () => {
+    const proposal = daemon.offerHub.createOffer({
+      channelId,
+      botId: "offer_owner",
+      kind: "hook_change",
+      title: "Create completion hook",
+      summary: "Enable a notifier after turns complete",
+      payload: {
+        action: "create",
+        scope: "global",
+        rule: { event: "turn.completed", command: "node", args: ["notify.js"], timeoutMs: 5000, enabled: true },
+        riskLevel: "medium",
+      },
+    });
+
+    expect(daemon.userHooksRunner.listStoredHooks()).toHaveLength(0);
+    const resolved = daemon.collabEngine.decideOffer(proposal.id, { decision: "accept", note: "approved in test" });
+    expect(resolved.status).toBe("accepted");
+    expect(daemon.userHooksRunner.listStoredHooks()).toMatchObject([
+      { event: "turn.completed", command: "node", args: ["notify.js"], revision: 1, enabled: true },
+    ]);
+    expect(daemon.userHooksRunner.getAudit()).toMatchObject([{ action: "create", scope: "global" }]);
+  });
+
   it("reconciles a late send with a desktop decision and retries a failed edit after gateway reconfiguration", async () => {
     let release!: () => void;
     beforeFeishuSend = () => new Promise<void>((resolve) => { release = resolve; });
