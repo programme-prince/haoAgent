@@ -66,6 +66,12 @@ describe("buildTaskProgressPrompt", () => {
     expect(zh).toContain("## 任务进度展示");
     expect(en).toContain("## Task Progress Tracking");
     expect(en).not.toMatch(HAN_RE);
+    expect(zh).toContain("优先调用 haoagent-hub MCP 工具 `report_task_progress`");
+    expect(en).toContain("first call the haoagent-hub MCP tool `report_task_progress`");
+    expect(zh).toContain("仅当 MCP 工具不可用");
+    expect(en).toContain("Only if the MCP tool is unavailable");
+    expect(zh).toContain("3–8");
+    expect(en).toContain("3–8");
     for (const token of tokens) {
       expect(zh).toContain(token);
       expect(en).toContain(token);

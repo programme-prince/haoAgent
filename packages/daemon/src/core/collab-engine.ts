@@ -160,6 +160,7 @@ import type {
   HubBackendBridge,
   HubCallerContext,
   HubTokenRegistry,
+  TaskProgressStep,
 } from "@haoagent/hub-mcp";
 import { detectSensitiveMemory, inferPrivacyLabel, redactSensitiveText, type BotMemoryStore } from "@haoagent/memory";
 import { ConversationSearchIndex, type ConversationSearchOptions } from "./conversation-search.js";
@@ -508,6 +509,7 @@ interface TurnBlockAppender {
   traceId: string;
   messageId(): string | undefined;
   append(block: CollaborationBlock): void;
+  reportProgress(steps: TaskProgressStep[]): boolean;
 }
 
 interface DispatchRow {
@@ -4269,6 +4271,17 @@ export class CollabEngine implements HubBackendBridge {
         }
       }
     };
+    const updatePlan = (steps: Extract<RuntimeEvent, { type: "plan_update" }>["steps"]) => {
+      const plan = { type: "plan", steps } as const;
+      const index = blocks.findIndex((block) => block.type === "plan");
+      if (index === -1) blocks.push(plan);
+      else blocks[index] = plan;
+      syncLiveSnapshot("force");
+      this.eventBus.emit(params.channel.id, params.traceId, { type: "message.updated", message: {
+        ...botMessage, content, thought, runtimeNotice, runtimeNoticeMeta, toolCalls: [...toolCallsMap.values()], blocks: [...blocks],
+      } });
+    };
+
     this.liveStreamingMessages.set(botMessage.id, {
       content: "",
       thought: "",
@@ -4283,6 +4296,15 @@ export class CollabEngine implements HubBackendBridge {
         if (this.activeTurnBlockAppenders.get(turnKey) !== appender) return;
         blocks.push(block);
         syncLiveSnapshot("skip");
+      },
+      reportProgress: (steps) => {
+        const messageId = appender.messageId();
+        if (signal.aborted || !messageId || !this.liveStreamingMessages.has(messageId) ||
+          !this.db.prepare("SELECT 1 FROM messages WHERE id = ? AND status = 'streaming'").get(messageId)) {
+          return false;
+        }
+        updatePlan(steps);
+        return true;
       },
     };
     this.activeTurnBlockAppenders.set(turnKey, appender);
@@ -5085,13 +5107,7 @@ export class CollabEngine implements HubBackendBridge {
           });
           scheduleStallWatchdog();
         } else if (ev.type === "plan_update") {
-          const plan = blocks.find(block => block.type === "plan");
-          if (plan) plan.steps = ev.steps;
-          else blocks.push({ type: "plan", steps: ev.steps });
-          syncLiveSnapshot("force");
-          this.eventBus.emit(params.channel.id, params.traceId, { type: "message.updated", message: {
-            ...botMessage, content, thought, runtimeNotice, runtimeNoticeMeta, toolCalls: [...toolCallsMap.values()], blocks: [...blocks],
-          } });
+          updatePlan(ev.steps);
           scheduleStallWatchdog();
         } else if (ev.type === "tool_call") {
           const prev = toolCallsMap.get(ev.toolCall.callId);
@@ -5975,6 +5991,19 @@ export class CollabEngine implements HubBackendBridge {
   private getTurnBlockAppender(ctx: HubCallerContext): TurnBlockAppender | undefined {
     const appender = this.activeTurnBlockAppenders.get(JSON.stringify([ctx.channelId, ctx.botId]));
     return appender?.traceId === ctx.traceId ? appender : undefined;
+  }
+
+  async reportTaskProgress(
+    ctx: HubCallerContext,
+    steps: TaskProgressStep[]
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    if (this.getTurnBlockAppender(ctx)?.reportProgress(steps)) return { ok: true };
+    return {
+      ok: false,
+      reason: this.getAgentLocale(ctx) === "en-US"
+        ? "No active reply for this turn."
+        : "本回合没有正在生成的回复。",
+    };
   }
 
   private writeTimelineTransaction<T>(write: () => T): T {

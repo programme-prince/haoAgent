@@ -9,6 +9,12 @@ export interface ToolTextTranslation {
  * required fields, and defaults can never drift between zh-CN and en-US.
  */
 export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
+  report_task_progress: {
+    description: "Create or update the current turn's task progress card. Send the full checklist on each call to replace the previous one. Empty lists are invalid.",
+    properties: {
+      steps: "Full checklist. Each step has a title and a status (pending, in_progress, completed, failed, or skipped).",
+    },
+  },
   // ── Remote SSH workspace tools ──
   remote_list_files: {
     description:
