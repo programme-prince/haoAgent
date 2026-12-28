@@ -29,7 +29,13 @@ const claudeId = randomUUID();
 const dbPath = path.join(temp, "history.db");
 let daemon, win;
 
-const inspect = code => win.webContents.executeJavaScript(code, true);
+async function inspect(code) {
+  try {
+    return await win.webContents.executeJavaScript(code, true);
+  } catch (error) {
+    throw new Error("Electron history test failed evaluating " + code, { cause: error });
+  }
+}
 async function until(code) {
   for (let i = 0; i < 120; i++) {
     if (await inspect(code)) return;
@@ -72,6 +78,7 @@ async function windowWithProject(channel) {
       contextIsolation: true, backgroundThrottling: false,
     },
   });
+  win.webContents.ipc.on("haoagent:boot-init", event => { event.returnValue = null; });
   win.webContents.ipc.handle("haoagent:set-badge", () => {});
   win.webContents.ipc.handle("haoagent:notify", () => {});
   win.webContents.ipc.handle("haoagent:set-locale", () => {});
@@ -143,6 +150,24 @@ async function verify() {
   assert.equal((await api(b)).sessions[0].providerSessionId, "ses_fixture");
   const { sessions } = await api(a);
   const codex = sessions.find(item => item.providerSessionId === codexId);
+
+  // The rendered list can be older than the group runtime binding.
+  const group = daemon.collabEngine.createChannel({ type: "group", name: "Group fixture", memberBotIds: ["history"], workspaceRoot: worktree2 });
+  const metadata = new DatabaseSync(dbPath);
+  try {
+    metadata.prepare(`INSERT INTO runtime_sessions
+      (id, bot_id, channel_id, runtime_type, external_session_id, cwd, created_at, last_active_at)
+      VALUES ('history-group-runtime', 'history', ?, 'claude-sdk', ?, ?, ?, ?)`)
+      .run(group.id, claudeId, worktree2, stamp, stamp);
+  } finally {
+    metadata.close();
+  }
+  await inspect("[...document.querySelectorAll('.agent-history-row')].find(el => el.textContent.includes('Claude history fixture')).closest('.agent-history-session').querySelector('.agent-history-menu-btn').click(); true");
+  await until("!!document.querySelector('.agent-history-menu')");
+  await inspect("[...document.querySelectorAll('.agent-history-menu button')].find(el => /Resume in haoAgent|在 haoAgent 中恢复/.test(el.textContent)).click(); true");
+  await until("/This internal haoAgent session cannot be resumed|这是 haoAgent 的内部会话/.test(document.querySelector('.agent-history-card-error[role=alert]')?.innerText ?? '')");
+  assert.deepEqual((await api(a + "?query=Claude")).sessions, []);
+
   await inspect("[...document.querySelectorAll('.agent-history-row')].find(el => el.textContent.includes('Codex history fixture')).click(); true");
   await until("document.querySelector('.agent-history-detail')?.innerText.includes('History reply with Bearer [redacted]')");
   assert.equal(await inspect("document.querySelector('.agent-history-detail').innerText.includes('only-a-fixture')"), false);
@@ -172,7 +197,7 @@ async function verify() {
   await daemon.close();
   daemon = undefined;
   await launch();
-  assert.equal((await api(a)).sessions.length, 2);
+  assert.equal((await api(a)).sessions.length, 1);
   assert.equal(daemon.collabEngine.getChannel(linked).session.externalSessionId, codexId);
   await windowWithProject(channel);
   await until("!!document.querySelector('.agent-history-badge.is-linked')");
@@ -184,7 +209,7 @@ async function verify() {
   await inspect(`[...document.querySelectorAll('.side-actions-menu [role="menuitem"]')]
     .find(el => /Agent Session History|智能体会话历史/.test(el.textContent)).click(); true`);
   await until("document.querySelector('.agent-history-row')?.innerText.includes('OpenCode history fixture')");
-  console.log("Agent history Electron smoke passed: project and worktree scopes, preview, redaction, link, restart, missing source.");
+  console.log("Agent history Electron smoke passed: project and worktree scopes, internal restore error, preview, redaction, link, restart, missing source.");
 }
 
 app.on("window-all-closed", () => {});
