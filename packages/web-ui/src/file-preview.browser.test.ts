@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { CFB, utils, write } from "@e965/xlsx";
 import { build } from "vite";
@@ -36,7 +37,7 @@ function officeFixtures() {
   const docx = zip({
     "[Content_Types].xml": contentTypes("word/document.xml", "wordprocessingml.document"),
     "_rels/.rels": rootRel("word/document.xml"),
-    "word/document.xml": `<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:t>Remote Word fixture</w:t></w:r></w:p></w:body></w:document>`,
+    "word/document.xml": `<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:t>Remote Word fixture</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="21600"/></w:sectPr></w:body></w:document>`,
   });
   const pptx = (count: number) => {
     const slides = Array.from({ length: count }, (_, index) => index + 1);
@@ -54,7 +55,7 @@ function officeFixtures() {
     });
   };
   const book = utils.book_new(utils.aoa_to_sheet([["Remote Excel fixture"]]), "Test");
-  return { docx, pptx: pptx(18), singleSlide: pptx(1), xlsx: write(book, { type: "buffer", bookType: "xlsx" }),
+  return { docx, pptx: pptx(36), singleSlide: pptx(1), xlsx: write(book, { type: "buffer", bookType: "xlsx" }),
     xls: write(book, { type: "buffer", bookType: "biff8" }) };
 }
 
@@ -63,7 +64,7 @@ function pdfFixture() {
   const offsets = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 144 144] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 1600] >>",
   ].map((body, index) => {
     const offset = pdf.length;
     pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
@@ -72,7 +73,119 @@ function pdfFixture() {
   return pdf + `xref\n0 4\n0000000000 65535 f \n${offsets.map(n => n + " 00000 n \n").join("")}trailer\n<< /Root 1 0 R /Size 4 >>\nstartxref\n${pdf.length}\n%%EOF\n`;
 }
 
-it("renders authorized SSH document previews and cleans up on file switches", async context => {
+async function poll<T>(read: () => Promise<T | undefined>, label: string): Promise<T> {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const result = await read();
+    if (result !== undefined) return result;
+    await delay(30);
+  }
+  throw new Error(`Waiting for ${label}`);
+}
+
+async function checkNativePdfWheel(profile: string, url: string, browser: string) {
+  const port = await poll(async () => {
+    const file = await readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
+    return file.split(/\r?\n/)[0] || undefined;
+  }, "Chromium DevTools");
+  const endpoint = await poll(async () => {
+    const targets: { url: string; webSocketDebuggerUrl: string }[] = await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json());
+    return targets.find(target => target.url === url)?.webSocketDebuggerUrl;
+  }, "preview test tab");
+  const socket = new WebSocket(endpoint);
+  let requestId = 0;
+  const sessions = new Set<string>();
+  const autoAttach = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
+  const send = <T = unknown>(method: string, params: object, sessionId?: string): Promise<T> => new Promise((resolve, reject) => {
+    const id = ++requestId;
+    const timer = setTimeout(() => {
+      socket.removeEventListener("message", receive);
+      reject(new Error(`Chromium did not answer ${method}`));
+    }, 5000);
+    function receive(event: MessageEvent) {
+      const reply = JSON.parse(String(event.data));
+      if (reply.id !== id) return;
+      clearTimeout(timer);
+      socket.removeEventListener("message", receive);
+      if (reply.error) reject(new Error(reply.error.message));
+      else resolve(reply.result);
+    }
+    socket.addEventListener("message", receive);
+    socket.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+  const evaluate = async <T>(expression: string, sessionId?: string) => {
+    const { result, exceptionDetails } = await send<{
+      result: { value?: T }; exceptionDetails?: { text: string; exception?: { description: string } };
+    }>(
+      "Runtime.evaluate", { expression, returnByValue: true }, sessionId,
+    );
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  };
+  try {
+    await once(socket, "open", { signal: AbortSignal.timeout(5000) });
+    socket.addEventListener("message", event => {
+      const message = JSON.parse(String(event.data));
+      if (message.method === "Target.attachedToTarget") {
+        const { sessionId } = message.params;
+        sessions.add(sessionId);
+        // The extension and its PDF content can be separate nested targets.
+        void send("Target.setAutoAttach", autoAttach, sessionId).catch(() => {});
+      } else if (message.method === "Target.detachedFromTarget") sessions.delete(message.params.sessionId);
+    });
+    await send("Target.setAutoAttach", autoAttach);
+    const point = await poll(() => evaluate<{ x: number; y: number; dpr: number }>(`(() => {
+      if (document.querySelector("#app")?.dataset.pdfWheel !== "ready") return;
+      const box = document.querySelector("iframe").getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2, dpr: devicePixelRatio };
+    })()`), "remote PDF iframe");
+    const resumeFixture = () => evaluate('document.querySelector("#app").dataset.pdfWheel = "done"');
+    if (/^(?:msedge|microsoft[ -]edge)(?:-stable|\.exe)?$/i.test(basename(browser))) {
+      // Edge's PDF viewer has different internals. Run the other preview checks here.
+      await resumeFixture();
+      return;
+    }
+    const readViewer = (session: string) => evaluate<{ zoom: number; toolbar: number }>(`(() => {
+      const viewer = document.querySelector("pdf-viewer");
+      const toolbar = viewer?.shadowRoot?.querySelector("viewer-toolbar");
+      if (!toolbar?.viewportZoom || !viewer.documentDimensions) return;
+      return { zoom: viewer.viewport.getZoom(), toolbar: toolbar.viewportZoom };
+    })()`, session);
+    const native = await poll(async () => {
+      for (const session of sessions) {
+        const state = await readViewer(session);
+        // Wait for FitH to be applied to the 600-point page.
+        if (state && state.zoom > 0.8 && state.zoom < 1 && state.zoom === state.toolbar) return { session, state };
+      }
+    }, "Chromium native PDF viewer");
+    const { x, y, dpr } = point;
+    const wheel = (deltaY: number, modifiers = 0) =>
+      send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY, modifiers });
+    const read = () => readViewer(native.session);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    await wheel(240);
+    await delay(200);
+    expect(await read()).toEqual(native.state);
+    await wheel(-120, 2);
+    const enlarged = await poll(async () => {
+      const state = await read();
+      return state && state.zoom > native.state.zoom && state.toolbar === state.zoom ? state : undefined;
+    }, "PDF zoom in and toolbar update");
+    await wheel(120, 2);
+    await poll(async () => {
+      const state = await read();
+      return state && state.zoom < enlarged.zoom && state.toolbar === state.zoom ? state : undefined;
+    }, "PDF zoom out and toolbar update");
+    expect(await evaluate<number>("devicePixelRatio")).toBe(dpr);
+    await resumeFixture();
+  } finally {
+    socket.close();
+  }
+}
+
+it("renders and zooms authorized SSH document previews and cleans up on file switches", async context => {
   if (!chrome) return context.skip("Chromium not found. Set CHROME_BIN to run the preview test.");
   const fixtures = officeFixtures();
   const pdf = pdfFixture();
@@ -139,7 +252,9 @@ it("renders authorized SSH document previews and cleans up on file switches", as
       res.end();
     } else if (url.pathname === "/") {
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.end(`<!doctype html><meta charset="utf-8"><div id="app"></div>
+      res.end(`<!doctype html><meta charset="utf-8">
+        <style>#app iframe[title="paper.pdf"] { width: 760px; height: 500px; border: 0; }</style>
+        <div id="app"></div>
         <script>window.__HAOAGENT_API__ = location.origin;
         window.__HAOAGENT_TERMINAL__ = {sshControl: async () => "${capability.slice(7)}"};
         </script><script type="module" src="/${entry.fileName}"></script>`);
@@ -159,11 +274,13 @@ it("renders authorized SSH document previews and cleans up on file switches", as
     browser = spawn(chrome, [
       "--headless=new", "--disable-dev-shm-usage", "--no-first-run", "--no-sandbox",
       "--disable-background-networking", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+      "--remote-debugging-port=0", "--window-size=1000,820",
       `--user-data-dir=${profile}`,
       `http://127.0.0.1:${address.port}`,
     ], { stdio: "ignore", windowsHide: true });
     browser.once("error", error => finish(error.message));
     browser.once("exit", code => finish(`Chromium exited with code ${code}`));
+    await checkNativePdfWheel(profile, `http://127.0.0.1:${address.port}/`, chrome);
     expect(await result).toBe("ok");
     expect(requests).toEqual(expect.arrayContaining([...resources.keys(), "models/scene.gltf", "denied.pdf", "denied.docx", "unreadable.docx", "slow.pdf"]
       .map(path => ({ path, authorized: path !== "local.pdf" }))));

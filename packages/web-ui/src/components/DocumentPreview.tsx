@@ -1,7 +1,10 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DocumentFormat } from "../api.js";
 import { fetchPreviewFile, previewReadError } from "../file-preview.js";
+import {
+  clampPreviewZoom, FIT_ZOOM, listenForPreviewWheel, MAX_ZOOM, MIN_ZOOM, preservePreviewScroll, ZOOM_STEP,
+} from "../document-preview-zoom.js";
 import { useFilePreviewUrl } from "../use-file-preview-url.js";
 
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview.js"));
@@ -23,25 +26,28 @@ export default function DocumentPreview({ format, url, name, remote }: {
   }
   if (error) return <div className="file-pane-empty" role="alert">{error}</div>;
   if (!src) return <div className="file-pane-empty">{t("documentPreview.loading", { name })}</div>;
+  // Chromium handles Ctrl+wheel, its zoom limits and the PDF toolbar inside
+  // the native viewer. The wheel events do not reach the app's document.
   return <iframe className="document-surface" title={name} src={`${src}#navpanes=0&view=FitH`} />;
 }
 
 function OfficePreview({ format, url, name, remote }: {
   format: Exclude<DocumentFormat, "pdf">; url: string; name: string; remote?: boolean;
 }) {
-  const { t } = useTranslation("inspector");
+  const { t, i18n } = useTranslation("inspector");
   const [workbook, setWorkbook] = useState<ArrayBuffer>();
   const [frame, setFrame] = useState<Document | null>(null);
   const [error, setError] = useState("");
   const [readyFrame, setReadyFrame] = useState<Document | null>(null);
-  const [zoom, setZoom] = useState(100);
+  const [zoom, setZoom] = useState(FIT_ZOOM);
   const [fit, setFit] = useState(1);
   const slides = useRef<import("@aiden0z/pptx-renderer").PptxViewer | null>(null);
   const paged = format === "docx" || format === "pptx";
-  const ready = frame !== null && readyFrame === frame;
+  const failed = Boolean(error);
+  const ready = !failed && frame !== null && readyFrame === frame;
 
   useEffect(() => {
-    if (paged && !frame) return;
+    if (failed || (paged && !frame)) return;
     const controller = new AbortController();
     const { signal } = controller;
     const load = async () => {
@@ -64,7 +70,10 @@ function OfficePreview({ format, url, name, remote }: {
         await renderAsync(bytes, target, undefined, { useBase64URL: true, renderAltChunks: false });
         const page = target.querySelector<HTMLElement>("section.docx");
         if (!page) throw new Error(t("documentPreview.emptyDoc"));
-        const resize = () => setFit(Math.min(1, frame.documentElement.clientWidth / (page.offsetWidth + 32)));
+        const resize = () => {
+          const width = frame.documentElement.clientWidth;
+          if (width > 0 && !signal.aborted) setFit(Math.min(1, width / (page.offsetWidth + 32)));
+        };
         const observer = new ResizeObserver(resize);
         if (signal.aborted) return;
         observer.observe(frame.documentElement);
@@ -83,8 +92,33 @@ function OfficePreview({ format, url, name, remote }: {
           fitMode: "contain",
         });
         slides.current = viewer;
+        // A resize during a batched render can correct the wrapper size after
+        // the virtualizer captured its scale. Use the final width on lazy mounts.
+        const fitMountedSlide = ({ detail: { element } }: CustomEvent<{ element: HTMLElement }>) => {
+          const width = Number.parseFloat(element.parentElement?.style.width ?? "");
+          if (width > 0 && viewer.slideWidth > 0) element.style.transform = `scale(${width / viewer.slideWidth})`;
+        };
+        viewer.on("sliderendered", fitMountedSlide);
+        signal.addEventListener("abort", () => viewer.off("sliderendered", fitMountedSlide), { once: true });
         await viewer.open(bytes, { signal, renderMode: "list", lazySlides: true, lazyMedia: true,
           listOptions: { windowed: true, showSlideLabels: true } });
+        if (signal.aborted) return;
+        const scroller = frame.scrollingElement ?? frame.documentElement;
+        let restore: (() => void) | undefined;
+        // A resize or another zoom can interrupt the renderer between batches.
+        // Capture once before clearing the list, then restore once it is complete.
+        viewer.addEventListener("renderstart", () => {
+          if (restore) return;
+          const middle = frame.elementFromPoint(scroller.clientWidth / 2, scroller.clientHeight / 2);
+          const slideIndex = middle?.closest<HTMLElement>("[data-slide-index]")?.dataset.slideIndex;
+          restore = preservePreviewScroll(scroller, () => slideIndex === undefined ? null
+            : target.querySelector(`[data-slide-index="${slideIndex}"]`)?.firstElementChild ?? null);
+        }, { signal });
+        viewer.addEventListener("rendercomplete", () => {
+          if (target.childElementCount !== viewer.slideCount) return;
+          restore?.();
+          restore = undefined;
+        }, { signal });
       }
       if (!signal.aborted) setReadyFrame(frame);
     };
@@ -96,12 +130,34 @@ function OfficePreview({ format, url, name, remote }: {
       slides.current?.destroy();
       slides.current = null;
     };
-  }, [url, remote, format, paged, frame]);
+  }, [url, remote, format, paged, frame, failed]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!frame || failed) return;
+    const controller = new AbortController();
+    listenForPreviewWheel(frame, delta => {
+      if (ready) setZoom(current => clampPreviewZoom(current + delta));
+    }, controller.signal);
+    return () => controller.abort();
+  }, [frame, ready, failed]);
+
+  useLayoutEffect(() => {
     if (!ready || !frame) return;
-    if (format === "docx") frame.body.style.zoom = String(fit * zoom / 100);
-    else void slides.current?.setZoom(zoom);
+    if (format === "docx") {
+      const scroller = frame.scrollingElement ?? frame.documentElement;
+      const page = frame.elementFromPoint(scroller.clientWidth / 2, scroller.clientHeight / 2)?.closest("section.docx");
+      const restore = preservePreviewScroll(scroller, () => page ?? null);
+      frame.body.style.zoom = String(fit * zoom / FIT_ZOOM);
+      restore();
+      return;
+    }
+    const viewer = slides.current;
+    if (!viewer || Math.round(viewer.zoomPercent) === zoom) return;
+    let active = true;
+    void viewer.setZoom(zoom).catch(() => {
+      if (active) setError(t("documentPreview.previewError"));
+    });
+    return () => { active = false; };
   }, [ready, frame, format, fit, zoom]);
 
   if (error) return <div className="file-pane-empty" role="alert">{error}</div>;
@@ -110,9 +166,14 @@ function OfficePreview({ format, url, name, remote }: {
     ? <Suspense fallback={loading}><SpreadsheetPreview bytes={workbook} /></Suspense> : loading;
   return <>
     <div className="doc-controls">
-      <button aria-label={t("documentPreview.zoomOut")} disabled={!ready || zoom <= 50} onClick={() => setZoom(zoom - 25)}>−</button>
-      <button title={t("documentPreview.resetFitWidth")} onClick={() => setZoom(100)}>{zoom === 100 ? t("documentPreview.fitWidth") : `${zoom}%`}</button>
-      <button aria-label={t("documentPreview.zoomIn")} disabled={!ready || zoom >= 300} onClick={() => setZoom(zoom + 25)}>+</button>
+      <button aria-label={t("documentPreview.zoomOut")} disabled={!ready || zoom <= MIN_ZOOM}
+        onClick={() => setZoom(current => clampPreviewZoom(current - ZOOM_STEP))}>−</button>
+      <button title={t("documentPreview.resetFitWidth")} onClick={() => setZoom(FIT_ZOOM)}>
+        {zoom === FIT_ZOOM ? t("documentPreview.fitWidth")
+          : new Intl.NumberFormat(i18n.resolvedLanguage, { style: "percent" }).format(zoom / FIT_ZOOM)}
+      </button>
+      <button aria-label={t("documentPreview.zoomIn")} disabled={!ready || zoom >= MAX_ZOOM}
+        onClick={() => setZoom(current => clampPreviewZoom(current + ZOOM_STEP))}>+</button>
       {!ready && <span>{t("documentPreview.typesetting")}</span>}
     </div>
     <iframe className="document-surface" title={name} sandbox="allow-same-origin" srcDoc={surface}
