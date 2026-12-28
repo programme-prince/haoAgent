@@ -1,6 +1,8 @@
-import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MessageRecord } from "@haoagent/shared";
+
+const EDGE_REVEAL_WIDTH = 32;
 
 function extractPreview(content: string, fallback: string): string {
   const cleaned = content
@@ -19,18 +21,22 @@ function revealTick(rail: HTMLDivElement, button: HTMLButtonElement) {
 }
 
 export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
+  stageRef: React.RefObject<HTMLDivElement | null>;
   userMessages: MessageRecord[];
   activeMessageId: string;
   onJump: (messageId: string) => void;
 }) {
   const { t, i18n } = useTranslation("editor");
-  const { userMessages, activeMessageId, onJump } = props;
+  const { stageRef, userMessages, activeMessageId, onJump } = props;
   const railRef = useRef<HTMLDivElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLButtonElement>(null);
   const tooltipId = useId();
   const [hoveredId, setHoveredId] = useState("");
   const [focusedId, setFocusedId] = useState("");
   const [previewY, setPreviewY] = useState<number | null>(null);
+  const [pointerActive, setPointerActive] = useState(false);
+  const [windowActive, setWindowActive] = useState(true);
 
   const items = useMemo(() => {
     const numbers = new Intl.NumberFormat(i18n.resolvedLanguage);
@@ -45,6 +51,70 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
   const tabStopId = items.find(({ message }) => message.id === focusedId)?.message.id ?? effectiveActiveId;
   const hasItems = items.length > 0;
   const previewItem = items.find(({ message }) => message.id === (hoveredId || focusedId));
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    const rail = railRef.current;
+    const tooltip = tooltipRef.current;
+    if (!stage || !rail || !tooltip) return;
+
+    // Listen on the chat stage so the edge still belongs to the content beneath it.
+    const isInEdge = ({ clientX, clientY }: PointerEvent) => {
+      const stageRect = stage.getBoundingClientRect();
+      return clientX >= stageRect.right - EDGE_REVEAL_WIDTH && clientX <= stageRect.right
+        && clientY >= stageRect.top && clientY <= stageRect.bottom;
+    };
+    const isOverRail = ({ clientX, clientY }: PointerEvent, bounds: DOMRect) =>
+      clientX >= bounds.left && clientX <= bounds.right && clientY >= bounds.top && clientY <= bounds.bottom;
+    const trackPointer = (event: PointerEvent) => {
+      if (event.pointerType === "touch" || event.buttons !== 0) return;
+      const bounds = rail.getBoundingClientRect();
+      const overRail = isOverRail(event, bounds);
+      let overPreview = false;
+      if (tooltip.matches("[data-hovered].visible")) {
+        const preview = tooltip.getBoundingClientRect();
+        // Keep the preview open across its gap without capturing events over chat content.
+        overPreview = event.clientX >= preview.left && event.clientX < bounds.left
+          && event.clientY >= preview.top && event.clientY <= preview.bottom;
+      }
+      if (!overRail && !overPreview) setHoveredId("");
+      setPointerActive(overRail || overPreview || isInEdge(event));
+    };
+    const clearPointer = () => {
+      setPointerActive(false);
+      setHoveredId("");
+    };
+    const leaveStage = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") clearPointer();
+    };
+    const handleTap = (event: MouseEvent) => {
+      if (!(event instanceof PointerEvent) || event.pointerType !== "touch") return;
+      setHoveredId("");
+      setPointerActive(event.target instanceof Node && stage.contains(event.target)
+        && !rail.contains(event.target)
+        && (isInEdge(event) || isOverRail(event, rail.getBoundingClientRect())));
+    };
+    const handleWindowBlur = () => {
+      clearPointer();
+      setWindowActive(false);
+    };
+    const handleWindowFocus = () => setWindowActive(true);
+
+    stage.addEventListener("pointerenter", trackPointer, { passive: true });
+    stage.addEventListener("pointermove", trackPointer, { capture: true, passive: true });
+    stage.addEventListener("pointerleave", leaveStage, { passive: true });
+    document.addEventListener("click", handleTap, true);
+    window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("focus", handleWindowFocus);
+    return () => {
+      stage.removeEventListener("pointerenter", trackPointer);
+      stage.removeEventListener("pointermove", trackPointer, true);
+      stage.removeEventListener("pointerleave", leaveStage);
+      document.removeEventListener("click", handleTap, true);
+      window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, [hasItems, stageRef]);
 
   const syncPreviewPosition = useCallback(() => {
     const rail = railRef.current;
@@ -77,13 +147,19 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
   useLayoutEffect(syncPreviewPosition, [previewItem, syncPreviewPosition]);
 
   if (!hasItems) return null;
-  const previewVisible = !!previewItem && previewY !== null;
+  const previewVisible = windowActive && !!previewItem && previewY !== null;
 
   return (
-    <div className="msg-jump-rail-wrap">
+    <div
+      className="msg-jump-rail-wrap"
+      data-pointer-active={pointerActive || undefined}
+      data-window-inactive={!windowActive || undefined}
+    >
       <div
+        ref={tooltipRef}
         id={tooltipId}
         className={`msg-jump-tooltip ${previewVisible ? "visible" : ""}`}
+        data-hovered={!!hoveredId || undefined}
         style={{ transform: `translate3d(0, ${previewY ?? 0}px, 0) translateY(-50%)` }}
         role="tooltip"
         aria-hidden={!previewVisible}
@@ -102,7 +178,6 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
         role="toolbar"
         aria-orientation="vertical"
         aria-label={t("jumpRail.ariaLabel")}
-        onMouseLeave={() => setHoveredId("")}
         onScroll={syncPreviewPosition}
         onKeyDown={(event) => {
           const rail = event.currentTarget;
@@ -137,7 +212,9 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
               aria-label={label}
               aria-describedby={isPreview && previewVisible ? tooltipId : undefined}
               tabIndex={message.id === tabStopId ? 0 : -1}
-              onMouseEnter={() => setHoveredId(message.id)}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== "touch" && event.buttons === 0) setHoveredId(message.id);
+              }}
               onFocus={() => setFocusedId(message.id)}
               onBlur={() => setFocusedId("")}
               onClick={() => onJump(message.id)}

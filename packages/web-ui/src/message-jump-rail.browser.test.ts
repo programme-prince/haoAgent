@@ -1,11 +1,12 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { build } from "vite";
 import { expect, it } from "vitest";
 
@@ -16,7 +17,17 @@ const chrome = process.env.CHROME_BIN ?? [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].find(path => path && existsSync(path));
 
-it("keeps the message jump rail usable after repeatedly prepending history", async context => {
+async function waitFor<T>(read: () => Promise<T | undefined>, name: string): Promise<T> {
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const result = await read();
+    if (result !== undefined) return result;
+    await delay(25);
+  }
+  throw new Error("Timed out waiting for " + name);
+}
+
+it("reveals the message jump rail on demand and keeps it usable after prepending history", async context => {
   if (!chrome) return context.skip("Chromium not found; set CHROME_BIN to run the message jump rail test.");
 
   const root = fileURLToPath(new URL("../", import.meta.url));
@@ -40,19 +51,23 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
           window.addEventListener("error", event => { report.textContent = JSON.stringify({ error: event.message }); });
           window.addEventListener("unhandledrejection", event => { report.textContent = JSON.stringify({ error: String(event.reason) }); });
           const stage = document.querySelector(".chat-stage");
+          const pane = stage.parentElement;
+          const stageRef = { current: stage };
           const chat = stage.querySelector(".canvas-scroll");
+          report.textContent = JSON.stringify({ error: "Waiting for the message jump rail" });
           const root = createRoot(stage.querySelector("#rail-root"));
           const makeMessages = (start, count) => Array.from({ length: count }, (_, i) => ({
             id: "m" + (start + i), content: "Message " + (start + i),
           }));
           let messages = makeMessages(0, 12);
           let active = "m8";
+          let conversation = "initial";
           const jumps = [];
           const render = () => flushSync(() => root.render(
-            <MessageJumpRail userMessages={messages} activeMessageId={active} onJump={id => jumps.push(id)} />
+            <MessageJumpRail key={conversation} stageRef={stageRef} userMessages={messages} activeMessageId={active} onJump={id => jumps.push(id)} />
           ));
           const afterPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-          const setHeight = height => { stage.style.height = height + "px"; };
+          const setHeight = height => { pane.style.height = height + "px"; };
           const fits = (rail, button) => {
             if (!button) return false;
             const item = button.getBoundingClientRect();
@@ -66,6 +81,7 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
             return {
               count: ticks.length,
               railHeight: rail.getBoundingClientRect().height,
+              stageHeight: stage.getBoundingClientRect().height,
               scrollable: rail.scrollHeight > rail.clientHeight,
               activeVisible: fits(rail, getActive()),
               activeLabel: getActive()?.getAttribute("aria-label"),
@@ -76,7 +92,54 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
           setHeight(600);
           render();
           const rail = stage.querySelector(".msg-jump-rail");
+          const wrap = rail.parentElement;
+          const tooltip = stage.querySelector("[role=tooltip]");
           const initial = inspect();
+
+          const bodyButton = chat.querySelector("#body-action");
+          let bodyClicks = 0;
+          let bodyDrags = 0;
+          bodyButton.addEventListener("click", () => bodyClicks++);
+          bodyButton.addEventListener("pointermove", event => { if (event.buttons === 1) bodyDrags++; });
+          const point = (box, x, y) => ({ x: Math.round(box.left + x), y: Math.round(box.top + y) });
+          window.railFixture = {
+            points() {
+              const stageBox = stage.getBoundingClientRect();
+              const railBox = rail.getBoundingClientRect();
+              const bodyBox = bodyButton.getBoundingClientRect();
+              const tipBox = tooltip.getBoundingClientRect();
+              return {
+                edge: point(stageBox, stageBox.width - 26, 20),
+                gutter: point(stageBox, stageBox.width - 2, stageBox.height / 2),
+                rail: point(railBox, 14, 12),
+                body: point(bodyBox, bodyBox.width - 4, 20),
+                center: point(stageBox, 70, 50),
+                gap: { x: Math.round((tipBox.right + railBox.left) / 2), y: Math.round(tipBox.top + tipBox.height / 2) },
+                tip: point(tipBox, tipBox.width - 20, tipBox.height / 2),
+                outside: point(stageBox, 70, stageBox.height + 15),
+              };
+            },
+            state() {
+              const style = getComputedStyle(wrap);
+              const { x, y } = this.points().rail;
+              return {
+                opacity: Number(style.opacity), duration: style.transitionDuration, delay: style.transitionDelay,
+                railHit: rail.contains(document.elementFromPoint(x, y)),
+                tooltipVisible: getComputedStyle(tooltip).visibility === "visible",
+                focused: rail.contains(document.activeElement),
+                activeFocus: document.activeElement === getActive(),
+                bodyClicks, bodyDrags, jumps: [...jumps], chatScroll: chat.scrollTop, railScroll: rail.scrollTop,
+              };
+            },
+            size(width, height, zoom = 1) {
+              pane.style.width = width + "px";
+              pane.style.zoom = zoom;
+              setHeight(height);
+            },
+          };
+          await new Promise(resolve => { window.runHistoryChecks = resolve; });
+          jumps.length = 0;
+          rail.scrollTop = 0;
 
           chat.scrollTop = 140;
           const pages = [];
@@ -94,6 +157,7 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
           report.textContent = JSON.stringify({ error: "Waiting for short chat pane to resize" });
           await afterPaint();
           const shortPane = inspect();
+          flushSync(() => document.activeElement.blur());
           active = "m-430";
           render();
           const afterActiveChange = inspect();
@@ -106,7 +170,6 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
           const key = (button, key) => flushSync(() => button.dispatchEvent(
             new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
           ));
-          const tooltip = stage.querySelector("[role=tooltip]");
           const current = getActive();
           if (current) {
             flushSync(() => current.focus({ preventScroll: true }));
@@ -129,8 +192,12 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
 
           // A pointer preview follows the button's scroll-relative position.
           rail.scrollTop = 0;
-          oldest.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          const firstTick = oldest.getBoundingClientRect();
+          flushSync(() => oldest.dispatchEvent(new PointerEvent("pointerover", {
+            bubbles: true, clientX: firstTick.left + 8, clientY: firstTick.top + 12, pointerType: "mouse",
+          })));
           await afterPaint();
+          await Promise.all(tooltip.getAnimations().map(animation => animation.finished));
           const tooltipCenter = tooltip.getBoundingClientRect().top + tooltip.offsetHeight / 2;
           const tickCenter = oldest.getBoundingClientRect().top + oldest.offsetHeight / 2;
           const pointerPreview = { hidden: tooltip.getAttribute("aria-hidden"), text: tooltip.textContent };
@@ -138,11 +205,14 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
             tooltipBackground: getComputedStyle(tooltip).backgroundColor,
             tooltipText: getComputedStyle(tooltip.querySelector(".msg-jump-tooltip-text")).color,
           };
-          document.activeElement.blur();
+          conversation = "next";
           active = "previous-channel";
           messages = makeMessages(2000, 1);
           render();
-          const nextConversation = inspect();
+          const nextConversation = {
+            ...inspect(),
+            opacity: Number(getComputedStyle(stage.querySelector(".msg-jump-rail-wrap")).opacity),
+          };
           messages = [];
           render();
           report.textContent = JSON.stringify({
@@ -161,30 +231,188 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
   if (!bundle) throw new Error("Missing browser bundle");
   const styles = await Promise.all(["tokens.css", "styles.css", "claude-theme.css"].map(file => readFile(join(root, "src", file), "utf8")));
   const html = '<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css>' +
-    '<div class="chat-stage" style="width:640px"><div class="canvas-scroll"><div style="flex:0 0 1600px"></div></div>' +
-    '<div id=rail-root></div></div><pre></pre><script type=module src=/app.js></script>';
+    '<div style="width:640px;display:flex;flex-direction:column"><div class="chat-stage"><div class="canvas-scroll">' +
+    '<div class="chat-stream" style="flex:0 0 1600px">' +
+    '<button id=body-action style="align-self:flex-end;margin-top:110px;width:80px;height:200px">Body action</button></div></div>' +
+    '<div id=rail-root></div></div></div><button id=after>Next control</button><pre></pre><script type=module src=/app.js></script>';
   const server = createServer((req, res) => {
     if (req.url === "/app.js") { res.setHeader("Content-Type", "text/javascript"); res.end(bundle.code); }
     else if (req.url === "/style.css") {
       res.setHeader("Content-Type", "text/css");
-      res.end([...styles, ".msg-jump-tooltip { transition: none; }"].join("\n"));
+      res.end(styles.join("\n"));
     }
     else res.end(html);
   });
   const profile = await mkdtemp(join(tmpdir(), "hao-message-jump-"));
+  let browser: ReturnType<typeof spawn> | undefined;
+  let exited: Promise<unknown> | undefined;
+  let socket: WebSocket | undefined;
 
   try {
     await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Missing browser fixture port");
     const args = ["--headless=new", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
-      "--run-all-compositor-stages-before-draw",
-      "--disable-background-networking", "--user-data-dir=" + profile, "--virtual-time-budget=5000"];
+      "--disable-background-networking", "--user-data-dir=" + profile, "--remote-debugging-port=0",
+      "--window-size=1000,840"];
     if (process.getuid?.() === 0) args.push("--no-sandbox");
-    args.push("--dump-dom", "http://127.0.0.1:" + address.port);
-    const { stdout } = await promisify(execFile)(chrome, args, { timeout: 20_000, maxBuffer: 4_000_000, windowsHide: true });
-    const result = JSON.parse(stdout.match(/<pre>([^<]+)<\/pre>/)?.[1] ?? "null");
-    expect(result, "Chromium did not finish the fixture").toBeTruthy();
+    const url = "http://127.0.0.1:" + address.port;
+    browser = spawn(chrome, [...args, url], { stdio: "ignore", windowsHide: true });
+    exited = once(browser, "close");
+    const port = await waitFor(async () => {
+      if (browser?.exitCode !== null) throw new Error("Chromium exited before opening DevTools");
+      const data = await readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
+      return data.split(/\r?\n/)[0] || undefined;
+    }, "Chromium DevTools");
+    const endpoint = await waitFor(async () => {
+      const tabs = await fetch("http://127.0.0.1:" + port + "/json/list").then(res => res.json());
+      return tabs.find((tab: { url: string }) => tab.url === url + "/")?.webSocketDebuggerUrl as string | undefined;
+    }, "the fixture tab");
+    const client = socket = new WebSocket(endpoint);
+    await once(client, "open", { signal: AbortSignal.timeout(5000) });
+    let requestId = 0;
+    function send(method: string, params?: object): Promise<any> {
+      const id = ++requestId;
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          client.removeEventListener("message", receive);
+          reject(new Error("Chromium did not answer " + method));
+        }, 5000);
+        function receive(event: MessageEvent) {
+          const response = JSON.parse(event.data);
+          if (response.id !== id) return;
+          clearTimeout(timeout);
+          client.removeEventListener("message", receive);
+          if (response.error) reject(new Error(JSON.stringify(response.error)));
+          else resolve(response.result);
+        }
+        client.addEventListener("message", receive);
+        client.send(JSON.stringify({ id, method, params }));
+      });
+    }
+    const evaluate = async (expression: string) => {
+      const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, returnByValue: true });
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return result.value;
+    };
+    const state = () => evaluate("railFixture.state()");
+    const points = () => evaluate("railFixture.points()");
+    const mouse = (type: string, point: { x: number; y: number }, options?: object) =>
+      send("Input.dispatchMouseEvent", { type, ...point, ...options });
+    const click = async (point: { x: number; y: number }) => {
+      await mouse("mouseMoved", point);
+      await mouse("mousePressed", point, { button: "left", clickCount: 1 });
+      await mouse("mouseReleased", point, { button: "left", clickCount: 1 });
+    };
+    const tab = async () => {
+      for (const type of ["rawKeyDown", "keyUp"]) {
+        await send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      }
+    };
+    const visible = (opacity: number) => waitFor(async () => {
+      const current = await state();
+      return current.opacity === opacity ? current : undefined;
+    }, "opacity " + opacity);
+    await waitFor(() => evaluate("window.railFixture && true"), "the mounted jump rail");
+
+    await evaluate("railFixture.size(320, 440, 1.25)");
+    let p = await points();
+    expect(await state()).toMatchObject({ opacity: 0, railHit: false, tooltipVisible: false });
+    await click(p.body);
+    expect(await state()).toMatchObject({ opacity: 0, bodyClicks: 1, jumps: [] });
+    await mouse("mousePressed", p.body, { button: "left", buttons: 1, clickCount: 1 });
+    await mouse("mouseMoved", { x: p.body.x - 18, y: p.body.y + 20 }, { button: "left", buttons: 1 });
+    await mouse("mouseMoved", { x: p.rail.x, y: p.body.y + 20 }, { button: "left", buttons: 1 });
+    expect(await state()).toMatchObject({ opacity: 0, bodyDrags: 1 });
+    await mouse("mouseReleased", { x: p.rail.x, y: p.body.y + 20 }, { button: "left", clickCount: 1 });
+    await mouse("mouseWheel", p.body, { deltaX: 0, deltaY: 40 });
+    await waitFor(async () => (await state()).chatScroll > 0 || undefined, "chat wheel scrolling");
+    await evaluate("document.querySelector('.canvas-scroll').scrollTop = 0");
+
+    await mouse("mouseMoved", p.gutter);
+    expect(await visible(1)).toMatchObject({ railHit: true });
+    await mouse("mouseMoved", p.rail);
+    await waitFor(async () => (await state()).tooltipVisible || undefined, "the pointer preview");
+    p = await points();
+    await mouse("mouseMoved", p.gap);
+    await mouse("mouseMoved", p.tip);
+    expect(await state()).toMatchObject({ opacity: 1, tooltipVisible: true });
+    expect(await evaluate("railFixture.points().tip.x > document.querySelector('.chat-stage').getBoundingClientRect().left")).toBe(true);
+    await mouse("mouseMoved", p.center);
+    expect(await state()).toMatchObject({ opacity: 1, railHit: false, tooltipVisible: false, delay: "0.18s" });
+    await mouse("mouseMoved", p.rail);
+    expect(await visible(1)).toMatchObject({ railHit: true });
+    await click(p.rail);
+    expect((await state()).jumps).toHaveLength(1);
+    await mouse("mouseMoved", p.outside);
+    expect(await visible(0)).toMatchObject({ railHit: false, tooltipVisible: false });
+
+    await click(p.body);
+    await tab();
+    expect(await visible(1)).toMatchObject({ focused: true, activeFocus: true, railHit: true, tooltipVisible: true });
+    await mouse("mouseMoved", p.edge);
+    await mouse("mouseMoved", p.center);
+    expect(await state()).toMatchObject({ opacity: 1, focused: true });
+    await tab();
+    expect(await visible(0)).toMatchObject({ focused: false, railHit: false, tooltipVisible: false });
+    expect(await evaluate("document.activeElement.id")).toBe("after");
+
+    await mouse("mouseMoved", p.edge);
+    await visible(1);
+    await evaluate("window.dispatchEvent(new Event('blur'))");
+    await visible(0);
+    await evaluate("window.dispatchEvent(new Event('focus'))");
+    expect(await state()).toMatchObject({ opacity: 0, railHit: false });
+
+    await evaluate("railFixture.size(640, 300)");
+    p = await points();
+    await mouse("mouseMoved", p.rail);
+    await visible(1);
+    await evaluate("document.querySelector('.msg-jump-rail').scrollTop = 0");
+    await mouse("mouseWheel", p.rail, { deltaX: 0, deltaY: 90 });
+    await waitFor(async () => (await state()).railScroll > 0 || undefined, "the independent rail scroll");
+    await mouse("mouseWheel", p.rail, { deltaX: 0, deltaY: 120 });
+    await delay(150);
+    expect((await state()).chatScroll).toBe(0);
+    await mouse("mouseMoved", p.center);
+    await visible(0);
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await mouse("mouseMoved", p.edge);
+    expect(await visible(1)).toMatchObject({ duration: "1e-05s" });
+    await mouse("mouseMoved", p.center);
+    await visible(0);
+
+    await send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    const touch = (type: string, point?: { x: number; y: number }) =>
+      send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
+    await touch("touchStart", { x: p.edge.x, y: p.edge.y + 80 });
+    await touch("touchMove", p.edge);
+    await touch("touchEnd");
+    expect(await state()).toMatchObject({ opacity: 0, railHit: false });
+    expect((await state()).chatScroll).toBeGreaterThan(0);
+    // Chromium can consume a tap that only stops an inertial scroll.
+    await delay(500);
+    await touch("touchStart", p.edge);
+    await touch("touchEnd");
+    expect(await visible(1)).toMatchObject({ railHit: true });
+    await touch("touchStart", p.rail);
+    await touch("touchEnd");
+    expect(await visible(0)).toMatchObject({ railHit: false });
+    expect((await state()).jumps).toHaveLength(2);
+    await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await send("Emulation.setEmulatedMedia", { features: [] });
+    // Start the history checks in a fresh document after changing device emulation.
+    await send("Page.navigate", { url: url + "/?history" });
+    await waitFor(() => evaluate("location.search === '?history' && window.runHistoryChecks ? true : undefined"), "the history fixture");
+    p = await points();
+    await click(p.body);
+    await tab();
+    await evaluate("window.runHistoryChecks()");
+    const report = await waitFor(async () => {
+      const value = await evaluate("document.querySelector('pre').textContent");
+      return value && !value.includes("Waiting for") ? value : undefined;
+    }, "the history check result");
+    const result = JSON.parse(report);
     expect(result.error).toBeUndefined();
     expect(result.initial).toMatchObject({ count: 12, scrollable: false, activeVisible: true, tabStops: 1 });
     expect(result.initial.activeLabel).toBe("\u8df3\u8f6c\u5230\u7b2c 9 \u6761\u6d88\u606f");
@@ -193,6 +421,7 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
       expect(page.railHeight).toBeLessThanOrEqual(396);
     }
     expect(result.shortPane).toMatchObject({ count: 1212, activeVisible: true, activeLabel: "Jump to message 1,209" });
+    expect(result.shortPane.stageHeight).toBe(180);
     expect(result.shortPane.railHeight).toBeLessThanOrEqual(119);
     expect(result.afterActiveChange).toMatchObject({ activeVisible: true, activeLabel: "Jump to message 771" });
     expect(result.scrollAfterRefresh).toBe(0);
@@ -205,9 +434,16 @@ it("keeps the message jump rail usable after repeatedly prepending history", asy
     expect(result.chatScrollTop).toBe(140);
     expect(result.tooltipBackground).toBe("rgb(36, 35, 33)");
     expect(result.tooltipText).toBe("rgb(250, 249, 245)");
-    expect(result.nextConversation).toMatchObject({ count: 1, activeVisible: true, activeLabel: "Jump to message 1", tabStops: 1 });
+    expect(result.nextConversation).toMatchObject({ count: 1, activeVisible: true, activeLabel: "Jump to message 1", tabStops: 1, opacity: 0 });
     expect(result.emptyConversation).toBe(true);
   } finally {
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ id: 0, method: "Browser.close" }));
+      await Promise.race([exited, delay(2000)]);
+    }
+    socket?.close();
+    if (browser && browser.exitCode === null && browser.signalCode === null) browser.kill();
+    await exited;
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true }).catch(() => {});
   }
