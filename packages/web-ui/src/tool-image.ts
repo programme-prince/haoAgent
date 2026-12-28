@@ -8,17 +8,20 @@
  * the data-dir bot tree, the group tree, and the active session workspace.
  */
 import { isImagePath } from "./attachment-utils.js";
+import { getBotFileRawUrl, getChannelFileRawUrl } from "./api.js";
 
 export interface ToolImageRoots {
   botsDir?: string;
   groupsDir?: string;
   channelId?: string;
   workspace?: string;
+  remoteWorkspace?: boolean;
 }
 
 export interface ToolImageTarget {
   /** Raw URL that streams the image bytes. */
   url: string;
+  remote?: boolean;
   /** File name used for the preview caption and lightbox. */
   name: string;
   /** Path as written by the tool call. */
@@ -66,14 +69,6 @@ function relativeTo(root: string, path: string): string {
   return path.slice(root.length + 1);
 }
 
-function rawUrl(kind: "bots" | "channels", id: string, relPath: string, workspace = false): string {
-  const base = (typeof window !== "undefined" && (window as unknown as { __HAOAGENT_API__?: string }).__HAOAGENT_API__) ||
-    "http://127.0.0.1:18790";
-  const root = base.replace(/\/+$/, "");
-  const query = `path=${encodeURIComponent(relPath)}${workspace ? "&scope=workspace" : ""}`;
-  return `${root}/api/v1/${kind}/${encodeURIComponent(id)}/file/raw?${query}`;
-}
-
 /**
  * Map an absolute tool-call path to a servable image URL.
  * Returns undefined when the path is not an image or lies outside every known root.
@@ -93,7 +88,7 @@ export function resolveToolImage(rawPath: string | undefined, roots: ToolImageRo
   if (botRel) {
     const [botId, ...rest] = botRel.split("/");
     if (botId && rest.length > 0) {
-      return { url: rawUrl("bots", botId, rest.join("/")), name, path };
+      return { url: getBotFileRawUrl(botId, rest.join("/")), name, path };
     }
   }
 
@@ -102,14 +97,20 @@ export function resolveToolImage(rawPath: string | undefined, roots: ToolImageRo
   if (groupRel) {
     const [groupId, ...rest] = groupRel.split("/");
     if (groupId && rest.length > 0) {
-      return { url: rawUrl("channels", groupId, rest.join("/")), name, path };
+      const groupScope = roots.remoteWorkspace && groupId === roots.channelId ? "group" : undefined;
+      return { url: getChannelFileRawUrl(groupId, rest.join("/"), groupScope), name, path };
     }
   }
 
   // The active session workspace (project checkout or bound folder).
   const workspaceRel = relativeTo(normalizeRoot(roots.workspace), path);
   if (workspaceRel && roots.channelId) {
-    return { url: rawUrl("channels", roots.channelId, workspaceRel, true), name, path };
+    return {
+      url: getChannelFileRawUrl(roots.channelId, workspaceRel, "workspace"),
+      name,
+      path,
+      ...(roots.remoteWorkspace ? { remote: true } : {}),
+    };
   }
 
   return undefined;

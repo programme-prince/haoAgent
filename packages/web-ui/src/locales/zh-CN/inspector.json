@@ -93,8 +93,10 @@
     "tokens_one": "{{count}} Token",
     "tokens_other": "{{count}} Token"
   },
+  "filePreview": {
+    "readFailed": "读取文件失败。请检查连接后重试。"
+  },
   "documentPreview": {
-    "readFailed": "读取失败",
     "emptyDoc": "文档为空",
     "previewError": "无法预览此文件，请检查文件是否损坏或加密，或使用本地应用打开。",
     "loading": "正在读取 {{name}}…",

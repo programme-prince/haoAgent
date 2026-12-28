@@ -50,7 +50,7 @@ export const WORKSPACE_TABS_STORAGE_KEY = "haoagent:workspaceTabs";
 
 export interface PersistedWorkspaceFileTab {
   tabId: string;
-  scope?: "bot" | "channel" | "workspace" | "git-changes";
+  scope?: "bot" | "channel" | "workspace" | "group-attachment" | "git-changes";
   botId: string;
   botName: string;
   channelId?: string;
@@ -81,8 +81,8 @@ const EMPTY_WORKSPACE_TABS: PersistedWorkspaceTabsState = {
   activeFileTabId: "",
 };
 
-function isValidFileScope(value: unknown): value is "bot" | "channel" | "workspace" | "git-changes" {
-  return value === "bot" || value === "channel" || value === "workspace" || value === "git-changes";
+function isValidFileScope(value: unknown): value is PersistedWorkspaceFileTab["scope"] {
+  return value === "bot" || value === "channel" || value === "workspace" || value === "group-attachment" || value === "git-changes";
 }
 
 function parsePersistedGitChanges(
@@ -198,7 +198,7 @@ export function reconcileWorkspaceTabs(
       : openTabIds[openTabIds.length - 1] ?? "";
 
   const openFileTabs = state.openFileTabs.filter((tab) => {
-    if (tab.scope === "channel" || tab.scope === "workspace" || tab.scope === "git-changes") {
+    if (tab.scope === "channel" || tab.scope === "workspace" || tab.scope === "group-attachment" || tab.scope === "git-changes") {
       return Boolean(tab.channelId && validChannelIds.has(tab.channelId));
     }
     return Boolean(tab.botId && validBotIds.has(tab.botId));
