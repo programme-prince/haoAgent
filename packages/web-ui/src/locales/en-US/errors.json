@@ -220,6 +220,8 @@
     "remoteFilesDesktopOnly": "Manage remote project files from the main desktop window",
     "remoteFilesReadDesktopOnly": "Access remote project files from the main desktop window",
     "remotePreviewReadFailed": "Unable to read the remote file. Check the SSH connection, whether the file exists, and its read permissions.",
+    "remoteDownloadFailed": "Remote file download failed: {{detail}}",
+    "remoteDownloadNameInvalid": "The remote file name is unsafe, download rejected",
     "previewNotAFile": "Only regular files can be previewed.",
     "workspaceRequired": "Please specify a session workspace",
     "workspaceReadOnly": "The current session workspace is read-only",
