@@ -4,6 +4,7 @@ import { localizeDaemonError } from "./i18n/daemon-compat.js";
 import { tr } from "./i18n/tr.js";
 import type {
   AgentHistoryList,
+  AgentHistoryLocation,
   AgentHistoryScan,
   AgentHistoryScope,
   AgentHistoryTranscript,
@@ -432,17 +433,26 @@ export const api = {
     request<{ scan: AgentHistoryScan }>(`/api/v1/projects/${encodeURIComponent(projectId)}/agent-history/scan`, {
       method: "POST", body: JSON.stringify(input), signal,
     }),
-  agentHistoryMessages: (sessionId: string, signal: AbortSignal, before?: number) => {
+  agentHistoryMessages: (sessionId: string, signal: AbortSignal, before?: number, location?: AgentHistoryLocation) => {
     const params = new URLSearchParams({ limit: "40" });
     if (before !== undefined) params.set("before", String(before));
+    if (location) {
+      params.set("projectId", location.projectId);
+      if (location.scope) params.set("scope", location.scope);
+      if (location.worktreePath) params.set("worktreePath", location.worktreePath);
+    }
     return request<AgentHistoryTranscript>(`/api/v1/agent-history/${encodeURIComponent(sessionId)}/messages?${params}`, { signal });
   },
   restoreAgentHistory: (sessionId: string, input: { projectId: string; botId: string; worktreePath?: string }, signal: AbortSignal) =>
     request<{ channel: ChannelRecord }>(`/api/v1/agent-history/${encodeURIComponent(sessionId)}/restore`, {
       method: "POST", body: JSON.stringify(input), signal,
     }),
-  clearAgentHistoryCache: (sessionId: string, signal: AbortSignal) =>
-    request<unknown>(`/api/v1/agent-history/cache/${encodeURIComponent(sessionId)}`, { method: "DELETE", signal }),
+  clearAgentHistoryCache: (sessionId: string, signal: AbortSignal, { projectId, scope, worktreePath }: AgentHistoryLocation) => {
+    const params = new URLSearchParams({ projectId });
+    if (scope) params.set("scope", scope);
+    if (worktreePath) params.set("worktreePath", worktreePath);
+    return request<unknown>(`/api/v1/agent-history/cache/${encodeURIComponent(sessionId)}?${params}`, { method: "DELETE", signal });
+  },
   searchMessages: (input: MessageSearch, signal: AbortSignal) => request<{ hits: MessageHit[]; more: boolean }>("/api/v1/messages/search", {
     method: "POST", body: JSON.stringify(input), signal,
   }),

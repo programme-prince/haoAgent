@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { addAbortListener } from "node:events";
+import { posix } from "node:path";
+import type { ProcessTransport } from "@haoagent/runtime";
 import type {
   AgentHistoryRemoteStatus,
   AgentHistoryScan,
@@ -6,6 +9,12 @@ import type {
   ExternalAgentSessionRecord,
 } from "@haoagent/shared";
 import type { RemoteShellExecResult } from "../core/ssh/ssh-exec-transport.js";
+import { readRemoteJsonlMetadata, type JsonlHistoryAgent } from "./sources.js";
+import {
+  REMOTE_HISTORY_FINGERPRINT_SCRIPT, REMOTE_HISTORY_METADATA_SCRIPT, REMOTE_HISTORY_PROGRAM, REMOTE_TRANSCRIPT_LIMIT_MIB,
+} from "./remote-history-script.js";
+
+export { REMOTE_HISTORY_FINGERPRINT_SCRIPT, REMOTE_HISTORY_METADATA_SCRIPT, REMOTE_TRANSCRIPT_LIMIT_MIB };
 
 export interface RemoteHistoryGateway {
   execCommand(
@@ -14,13 +23,22 @@ export interface RemoteHistoryGateway {
     command: string,
     options?: { timeoutMs?: number; maxBuffer?: number },
   ): Promise<RemoteShellExecResult>;
+  execGit?(hostId: string, cwd: string, args: readonly string[]): Promise<string>;
+  createProcessTransport?(hostId: string): Promise<ProcessTransport>;
   getHostState?(hostId: string): { state?: string; error?: string } | undefined;
 }
 
-export interface RemoteHostHistoryCache {
-  hostId: string;
+interface RemoteHistorySource {
+  agent: JsonlHistoryAgent;
+  path: string;
+  revision: string;
+}
+
+interface RemoteHostHistoryCache {
   fingerprint: string;
+  cacheable: boolean;
   sessions: ExternalAgentSessionRecord[];
+  sources: Map<string, RemoteHistorySource>;
   scan: AgentHistoryScan;
   cachedAt: string;
 }
@@ -43,49 +61,14 @@ const VALID_REMOTE_AGENTS: ReadonlySet<ExternalAgentName> = new Set([
   "antigravity",
 ]);
 
-/**
- * Fixed, read-only POSIX shell script that emits a lightweight fingerprint
- * of known agent session files on the remote host without reading file bodies.
- * Honors remote environment variables (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, etc.).
- */
-export const REMOTE_HISTORY_FINGERPRINT_SCRIPT = [
-  'set +e',
-  'emit_stat() {',
-  '  _agent="$1"; _file="$2"',
-  '  [ -f "$_file" ] && [ -r "$_file" ] || return 0',
-  '  _meta=$(stat -c "%Y:%s" "$_file" 2>/dev/null || stat -f "%m:%z" "$_file" 2>/dev/null || echo "0:0")',
-  '  printf "%s\\t%s\\t%s\\n" "$_agent" "$_meta" "$_file"',
-  '}',
-  'for _f in "${CODEX_HOME:-$HOME/.codex}"/sessions/*/*/*/*.jsonl; do emit_stat codex "$_f"; done 2>/dev/null | head -n 400',
-  'for _f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/*.jsonl; do emit_stat claude "$_f"; done 2>/dev/null | head -n 400',
-  'for _f in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"/sessions/*/*.jsonl; do emit_stat pi "$_f"; done 2>/dev/null | head -n 400',
-  'for _f in "${DSH_HOME:-$HOME/.dsh}"/sessions/*/*.jsonl "${DSH_HOME:-$HOME/.dsh}"/sessions/*.jsonl; do emit_stat dsh "$_f"; done 2>/dev/null | head -n 400',
-  'for _f in "${XDG_DATA_HOME:-$HOME/.local/share}"/opencode/opencode.db; do emit_stat opencode "$_f"; done 2>/dev/null | head -n 20',
-  'exit 0',
-].join("\n");
+const TRANSCRIPT_LIMIT_BYTES = REMOTE_TRANSCRIPT_LIMIT_MIB * 1024 * 1024;
+const TRANSCRIPT_TIMEOUT_MS = 20_000;
 
-/**
- * Fixed, read-only script that collects minimal session metadata (never full transcripts)
- * from remote JSONL history files. Output is newline-delimited TSV:
- *   agent \t session_id \t cwd \t mtime_epoch \t line_count \t first_line_b64
- * Only runs when the remote fingerprint changed.
- */
-export const REMOTE_HISTORY_METADATA_SCRIPT = [
-  'set +e',
-  'emit_meta() {',
-  '  _agent="$1"; _file="$2"',
-  '  [ -f "$_file" ] && [ -r "$_file" ] || return 0',
-  '  _mtime=$(stat -c "%Y" "$_file" 2>/dev/null || stat -f "%m" "$_file" 2>/dev/null || echo "0")',
-  '  _lines=$(wc -l < "$_file" 2>/dev/null | tr -d " " || echo "0")',
-  '  _head=$(head -n 20 "$_file" 2>/dev/null | head -c 16384 | base64 2>/dev/null | tr -d "\\n\\r")',
-  '  printf "%s\\t%s\\t%s\\t%s\\t%s\\n" "$_agent" "$_mtime" "$_lines" "$_file" "$_head"',
-  '}',
-  'for _f in "${CODEX_HOME:-$HOME/.codex}"/sessions/*/*/*/*.jsonl; do emit_meta codex "$_f"; done 2>/dev/null | head -n 200',
-  'for _f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/*.jsonl; do emit_meta claude "$_f"; done 2>/dev/null | head -n 200',
-  'for _f in "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"/sessions/*/*.jsonl; do emit_meta pi "$_f"; done 2>/dev/null | head -n 200',
-  'for _f in "${DSH_HOME:-$HOME/.dsh}"/sessions/*/*.jsonl "${DSH_HOME:-$HOME/.dsh}"/sessions/*.jsonl; do emit_meta dsh "$_f"; done 2>/dev/null | head -n 200',
-  'exit 0',
-].join("\n");
+export class RemoteTranscriptError extends Error {
+  constructor(readonly reason: "unavailable" | "offline" | "missing" | "tooLarge" | "unreadable" | "readerUnavailable") {
+    super(reason);
+  }
+}
 
 function isOfflineError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error ?? "");
@@ -98,146 +81,159 @@ function remoteSessionId(hostId: string, agent: ExternalAgentName, providerSessi
   return "ahs_" + createHash("sha256").update(JSON.stringify(["remote", hostId, agent, providerSessionId])).digest("hex");
 }
 
-function parseJsonlSnippet(agent: ExternalAgentName, filePath: string, snippet: string): {
-  providerSessionId: string;
-  cwd?: string;
-  title?: string;
-  firstPrompt?: string;
-} {
-  const baseName = filePath.split("/").pop() ?? filePath;
-  const fallbackId = baseName.replace(/\.jsonl$/i, "").replace(/^rollout-/, "");
-  let providerSessionId = fallbackId;
-  let cwd: string | undefined;
-  let firstPrompt: string | undefined;
-  let title: string | undefined;
-
-  for (const line of snippet.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("{")) continue;
-    let obj: Record<string, unknown>;
-    try {
-      obj = JSON.parse(trimmed) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    const payload = obj.payload && typeof obj.payload === "object" ? (obj.payload as Record<string, unknown>) : undefined;
-    if (agent === "codex" && obj.type === "session_meta" && payload) {
-      if (typeof payload.id === "string" && payload.id.trim()) providerSessionId = payload.id.trim();
-      if (typeof payload.cwd === "string" && payload.cwd.trim()) cwd = payload.cwd.trim();
-    } else if (agent === "claude") {
-      if (typeof obj.sessionId === "string" && obj.sessionId.trim()) providerSessionId = obj.sessionId.trim();
-      if (typeof obj.cwd === "string" && obj.cwd.trim()) cwd = obj.cwd.trim();
-    } else {
-      if (typeof obj.sessionId === "string" && obj.sessionId.trim()) providerSessionId = obj.sessionId.trim();
-      if (typeof obj.id === "string" && obj.id.trim() && providerSessionId === fallbackId) providerSessionId = obj.id.trim();
-      if (typeof obj.cwd === "string" && obj.cwd.trim()) cwd = obj.cwd.trim();
-    }
-    if (!firstPrompt) {
-      const candidate = extractUserPrompt(obj, payload);
-      if (candidate) {
-        firstPrompt = candidate.slice(0, 600);
-        title = candidate.slice(0, 120);
-      }
-    }
-  }
-  return { providerSessionId, cwd, title, firstPrompt };
-}
-
-function extractUserPrompt(obj: Record<string, unknown>, payload?: Record<string, unknown>): string | undefined {
-  const source = payload ?? obj;
-  if (source.role === "user") {
-    if (typeof source.content === "string" && source.content.trim()) return source.content.trim();
-    if (Array.isArray(source.content)) {
-      for (const block of source.content) {
-        if (block && typeof block === "object") {
-          const b = block as Record<string, unknown>;
-          if (typeof b.text === "string" && b.text.trim()) return b.text.trim();
-        }
-      }
-    }
-  }
-  if (obj.type === "user" && obj.message && typeof obj.message === "object") {
-    const msg = obj.message as Record<string, unknown>;
-    if (typeof msg.content === "string" && msg.content.trim()) return msg.content.trim();
-  }
-  return undefined;
-}
-
-export function parseRemoteMetadataOutput(
+function parseRemoteMetadataOutput(
   hostId: string,
   stdout: string,
-  projectId?: string,
-): { sessions: ExternalAgentSessionRecord[]; filesSeen: number; errors: number } {
+  canReadTranscript: boolean,
+) {
   const sessions: ExternalAgentSessionRecord[] = [];
+  const sources = new Map<string, RemoteHistorySource>();
   const seen = new Set<string>();
   let filesSeen = 0;
   let errors = 0;
 
   for (const rawLine of stdout.split(/\r?\n/)) {
-    if (!rawLine.trim()) continue;
+    if (!rawLine.trim() || rawLine === "done") continue;
     const parts = rawLine.split("\t");
-    if (parts.length < 4) {
+    if (parts.length !== 5) {
       errors += 1;
       continue;
     }
-    const [agentRaw, mtimeRaw, linesRaw, filePath, headB64 = ""] = parts;
+    const [agentRaw, mtimeRaw, pathB64, revision, headB64] = parts;
     if (!VALID_REMOTE_AGENTS.has(agentRaw as ExternalAgentName)) continue;
     const agent = agentRaw as ExternalAgentName;
     filesSeen += 1;
-    let snippet = "";
-    if (headB64) {
-      try {
-        snippet = Buffer.from(headB64, "base64").toString("utf8");
-      } catch {
-        errors += 1;
-        continue;
-      }
+    const encodedPath = Buffer.from(pathB64, "base64");
+    const filePath = encodedPath.toString("utf8");
+    if (encodedPath.length > 4096 || !encodedPath.equals(Buffer.from(filePath)) || !filePath.startsWith("/")
+      || posix.normalize(filePath) !== filePath || /[\x00-\x1f\x7f]/.test(filePath)) {
+      errors += 1;
+      continue;
     }
-    const parsed = parseJsonlSnippet(agent, filePath, snippet);
-    const id = remoteSessionId(hostId, agent, parsed.providerSessionId);
+    const basename = posix.parse(filePath).name;
+    const snippet = Buffer.from(headB64, "base64");
+    const source = agent !== "opencode" && agent !== "antigravity" && filePath.endsWith(".jsonl") && /^\d+:\d+:\d+:-?\d+:-?\d+$/.test(revision)
+      ? { agent, path: filePath, revision }
+      : undefined;
+    const parsed = source ? readRemoteJsonlMetadata(source.agent, basename, snippet) : undefined;
+    const providerSessionId = parsed?.providerSessionId ?? basename;
+    if (!providerSessionId) {
+      errors++;
+      continue;
+    }
+    const id = remoteSessionId(hostId, agent, providerSessionId);
     if (seen.has(id)) continue;
     seen.add(id);
-    const mtimeSec = Number(mtimeRaw);
-    const updatedAt = Number.isFinite(mtimeSec) && mtimeSec > 0
-      ? new Date(mtimeSec * 1000).toISOString()
-      : new Date(0).toISOString();
-    const messageCount = Math.max(0, Number.parseInt(linesRaw, 10) || 0);
+    const mtime = new Date(Number(mtimeRaw) * 1000);
+    const updatedAt = Number.isNaN(mtime.getTime()) ? new Date(0).toISOString() : mtime.toISOString();
+    if (source && canReadTranscript) sources.set(id, source);
     sessions.push({
       id,
       agent,
-      providerSessionId: parsed.providerSessionId,
-      title: parsed.title || parsed.providerSessionId,
-      firstPrompt: parsed.firstPrompt,
-      cwd: parsed.cwd,
-      projectId,
+      providerSessionId,
+      title: parsed?.title ?? providerSessionId,
+      firstPrompt: parsed?.firstPrompt,
+      cwd: parsed?.cwd,
       updatedAt,
-      messageCount,
       sourceState: "indexed",
-      // Remote sessions stay metadata-only / read-only until resumed over SSH CLI.
       supportsNativeResume: false,
-      transcriptAvailable: false,
+      transcriptAvailable: sources.has(id),
       sourceKind: "remote",
       remote: true,
     });
   }
   sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
-  return { sessions, filesSeen, errors };
+  return { sessions, sources, filesSeen, errors };
 }
 
 export class RemoteHistoryScanner {
   private readonly cache = new Map<string, RemoteHostHistoryCache>();
+  private readonly scans = new Map<string, { generation: object; force: boolean; result: Promise<RemoteScanResult> }>();
 
   constructor(private readonly gateway: RemoteHistoryGateway) {}
 
-  getCache(hostId: string): RemoteHostHistoryCache | undefined {
-    return this.cache.get(hostId);
+  find(hostId: string, sessionId: string): ExternalAgentSessionRecord | undefined {
+    return this.cache.get(hostId)?.sessions.find(session => session.id === sessionId);
   }
 
   invalidate(hostId: string): void {
     this.cache.delete(hostId);
+    this.scans.delete(hostId);
   }
 
-  async scan(hostId: string, projectId?: string, options: { force?: boolean } = {}): Promise<RemoteScanResult> {
+  scan(hostId: string, options: { force?: boolean } = {}): Promise<RemoteScanResult> {
+    const active = this.scans.get(hostId);
+    const force = Boolean(options.force);
+    if (active && (!force || active.force)) return active.result;
+    const generation = active?.generation ?? {};
+    const result: Promise<RemoteScanResult> = Promise.resolve(active?.result)
+      .then(() => this.scanHost(hostId, force, () => this.scans.get(hostId)?.generation === generation))
+      .finally(() => {
+        if (this.scans.get(hostId)?.result === result) this.scans.delete(hostId);
+      });
+    this.scans.set(hostId, { generation, force, result });
+    return result;
+  }
+
+  async readTranscript(hostId: string, sessionId: string, shutdown?: AbortSignal) {
+    const source = this.cache.get(hostId)?.sources.get(sessionId);
+    if (!source || !this.gateway.createProcessTransport) throw new RemoteTranscriptError("unavailable");
+    const timeout = AbortSignal.timeout(TRANSCRIPT_TIMEOUT_MS);
+    const signal = shutdown ? AbortSignal.any([timeout, shutdown]) : timeout;
+    let abort: ReturnType<typeof addAbortListener> | undefined;
+    try {
+      signal.throwIfAborted();
+      const cancelled = new Promise<never>((_, reject) => {
+        abort = addAbortListener(signal, () => reject(new RemoteTranscriptError("unreadable")));
+      });
+      const transport = await Promise.race([this.gateway.createProcessTransport(hostId), cancelled]);
+      signal.throwIfAborted();
+      const child = transport.spawn({ command: "python3", args: ["-I", "-c", REMOTE_HISTORY_PROGRAM, "read"], cwd: "/", signal });
+      const closed = new Promise<number | null>((resolve, reject) => {
+        child.once("close", resolve);
+        child.once("error", reject);
+        child.stdin.once("error", reject);
+      });
+      child.stderr.resume();
+      child.stdin.end(JSON.stringify([source.path, source.revision]));
+      const collect = async () => {
+        const chunks: Buffer[] = [];
+        let length = 0;
+        for await (const chunk of child.stdout) {
+          length += chunk.length;
+          if (length > TRANSCRIPT_LIMIT_BYTES + 4) throw new RemoteTranscriptError("tooLarge");
+          chunks.push(chunk);
+        }
+        return Buffer.concat(chunks, length);
+      };
+      try {
+        const [exitCode, content] = await Promise.race([Promise.all([closed, collect()]), cancelled]);
+        if (exitCode === 74) throw new RemoteTranscriptError("missing");
+        if (exitCode === 75) throw new RemoteTranscriptError("tooLarge");
+        if (exitCode === 76 || exitCode === 127) throw new RemoteTranscriptError("readerUnavailable");
+        const current = this.cache.get(hostId)?.sources.get(sessionId);
+        if (exitCode !== 0 || content.length < 4 || content.readUInt32BE(0) !== content.length - 4) {
+          throw new RemoteTranscriptError("unreadable");
+        }
+        if (current?.revision !== source.revision || current.path !== source.path) throw new RemoteTranscriptError("missing");
+        return { agent: source.agent, basename: posix.parse(source.path).name, content: content.subarray(4) };
+      } finally {
+        if (child.exitCode === null) child.kill("SIGKILL");
+      }
+    } catch (error) {
+      if (error instanceof RemoteTranscriptError) throw error;
+      throw new RemoteTranscriptError(this.isOffline(hostId, error) ? "offline" : "unreadable");
+    } finally {
+      abort?.[Symbol.dispose]();
+    }
+  }
+
+  private isOffline(hostId: string, error: unknown) {
+    const state = this.gateway.getHostState?.(hostId)?.state;
+    return isOfflineError(error) || Boolean(state && state !== "connected");
+  }
+
+  private async scanHost(hostId: string, force: boolean, isCurrent: () => boolean): Promise<RemoteScanResult> {
     let fpResult: RemoteShellExecResult;
     try {
       fpResult = await this.gateway.execCommand(hostId, "/", REMOTE_HISTORY_FINGERPRINT_SCRIPT, {
@@ -245,8 +241,9 @@ export class RemoteHistoryScanner {
         maxBuffer: 512 * 1024,
       });
     } catch (error) {
+      if (isCurrent()) this.cache.delete(hostId);
       const host = this.gateway.getHostState?.(hostId);
-      const offline = isOfflineError(error) || Boolean(host?.state && host.state !== "connected");
+      const offline = this.isOffline(hostId, error);
       return {
         status: offline ? "host_offline" : "error",
         sessions: [],
@@ -257,21 +254,22 @@ export class RemoteHistoryScanner {
     }
     const hostInfo = this.gateway.getHostState?.(hostId);
 
-    if (fpResult.exitCode !== 0 && !fpResult.stdout) {
-      const errText = fpResult.stderr || `exit ${fpResult.exitCode}`;
-      const offline = isOfflineError(errText);
+    if (fpResult.exitCode !== 0 || (!fpResult.truncated && !fpResult.stdout.endsWith("done\n"))) {
+      if (isCurrent()) this.cache.delete(hostId);
+      const errText = fpResult.stderr || (fpResult.exitCode ? `exit ${fpResult.exitCode}` : "Incomplete history scan");
+      const offline = this.isOffline(hostId, errText);
       return {
-        status: offline ? "host_offline" : "error",
+        status: fpResult.exitCode === 76 ? "reader_unavailable" : offline ? "host_offline" : "error",
         sessions: [],
         scan: { status: "partial", filesSeen: 0, sessionsSeen: 0, errors: 1, remoteOffline: offline },
         hostState: hostInfo?.state,
-        hostError: errText,
+        hostError: fpResult.exitCode === 76 ? undefined : errText,
       };
     }
 
     const fingerprint = createHash("sha256").update(fpResult.stdout).digest("hex");
     const existing = this.cache.get(hostId);
-    if (!options.force && existing && existing.fingerprint === fingerprint) {
+    if (!force && !fpResult.truncated && existing?.cacheable && existing.fingerprint === fingerprint) {
       return {
         status: "available",
         sessions: existing.sessions,
@@ -285,43 +283,49 @@ export class RemoteHistoryScanner {
     try {
       metaResult = await this.gateway.execCommand(hostId, "/", REMOTE_HISTORY_METADATA_SCRIPT, {
         timeoutMs: 15_000,
-        maxBuffer: 4 * 1024 * 1024,
+        maxBuffer: 1024 * 1024,
       });
     } catch (error) {
+      if (isCurrent()) this.cache.delete(hostId);
+      const offline = this.isOffline(hostId, error);
       return {
-        status: isOfflineError(error) ? "host_offline" : "error",
-        sessions: existing?.sessions ?? [],
-        scan: { status: "partial", filesSeen: 0, sessionsSeen: existing?.sessions.length ?? 0, errors: 1, remoteOffline: isOfflineError(error) },
+        status: offline ? "host_offline" : "error",
+        sessions: [],
+        scan: { status: "partial", filesSeen: 0, sessionsSeen: 0, errors: 1, remoteOffline: offline },
         hostState: hostInfo?.state,
         hostError: error instanceof Error ? error.message : String(error),
       };
     }
 
-    if (metaResult.exitCode !== 0 && !metaResult.stdout) {
-      const errText = metaResult.stderr || `exit ${metaResult.exitCode}`;
-      const offline = isOfflineError(errText);
+    if (metaResult.exitCode !== 0 || (!metaResult.truncated && !metaResult.stdout.endsWith("done\n"))) {
+      if (isCurrent()) this.cache.delete(hostId);
+      const errText = metaResult.stderr || (metaResult.exitCode ? `exit ${metaResult.exitCode}` : "Incomplete history scan");
+      const offline = this.isOffline(hostId, errText);
       return {
-        status: offline ? "host_offline" : "error",
-        sessions: existing?.sessions ?? [],
-        scan: { status: "partial", filesSeen: 0, sessionsSeen: existing?.sessions.length ?? 0, errors: 1, remoteOffline: offline },
+        status: metaResult.exitCode === 76 ? "reader_unavailable" : offline ? "host_offline" : "error",
+        sessions: [],
+        scan: { status: "partial", filesSeen: 0, sessionsSeen: 0, errors: 1, remoteOffline: offline },
         hostState: hostInfo?.state,
-        hostError: errText,
+        hostError: metaResult.exitCode === 76 ? undefined : errText,
       };
     }
 
-    const parsed = parseRemoteMetadataOutput(hostId, metaResult.stdout, projectId);
+    const stdout = metaResult.truncated ? metaResult.stdout.slice(0, metaResult.stdout.lastIndexOf("\n") + 1) : metaResult.stdout;
+    const parsed = parseRemoteMetadataOutput(hostId, stdout, Boolean(this.gateway.createProcessTransport));
+    const errors = parsed.errors + Number(metaResult.truncated || fpResult.truncated);
     const finishedAt = new Date().toISOString();
     const scan: AgentHistoryScan = {
-      status: parsed.errors > 0 ? "partial" : "finished",
+      status: errors > 0 ? "partial" : "finished",
       filesSeen: parsed.filesSeen,
       sessionsSeen: parsed.sessions.length,
-      errors: parsed.errors,
+      errors,
       finishedAt,
     };
-    this.cache.set(hostId, {
-      hostId,
+    if (isCurrent()) this.cache.set(hostId, {
       fingerprint,
+      cacheable: !metaResult.truncated && !fpResult.truncated,
       sessions: parsed.sessions,
+      sources: parsed.sources,
       scan,
       cachedAt: finishedAt,
     });
