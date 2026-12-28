@@ -164,6 +164,10 @@ export function getChannelFileRawUrl(channelId: string, relPath: string, scope?:
   return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${scopeParam}`;
 }
 
+export function getBotFileRawUrl(botId: string, relPath: string): string {
+  return `${getApiBase()}/api/v1/bots/${encodeURIComponent(botId)}/file/raw?path=${encodeURIComponent(relPath)}`;
+}
+
 export function resolveApiUrl(pathOrUrl: string): string {
   if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
   return `${getApiBase()}${pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`}`;
@@ -1142,6 +1146,7 @@ export const api = {
     request<{
       path: string;
       name: string;
+      hostId?: string;
       readonly: boolean;
       isImage?: boolean;
       isHtml?: boolean;

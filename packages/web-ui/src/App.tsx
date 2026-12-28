@@ -62,6 +62,7 @@ import {
   connectDaemonWs,
   formatWsConnectionError,
   getApiBase,
+  getBotFileRawUrl,
   getChannelFileRawUrl,
   syncUiLocaleToDaemon,
   type FileTreeAction,
@@ -93,6 +94,8 @@ import {
   readFileAsDataUrl,
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
+import { FilePreviewThumbnail } from "./components/FilePreviewThumbnail.js";
+import { fetchPreviewFile } from "./file-preview.js";
 import { resolveSyncToGroupToast, SyncToGroupButton } from "./components/SyncToGroupButton.js";
 import type { ToolImageRoots, ToolImageTarget } from "./tool-image.js";
 import { shellNames, useTerminalPreferences } from "./terminal-preferences.js";
@@ -3575,29 +3578,36 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     });
   };
 
+  const messageAttachmentSource = (channelId: string, attachment: AttachmentRecord) => {
+    const channel = channelMap.get(channelId);
+    // Unscoped DM attachments live in the local bot directory, including in SSH chats.
+    const botId = channel?.hostId && channel.type === "dm" && !attachment.scope ? channel.memberBotIds[0] : undefined;
+    return botId
+      ? { url: getBotFileRawUrl(botId, attachment.path), remote: false }
+      : { url: getChannelFileRawUrl(channelId, attachment.path, attachment.scope), remote: Boolean(channel?.hostId) };
+  };
+
   const openMessageImageLightbox = (
     channelId: string,
     attachments: AttachmentRecord[],
-    targetPath: string,
-    targetIdxInMsg: number,
-    targetScope?: "workspace"
+    targetIdxInMsg: number
   ) => {
     const imgEntries: Array<{ origIdx: number; item: LightboxImageItem }> = [];
     attachments.forEach((att, idx) => {
       if (isImageAttachment(att)) {
+        const { url, remote } = messageAttachmentSource(channelId, att);
         imgEntries.push({
           origIdx: idx,
           item: {
-            src: getChannelFileRawUrl(channelId, att.path, att.scope),
+            src: url,
+            remote,
             name: att.name || att.path,
             size: att.size,
           },
         });
       }
     });
-    const matchedIdx = imgEntries.findIndex(
-      (entry) => entry.origIdx === targetIdxInMsg || entry.item.src === getChannelFileRawUrl(channelId, targetPath, targetScope)
-    );
+    const matchedIdx = imgEntries.findIndex((entry) => entry.origIdx === targetIdxInMsg);
     if (matchedIdx < 0) return;
     setLightboxState({
       images: imgEntries.map((e) => e.item),
@@ -3609,6 +3619,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     // Open the whole strip so a batch of reads can be paged with ← →.
     const images = (group.length > 0 ? group : [target]).map((item) => ({
       src: item.url,
+      remote: item.remote,
       name: item.name,
     }));
     const index = Math.max(0, images.findIndex((image) => image.src === target.url));
@@ -3701,9 +3712,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
           const url =
             payload.scope.kind === "channels"
               ? getChannelFileRawUrl(payload.scope.id, item.relPath, payload.scope.workspace ? "workspace" : undefined)
-              : `${getApiBase()}/api/v1/bots/${encodeURIComponent(payload.scope.id)}/file/raw?path=${encodeURIComponent(item.relPath)}`;
-          const resp = await fetch(url);
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              : getBotFileRawUrl(payload.scope.id, item.relPath);
+          const remote = payload.scope.kind === "channels" && Boolean(channelMap.get(payload.scope.id)?.hostId);
+          const resp = await fetchPreviewFile(url, { remote });
           const blob = await resp.blob();
           filesToAttach.push(new File([blob], item.name, { type: blob.type || "image/png" }));
         } catch {
@@ -4020,7 +4031,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     const imageSources = copyChannelId
       ? (message.attachments ?? [])
           .filter((att) => isImageAttachment(att) && att.path)
-          .map((att) => getChannelFileRawUrl(copyChannelId, att.path, att.scope))
+          .map((att) => messageAttachmentSource(copyChannelId, att))
       : [];
     if (!text && imageSources.length === 0) {
       showToastMsg(tc("toast.noCopyableText"));
@@ -4824,8 +4835,10 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     botsDir: systemInfo?.botsDir,
     groupsDir: systemInfo?.groupsDir,
     channelId: activeChannel?.type === "group" || activeChannel?.type === "dm" ? activeChannel.id : undefined,
-    workspace: chatWorkspace,
-  }), [systemInfo?.botsDir, systemInfo?.groupsDir, activeChannel?.id, activeChannel?.type, chatWorkspace]);
+    workspace: activeChannel?.hostId ? activeChannel.workspaceRoot : chatWorkspace,
+    remoteWorkspace: Boolean(activeChannel?.hostId),
+  }), [systemInfo?.botsDir, systemInfo?.groupsDir, activeChannel?.id, activeChannel?.type,
+    activeChannel?.hostId, activeChannel?.workspaceRoot, chatWorkspace]);
   const openChatFileImpl = async (
     absolutePath: string,
     line?: number,
@@ -7422,8 +7435,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                                           title={tc("message.downloadAttachmentTitle", { name })}
                                           onClick={() => {
                                             const url = getChannelFileRawUrl(activeChannel.id, att.path, att.scope);
-                                            void downloadAttachment(`${url}&download=1`, name)
-                                              .catch(() => showToastMsg(tc("message.attachmentDownloadFailed")));
+                                            const remote = Boolean(activeChannel.hostId && att.scope === "workspace");
+                                            void downloadAttachment(remote ? url : `${url}&download=1`, name, remote)
+                                              .catch((error) => showToastMsg(error instanceof Error ? error.message : tc("message.attachmentDownloadFailed")));
                                           }}
                                         >
                                           <IconArrowDown size={11} />
@@ -7433,7 +7447,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                                       );
                                     }
                                     if (imgAtt) {
-                                      const rawUrl = getChannelFileRawUrl(activeChannel.id, att.path, att.scope);
+                                      const source = messageAttachmentSource(activeChannel.id, att);
                                       return (
                                         <button
                                           key={`${att.path}-${idx}`}
@@ -7441,13 +7455,12 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                                           className="msg-att-image-card"
                                           title={tc("message.viewLargeImageTitle", { name: att.name || att.path, size: sizeText ? ` (${sizeText})` : "" })}
                                           onClick={() =>
-                                            openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx, att.scope)
+                                            openMessageImageLightbox(activeChannel.id, m.attachments, idx)
                                           }
                                         >
-                                          <img
-                                            src={rawUrl}
+                                          <FilePreviewThumbnail
+                                            {...source}
                                             alt={att.name || tc("message.imageAttachmentAlt")}
-                                            loading="lazy"
                                             className="msg-att-image-thumb"
                                           />
                                           {sizeText && <span className="msg-att-image-size">{sizeText}</span>}
@@ -7777,7 +7790,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                                     const imgAtt = isImageAttachment(att);
                                     const sizeText = formatFileSize(att.size);
                                     if (imgAtt) {
-                                      const rawUrl = getChannelFileRawUrl(activeChannel.id, att.path, att.scope);
+                                      const source = messageAttachmentSource(activeChannel.id, att);
                                       return (
                                         <button
                                           key={`${att.path}-${idx}`}
@@ -7785,13 +7798,12 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                                           className="msg-att-image-card"
                                           title={tc("message.viewLargeImageTitle", { name: att.name || att.path, size: sizeText ? ` (${sizeText})` : "" })}
                                           onClick={() =>
-                                            openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx, att.scope)
+                                            openMessageImageLightbox(activeChannel.id, m.attachments, idx)
                                           }
                                         >
-                                          <img
-                                            src={rawUrl}
+                                          <FilePreviewThumbnail
+                                            {...source}
                                             alt={att.name || tc("message.imageAttachmentAlt")}
-                                            loading="lazy"
                                             className="msg-att-image-thumb"
                                           />
                                           {sizeText && <span className="msg-att-image-size">{sizeText}</span>}

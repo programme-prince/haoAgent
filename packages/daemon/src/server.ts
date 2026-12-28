@@ -4731,7 +4731,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             res.statusCode = 200;
             res.setHeader("Content-Type", mime ?? "application/octet-stream");
             res.setHeader("Content-Length", String(content.byteLength || stat.size));
-            if (mime) res.setHeader("Access-Control-Allow-Origin", "*");
+            res.setHeader("Access-Control-Allow-Origin", "*");
             res.setHeader("Cache-Control", "no-store");
             res.end(content);
             return;

@@ -11,9 +11,11 @@ import {
   IconMoreHorizontal,
 } from "../icons.js";
 import { copyImageToClipboard, downloadImage, formatFileSize } from "../attachment-utils.js";
+import { useFilePreviewUrl } from "../use-file-preview-url.js";
 
 export interface LightboxImageItem {
   src: string;
+  remote?: boolean;
   name?: string;
   size?: number;
 }
@@ -44,6 +46,7 @@ export function ImageLightbox(props: {
   const total = images.length;
   const safeIndex = Math.max(0, Math.min(index, total - 1));
   const current = images[safeIndex];
+  const { src, error: readError } = useFilePreviewUrl(current?.src, current?.remote);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [notice, setNotice] = useState<{ src: string; text: string; error: boolean } | null>(null);
   // Fit the picture to the window by default; actual size scrolls the stage.
@@ -58,7 +61,7 @@ export function ImageLightbox(props: {
   useLayoutEffect(() => {
     setFit(true);
     setOversized(false);
-  }, [current?.src]);
+  }, [src, current?.src]);
 
   // Measure against the stage rather than the viewport: the fitted picture is
   // bounded by the stage's content box, so anything larger can be zoomed.
@@ -84,7 +87,7 @@ export function ImageLightbox(props: {
   useLayoutEffect(() => {
     const img = imageRef.current;
     if (img?.complete) measureOversize(img);
-  }, [current?.src]);
+  }, [src]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -158,13 +161,14 @@ export function ImageLightbox(props: {
   const visibleNotice = notice?.src === current.src ? notice : null;
 
   const runImageAction = async (action: "copy" | "download") => {
+    if (!src) return;
     setMenu(null);
     setNotice(null);
     // Keep focus inside the preview after the menu item is removed.
     actionsRef.current?.focus({ preventScroll: true });
     try {
-      if (action === "copy") await copyImageToClipboard(current.src);
-      else await downloadImage(current.src, current.name);
+      if (action === "copy") await copyImageToClipboard(src);
+      else await downloadImage(src, current.name);
       setNotice({ src: current.src, text: action === "copy" ? t("imageLightbox.copied") : t("imageLightbox.downloadStarted"), error: false });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -213,6 +217,7 @@ export function ImageLightbox(props: {
             aria-haspopup="menu"
             aria-expanded={Boolean(menu)}
             title={t("imageLightbox.actions")}
+            disabled={!src}
             onClick={(event) => {
               const { left, bottom } = event.currentTarget.getBoundingClientRect();
               setMenu(menu ? null : { x: left, y: bottom });
@@ -247,9 +252,9 @@ export function ImageLightbox(props: {
             <IconChevronLeft size={18} />
           </button>
         )}
-        <img
+        {src ? <img
           ref={imageRef}
-          src={current.src}
+          src={src}
           alt={current.name || t("imageLightbox.previewAlt")}
           className="image-lightbox-img"
           onLoad={(event) => measureOversize(event.currentTarget)}
@@ -258,7 +263,9 @@ export function ImageLightbox(props: {
             event.stopPropagation();
             setMenu({ x: event.clientX, y: event.clientY });
           }}
-        />
+        /> : <div className="image-lightbox-notice" role={readError ? "alert" : "status"}>
+          {readError || t("documentPreview.loading", { name: current.name || t("imageLightbox.previewTitle") })}
+        </div>}
         {total > 1 && (
           <button
             type="button"

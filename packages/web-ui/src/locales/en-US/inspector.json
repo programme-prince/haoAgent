@@ -90,8 +90,10 @@
     "tokens_one": "{{count}} token",
     "tokens_other": "{{count}} tokens"
   },
+  "filePreview": {
+    "readFailed": "Failed to read the file. Check the connection and try again."
+  },
   "documentPreview": {
-    "readFailed": "Failed to read file",
     "emptyDoc": "Document is empty",
     "previewError": "Unable to preview this file. Check whether it is corrupted or encrypted, or open it in a local app.",
     "loading": "Loading {{name}}…",

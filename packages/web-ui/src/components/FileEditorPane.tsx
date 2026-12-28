@@ -70,6 +70,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const [htmlPreviewUrl, setHtmlPreviewUrl] = useState("");
   const [htmlLocalFileUrl, setHtmlLocalFileUrl] = useState("");
   const [browserReloadNonce, setBrowserReloadNonce] = useState(0);
+  const [remoteFile, setRemoteFile] = useState(false);
   const [documentPreview, setDocumentPreview] = useState<{ format: DocumentFormat; url: string }>();
   const [isModel3d, setIsModel3d] = useState(false);
   const [modelFormat, setModelFormat] = useState<Model3dFormat>("glb");
@@ -113,6 +114,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       setContent(safeContent);
       setSavedContent(safeContent);
       setReadonly(Boolean(res.readonly));
+      setRemoteFile("hostId" in res && Boolean(res.hostId));
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
       setDocumentPreview(res.documentFormat && res.rawUrl
@@ -343,7 +345,9 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
         <ErrorBoundary variant="pane" resetKey={documentPreview.url} title={t("fileEditorPane.docPreviewErrorTitle")}
           onRetry={() => void load()} onClose={props.onClose}>
           <Suspense fallback={<div className="file-pane-empty">{t("fileEditorPane.loadingDocPreview")}</div>}>
-            <DocumentPreview key={documentPreview.url} {...documentPreview} name={props.tab.fileName} />
+            {(!remoteFile || !props.hidden) && (
+              <DocumentPreview key={documentPreview.url} {...documentPreview} name={props.tab.fileName} remote={remoteFile} />
+            )}
           </Suspense>
         </ErrorBoundary>
       ) : isImage ? (
@@ -359,13 +363,16 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
           onClose={props.onClose}
         >
           <Suspense fallback={<div className="file-pane-empty">{t("fileEditorPane.loadingModelPreview")}</div>}>
-            <Model3DViewer
-              url={modelUrl}
-              format={modelFormat}
-              fileName={props.tab.fileName}
-              fileSize={modelFileSize}
-              hidden={props.hidden}
-            />
+            {(!remoteFile || !props.hidden) && (
+              <Model3DViewer
+                url={modelUrl}
+                format={modelFormat}
+                fileName={props.tab.fileName}
+                fileSize={modelFileSize}
+                hidden={props.hidden}
+                remote={remoteFile}
+              />
+            )}
           </Suspense>
         </ErrorBoundary>
       ) : isBrowserView ? (

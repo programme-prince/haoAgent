@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { fetchPreviewBlobUrl, fetchPreviewFile, previewReadError } from "../file-preview.js";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -117,6 +118,7 @@ export default function Model3DViewer(props: {
   fileName: string;
   fileSize?: number;
   hidden?: boolean;
+  remote?: boolean;
 }) {
   const { t } = useTranslation("inspector");
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -307,33 +309,66 @@ export default function Model3DViewer(props: {
     };
     animate();
 
+    const assetUrls = new Map<string, string>();
+    const releaseAssets = () => {
+      for (const url of assetUrls.values()) URL.revokeObjectURL(url);
+      assetUrls.clear();
+    };
     const loadModel = async () => {
+      const { signal } = abortController;
+      let buffer: ArrayBuffer;
       try {
-        const response = await fetch(props.url, { signal: abortController.signal });
-        if (!response.ok) {
-          let message = `HTTP ${response.status}`;
-          try {
-            const payload = (await response.json()) as { error?: string };
-            if (payload?.error) message = payload.error;
-          } catch {
-            // Non-JSON error body; keep HTTP status.
-          }
-          throw new Error(message);
-        }
+        const response = await fetchPreviewFile(props.url, { remote: props.remote, signal });
+        buffer = await response.arrayBuffer();
+      } catch (error) {
+        if (signal.aborted) return;
+        setLoading(false);
+        setError(previewReadError(error));
+        return;
+      }
+      if (signal.aborted) return;
 
-        const buffer = await response.arrayBuffer();
-        if (disposed) return;
-
+      let assetReadError: string | undefined;
+      try {
         let root: THREE.Object3D;
         let animations: THREE.AnimationClip[] = [];
 
         if (props.format === "glb" || props.format === "gltf") {
           const manager = new THREE.LoadingManager();
-          manager.setURLModifier((requestedUrl) =>
-            resolveModelRelativeAssetUrl(props.url, requestedUrl)
-          );
+          manager.setURLModifier((requestedUrl) => {
+            const resolved = resolveModelRelativeAssetUrl(props.url, requestedUrl);
+            return assetUrls.get(resolved) ?? resolved;
+          });
           const loader = new GLTFLoader(manager);
           loader.setMeshoptDecoder(MeshoptDecoder);
+          if (props.remote) {
+            // Three.js can load textures via <img>. Resolve relative sidecars
+            // before it starts, and keep the capability out of the loader.
+            loader.register((parser) => ({
+              name: "haoagent-remote-assets",
+              beforeRoot: async () => {
+                const { buffers, images } = parser.json as {
+                  buffers?: { uri?: string }[]; images?: { uri?: string }[];
+                };
+                const urls = new Set<string>();
+                for (const entry of [...(buffers ?? []), ...(images ?? [])]) {
+                  if (typeof entry?.uri !== "string") continue;
+                  const resolved = resolveModelRelativeAssetUrl(props.url, entry.uri);
+                  if (resolved !== entry.uri) urls.add(resolved);
+                }
+                await Promise.all([...urls].map(async (url) => {
+                  try {
+                    const src = await fetchPreviewBlobUrl(url, signal);
+                    if (signal.aborted) URL.revokeObjectURL(src);
+                    else assetUrls.set(url, src);
+                  } catch (error) {
+                    if (!signal.aborted) assetReadError ??= previewReadError(error);
+                    throw error;
+                  }
+                }));
+              },
+            }));
+          }
           const gltf = await new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>(
             (resolve, reject) => {
               loader.parse(buffer, "", resolve, reject);
@@ -409,10 +444,13 @@ export default function Model3DViewer(props: {
         setStats(modelStats);
         setLoading(false);
       } catch (err) {
-        if (disposed || abortController.signal.aborted) return;
+        if (signal.aborted) return;
         setLoading(false);
         const detail = err instanceof Error ? err.message : String(err);
-        setError(t("model3DViewer.parseError", { error: detail }));
+        setError(assetReadError ?? t("model3DViewer.parseError", { error: detail }));
+        abortController.abort();
+      } finally {
+        releaseAssets();
       }
     };
 
@@ -421,6 +459,7 @@ export default function Model3DViewer(props: {
     return () => {
       disposed = true;
       abortController.abort();
+      releaseAssets();
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       renderer?.domElement.removeEventListener("webglcontextlost", handleContextLost);
@@ -446,7 +485,7 @@ export default function Model3DViewer(props: {
         container.innerHTML = "";
       }
     };
-  }, [props.url, props.format]);
+  }, [props.url, props.format, props.remote]);
 
   useEffect(() => {
     const refs = sceneRefs.current;

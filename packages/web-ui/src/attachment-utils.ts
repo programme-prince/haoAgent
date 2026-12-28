@@ -1,4 +1,5 @@
 import { tr } from "./i18n/tr.js";
+import { fetchPreviewFile } from "./file-preview.js";
 
 export const LARGE_IMAGE_WARN_BYTES = 5 * 1024 * 1024;
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -209,8 +210,10 @@ export function readFileAsDataUrl(file: Blob, label?: string): Promise<string> {
   });
 }
 
-async function fetchImageBlob(src: string): Promise<Blob> {
-  const response = await fetch(src);
+async function fetchImageBlob(source: string | { url: string; remote?: boolean }): Promise<Blob> {
+  const response = typeof source !== "string" && source.remote
+    ? await fetchPreviewFile(source.url, { remote: true })
+    : await fetch(typeof source === "string" ? source : source.url);
   if (!response.ok) throw new Error(tr("editor:editorLib.readOriginalFailed", { status: response.status }));
   const blob = await response.blob();
   if (blob.size === 0) throw new Error(tr("editor:editorLib.originalEmpty"));
@@ -340,7 +343,7 @@ export const MAX_CLIPBOARD_EMBED_BYTES = 24 * 1024 * 1024;
 
 type LoadedClipboardImage = { pngBlob: Blob; dataUrl: string };
 
-async function loadClipboardImage(src: string): Promise<LoadedClipboardImage> {
+async function loadClipboardImage(src: string | { url: string; remote?: boolean }): Promise<LoadedClipboardImage> {
   const blob = await fetchImageBlob(src);
   const pngBlob = await convertImageToPngBlob(blob);
   // Keep the original encoding when the server already serves a browser-friendly image type.
@@ -357,7 +360,7 @@ async function loadClipboardImage(src: string): Promise<LoadedClipboardImage> {
  */
 export async function copyRichMessageToClipboard(params: {
   text: string;
-  imageSources?: readonly string[];
+  imageSources?: readonly (string | { url: string; remote?: boolean })[];
 }): Promise<RichMessageClipboardResult> {
   const text = params.text;
   const imageSources = (params.imageSources ?? []).filter(Boolean);
@@ -448,8 +451,8 @@ export async function downloadImage(src: string, displayName?: string): Promise<
   downloadBlob(blob, name);
 }
 
-export async function downloadAttachment(src: string, name: string): Promise<void> {
-  const response = await fetch(src);
+export async function downloadAttachment(src: string, name: string, remote?: boolean): Promise<void> {
+  const response = remote ? await fetchPreviewFile(src, { remote: true }) : await fetch(src);
   if (!response.ok) throw new Error(tr("chat:message.attachmentDownloadFailed"));
   downloadBlob(await response.blob(), name.split(/[/\\]/).pop() || name);
 }
