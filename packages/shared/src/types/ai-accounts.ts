@@ -185,11 +185,22 @@ export interface AiProviderAccountGroup {
   supportsImportCurrent?: boolean;
 }
 
+export interface AiAccountModelSyncSummary {
+  provider: AiAccountProvider;
+  updatedBots: number;
+  updatedSessions: number;
+  botIds: string[];
+  channelIds: string[];
+  catalogReady: boolean;
+  fallbackDefaultModel?: string | null;
+}
+
 export interface AiAccountsSnapshot {
   autoSwitchEnabled: boolean;
   shareCodexHistory: boolean;
   providers: AiProviderAccountGroup[];
   updatedAt: string;
+  modelSync?: AiAccountModelSyncSummary;
 }
 
 export const UpdateAiAccountsSettingsInputSchema = z.object({

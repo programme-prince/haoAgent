@@ -38,6 +38,7 @@ import type { AddressInfo } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  AI_ACCOUNT_PROVIDERS,
   AiAccountProviderSchema,
   ConfirmAiSystemWriteInputSchema,
   ImportCcSwitchProviderInputSchema,
@@ -110,6 +111,8 @@ import {
   UpdateChannelInputSchema,
   UpdateGlobalMcpInputSchema,
   UpdateWorkItemInputSchema,
+  type AiAccountModelSyncSummary,
+  type AiAccountProvider,
   type AiAccountsSnapshot,
   type AiProviderAccountGroup,
   type AttachmentRecord,
@@ -123,6 +126,8 @@ import {
   type ImOfferDecisionEvent,
   type ImOfferDecisionResult,
   type RuntimeHealthInfo,
+  type RuntimeModelOption,
+  type RuntimeType,
   type TerminalControlOwner,
   type TerminalDescriptor,
   type BrowserAgentOpResult,
@@ -1282,6 +1287,140 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     antigravityUsage
   );
   aiAccountStore.setActiveRuntimeChecker((provider) => collabEngine.hasActiveTurnsForRuntime(provider));
+  const runtimeCatalogCache = new Map<string, RuntimeModelOption[]>();
+  const RUNTIME_CATALOG_CACHE_MAX = 64;
+  const setCachedCatalog = (key: string, models: RuntimeModelOption[]) => {
+    if (runtimeCatalogCache.has(key)) runtimeCatalogCache.delete(key);
+    runtimeCatalogCache.set(key, models);
+    while (runtimeCatalogCache.size > RUNTIME_CATALOG_CACHE_MAX) {
+      const oldest = runtimeCatalogCache.keys().next().value;
+      if (oldest === undefined) break;
+      runtimeCatalogCache.delete(oldest);
+    }
+  };
+  const previousAccountState = new Map<
+    AiAccountProvider,
+    { fingerprint: string; isCustomApi: boolean; endpointHost?: string }
+  >();
+  for (const p of AI_ACCOUNT_PROVIDERS) {
+    const h = aiAccountStore.getActiveAccountModelHint(p);
+    previousAccountState.set(p, {
+      fingerprint: h.fingerprint,
+      isCustomApi: h.isCustomApi,
+      endpointHost: h.endpointHost,
+    });
+  }
+  const inFlightAccountModelRefreshes = new Map<
+    AiAccountProvider,
+    { epoch: number; fingerprint: string; promise: Promise<RuntimeModelOption[] | null> }
+  >();
+  const scheduleTargetedRuntimeRefresh = (
+    provider: AiAccountProvider,
+    fingerprint: string
+  ): Promise<RuntimeModelOption[] | null> => {
+    const epoch = runtimeManager.getRuntimeEpoch(provider);
+    const existing = inFlightAccountModelRefreshes.get(provider);
+    if (existing && existing.epoch === epoch && existing.fingerprint === fingerprint) {
+      return existing.promise;
+    }
+    const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+    const promise = runtimeManager
+      .refreshRuntimeHealth(provider, overrides[provider], {
+        forceRefresh: true,
+        checkUpdates: false,
+      })
+      .then(({ info, stale }) => {
+        if (daemonClosing || stale) return null;
+        if (runtimeManager.getRuntimeEpoch(provider) !== epoch) return null;
+        if (aiAccountStore.getActiveAccountModelHint(provider).fingerprint !== fingerprint) {
+          return null;
+        }
+        const models = info.available && Array.isArray(info.models) ? info.models : [];
+        if (models.length > 0) {
+          setCachedCatalog(`${provider}:${fingerprint}`, models);
+          collabEngine.clearAccountModelsPending(provider);
+          collabEngine.reconcileModelsForProvider(provider, {
+            knownModelIds: models.map((m) => m.id),
+            quickModels: models,
+            forceReset: false,
+            catalogReady: true,
+          });
+        }
+        eventBus.emit("*", "runtimes", {
+          type: "runtimes.updated",
+          reason: "account-switch",
+          types: [provider],
+        });
+        return models.length > 0 ? models : null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (inFlightAccountModelRefreshes.get(provider)?.promise === promise) {
+          inFlightAccountModelRefreshes.delete(provider);
+        }
+      });
+    inFlightAccountModelRefreshes.set(provider, { epoch, fingerprint, promise });
+    return promise;
+  };
+  const handleProviderAccountChanged = (
+    provider: AiAccountProvider,
+    _reason: string
+  ): AiAccountModelSyncSummary => {
+    const prev = previousAccountState.get(provider);
+    const hint = aiAccountStore.getActiveAccountModelHint(provider);
+    previousAccountState.set(provider, {
+      fingerprint: hint.fingerprint,
+      isCustomApi: hint.isCustomApi,
+      endpointHost: hint.endpointHost,
+    });
+    const cachedModels = runtimeCatalogCache.get(`${provider}:${hint.fingerprint}`);
+    const hasCachedCatalog = Boolean(cachedModels && cachedModels.length > 0);
+    const effectiveQuickModels = hasCachedCatalog ? cachedModels! : hint.quickModels;
+    const kindChanged = Boolean(prev && prev.isCustomApi !== hint.isCustomApi);
+    const endpointChanged = Boolean(
+      prev && prev.endpointHost !== hint.endpointHost && (prev.endpointHost || hint.endpointHost)
+    );
+    const forceReset = effectiveQuickModels.length === 0 && (kindChanged || endpointChanged);
+
+    runtimeManager.prepareForAccountSwitch(provider, {
+      quickModels: effectiveQuickModels,
+      clearAuth: true,
+      authStatus: hint.isCustomApi ? "configured" : "unknown",
+    });
+    const modelSync = collabEngine.reconcileModelsForProvider(provider, {
+      knownModelIds: effectiveQuickModels.map((m) => m.id),
+      quickModels: effectiveQuickModels,
+      forceReset,
+      catalogReady: hasCachedCatalog || hint.knownModelIds.length > 0,
+      fallbackDefaultModel: hint.defaultModel,
+    });
+    if (hasCachedCatalog) {
+      collabEngine.clearAccountModelsPending(provider);
+    } else {
+      collabEngine.markAccountModelsPending(provider);
+    }
+    if (!daemonClosing) {
+      void scheduleTargetedRuntimeRefresh(provider, hint.fingerprint);
+    }
+    return modelSync;
+  };
+  collabEngine.setAccountChangeHandler(handleProviderAccountChanged);
+  collabEngine.setAccountModelsVerifier(async (provider, timeoutMs) => {
+    const hint = aiAccountStore.getActiveAccountModelHint(provider);
+    const refreshPromise = scheduleTargetedRuntimeRefresh(provider, hint.fingerprint);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        refreshPromise,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  });
   collabEngine.conversationSearch.startBackgroundBackfill();
   externalUsage.warmInBackground();
   const githubReader = options.githubReader ?? readGitHub;
@@ -2825,7 +2964,60 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/runtimes/health" && req.method === "GET") {
         const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
         const forceRefresh = url.searchParams.get("refresh") === "1";
+        const typeParam = url.searchParams.get("type")?.trim();
+        const typesParam = url.searchParams.get("types")?.trim();
+        const requestedTypesRaw = typesParam
+          ? typesParam.split(",").map((s) => s.trim()).filter(Boolean)
+          : typeParam
+            ? [typeParam]
+            : [];
+        const targetTypes: RuntimeType[] = requestedTypesRaw.map((raw) =>
+          RuntimeTypeSchema.parse(raw)
+        );
         const accountsPromise = aiAccountStore.getSnapshot().catch(() => null);
+
+        if (targetTypes.length > 0) {
+          const results = await Promise.all(
+            Array.from(new Set(targetTypes)).map((rt) =>
+              runtimeManager.refreshRuntimeHealth(rt, overrides[rt], {
+                forceRefresh,
+                checkUpdates: false,
+                allowPendingQuickCache: !forceRefresh,
+              })
+            )
+          );
+          const freshByType = new Map<RuntimeType, RuntimeHealthInfo>();
+          let anyStale = false;
+          for (const resItem of results) {
+            if (resItem.stale) {
+              anyStale = true;
+              continue;
+            }
+            freshByType.set(resItem.info.type, resItem.info);
+          }
+          const mergedMap = new Map<RuntimeType, RuntimeHealthInfo>();
+          for (const cached of runtimeManager.getCachedHealth()) {
+            mergedMap.set(cached.type, cached);
+          }
+          for (const [rt, info] of freshByType) {
+            mergedMap.set(rt, info);
+          }
+          const accountsSnapshot = await accountsPromise;
+          const enriched = enrichRuntimeHealthWithAccounts(
+            Array.from(mergedMap.values()),
+            accountsSnapshot
+          );
+          if (forceRefresh && !anyStale) {
+            eventBus.emit("*", "runtimes", {
+              type: "runtimes.updated",
+              reason: "refresh",
+              types: Array.from(new Set(targetTypes)),
+            });
+          }
+          sendJson(res, 200, { runtimes: enriched });
+          return;
+        }
+
         let runtimes: RuntimeHealthInfo[];
         let skipVersionRefresh = false;
         if (!forceRefresh && startupWarmupPromise) {
@@ -3048,12 +3240,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           pending.finalized = true;
           try {
             finalizedAccount = await aiAccountStore.finalizeAccountLogin(provider, pending.accountId);
-            runtimeManager.invalidateHealthCache(provider);
+            const modelSync = handleProviderAccountChanged(provider, "login-completed");
             eventBus.emit("*", "ai-accounts", {
               type: "accounts.updated",
               provider,
               activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
               reason: "login-completed",
+              modelSync,
             });
           } catch {
             // Let user see snapshot/errors on next refresh
@@ -3125,12 +3318,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             if (pending && !pending.finalized) {
               pending.finalized = true;
               await aiAccountStore.finalizeAccountLogin(provider, prepared.account?.id).catch(() => {});
-              runtimeManager.invalidateHealthCache(provider);
+              const modelSync = handleProviderAccountChanged(provider, "login-completed");
               eventBus.emit("*", "ai-accounts", {
                 type: "accounts.updated",
                 provider,
                 activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
                 reason: "login-completed",
+                modelSync,
               });
             }
           }
@@ -3145,29 +3339,35 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (action === "select") {
           const parsed = SelectAiAccountInputSchema.parse(body);
           await aiAccountStore.selectAccount(provider, parsed.accountId);
-          runtimeManager.invalidateHealthCache(provider);
+          const modelSync = handleProviderAccountChanged(provider, "selected");
           eventBus.emit("*", "ai-accounts", {
             type: "accounts.updated",
             provider,
             activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
             reason: "selected",
+            modelSync,
           });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, snapshot);
+          const snapshot = await aiAccountStore.getSnapshot({
+            useCachedNative: provider !== "antigravity",
+          });
+          sendJson(res, 200, { ...snapshot, modelSync });
           return;
         }
 
         if (action === "import-current") {
           const account = await aiAccountStore.importCurrentAccount(provider);
-          runtimeManager.invalidateHealthCache(provider);
+          const modelSync = handleProviderAccountChanged(provider, "imported");
           eventBus.emit("*", "ai-accounts", {
             type: "accounts.updated",
             provider,
             activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
             reason: "imported",
+            modelSync,
           });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, { account, snapshot });
+          const snapshot = await aiAccountStore.getSnapshot({
+            useCachedNative: provider !== "antigravity",
+          });
+          sendJson(res, 200, { account, snapshot: { ...snapshot, modelSync } });
           return;
         }
 
@@ -3203,16 +3403,34 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiItemMatch[1]));
         const accountId = decodeURIComponent(accCustomApiItemMatch[2]);
         const parsed = UpsertCustomApiAccountInputSchema.parse(await readJsonBody(req));
+        const prevActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
+        const prevFingerprint = aiAccountStore.getActiveAccountModelHint(provider).fingerprint;
         const account = await aiAccountStore.upsertCustomApiAccount(provider, parsed, accountId);
-        runtimeManager.invalidateHealthCache(provider);
+        const nextActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
+        const nextFingerprint = aiAccountStore.getActiveAccountModelHint(provider).fingerprint;
+        const modelSync =
+          prevActiveId !== nextActiveId || prevFingerprint !== nextFingerprint
+            ? handleProviderAccountChanged(provider, "custom-api-updated")
+            : undefined;
+        if (!modelSync && nextActiveId === account.id && parsed.apiKey?.trim()) {
+          // API key updates do not alter the model-hint fingerprint, but must still
+          // invalidate cached auth/models and re-probe with the updated credential.
+          runtimeManager.invalidateHealthCache(provider);
+          if (!daemonClosing) {
+            void scheduleTargetedRuntimeRefresh(provider, nextFingerprint);
+          }
+        }
         eventBus.emit("*", "ai-accounts", {
           type: "accounts.updated",
           provider,
-          activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
+          activeAccountId: nextActiveId,
           reason: "custom-api-updated",
+          ...(modelSync ? { modelSync } : {}),
         });
-        const snapshot = await aiAccountStore.getSnapshot();
-        sendJson(res, 200, { account, snapshot });
+        const snapshot = await aiAccountStore.getSnapshot({
+          useCachedNative: provider !== "antigravity",
+        });
+        sendJson(res, 200, { account, snapshot: modelSync ? { ...snapshot, modelSync } : snapshot });
         return;
       }
 
@@ -3222,16 +3440,26 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (accCustomApiCreateMatch && req.method === "POST") {
         const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiCreateMatch[1]));
         const parsed = UpsertCustomApiAccountInputSchema.parse(await readJsonBody(req));
+        const prevActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
+        const prevFingerprint = aiAccountStore.getActiveAccountModelHint(provider).fingerprint;
         const account = await aiAccountStore.upsertCustomApiAccount(provider, parsed);
-        runtimeManager.invalidateHealthCache(provider);
+        const nextActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
+        const nextFingerprint = aiAccountStore.getActiveAccountModelHint(provider).fingerprint;
+        const modelSync =
+          prevActiveId !== nextActiveId || prevFingerprint !== nextFingerprint
+            ? handleProviderAccountChanged(provider, "custom-api-created")
+            : undefined;
         eventBus.emit("*", "ai-accounts", {
           type: "accounts.updated",
           provider,
-          activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
+          activeAccountId: nextActiveId,
           reason: "custom-api-created",
+          ...(modelSync ? { modelSync } : {}),
         });
-        const snapshot = await aiAccountStore.getSnapshot();
-        sendJson(res, 200, { account, snapshot });
+        const snapshot = await aiAccountStore.getSnapshot({
+          useCachedNative: provider !== "antigravity",
+        });
+        sendJson(res, 200, { account, snapshot: modelSync ? { ...snapshot, modelSync } : snapshot });
         return;
       }
 
@@ -3248,12 +3476,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return;
         }
         if (req.method === "DELETE") {
+          const prevActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
           const deleted = aiAccountStore.removeAccount(provider, accountId);
           if (!deleted) return sendJson(res, 404, { error: "AI account not found" });
-          runtimeManager.invalidateHealthCache(provider);
-          eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "removed" });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, { deleted: true, snapshot });
+          const nextActiveId = aiAccountStore.getActiveAccount(provider)?.id ?? null;
+          const modelSync =
+            prevActiveId === accountId || prevActiveId !== nextActiveId
+              ? handleProviderAccountChanged(provider, "removed")
+              : undefined;
+          eventBus.emit("*", "ai-accounts", {
+            type: "accounts.updated",
+            provider,
+            ...(modelSync ? { modelSync } : {}),
+            reason: "removed",
+          });
+          const snapshot = await aiAccountStore.getSnapshot({
+            useCachedNative: provider !== "antigravity",
+          });
+          sendJson(res, 200, { deleted: true, snapshot: modelSync ? { ...snapshot, modelSync } : snapshot });
           return;
         }
       }
@@ -6457,7 +6697,28 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   aiAccountWatcher = startAiAccountWatcher({
     files: aiAccountStore.getExternalWatchFiles(),
     getSnapshot: () => aiAccountStore.getSnapshot({ externalOnly: true }),
-    onChange: (reason) => eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason }),
+    onChange: (reason) => {
+      const changed: Array<{ provider: AiAccountProvider; modelSync: AiAccountModelSyncSummary }> = [];
+      if (!daemonClosing) {
+        for (const p of AI_ACCOUNT_PROVIDERS) {
+          const prev = previousAccountState.get(p);
+          const next = aiAccountStore.getActiveAccountModelHint(p);
+          if (!prev || prev.fingerprint !== next.fingerprint) {
+            changed.push({
+              provider: p,
+              modelSync: handleProviderAccountChanged(p, reason),
+            });
+          }
+        }
+      }
+      eventBus.emit("*", "ai-accounts", {
+        type: "accounts.updated",
+        ...(changed.length === 1
+          ? { provider: changed[0].provider, modelSync: changed[0].modelSync }
+          : {}),
+        reason,
+      });
+    },
   });
   return {
     get port() {

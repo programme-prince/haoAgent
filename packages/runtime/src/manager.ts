@@ -559,6 +559,11 @@ export class RuntimeManager {
     RuntimeType,
     { key: string; promise: Promise<RuntimeHealthInfo> }
   >();
+  private readonly inFlightTargetedRefreshes = new Map<
+    RuntimeType,
+    { epoch: number; key: string; promise: Promise<{ info: RuntimeHealthInfo; stale: boolean }> }
+  >();
+  private readonly runtimeEpochs = new Map<RuntimeType, number>();
   private inFlightVersionRefresh: Promise<boolean> | null = null;
   private activeHealthProbeCount = 0;
   private readonly healthProbeQueue: Array<() => void> = [];
@@ -585,29 +590,26 @@ export class RuntimeManager {
   private beforeCreateSessionHook?: (type: RuntimeType) => Promise<void>;
   private readonly npmPrefix: string;
 
-  setRuntimeEnvResolver(resolver?: (type: RuntimeType) => Record<string, string> | undefined): void {
-    this.runtimeEnvResolver = resolver;
-    this.healthCacheEpoch += 1;
-    this.lastHealthCache.clear();
-    this.healthCacheMeta.clear();
-    this.inFlightHealthProbes.clear();
-  }
-
-  setBeforeCreateSession(hook?: (type: RuntimeType) => Promise<void>): void {
-    this.beforeCreateSessionHook = hook;
-  }
-
-  invalidateHealthCache(type?: RuntimeType): void {
+  private bumpRuntimeEpoch(type?: RuntimeType): void {
     this.healthCacheEpoch += 1;
     if (type) {
-      this.lastHealthCache.delete(type);
-      this.healthCacheMeta.delete(type);
-      this.inFlightHealthProbes.delete(type);
+      this.runtimeEpochs.set(type, (this.runtimeEpochs.get(type) ?? 0) + 1);
     } else {
-      this.lastHealthCache.clear();
-      this.healthCacheMeta.clear();
-      this.inFlightHealthProbes.clear();
+      const allTypes = new Set<RuntimeType>([
+        ...this.adapters.keys(),
+        ...this.runtimeEpochs.keys(),
+      ]);
+      for (const rt of allTypes) {
+        this.runtimeEpochs.set(rt, (this.runtimeEpochs.get(rt) ?? 0) + 1);
+      }
     }
+  }
+
+  getRuntimeEpoch(type: RuntimeType): number {
+    return this.runtimeEpochs.get(type) ?? 0;
+  }
+
+  private clearAdapterModelCaches(type?: RuntimeType): void {
     if (!type || type === "antigravity") {
       clearAntigravityModelsCache();
     }
@@ -617,6 +619,143 @@ export class RuntimeManager {
     if (!type || type === "codex-app") {
       resetCodexInstallCache();
     }
+  }
+
+  setRuntimeEnvResolver(resolver?: (type: RuntimeType) => Record<string, string> | undefined): void {
+    this.runtimeEnvResolver = resolver;
+    this.bumpRuntimeEpoch();
+    this.lastHealthCache.clear();
+    this.healthCacheMeta.clear();
+    this.inFlightHealthProbes.clear();
+    this.inFlightTargetedRefreshes.clear();
+  }
+
+  setBeforeCreateSession(hook?: (type: RuntimeType) => Promise<void>): void {
+    this.beforeCreateSessionHook = hook;
+  }
+
+  invalidateHealthCache(type?: RuntimeType): void {
+    this.bumpRuntimeEpoch(type);
+    if (type) {
+      this.lastHealthCache.delete(type);
+      this.healthCacheMeta.delete(type);
+      this.inFlightHealthProbes.delete(type);
+      this.inFlightTargetedRefreshes.delete(type);
+    } else {
+      this.lastHealthCache.clear();
+      this.healthCacheMeta.clear();
+      this.inFlightHealthProbes.clear();
+      this.inFlightTargetedRefreshes.clear();
+    }
+    this.clearAdapterModelCaches(type);
+  }
+
+  /**
+   * Transitions a single runtime's cached health state on account switch:
+   * - Bumps the runtime epoch so stale in-flight probes from the outgoing account cannot overwrite cache.
+   * - Clears TTL metadata so the next probe refreshes from the new account.
+   * - Replaces cached models immediately with quickModels (never retaining outgoing account models)
+   *   and clears outgoing auth labels when requested, while preserving binary/availability metadata.
+   */
+  prepareForAccountSwitch(
+    type: RuntimeType,
+    options?: {
+      quickModels?: RuntimeHealthInfo["models"];
+      clearAuth?: boolean;
+      authStatus?: RuntimeHealthInfo["authStatus"];
+    }
+  ): void {
+    this.bumpRuntimeEpoch(type);
+    this.healthCacheMeta.delete(type);
+    this.inFlightHealthProbes.delete(type);
+    this.inFlightTargetedRefreshes.delete(type);
+    this.clearAdapterModelCaches(type);
+
+    const existing = this.lastHealthCache.get(type);
+    if (!existing) return;
+    const clearAuth = options?.clearAuth !== false;
+    const {
+      authLabel: _authLabel,
+      authLabelCode: _authLabelCode,
+      authLabelParams: _authLabelParams,
+      authDetail: _authDetail,
+      authDetailCode: _authDetailCode,
+      authDetailParams: _authDetailParams,
+      authDetailSuffixCode: _authDetailSuffixCode,
+      ...withoutAuth
+    } = existing;
+    const base = clearAuth ? withoutAuth : existing;
+    this.lastHealthCache.set(type, {
+      ...base,
+      ...(clearAuth ? { authStatus: options?.authStatus ?? "unknown" } : {}),
+      models: options?.quickModels ? [...options.quickModels] : [],
+    });
+  }
+
+  /**
+   * Probes a single runtime with per-(type, epoch, key) single-flight and no remote update checks.
+   * Returns `stale: true` if an account switch or cache invalidation occurred while probing.
+   */
+  async refreshRuntimeHealth(
+    type: RuntimeType,
+    binaryOverride?: string,
+    options?: {
+      forceRefresh?: boolean;
+      checkUpdates?: boolean;
+      allowPendingQuickCache?: boolean;
+    }
+  ): Promise<{ info: RuntimeHealthInfo; stale: boolean }> {
+    const forceRefresh = options?.forceRefresh === true;
+    const checkUpdates = options?.checkUpdates === true;
+    const allowPendingQuickCache = options?.allowPendingQuickCache === true;
+    const resolvedEnv = this.resolveRuntimeEnv(type);
+    const cacheKey = healthCacheKey(binaryOverride, resolvedEnv);
+    const startEpoch = this.getRuntimeEpoch(type);
+    const adapter = this.getAdapter(type);
+
+    if (!forceRefresh) {
+      const meta = this.healthCacheMeta.get(type);
+      const cached = this.lastHealthCache.get(type);
+      if (meta && cached && meta.key === cacheKey && Date.now() - meta.checkedAt < meta.ttlMs) {
+        return { info: cached, stale: false };
+      }
+      // After prepareForAccountSwitch clears healthCacheMeta and seeds quickModels,
+      // allow non-forced callers to return the prepared snapshot immediately while
+      // the targeted background probe finishes and emits runtimes.updated.
+      if (allowPendingQuickCache && cached) {
+        const pending = this.inFlightTargetedRefreshes.get(type);
+        if (pending && pending.epoch === startEpoch && pending.key === cacheKey) {
+          return { info: cached, stale: false };
+        }
+      }
+    }
+
+    const inFlight = this.inFlightTargetedRefreshes.get(type);
+    if (inFlight && inFlight.epoch === startEpoch && inFlight.key === cacheKey) {
+      return inFlight.promise;
+    }
+
+    const promise = (async (): Promise<{ info: RuntimeHealthInfo; stale: boolean }> => {
+      const info = await this.checkHealthWithUpdates(type, binaryOverride, {
+        checkUpdates,
+        forceRefresh,
+        allowStale: false,
+      });
+      const stale =
+        this.adapters.get(type) !== adapter || this.getRuntimeEpoch(type) !== startEpoch;
+      return { info, stale };
+    })().finally(() => {
+      if (this.inFlightTargetedRefreshes.get(type)?.promise === promise) {
+        this.inFlightTargetedRefreshes.delete(type);
+      }
+    });
+
+    this.inFlightTargetedRefreshes.set(type, {
+      epoch: startEpoch,
+      key: cacheKey,
+      promise,
+    });
+    return promise;
   }
 
   private resolveRuntimeEnv(type: RuntimeType, explicitEnv?: Record<string, string>): Record<string, string> | undefined {
@@ -640,10 +779,11 @@ export class RuntimeManager {
 
   register(adapter: AgentRuntimeAdapter): void {
     this.adapters.set(adapter.type, adapter);
-    this.healthCacheEpoch += 1;
+    this.bumpRuntimeEpoch(adapter.type);
     this.lastHealthCache.delete(adapter.type);
     this.healthCacheMeta.delete(adapter.type);
     this.inFlightHealthProbes.delete(adapter.type);
+    this.inFlightTargetedRefreshes.delete(adapter.type);
   }
 
   private cacheHealth(adapter: AgentRuntimeAdapter, info: RuntimeHealthInfo): RuntimeHealthInfo {
@@ -906,6 +1046,7 @@ export class RuntimeManager {
 
     const adapter = this.getAdapter(type);
     const epoch = this.healthCacheEpoch;
+    const typeEpoch = this.getRuntimeEpoch(type);
     const probe = this.runWithHealthProbeLimit(async () => {
       const startedAt = Date.now();
       const info = await adapter.checkHealth(binaryOverride, resolvedEnv);
@@ -941,7 +1082,11 @@ export class RuntimeManager {
         console.warn(
           `[runtime-health] keeping previous healthy cache for ${type} after transient failure (${elapsedMs}ms)`
         );
-        if (this.adapters.get(type) === adapter && this.healthCacheEpoch === epoch) {
+        if (
+          this.adapters.get(type) === adapter &&
+          this.healthCacheEpoch === epoch &&
+          this.getRuntimeEpoch(type) === typeEpoch
+        ) {
           this.healthCacheMeta.set(type, {
             checkedAt: Date.now(),
             key: cacheKey,
@@ -953,7 +1098,11 @@ export class RuntimeManager {
 
       const cachedLatest = !forceRefresh && info.available ? this.peekCachedLatestVersion(type) : undefined;
       const result = this.enrichHealthMetadata(adapter, info, cachedLatest);
-      if (this.adapters.get(type) === adapter && this.healthCacheEpoch === epoch) {
+      if (
+        this.adapters.get(type) === adapter &&
+        this.healthCacheEpoch === epoch &&
+        this.getRuntimeEpoch(type) === typeEpoch
+      ) {
         this.cacheHealth(adapter, result);
         this.healthCacheMeta.set(type, {
           checkedAt: Date.now(),
@@ -991,6 +1140,8 @@ export class RuntimeManager {
     const resolvedEnv = this.resolveRuntimeEnv(type);
     const cacheKey = healthCacheKey(binaryOverride, resolvedEnv);
     const adapter = this.getAdapter(type);
+    const epoch = this.healthCacheEpoch;
+    const typeEpoch = this.getRuntimeEpoch(type);
 
     let base: RuntimeHealthInfo | undefined;
     if (!forceRefresh) {
@@ -1021,7 +1172,11 @@ export class RuntimeManager {
       const cachedLatest = this.peekCachedLatestVersion(type);
       if (cachedLatest && cachedLatest !== base.latestVersion) {
         const updated = this.enrichHealthMetadata(adapter, base, cachedLatest);
-        if (this.adapters.get(type) === adapter) {
+        if (
+          this.adapters.get(type) === adapter &&
+          this.healthCacheEpoch === epoch &&
+          this.getRuntimeEpoch(type) === typeEpoch
+        ) {
           this.cacheHealth(adapter, updated);
         }
         return updated;
@@ -1029,14 +1184,17 @@ export class RuntimeManager {
       return base;
     }
 
-    const epoch = this.healthCacheEpoch;
     const latestVersion = await this.resolveLatestVersionForType(type, forceRefresh);
     const updated: RuntimeHealthInfo = {
       ...this.enrichHealthMetadata(adapter, base),
       latestVersion,
       hasUpdate: isNewerSemver(base.version, latestVersion),
     };
-    if (this.adapters.get(type) === adapter && this.healthCacheEpoch === epoch) {
+    if (
+      this.adapters.get(type) === adapter &&
+      this.healthCacheEpoch === epoch &&
+      this.getRuntimeEpoch(type) === typeEpoch
+    ) {
       this.cacheHealth(adapter, updated);
     }
     return updated;

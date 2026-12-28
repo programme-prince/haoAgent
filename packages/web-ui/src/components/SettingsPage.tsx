@@ -316,7 +316,7 @@ export function SettingsPage(props: {
   bots: BotConfig[];
   channels?: ChannelRecord[];
   milestones?: import("@haoagent/shared").TokenMilestonesResponse | null;
-  onRefresh: (forceRuntimeRefresh?: boolean) => Promise<boolean | void>;
+  onRefresh: (forceRuntimeRefresh?: boolean, types?: RuntimeType[]) => Promise<boolean | void>;
   onOpenCreateBot: () => void;
   onOpenSkills?: () => void;
   onOpenAutomations?: () => void;
@@ -2514,10 +2514,11 @@ export function SettingsPage(props: {
                         value={configuredModel ?? ""}
                         displayValue={
                           configuredModelOption?.label ||
-                          configuredModel ||
-                          defaultRuntimeModel?.label ||
-                          defaultRuntimeModel?.id ||
-                          ts("bots.agent.modelCliDefault")
+                          (configuredModel
+                            ? ts("bots.agent.modelUnavailableTag", { model: configuredModel })
+                            : defaultRuntimeModel?.label ||
+                              defaultRuntimeModel?.id ||
+                              ts("bots.agent.modelCliDefault"))
                         }
                         options={modelChoices}
                         popoverTitle={ts("bots.agent.modelPopoverTitle")}
