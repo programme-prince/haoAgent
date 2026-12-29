@@ -6377,6 +6377,31 @@ textarea.input {
   padding: 24px 32px 48px;
 }
 
+/* Tab switch enter animation: keyed by activeTab in SettingsPage.tsx so each
+   switch replays it. `backwards` (not `both`) releases the transform once the
+   animation ends so it never lingers as a containing block for fixed layers. */
+@keyframes settingsTabEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.settings-tab-panel {
+  min-width: 0;
+  animation: settingsTabEnter var(--motion-surface-enter-duration) var(--motion-surface-enter-easing) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-tab-panel {
+    animation: none;
+  }
+}
+
 .settings-section {
   max-width: 860px;
   margin: 0 auto;
