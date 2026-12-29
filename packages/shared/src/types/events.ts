@@ -25,6 +25,9 @@ export type ApprovalActionType =
   | "human_input"
   | "private_memory"
   | "terminal_access"
+  | "browser_human_takeover"
+  | "browser_security_guard"
+  | "browser_download_guard"
   | "other";
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "expired";
 

@@ -34,6 +34,91 @@ export interface BrowserDialogInfo {
   url?: string;
 }
 
+export type BrowserTakeoverKind =
+  | "login"
+  | "captcha"
+  | "two_factor"
+  | "payment"
+  | "manual_confirm";
+
+export interface BrowserTakeoverSignal {
+  kind: Exclude<BrowserTakeoverKind, "manual_confirm">;
+  message: string;
+}
+
+export interface BrowserFileChooserInfo {
+  mode: "selectSingle" | "selectMultiple" | string;
+  backendNodeId?: number;
+  at: number;
+}
+
+export type BrowserDownloadState =
+  | "pending_approval"
+  | "progressing"
+  | "paused"
+  | "completed"
+  | "cancelled"
+  | "interrupted"
+  | "blocked";
+
+export interface BrowserDownloadRecord {
+  id: string;
+  tabId?: string;
+  guestId?: number;
+  channelId?: string;
+  partition: string;
+  url: string;
+  filename: string;
+  savePath: string;
+  mimeType: string;
+  totalBytes: number;
+  receivedBytes: number;
+  speedBytesPerSec: number;
+  state: BrowserDownloadState;
+  triggeredBy: "agent" | "user";
+  dangerReason?: string;
+  error?: string;
+  startedAt: number;
+  completedAt?: number;
+}
+
+export interface BrowserSecurityBlockEvent {
+  id: string;
+  partition: string;
+  guestId?: number;
+  url: string;
+  initiator?: string;
+  rule:
+    | "file_protocol"
+    | "dangerous_protocol"
+    | "internal_port"
+    | "cloud_metadata"
+    | "pna_private_network"
+    | "lan_approval_required"
+    | "blocked_domain";
+  reason: string;
+  resourceType?: string;
+  at: number;
+  canRequestAllow?: boolean;
+  origin?: string;
+}
+
+export interface BrowserProxyTestResult {
+  ok: boolean;
+  resolvedProxy: string;
+  latencyMs: number;
+  status?: number;
+  error?: string;
+}
+
+export interface BrowserProxyAuthFailedEvent {
+  partition: string;
+  host: string;
+  port: number;
+  reason: string;
+  at: number;
+}
+
 export interface BrowserEffects {
   url: string;
   title: string;
@@ -43,6 +128,10 @@ export interface BrowserEffects {
   httpStatus?: number;
   dialog?: BrowserDialogInfo | null;
   authNotice?: string | null;
+  takeoverSignal?: BrowserTakeoverSignal | null;
+  fileChooserOpened?: BrowserFileChooserInfo | null;
+  downloads?: BrowserDownloadRecord[];
+  securityBlocks?: BrowserSecurityBlockEvent[];
   snapshotDelta?: string;
 }
 
@@ -61,6 +150,8 @@ export type BrowserAgentAction =
   | "set_viewport"
   | "export_page"
   | "background_fetch"
+  | "request_takeover"
+  | "downloads"
   | "open_tab"
   | "focus_tab"
   | "close_tab"
@@ -103,6 +194,18 @@ export interface BrowserAgentOpPayload {
   envId?: string;
   /** Optional list of URLs for silent `background_fetch`. */
   urls?: string[];
+  /** Human takeover request metadata (`request_takeover`). */
+  takeoverKind?: BrowserTakeoverKind;
+  takeoverReason?: string;
+  /** Download query / control (`downloads`). */
+  downloadAction?: "list" | "wait" | "cancel";
+  downloadId?: string;
+  /** Channel scope for controlled download directory / workspace validation. */
+  channelId?: string;
+  /** Optional workspace roots for upload/file:// validation. */
+  workspaceRoots?: string[];
+  /** Skip approval checks when caller already obtained approval. */
+  approvedByUser?: boolean;
 }
 
 export interface BrowserAgentOpRequest {
@@ -286,4 +389,51 @@ export interface DesktopBrowserBridge {
   listExtensions?: (partition?: string) => Promise<Array<{ id: string; name: string; path: string; version?: string; enabled: boolean }>>;
   loadUnpackedExtension?: (partition?: string) => Promise<{ ok: boolean; cancelled?: boolean; extension?: { id: string; name: string; path: string; version?: string; enabled: boolean }; error?: string }>;
   removeExtension?: (extensionId: string, partition?: string) => Promise<{ ok: boolean }>;
+  // Module B: Native Proxy Manager
+  syncProxyConfig?: (config: {
+    global: import("./browser-settings.js").BrowserProxyRuleConfig;
+    overrides: Record<string, import("./browser-settings.js").BrowserProxyRuleConfig>;
+    remoteSocksPorts?: Record<string, number>;
+  }) => Promise<{ ok: boolean; appliedPartitions: string[] }>;
+  setProxyPassword?: (partition: string, password: string) => Promise<{ ok: boolean; hasSecret: boolean }>;
+  clearProxyPassword?: (partition: string) => Promise<{ ok: boolean }>;
+  getProxySecretStatus?: (partitions: string[]) => Promise<Record<string, boolean>>;
+  testProxy?: (payload: {
+    config: import("./browser-settings.js").BrowserProxyRuleConfig;
+    partition?: string;
+    passwordOverride?: string;
+    testUrl?: string;
+  }) => Promise<BrowserProxyTestResult>;
+  onProxyAuthFailed?: (cb: (event: BrowserProxyAuthFailedEvent) => void) => () => void;
+  // Module E: Security Access Guard
+  syncSecurityConfig?: (config: {
+    guard: import("./browser-settings.js").BrowserSecurityGuardConfig;
+    protectedPorts?: number[];
+    daemonPort?: number;
+    relayPort?: number;
+  }) => Promise<{ ok: boolean }>;
+  listSecurityBlocks?: (partition?: string) => Promise<BrowserSecurityBlockEvent[]>;
+  clearSecurityBlocks?: (partition?: string) => Promise<{ ok: boolean }>;
+  allowSessionOrigin?: (partition: string, origin: string) => Promise<{ ok: boolean }>;
+  onSecurityBlock?: (cb: (event: BrowserSecurityBlockEvent) => void) => () => void;
+  // Module D: Native Download Manager
+  syncDownloadPrefs?: (prefs: import("./browser-settings.js").BrowserDownloadPreferences) => Promise<{ ok: boolean }>;
+  registerGuestChannel?: (guestId: number, channelId: string, partition?: string) => Promise<{ ok: boolean }>;
+  listDownloads?: () => Promise<BrowserDownloadRecord[]>;
+  pauseDownload?: (id: string) => Promise<{ ok: boolean }>;
+  resumeDownload?: (id: string) => Promise<{ ok: boolean }>;
+  cancelDownload?: (id: string) => Promise<{ ok: boolean }>;
+  approveDownload?: (id: string) => Promise<{ ok: boolean }>;
+  denyDownload?: (id: string) => Promise<{ ok: boolean }>;
+  clearCompletedDownloads?: () => Promise<{ removed: number }>;
+  showDownloadInFolder?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  openDownloadedFile?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  chooseDownloadDir?: () => Promise<{ ok: boolean; cancelled?: boolean; path?: string }>;
+  onDownloadUpdated?: (cb: (record: BrowserDownloadRecord) => void) => () => void;
+  // Module A: Headless guest fallback
+  execHeadlessOp?: (payload: {
+    channelId: string;
+    partition?: string;
+    op: BrowserAgentOpPayload;
+  }) => Promise<BrowserAgentOpResult>;
 }
