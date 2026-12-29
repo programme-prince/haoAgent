@@ -142,6 +142,66 @@ export function resolveAgentHome(agent: KnownAgentId, options: AgentPathOptions 
   }
 }
 
+function basenameWith(platform: NodeJS.Platform, target: string): string {
+  return platform === "win32" ? path.win32.basename(target) : path.posix.basename(target);
+}
+
+export interface AntigravityDataDir {
+  kind: "app" | "cli";
+  dir: string;
+}
+
+/**
+ * Discovers Antigravity Desktop App (`antigravity`) and CLI (`antigravity-cli`) data directories
+ * across Windows/macOS/Linux while honoring explicit environment overrides.
+ */
+export function resolveAntigravityDataDirs(options: AgentPathOptions = {}): AntigravityDataDir[] {
+  const { env = process.env, platform = process.platform, home = os.homedir() } = options;
+  const explicitApp =
+    getEnv(env, "ANTIGRAVITY_DATA_DIR", platform) ||
+    getEnv(env, "ANTIGRAVITY_APP_DATA_DIR", platform);
+  const explicitCli =
+    getEnv(env, "ANTIGRAVITY_CLI_DATA_DIR", platform) ||
+    getEnv(env, "ANTIGRAVITY_CLI_HOME", platform);
+
+  const out: AntigravityDataDir[] = [];
+  const seen = new Set<string>();
+  const add = (kind: "app" | "cli", raw: string) => {
+    const resolved = resolveWith(platform, raw);
+    const key = pathDedupeKey(resolved, platform);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ kind, dir: resolved });
+  };
+
+  if (explicitApp || explicitCli) {
+    if (explicitApp) {
+      const appResolved = resolveWith(platform, explicitApp);
+      const base = basenameWith(platform, appResolved).toLowerCase();
+      add(base === "antigravity-cli" ? "cli" : "app", appResolved);
+      if (!explicitCli && base === "antigravity") {
+        add("cli", joinWith(platform, dirnameWith(platform, appResolved), "antigravity-cli"));
+      } else if (base === "antigravity-cli") {
+        add("app", joinWith(platform, dirnameWith(platform, appResolved), "antigravity"));
+      }
+    }
+    if (explicitCli) {
+      const cliResolved = resolveWith(platform, explicitCli);
+      const base = basenameWith(platform, cliResolved).toLowerCase();
+      add("cli", cliResolved);
+      if (!explicitApp && base === "antigravity-cli") {
+        add("app", joinWith(platform, dirnameWith(platform, cliResolved), "antigravity"));
+      }
+    }
+    return out.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "app" ? -1 : 1));
+  }
+
+  if (!home || !home.trim()) return [];
+  add("app", joinWith(platform, home, ".gemini", "antigravity"));
+  add("cli", joinWith(platform, home, ".gemini", "antigravity-cli"));
+  return out;
+}
+
 export function resolveAgentSkillDirs(options: AgentPathOptions = {}): Array<{ id: string; dir: string; source: string }> {
   const { env = process.env, platform = process.platform, home = os.homedir() } = options;
   const claudeDir = resolveAgentHome("claude", options);

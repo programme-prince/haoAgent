@@ -778,6 +778,9 @@
       "dshDailyMeta": "Daily aggregate · {{origin}}",
       "originFold": "log fold",
       "originLedger": "ledger",
+      "antigravityMeta": "{{origin}} · {{project}}",
+      "originApp": "Desktop App",
+      "originCli": "CLI",
       "unattributed": "No project"
     },
     "filter": {

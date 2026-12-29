@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDaemonDatabase } from "../db/schema.js";
 import { startDaemonServer } from "../server.js";
@@ -74,12 +75,14 @@ describe("ExternalUsageService & project attribution", () => {
     }
   });
 
-  it("runs single-flight scans across claude/codex/opencode/dsh and excludes runtime_sessions", async () => {
+  it("runs single-flight scans across claude/codex/opencode/dsh/antigravity and excludes runtime_sessions", async () => {
     const tmp = makeTmpDir("hao-ext-svc-");
     const claudeHome = path.join(tmp, "claude");
     const codexHome = path.join(tmp, "codex");
     const xdgData = path.join(tmp, "xdg");
     const dshHome = path.join(tmp, "dsh");
+    const agyAppDir = path.join(tmp, "agy-app");
+    const agyCliDir = path.join(tmp, "agy-cli");
     const dataDir = path.join(tmp, "data");
 
     const claudeProj = path.join(claudeHome, "projects", "p");
@@ -134,16 +137,60 @@ describe("ExternalUsageService & project attribution", () => {
         "INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
       ).run("rs1", "b1", "ch1", "claude-sdk", "owned-1", "/work/alpha", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
 
+      const encodeVarint = (v: number): Buffer => {
+        const out: number[] = [];
+        let n = v >>> 0;
+        do {
+          let b = n & 0x7f;
+          n >>>= 7;
+          if (n) b |= 0x80;
+          out.push(b);
+        } while (n);
+        return Buffer.from(out);
+      };
+      const fVarint = (num: number, v: number) => Buffer.concat([encodeVarint(num << 3), encodeVarint(v)]);
+      const fBytes = (num: number, v: string | Buffer) => {
+        const b = typeof v === "string" ? Buffer.from(v, "utf8") : v;
+        return Buffer.concat([encodeVarint((num << 3) | 2), encodeVarint(b.length), b]);
+      };
+      const agyConvDir = path.join(agyAppDir, "conversations");
+      fs.mkdirSync(agyConvDir, { recursive: true });
+      const agyDb = new DatabaseSync(path.join(agyConvDir, "agy-ext-1.db"));
+      try {
+        agyDb.exec(
+          "CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);"
+        );
+        const chat = Buffer.concat([
+          fVarint(3, 1532),
+          fBytes(4, Buffer.concat([fVarint(2, 400), fVarint(3, 100), fVarint(5, 200)])),
+          fBytes(20, Buffer.concat([fBytes(1, "request_id"), fBytes(2, "agy-req-1")])),
+          fBytes(21, "Gemini 4 Neon (High)"),
+        ]);
+        agyDb.prepare("INSERT INTO gen_metadata(idx, data) VALUES (0, ?)").run(
+          Buffer.concat([fBytes(1, chat), fVarint(2, 1), fBytes(4, "exec-1")])
+        );
+        const sec = Math.floor(Date.parse("2026-12-01T14:00:00Z") / 1000);
+        agyDb.prepare("INSERT INTO steps(idx, step_type, status, metadata) VALUES (1, 15, 3, ?)").run(
+          fBytes(1, fVarint(1, sec))
+        );
+      } finally {
+        agyDb.close();
+      }
+
       const service = new ExternalUsageService({
         db,
         dataDir,
+        home: tmp,
         env: {
           CLAUDE_CONFIG_DIR: claudeHome,
           CODEX_HOME: codexHome,
           XDG_DATA_HOME: xdgData,
           DSH_HOME: dshHome,
+          ANTIGRAVITY_APP_DATA_DIR: agyAppDir,
+          ANTIGRAVITY_CLI_DATA_DIR: agyCliDir,
         },
         dshOptions: { dshHome },
+        antigravityOptions: { appDirs: [agyAppDir], cliDirs: [agyCliDir] },
       });
 
       // Concurrent calls share the same single-flight Promise
@@ -154,16 +201,23 @@ describe("ExternalUsageService & project attribution", () => {
       expect(status.scanning).toBe(false);
       expect(status.sources.claude.records).toBe(1);
       expect(status.sources.dsh.records).toBe(1);
+      expect(status.sources.antigravity.records).toBe(1);
 
       const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
       const attr = buildProjectAttributor(db);
       const rows = queryExternalUsageRows({ db, from: "", to: "9999", pricingService: pricing, attribute: attr });
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(3);
       expect(rows.find((r) => r.source === "dsh")).toMatchObject({
         input: 1300,
         output: 200,
         cached: 300,
         meta: "fold",
+      });
+      expect(rows.find((r) => r.source === "antigravity")).toMatchObject({
+        input: 600,
+        output: 100,
+        cached: 200,
+        meta: "app",
       });
 
       const details = queryExternalUsageDetails({
@@ -173,13 +227,14 @@ describe("ExternalUsageService & project attribution", () => {
         pricingService: pricing,
         attribute: attr,
       });
-      expect(details.total).toBe(2);
+      expect(details.total).toBe(3);
 
-      // Milestones include external usage rows (claude ext-1: 150 + dsh: 1500 = 1650)
+      // Milestones include external usage rows (claude ext-1: 150 + dsh: 1500 + agy: 700 = 2350)
       const milestones = getTokenMilestones(db);
-      expect(milestones.totalTokens).toBe(1650);
+      expect(milestones.totalTokens).toBe(2350);
       expect(milestones.platforms.map((p) => [p.runtime, p.label, p.tokens])).toEqual([
         ["dsh", "DeepSeek Harness", 1500],
+        ["antigravity", "Antigravity", 700],
         ["claude-sdk", "Claude", 150],
       ]);
     } finally {

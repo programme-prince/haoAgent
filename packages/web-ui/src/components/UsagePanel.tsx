@@ -1511,6 +1511,8 @@ export function UsagePanel({
                     <tbody>
                       {result.details.map((r, i) => {
                         const isExternal = r.origin === "external";
+                        const extProjectLabel =
+                          r.projectName || r.cwd || r.channelId || t("usage.external.unattributed");
                         const extSub = isExternal
                           ? r.source === "dsh" && r.meta
                             ? t("usage.external.dshDailyMeta", {
@@ -1519,7 +1521,15 @@ export function UsagePanel({
                                     ? t("usage.external.originFold")
                                     : t("usage.external.originLedger"),
                               })
-                            : r.projectName || r.cwd || r.channelId || t("usage.external.unattributed")
+                            : r.source === "antigravity" && (r.meta === "app" || r.meta === "cli")
+                              ? t("usage.external.antigravityMeta", {
+                                  origin:
+                                    r.meta === "app"
+                                      ? t("usage.external.originApp")
+                                      : t("usage.external.originCli"),
+                                  project: extProjectLabel,
+                                })
+                              : extProjectLabel
                           : channels?.find((c) => c.id === r.channelId)?.name ?? r.channelId;
                         return (
                           <tr key={i}>

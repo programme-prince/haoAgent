@@ -4,6 +4,7 @@ import {
   pathDedupeKey,
   resolveAgentHome,
   resolveAgentSkillDirs,
+  resolveAntigravityDataDirs,
   resolveOpenCodeDirs,
 } from "./agent-paths.js";
 
@@ -72,6 +73,58 @@ describe("agent-paths", () => {
     const ids = resolveAgentSkillDirs({ platform: "linux", home: "/home/u", env: {} }).map((d) => d.id);
     expect(ids).toContain("antigravity-cli");
     expect(ids).toContain("antigravity");
+  });
+
+  it("resolves Antigravity app and cli data directories with env overrides and deduplication", () => {
+    expect(
+      resolveAntigravityDataDirs({ platform: "linux", home: "/home/u", env: {} }),
+    ).toEqual([
+      { kind: "app", dir: "/home/u/.gemini/antigravity" },
+      { kind: "cli", dir: "/home/u/.gemini/antigravity-cli" },
+    ]);
+
+    expect(
+      resolveAntigravityDataDirs({ platform: "win32", home: "C:\\Users\\demo", env: {} }),
+    ).toEqual([
+      { kind: "app", dir: "C:\\Users\\demo\\.gemini\\antigravity" },
+      { kind: "cli", dir: "C:\\Users\\demo\\.gemini\\antigravity-cli" },
+    ]);
+
+    // Explicit app dir named `antigravity` discovers sibling `antigravity-cli`
+    expect(
+      resolveAntigravityDataDirs({
+        platform: "linux",
+        home: "/home/u",
+        env: { ANTIGRAVITY_APP_DATA_DIR: "/data/.gemini/antigravity" },
+      }),
+    ).toEqual([
+      { kind: "app", dir: "/data/.gemini/antigravity" },
+      { kind: "cli", dir: "/data/.gemini/antigravity-cli" },
+    ]);
+
+    // Explicit CLI dir named `antigravity-cli` (as set by `agy` CLI sessions) discovers sibling Desktop `antigravity`
+    expect(
+      resolveAntigravityDataDirs({
+        platform: "linux",
+        home: "/home/u",
+        env: { ANTIGRAVITY_APP_DATA_DIR: "/data/.gemini/antigravity-cli" },
+      }),
+    ).toEqual([
+      { kind: "app", dir: "/data/.gemini/antigravity" },
+      { kind: "cli", dir: "/data/.gemini/antigravity-cli" },
+    ]);
+
+    // Explicit non-standard CLI override does not leak into the default home dir
+    expect(
+      resolveAntigravityDataDirs({
+        platform: "linux",
+        home: "/home/u",
+        env: { ANTIGRAVITY_CLI_DATA_DIR: "/custom/agy-cli" },
+      }),
+    ).toEqual([{ kind: "cli", dir: "/custom/agy-cli" }]);
+
+    // Missing home with no env overrides returns empty safely
+    expect(resolveAntigravityDataDirs({ platform: "linux", home: "", env: {} })).toEqual([]);
   });
 
   it("expands ~ and ~/ prefixes against the given home directory", () => {
