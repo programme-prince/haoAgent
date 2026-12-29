@@ -99,7 +99,8 @@ describe("IntegrationsSettings overview", () => {
     expect(html).toContain(enSettings.integrations.telegramTokenConfigured);
     expect(html).toContain("2 configured · 0 running");
     expect(html).toContain(enSettings.integrations.configure);
-    expect(html).toContain(enSettings.integrations.saveAndReconnect.replace("&", "&amp;"));
+    const saveLabel = renderToStaticMarkup(React.createElement(React.Fragment, null, enSettings.integrations.saveAndReconnect));
+    expect(html).toContain(`>${saveLabel}</button>`);
   });
 
   it("shows unconfigured summaries when no credentials or Feishu apps exist", () => {

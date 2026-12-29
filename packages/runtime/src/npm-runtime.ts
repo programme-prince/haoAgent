@@ -1,9 +1,9 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn, type SpawnOptions } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { executableEnvValue, locateLocalExecutables, mergePathLists } from "@haoagent/shared/local-executable";
-import { withoutElectronRunAsNode } from "./shared/process.js";
+import { windowsCommandInterpreter, withoutElectronRunAsNode } from "./shared/process.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -54,33 +54,52 @@ export interface NpmCommand {
   bundled: boolean;
 }
 
-export function npmInvocation(npm: NpmCommand, args: string[]) {
-  if (process.platform !== "win32" || !/\.(cmd|bat)$/i.test(npm.file)) {
-    return { file: npm.file, args: [...npm.args, ...args], env: npm.env };
-  }
+function windowsNpmShim(npm: NpmCommand, args: string[]) {
+  if (process.platform !== "win32" || !/\.(cmd|bat)$/i.test(npm.file)) return;
+  if (!path.isAbsolute(npm.file)) throw new Error("Invalid npm command path");
+
   // Invoke the exact shim that passed preflight. Expand each argument once inside
-  // quotes so custom npm prefixes can contain spaces, ampersands or percent signs.
+  // quotes with delayed expansion off. Only generated variable names enter the command string.
+  const argPrefix = "HAOAGENT_NPM_ARG_";
   const env = { ...npm.env };
-  const refs = [npm.file, ...npm.args, ...args].map((value, index) => {
+  // Windows treats differently cased names as duplicates when building the child environment.
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase().startsWith(argPrefix)) delete env[key];
+  }
+  const values = [npm.file, ...npm.args, ...args];
+  for (const [index, value] of values.entries()) {
     if (/[\0"\r\n]/.test(value)) throw new Error("Invalid npm command argument");
-    const key = `HAOAGENT_NPM_ARG_${index}`;
-    env[key] = value.replace(/\\+$/, "$&$&");
-    return `"%${key}%"`;
-  });
-  const systemRoot = executableEnvValue(env, "SystemRoot", true);
-  const cmd = systemRoot && path.isAbsolute(systemRoot) ? path.join(systemRoot, "System32", "cmd.exe") : "cmd.exe";
-  return { file: cmd, args: ["/d", "/v:off", "/s", "/c", `"${refs.join(" ")}"`], env, windowsVerbatimArguments: true };
+    // The native program called by the shim decodes a quoted argv using Windows' backslash rules.
+    let end = value.length;
+    while (end > 0 && value[end - 1] === "\\") end--;
+    env[`${argPrefix}${index}`] = value + value.slice(end);
+  }
+  const refs = Array.from({ length: values.length }, (_, index) => `"%${argPrefix}${index}%"`);
+  return {
+    executable: windowsCommandInterpreter(),
+    commandArgs: ["/d", "/v:off", "/s", "/c", `"${refs.join(" ")}"`],
+    env,
+  };
 }
 
 export function execNpm(npm: NpmCommand, args: string[]) {
-  const invocation = npmInvocation(npm, args);
-  return execFileAsync(invocation.file, invocation.args, {
-    env: invocation.env,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+  const shim = windowsNpmShim(npm, args);
+  const options = {
     timeout: 4000,
     maxBuffer: 1024 * 1024,
     windowsHide: true,
-  });
+    shell: false,
+  } as const;
+  return shim
+    ? execFileAsync(shim.executable, shim.commandArgs, { ...options, env: shim.env, windowsVerbatimArguments: true })
+    : execFileAsync(npm.file, [...npm.args, ...args], { ...options, env: npm.env });
+}
+
+export function spawnNpm(npm: NpmCommand, args: string[], options: SpawnOptions) {
+  const shim = windowsNpmShim(npm, args);
+  return shim
+    ? spawn(shim.executable, shim.commandArgs, { ...options, env: shim.env, shell: false, windowsVerbatimArguments: true })
+    : spawn(npm.file, [...npm.args, ...args], { ...options, env: npm.env, shell: false, windowsVerbatimArguments: false });
 }
 
 async function isWorkingNpm(npm: NpmCommand): Promise<boolean> {
