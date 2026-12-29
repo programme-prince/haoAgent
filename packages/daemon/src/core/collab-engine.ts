@@ -356,6 +356,17 @@ interface BotTurnParams {
   silentReply?: boolean;
 }
 
+interface PendingOfferDecision {
+  offer: OfferRecord;
+  channelId: string;
+  botId: string;
+  prompt: string;
+  traceId: string;
+  source: "desktop" | "feishu" | "telegram";
+}
+
+const MAX_DELIVERED_OFFER_DECISIONS = 2000;
+
 function isSilentReplyTurn(params: BotTurnParams): boolean {
   return Boolean(params.silentReply) ||
     params.traceId.startsWith("wake_") ||
@@ -774,6 +785,10 @@ export class CollabEngine implements HubBackendBridge {
     }
   >();
   private readonly channelQueues = new Map<string, QueuedMessageRecord[]>();
+  private readonly pendingOfferDecisions = new Map<string, PendingOfferDecision[]>();
+  private readonly activeOfferDecisionIds = new Set<string>();
+  private readonly deliveredOfferDecisionIds = new Set<string>();
+  private readonly inFlightOfferDrainChannels = new Set<string>();
   private readonly steeringQueueChannels = new Map<string, number>();
   private readonly channelIdleWaiters = new Map<string, Set<() => void>>();
   private readonly activeTurnSteerHandlers = new Map<
@@ -3118,6 +3133,7 @@ export class CollabEngine implements HubBackendBridge {
       this.waitingForInitialization(channelId) ||
       (this.steeringQueueChannels.get(channelId) ?? 0) > 0
     ) return;
+    if (this.drainPendingOfferDecisions(channelId)) return;
     const queue = this.channelQueues.get(channelId);
     if (!queue || queue.length === 0) return;
     const channel = this.getChannel(channelId);
@@ -3559,7 +3575,7 @@ export class CollabEngine implements HubBackendBridge {
         decisionNote: input.note || "用户已拒绝",
         result: {},
       });
-      this.wakeBotForOfferDecision(resolved);
+      this.wakeBotForOfferDecision(resolved, source);
       return resolved;
     }
 
@@ -3652,7 +3668,7 @@ export class CollabEngine implements HubBackendBridge {
       decisionNote: note || "用户已确认",
       result,
     });
-    this.wakeBotForOfferDecision(resolved);
+    this.wakeBotForOfferDecision(resolved, source);
     return resolved;
   }
 
@@ -3819,15 +3835,9 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
-  private wakeBotForOfferDecision(offer: OfferRecord): void {
-    const channel = this.getChannel(offer.channelId);
-    const bot = this.botRegistry.getBot(offer.botId);
-    if (!channel || !bot || !bot.enabled) return;
-
-    const traceId = makeSortableId("trc");
-    this.traceTurnCounts.set(traceId, 0);
+  private buildOfferDecisionPrompt(offer: OfferRecord): string {
     const isOfferEn = this.currentAgentLanguage() === "en-US";
-    const prompt = isOfferEn
+    return isOfferEn
       ? `[Offer card decision] Proposal "${offer.title}" (${offer.kind}, ${offer.id}) was ${offer.status === "accepted" ? "confirmed and executed" : "declined"} by the user.\n` +
         (offer.decisionNote ? `User note: ${offer.decisionNote}\n` : "") +
         (Object.keys(offer.result).length > 0 ? `Result: ${JSON.stringify(offer.result)}\n` : "") +
@@ -3836,17 +3846,220 @@ export class CollabEngine implements HubBackendBridge {
         (offer.decisionNote ? `用户备注：${offer.decisionNote}\n` : "") +
         (Object.keys(offer.result).length > 0 ? `执行结果：${JSON.stringify(offer.result)}\n` : "") +
         `请按需跟进后续步骤；如果只需知晓、无需重复打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
+  }
 
+  private markOfferDecisionDelivered(offerId: string): void {
+    this.activeOfferDecisionIds.delete(offerId);
+    this.deliveredOfferDecisionIds.add(offerId);
+    if (this.deliveredOfferDecisionIds.size > MAX_DELIVERED_OFFER_DECISIONS) {
+      const oldest = this.deliveredOfferDecisionIds.values().next().value;
+      if (oldest !== undefined) this.deliveredOfferDecisionIds.delete(oldest);
+    }
+  }
+
+  private enqueueOfferDecision(entry: PendingOfferDecision, options?: { front?: boolean }): void {
+    const list = this.pendingOfferDecisions.get(entry.channelId) ?? [];
+    if (list.some((item) => item.offer.id === entry.offer.id)) return;
+    if (options?.front) list.unshift(entry);
+    else list.push(entry);
+    this.pendingOfferDecisions.set(entry.channelId, list);
+  }
+
+  private scheduleOfferDecisionDrain(channelId: string): void {
+    queueMicrotask(() => {
+      if (!this.deliveryStopped) this.drainChannelQueue(channelId);
+    });
+  }
+
+  private drainPendingOfferDecisions(channelId: string): boolean {
+    if (this.deliveryStopped || this.waitingForInitialization(channelId)) return false;
+    const queue = this.pendingOfferDecisions.get(channelId);
+    if (!queue || queue.length === 0) return false;
+    if (this.inFlightOfferDrainChannels.has(channelId)) return true;
+    const channel = this.getChannel(channelId);
+    if (!channel) {
+      for (const item of queue) this.activeOfferDecisionIds.delete(item.offer.id);
+      this.pendingOfferDecisions.delete(channelId);
+      console.warn("[offer] dropping queued offer decisions because channel no longer exists", {
+        channelId,
+        count: queue.length,
+      });
+      return false;
+    }
+    if (channel.type === "group") {
+      if (this.activeGroupReplies.has(channelId)) return false;
+    } else if (this.isSessionBusy(channelId)) {
+      return false;
+    }
+    const idx = queue.findIndex((item) => !this.isBotBusyInChannel(channelId, item.botId));
+    if (idx < 0) return false;
+    const [next] = queue.splice(idx, 1);
+    if (queue.length === 0) this.pendingOfferDecisions.delete(channelId);
+    this.inFlightOfferDrainChannels.add(channelId);
+    queueMicrotask(() => {
+      this.inFlightOfferDrainChannels.delete(channelId);
+      this.deliverOfferDecisionEntry(next);
+    });
+    return true;
+  }
+
+  private deliverOfferDecisionEntry(entry: PendingOfferDecision): void {
+    if (this.deliveryStopped) {
+      this.activeOfferDecisionIds.delete(entry.offer.id);
+      console.warn("[offer] service stopping; skipping offer decision wake", {
+        offerId: entry.offer.id,
+        channelId: entry.channelId,
+        botId: entry.botId,
+        source: entry.source,
+      });
+      return;
+    }
+    const channel = this.getChannel(entry.channelId);
+    const bot = this.botRegistry.getBot(entry.botId);
+    if (!channel || !bot || !bot.enabled) {
+      this.activeOfferDecisionIds.delete(entry.offer.id);
+      console.warn("[offer] skipping offer decision wake because channel or bot is unavailable", {
+        offerId: entry.offer.id,
+        channelId: entry.channelId,
+        botId: entry.botId,
+        source: entry.source,
+      });
+      this.scheduleOfferDecisionDrain(entry.channelId);
+      return;
+    }
+    const busy =
+      channel.type === "group"
+        ? this.activeGroupReplies.has(channel.id) || this.isBotBusyInChannel(channel.id, bot.id)
+        : this.isSessionBusy(channel.id);
+    if (busy || this.waitingForInitialization(channel.id)) {
+      this.enqueueOfferDecision(entry, { front: true });
+      return;
+    }
+
+    this.traceTurnCounts.set(entry.traceId, 0);
     void this.runBotTurn({
       botId: bot.id,
       channel,
-      traceId,
+      traceId: entry.traceId,
       hopDepth: 0,
-      prompt,
+      prompt: entry.prompt,
       parentMessageId: null,
       sourceGateway: "api",
       silentReply: true,
-    }).catch(() => {});
+    })
+      .then((res) => {
+        if (res?.message?.status === "error") {
+          console.warn("[offer] offer decision wake turn ended with error", {
+            offerId: entry.offer.id,
+            channelId: entry.channelId,
+            botId: entry.botId,
+            source: entry.source,
+          });
+        }
+        this.markOfferDecisionDelivered(entry.offer.id);
+      })
+      .catch((error) => {
+        if (
+          error instanceof CodedError &&
+          (error.code === "collab.agentHasActiveTurn" || error.code === "collab.botAlreadyQueuedInGroup")
+        ) {
+          console.warn("[offer] bot became busy while waking for offer decision; queueing", {
+            offerId: entry.offer.id,
+            channelId: entry.channelId,
+            botId: entry.botId,
+            source: entry.source,
+            code: error.code,
+          });
+          this.enqueueOfferDecision(entry, { front: true });
+          this.scheduleOfferDecisionDrain(entry.channelId);
+          return;
+        }
+        this.activeOfferDecisionIds.delete(entry.offer.id);
+        console.error("[offer] failed to wake bot for offer decision", {
+          offerId: entry.offer.id,
+          channelId: entry.channelId,
+          botId: entry.botId,
+          source: entry.source,
+          error,
+        });
+        this.scheduleOfferDecisionDrain(entry.channelId);
+      });
+  }
+
+  private wakeBotForOfferDecision(
+    offer: OfferRecord,
+    source: "desktop" | "feishu" | "telegram" = "desktop"
+  ): void {
+    if (this.deliveryStopped) {
+      console.warn("[offer] service stopping; skipping offer decision wake", {
+        offerId: offer.id,
+        channelId: offer.channelId,
+        botId: offer.botId,
+        source,
+      });
+      return;
+    }
+    if (this.activeOfferDecisionIds.has(offer.id) || this.deliveredOfferDecisionIds.has(offer.id)) {
+      return;
+    }
+    const channel = this.getChannel(offer.channelId);
+    const bot = this.botRegistry.getBot(offer.botId);
+    if (!channel || !bot || !bot.enabled) return;
+
+    const entry: PendingOfferDecision = {
+      offer,
+      channelId: channel.id,
+      botId: bot.id,
+      prompt: this.buildOfferDecisionPrompt(offer),
+      traceId: makeSortableId("trc"),
+      source,
+    };
+    this.activeOfferDecisionIds.add(offer.id);
+
+    if (this.waitingForInitialization(channel.id)) {
+      this.enqueueOfferDecision(entry);
+      return;
+    }
+
+    const busy =
+      channel.type === "group"
+        ? this.activeGroupReplies.has(channel.id) || this.isBotBusyInChannel(channel.id, bot.id)
+        : this.isSessionBusy(channel.id);
+
+    if (!busy) {
+      this.deliverOfferDecisionEntry(entry);
+      return;
+    }
+
+    // Prefer native mid-turn steering in DM when the active turn supports it (no cancel/split).
+    const nativeSteer = channel.type === "dm" ? this.activeTurnSteerHandlers.get(channel.id) : undefined;
+    if (nativeSteer && nativeSteer.botId === bot.id) {
+      void nativeSteer
+        .steer({
+          content: entry.prompt,
+          attachments: [],
+          sourceGateway: "api",
+          mode: "steer",
+        })
+        .then(() => {
+          this.markOfferDecisionDelivered(entry.offer.id);
+        })
+        .catch((error) => {
+          console.warn("[offer] mid-turn steer failed; queueing offer decision for next turn", {
+            offerId: entry.offer.id,
+            channelId: entry.channelId,
+            botId: entry.botId,
+            source: entry.source,
+            error,
+          });
+          this.enqueueOfferDecision(entry);
+          this.scheduleOfferDecisionDrain(entry.channelId);
+        });
+      return;
+    }
+
+    // Group chats or non-steerable runtimes queue cleanly until the active turn/reply finishes.
+    this.enqueueOfferDecision(entry);
   }
 
   // ── 核心 Bot 执行单轮任务 ───────────────────────────────────────
@@ -3911,7 +4124,9 @@ export class CollabEngine implements HubBackendBridge {
 
   hasActiveWork(): boolean {
     return this.removingWorktrees.size > 0 || this.activeTurns.size > 0 || this.activeGroupReplies.size > 0 ||
-      [...this.channelQueues.values()].some(queue => queue.length > 0);
+      this.inFlightOfferDrainChannels.size > 0 ||
+      [...this.channelQueues.values()].some(queue => queue.length > 0) ||
+      [...this.pendingOfferDecisions.values()].some(queue => queue.length > 0);
   }
 
   assertWorkspaceAvailable(cwd: string): void {
@@ -3924,6 +4139,7 @@ export class CollabEngine implements HubBackendBridge {
     this.assertWorkspaceAvailable(cwd);
     const activeChannels = new Set([
       ...this.activeGroupReplies.keys(), ...this.channelQueues.keys(),
+      ...this.pendingOfferDecisions.keys(), ...this.inFlightOfferDrainChannels.values(),
       ...[...this.activeTurns.values()].map(turn => turn.channelId),
     ]);
     const activePaths = [
@@ -6748,7 +6964,12 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   private async deliverDispatchCallback(channelId: string): Promise<void> {
-    if (this.activeGroupReplies.has(channelId) || this.channelQueues.get(channelId)?.length) return;
+    if (
+      this.activeGroupReplies.has(channelId) ||
+      this.channelQueues.get(channelId)?.length ||
+      this.pendingOfferDecisions.get(channelId)?.length ||
+      this.inFlightOfferDrainChannels.has(channelId)
+    ) return;
     const channel = this.getChannel(channelId);
     if (!channel || channel.archived) return;
     const now = Date.now();
