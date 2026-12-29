@@ -331,6 +331,7 @@ class ClaudeCodeSession implements RuntimeSession {
         if (step === "timeout") {
           if (awaitingAfterSteerResult) {
             this.inputQueue?.end();
+            this.inputQueue = undefined;
           }
           break;
         }
@@ -399,6 +400,7 @@ class ClaudeCodeSession implements RuntimeSession {
             continue;
           }
           this.inputQueue?.end();
+          this.inputQueue = undefined;
           break;
         }
       }
@@ -457,6 +459,7 @@ class ClaudeCodeSession implements RuntimeSession {
   async cancelTurn(): Promise<void> {
     this.controller.abort();
     this.inputQueue?.end();
+    this.inputQueue = undefined;
     for (const settle of this.pendingApprovals.values()) settle(false);
     this.activeQuery?.close();
   }
