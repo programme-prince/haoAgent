@@ -5153,6 +5153,91 @@ body,
   transition: border-color var(--motion-control-toggle-duration) var(--motion-control-toggle-easing),
     box-shadow var(--motion-control-toggle-duration) var(--motion-control-toggle-easing);
 }
+
+.composer-card-shell {
+  max-height: 1800px;
+  overflow: hidden;
+  opacity: 1;
+  transition: max-height 180ms ease, opacity 180ms ease;
+}
+
+.composer-card-shell.is-collapsed {
+  max-height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.composer-collapsed-bar {
+  width: 100%;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 0 var(--space-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-elevated);
+  color: var(--color-secondary);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 180ms ease, background 180ms ease, color 180ms ease;
+}
+
+.composer-collapsed-bar:hover,
+.composer-collapsed-bar:focus-visible {
+  border-color: var(--color-accent);
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.composer-collapsed-bar:focus-visible {
+  outline: 2px solid var(--color-accent-ring);
+  outline-offset: 2px;
+}
+
+.composer-collapsed-copy {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-body-sm-size);
+}
+
+.composer-collapsed-spacer { flex: 1; }
+
+.composer-collapsed-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  color: var(--color-accent);
+  flex: none;
+}
+
+.composer-collapsed-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.composer-collapse-btn {
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-card-shell,
+  .composer-collapsed-bar {
+    transition: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .composer-collapsed-bar {
+    min-height: 40px;
+    padding-inline: var(--space-sm);
+  }
+}
 .composer-card:focus-within {
   border-color: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.45);
   box-shadow: 0 4px 18px rgba(20, 20, 19, 0.06), 0 0 0 3px var(--color-accent-soft);
