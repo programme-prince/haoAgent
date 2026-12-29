@@ -365,9 +365,20 @@ function isSilentReplyTurn(params: BotTurnParams): boolean {
 type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean; emptyReply?: boolean };
 
 function createDispatchAdmission() {
-  let allow!: () => void;
-  const ready = new Promise<void>(resolve => { allow = resolve; });
-  return { ready, allow };
+  let allowed = false;
+  let resolveAdmission: (() => void) | undefined;
+  return {
+    allow() {
+      allowed = true;
+      resolveAdmission?.();
+    },
+    wait(turn: Promise<BotTurnResult>) {
+      if (allowed) return undefined;
+      const ready = new Promise<void>(resolve => { resolveAdmission = resolve; });
+      return Promise.race([ready, turn]);
+    },
+    get allowed() { return allowed; },
+  };
 }
 
 /** Structured error codes that adapters may attach to thrown errors (as opposed to `code: "error"` events). */
@@ -989,7 +1000,10 @@ export class CollabEngine implements HubBackendBridge {
     channel: ChannelRecord,
     signal: AbortSignal
   ): Promise<void> | undefined {
-    return this.almaExtensions.userHooksRunner?.checkDispatchBefore?.({
+    const workspaceRoot = channel.hostId ? undefined : (params.kind === "tool_free" ? channel.workspaceRoot : params.cwd || channel.workspaceRoot);
+    const runner = this.almaExtensions.userHooksRunner;
+    if (runner?.mayCheckDispatchBefore?.(workspaceRoot ?? null) === false) return;
+    return runner?.checkDispatchBefore?.({
       ...params,
       botId: bot.id,
       botName: bot.name,
@@ -998,7 +1012,7 @@ export class CollabEngine implements HubBackendBridge {
       projectId: channel.projectId,
       workspaceRoot: channel.workspaceRoot || params.cwd,
     }, {
-      workspaceRoot: channel.hostId ? undefined : (params.kind === "tool_free" ? channel.workspaceRoot : params.cwd || channel.workspaceRoot),
+      workspaceRoot,
       signal,
       locale: this.currentUiLocale(),
     });
@@ -3907,6 +3921,14 @@ export class CollabEngine implements HubBackendBridge {
       if (params.subsessionTaskId) {
         this.db.prepare("UPDATE subsession_tasks SET delivery = 'off' WHERE id = ? AND delivery = 'pending'").run(params.subsessionTaskId);
       }
+      if (failure && params.dispatchCallbackIds?.length) {
+        const stopCallback = this.db.prepare("UPDATE bot_dispatches SET callback_status = 'off', callback_retry_at_ms = 0 WHERE id = ? AND callback_status = 'sending'");
+        for (const id of params.dispatchCallbackIds) stopCallback.run(id);
+      }
+      if (failure && params.traceId.startsWith("wake_")) {
+        this.db.prepare("UPDATE subsession_tasks SET delivery = 'failed' WHERE parent_id = ? AND wake_trace_id = ? AND delivery = 'sending'")
+          .run(params.channel.id, params.traceId);
+      }
       return message;
     });
     if (params.reservedReply) this.eventBus.emit(message.channelId, message.traceId, { type: "message.updated", message });
@@ -4076,13 +4098,12 @@ export class CollabEngine implements HubBackendBridge {
         return this.finishBlockedTurn(params, bot);
       }
     }
-    if (params.onDispatchAllowed) params = { ...params, parentMessageId: params.onDispatchAllowed() };
-
     if (!isRemoteChannel && !explicitWorkspaceOverride && params.channel.type === "group") {
       this.ensureGroupScaffold(params.channel.id);
     }
     if (createCwd) fs.mkdirSync(cwd, { recursive: true });
     validatedModel.healBot?.();
+    if (params.onDispatchAllowed) params = { ...params, parentMessageId: params.onDispatchAllowed() };
 
     let botMessage = params.reservedReply ? this.startReservedReply(params.reservedReply) : this.insertMessage({
       channelId: params.channel.id,
@@ -7183,6 +7204,7 @@ export class CollabEngine implements HubBackendBridge {
         status: "cancelled",
         text: cancelText,
         notificationDetail: "",
+        suppressCallback: !row.target_message_id,
         durationMs,
         channelId: groupId,
         groupReceiptMessageId,
@@ -7444,8 +7466,7 @@ export class CollabEngine implements HubBackendBridge {
         const wakePrompt = isSyncEn
           ? `[Manual execution session sync] "${bot?.name || botId}" updated results in project primary session "${session.name}" (channel_id="${session.id}", message_id="${botMsg.id}"), manually synced to this group by the user.\nLatest summary:\n<<<\n${summary}\n>>>\nReview or advance as needed; if no user-facing update is necessary, reply only ${NO_REPLY_TOKEN}.`
           : `[执行会话人工同步] 「${bot?.name || botId}」在项目主会话「${session.name}」（channel_id="${session.id}", message_id="${botMsg.id}"）中更新了最新结果，已由用户手动同步回本群。\n最新摘要：\n<<<\n${summary}\n>>>\n请按需验收或继续推进；若无需打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
-        const masterKey = JSON.stringify([group.id, masterId]);
-        const wakeState: { value: "pending" | "fulfilled" | "rejected" } = { value: "pending" };
+        const admission = createDispatchAdmission();
         const wakePromise = this.runBotTurn({
           botId: masterId,
           channel: group,
@@ -7453,24 +7474,17 @@ export class CollabEngine implements HubBackendBridge {
           hopDepth: 0,
           prompt: wakePrompt,
           parentMessageId: receiptMsg.id,
+          onDispatchAllowed: () => {
+            admission.allow();
+            return receiptMsg.id;
+          },
           sourceGateway: "api",
           silentReply: true,
         });
-        wakePromise.then(
-          () => {
-            wakeState.value = "fulfilled";
-          },
-          (err) => {
-            wakeState.value = "rejected";
-            console.error("Failed to wake group master after sync-to-group", err);
-          }
-        );
-        // Give synchronous validation failures a chance to surface before reporting success,
-        // without blocking the HTTP response on the whole master turn.
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        wokeMaster =
-          wakeState.value !== "rejected" &&
-          (wakeState.value === "fulfilled" || this.activeTurns.has(masterKey));
+        void wakePromise.catch(err => console.error("Failed to wake group master after sync-to-group", err));
+        const pendingAdmission = admission.wait(wakePromise);
+        if (pendingAdmission) await pendingAdmission.catch(() => {});
+        wokeMaster = admission.allowed;
       }
     }
 
@@ -7650,7 +7664,6 @@ export class CollabEngine implements HubBackendBridge {
     let promptForTarget: string;
     let runPromise: Promise<BotTurnResult>;
     const admission = createDispatchAdmission();
-    let launched = false;
     try {
       if (params.itemId && this.workItemStore) this.workItemStore.linkDispatch(params.itemId, dispatchId);
       originMessageId = appender?.messageId() ?? null;
@@ -7796,7 +7809,6 @@ export class CollabEngine implements HubBackendBridge {
           title: explicitTitle || params.message,
           status: "started",
         });
-        launched = true;
         admission.allow();
         return parentMessageId;
       };
@@ -7832,7 +7844,7 @@ export class CollabEngine implements HubBackendBridge {
         result.message.status === "done" ? "completed" : result.message.status === "cancelled" ? "cancelled" : "error";
       const rawText = result.finalText || (result.message.status === "done" ? "" : result.message.status);
       const fullText = rawText;
-      const suppressCallback = !launched && (result.message.error?.code === "hooks.dispatchBlocked" || status === "cancelled");
+      const suppressCallback = !admission.allowed;
 
       if (useProjectSessionMode) {
         const summaryText = status === "completed" ? (extractGroupResultSummary(rawText) || rawText) : rawText;
@@ -7934,6 +7946,7 @@ export class CollabEngine implements HubBackendBridge {
         this.settleBotDispatch(sent, {
           status,
           text: errText,
+          suppressCallback: !admission.allowed,
           notificationDetail: status === "timeout" ? "" : errText,
           durationMs: Math.max(0, Date.now() - startTime),
           channelId: channel.id,
@@ -7955,10 +7968,15 @@ export class CollabEngine implements HubBackendBridge {
       }
     };
 
-    const prelaunchResult = !params.waitReply && !launched
-      ? await Promise.race([admission.ready, runPromise.catch(() => undefined)])
-      : undefined;
-    if (!params.waitReply && prelaunchResult?.message.error?.code !== "hooks.dispatchBlocked" && prelaunchResult?.message.status !== "cancelled") {
+    let prelaunchResult: BotTurnResult | void;
+    try {
+      const pendingAdmission = admission.wait(runPromise);
+      prelaunchResult = pendingAdmission ? await pendingAdmission : undefined;
+    } catch (error) {
+      settleError(error);
+      throw error;
+    }
+    if (!params.waitReply && admission.allowed) {
       void runPromise
         .then((res) => finalizeProjectResult(res), settleError)
         .catch((error) => console.error("Failed to persist Bot dispatch outcome", error));
@@ -8247,7 +8265,8 @@ export class CollabEngine implements HubBackendBridge {
     try {
       const result = await this.runBotTurn({ botId, channel: parent, traceId, hopDepth: 0, parentMessageId: null, sourceGateway: "api", prompt, silentReply: true });
       delivered = result.message.status === "done";
-      paused = Boolean(result.emptyReply) || result.message.status === "cancelled" || (!delivered && result.message.toolCalls.length > 0);
+      paused = Boolean(result.emptyReply) || result.message.status === "cancelled" ||
+        result.message.error?.code === "hooks.dispatchBlocked" || (!delivered && result.message.toolCalls.length > 0);
     } finally {
       if (!this.deliveryStopped) {
         this.db.prepare("UPDATE subsession_tasks SET delivery = ? WHERE wake_trace_id = ? AND delivery = 'sending'")
@@ -8569,7 +8588,6 @@ export class CollabEngine implements HubBackendBridge {
         params.notifyOnComplete ? "pending" : "off", appender?.messageId() ?? ctx.traceId, taskCreatedAt, taskCreatedAt);
     this.traceTurnCounts.set(subTraceId, 0);
     const admission = createDispatchAdmission();
-    let launched = false;
     const onDispatchAllowed = () => {
       targetChannel = this.getChannel(targetChannel.id) ?? targetChannel;
       this.publishTaskChannels(targetChannel.id, callerChannel.id);
@@ -8615,7 +8633,6 @@ export class CollabEngine implements HubBackendBridge {
         title: params.title,
         status: "started",
       });
-      launched = true;
       admission.allow();
       return taskMessage.id;
     };
@@ -8663,15 +8680,18 @@ export class CollabEngine implements HubBackendBridge {
     void runPromise.then(
       res => this.finishTask(subTraceId, res.message.status, res.finalText),
       err => {
-        if (!remote) this.recordRuntimeFailure(effectiveRuntime, String(err));
+        if (!admission.allowed) {
+          this.db.prepare("UPDATE subsession_tasks SET delivery = 'off' WHERE id = ? AND delivery = 'pending'").run(subTraceId);
+        } else if (!remote) {
+          this.recordRuntimeFailure(effectiveRuntime, String(err));
+        }
         this.finishTask(subTraceId, "error", String(err));
       },
     ).catch(err => console.error("Failed to persist subtask result", err));
 
-    const prelaunchResult = !params.waitResult && !launched
-      ? await Promise.race([admission.ready, runPromise])
-      : undefined;
-    if (!params.waitResult && prelaunchResult?.message.error?.code !== "hooks.dispatchBlocked" && prelaunchResult?.message.status !== "cancelled") {
+    const pendingAdmission = admission.wait(runPromise);
+    const prelaunchResult = pendingAdmission ? await pendingAdmission : undefined;
+    if (!params.waitResult && admission.allowed) {
       return {
         status: "dispatched",
         task_id: subTraceId,

@@ -1283,11 +1283,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const pulls = new GitHubPulls(db, githubReader, notificationService);
   const needsYouHub = new NeedsYouHub(db, approvalHub);
   const initialSettings = settingsStore.getSettings();
+  const outboundSecretGuard = new OutboundSecretGuard({
+    getConfiguredSecrets: () => {
+      const settings = settingsStore.getSettings();
+      const prefs = settings.imGateways;
+      return [
+        settings.browser?.chromeRelayToken,
+        prefs?.telegram.botToken,
+        ...(prefs?.feishuApps.map((app) => app.appSecret) ?? []),
+      ].filter((secret): secret is string => Boolean(secret));
+    },
+  });
   const userHooksRunner = new UserHooksRunner({
     globalHooksPath: path.join(dataDir, "hooks.json"),
     trustedWorkspaces: initialSettings.hooks?.trustedWorkspaces ?? [],
-    onEmit: (_event, channelId, failed) => {
-      collabEngine.recordRearviewWaypoint(channelId, "hook", failed);
+    outputGuard: outboundSecretGuard,
+    onEmit: (event, channelId, failed) => {
+      // The guarded turn records its own waypoint after admission.
+      if (event !== "dispatch.before") collabEngine.recordRearviewWaypoint(channelId, "hook", failed);
     },
   });
   const boardEngine = new BoardEngine({
@@ -1365,17 +1378,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore.setChromeRelayToken(persistedRelayToken);
   }
   const rearviewLedger = new RearviewLedger(path.join(dataDir, "rearview"));
-  const outboundSecretGuard = new OutboundSecretGuard({
-    getConfiguredSecrets: () => {
-      const settings = settingsStore.getSettings();
-      const prefs = settings.imGateways;
-      return [
-        settings.browser?.chromeRelayToken,
-        prefs?.telegram.botToken,
-        ...(prefs?.feishuApps.map((app) => app.appSecret) ?? []),
-      ].filter((secret): secret is string => Boolean(secret));
-    },
-  });
   const mcpOAuthManager = new McpOAuthManager(db);
   const runAfterTurnPrompt = async (
     channelId: string,

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UserHooksRunner, type DispatchBeforePayload } from "./user-hooks.js";
+import { OutboundSecretGuard } from "./outbound-secret-guard.js";
 
 describe("UserHooksRunner", () => {
   it("runs global hooks with shell:false and refuses untrusted workspace hooks", async () => {
@@ -69,6 +70,7 @@ describe("dispatch.before", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
@@ -99,7 +101,7 @@ describe("dispatch.before", () => {
     runner.trustWorkspace(workspace);
     const global = runner.createHook({ scope: "global", rule: hook(""), actor: "test" });
     const denied = runner.createHook({ scope: "workspace", workspaceRoot: workspace, actor: "test", rule: hook(
-      "process.stdout.write('not the reason');process.stderr.write('x'.repeat(200000)+' VPN offline',()=>{process.exitCode=9})"
+      "process.stdout.write('not the reason');process.stderr.write('VPN offline',()=>{process.exitCode=9})"
     ) });
     runner.createHook({ scope: "workspace", workspaceRoot: workspace, actor: "test", rule: hook("process.exit(10)") });
     await expect(runner.checkDispatchBefore(payload)).resolves.toBeUndefined();
@@ -113,16 +115,45 @@ describe("dispatch.before", () => {
     expect(onEmit).toHaveBeenLastCalledWith("dispatch.before", "ch_1", true);
   });
 
-  it("kills a timed-out hook and records a denial", async () => {
+  it("drops oversized output and redacts configured and inherited secrets from diagnostics", async () => {
+    const credential = "fixture-opaque-credential";
+    const envToken = "fixture-inherited-token";
+    vi.stubEnv("HAO_HOOK_TEST_TOKEN", envToken);
+    runner = new UserHooksRunner({
+      globalHooksPath: path.join(root, "hooks.json"),
+      outputGuard: new OutboundSecretGuard({ getConfiguredSecrets: () => [credential] }),
+    });
+    runner.saveGlobalRules([hook(`console.error('${credential}', process.env.HAO_HOOK_TEST_TOKEN, 'probe offline'); process.exitCode=9`)]);
+    await expect(runner.checkDispatchBefore(payload, options)).rejects.toThrow("Exit code 9 · [REDACTED_SECRET] [REDACTED_SECRET] probe offline");
+    expect(runner.getLog()[0].error).not.toMatch(/fixture-/);
+    expect(runner.getLog()[0].error).toContain("probe offline");
+
+    runner.saveGlobalRules([hook("process.stderr.write('x'.repeat(200000)+' partial-token-suffix',()=>{process.exitCode=9})")]);
+    await expect(runner.checkDispatchBefore(payload, options)).rejects.toThrow(/Exit code 9$/);
+    expect(runner.getLog()[0].error).toBe("Exit code 9");
+  });
+
+  it("kills a timed-out hook and its subprocess and records a denial", async () => {
     const pidFile = path.join(root, "pid");
+    const heartbeatFile = path.join(root, "heartbeat");
+    const grandchild = "setInterval(()=>require('node:fs').appendFileSync(process.argv[1],'x'),25)";
+    const script = [
+      "const fs = require('node:fs');",
+      "fs.writeFileSync(process.argv[1], String(process.pid));",
+      `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}, process.argv[2]], { stdio: 'ignore' });`,
+      "setInterval(()=>{},1000);",
+    ].join("\n");
     runner.saveGlobalRules([{
-      ...hook(""), timeoutMs: 1200,
-      args: ["-e", "require('node:fs').writeFileSync(process.argv[1],String(process.pid));setInterval(()=>{},1000);", pidFile],
+      ...hook(script), timeoutMs: 1800, args: ["-e", script, pidFile, heartbeatFile],
     }]);
-    await expect(runner.checkDispatchBefore(payload, options)).rejects.toThrow("Timed out after 1200 ms");
+    await expect(runner.checkDispatchBefore(payload, options)).rejects.toThrow("Timed out after 1800 ms");
     expect(runner.getLog()).toMatchObject([{ ok: false, exitCode: null }]);
     const pid = Number(fs.readFileSync(pidFile, "utf8"));
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    const written = fs.statSync(heartbeatFile).size;
+    expect(written).toBeGreaterThan(0);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(fs.statSync(heartbeatFile).size).toBe(written);
   });
 
   it("rejects process launch errors", async () => {

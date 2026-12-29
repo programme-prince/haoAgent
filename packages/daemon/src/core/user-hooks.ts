@@ -3,7 +3,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { stripVTControlCharacters } from "node:util";
 import { OutboundSecretGuard } from "./outbound-secret-guard.js";
+import { killProcessTreeBestEffort } from "./git-exec.js";
 import {
   HOOK_EVENTS,
   CodedError,
@@ -31,7 +33,6 @@ const DEFAULT_HOOK_TIMEOUT_MS = 30_000;
 const MAX_EXECUTION_LOG = 50;
 const MAX_OUTPUT_BYTES = 8 * 1024;
 const VALID_HOOK_EVENT_SET = new Set<string>(HOOK_EVENTS);
-const outputGuard = new OutboundSecretGuard();
 
 export interface DispatchBeforePayload {
   kind: "turn" | "send_to_bot" | "dispatch_subsession" | "revision" | "automation" | "tool_free";
@@ -54,13 +55,18 @@ interface HookRunOptions {
   locale?: ResolvedUiLocale;
 }
 
-function appendOutputTail(tail: Buffer, chunk: Buffer): Buffer {
-  if (chunk.length >= MAX_OUTPUT_BYTES) return Buffer.from(chunk.subarray(-MAX_OUTPUT_BYTES));
-  return Buffer.concat([tail.subarray(Math.max(0, tail.length + chunk.length - MAX_OUTPUT_BYTES)), chunk]);
-}
-
-function summarizeOutput(output: Buffer): string {
-  return outputGuard.redact(output.toString("utf8")).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(-500);
+function captureOutput() {
+  const buffer = Buffer.alloc(MAX_OUTPUT_BYTES);
+  let bytes = 0;
+  return {
+    append(chunk: Buffer) {
+      if (bytes > MAX_OUTPUT_BYTES) return;
+      if (bytes + chunk.length <= MAX_OUTPUT_BYTES) chunk.copy(buffer, bytes);
+      bytes += chunk.length;
+    },
+    // Never show a truncated stream where only part of a credential could remain.
+    text: () => bytes > MAX_OUTPUT_BYTES ? "" : buffer.toString("utf8", 0, bytes),
+  };
 }
 
 type HookMutation = Partial<Pick<StoredHookRule, "event" | "command" | "args" | "timeoutMs" | "enabled">>;
@@ -222,16 +228,19 @@ export class UserHooksRunner {
   private readonly auditPath: string;
   private readonly journalPath: string;
   private onEmit?: (event: HookEventName, channelId?: string, failed?: boolean) => void;
+  private readonly outputGuard: OutboundSecretGuard;
 
   constructor(options: {
     globalHooksPath: string;
     trustedWorkspaces?: string[];
     onEmit?: (event: HookEventName, channelId?: string, failed?: boolean) => void;
+    outputGuard?: OutboundSecretGuard;
   }) {
     this.globalHooksPath = options.globalHooksPath;
     this.auditPath = `${options.globalHooksPath}.audit.json`;
     this.journalPath = `${options.globalHooksPath}.pending.json`;
     this.onEmit = options.onEmit;
+    this.outputGuard = options.outputGuard ?? new OutboundSecretGuard();
     for (const ws of options.trustedWorkspaces ?? []) {
       const trimmed = ws.trim();
       if (trimmed) this.trustedWorkspaces.set(normalizeWorkspaceKey(trimmed), path.resolve(trimmed));
@@ -558,7 +567,7 @@ export class UserHooksRunner {
 
   /** Undefined means there is no active guard and no asynchronous work to await. */
   checkDispatchBefore(payload: DispatchBeforePayload, options?: HookRunOptions): Promise<void> | undefined {
-    if (!this.mayCheckDispatchBefore()) return;
+    if (!this.mayCheckDispatchBefore(options?.workspaceRoot ?? null)) return;
     const event = "dispatch.before";
     const rules = this.activeHooks(event, options?.workspaceRoot);
     if (!rules.length) return;
@@ -574,8 +583,11 @@ export class UserHooksRunner {
     });
   }
 
-  mayCheckDispatchBefore(): boolean {
-    return this.hasGlobalDispatchHooks || this.trustedWorkspaces.size > 0;
+  /** Without a workspace argument, check whether any workspace could have a guard. */
+  mayCheckDispatchBefore(workspaceRoot?: string | null): boolean {
+    if (this.hasGlobalDispatchHooks) return true;
+    if (!this.trustedWorkspaces.size) return false;
+    return workspaceRoot === undefined || Boolean(workspaceRoot && this.isWorkspaceTrusted(workspaceRoot));
   }
 
   private async executeRules(
@@ -623,28 +635,44 @@ export class UserHooksRunner {
     return new Promise((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let stdout: Buffer = Buffer.alloc(0);
-      let stderr: Buffer = Buffer.alloc(0);
-      const processError = (detail: string) => blocking ? formatMessage("hooks.processError", locale, { detail }) : detail;
+      const stdout = blocking ? captureOutput() : undefined;
+      const stderr = blocking ? captureOutput() : undefined;
+      const processError = (error: unknown) => {
+        if (!blocking) return error instanceof Error ? error.message : String(error);
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        const detail = typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? code : "UNKNOWN";
+        return formatMessage("hooks.processError", locale, { detail });
+      };
       const finish = (res: HookExecutionResult) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
-        if (blocking && !res.ok) {
-          const output = summarizeOutput(stderr) || summarizeOutput(stdout);
-          if (output) res.error = `${res.error} · ${output}`;
+        if (stderr && stdout && !res.ok && res.exitCode !== null) {
+          try {
+            const envSecrets = Object.entries(process.env).flatMap(([name, value]) =>
+              value && value.length >= 8 && /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API.?KEY|PRIVATE.?KEY/i.test(name) ? [value] : []);
+            const summarize = (stream: ReturnType<typeof captureOutput>) => this.outputGuard
+              .redact(stripVTControlCharacters(stream.text()), envSecrets)
+              .replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 500);
+            const output = summarize(stderr) || summarize(stdout);
+            if (output) res.error = `${res.error} · ${output}`;
+          } catch {
+            // Reporting failures must still settle the denial with the exit reason.
+          }
         }
         resolve(res);
       };
       let child: ReturnType<typeof spawn>;
       const stop = () => {
         try {
-          child.kill(blocking ? "SIGKILL" : undefined);
+          if (blocking) killProcessTreeBestEffort(child);
+          else child.kill();
         } catch {
           // The process may have already exited.
         }
         if (blocking) {
+          child.unref();
           child.stdin?.destroy();
           child.stdout?.destroy();
           child.stderr?.destroy();
@@ -652,12 +680,13 @@ export class UserHooksRunner {
       };
       const abort = () => {
         stop();
-        finish({ command: rule.command, ok: false, exitCode: null, error: processError("AbortError") });
+        finish({ command: rule.command, ok: false, exitCode: null, error: processError({ code: "ABORT_ERR" }) });
       };
       try {
         child = spawn(rule.command, rule.args ?? [], {
           shell: false,
           stdio: blocking ? ["pipe", "pipe", "pipe"] : ["pipe", "ignore", "ignore"],
+          detached: blocking && process.platform !== "win32",
           windowsHide: true,
         });
       } catch (err) {
@@ -665,12 +694,20 @@ export class UserHooksRunner {
           command: rule.command,
           ok: false,
           exitCode: null,
-          error: processError(err instanceof Error ? err.message : String(err)),
+          error: processError(err),
         });
         return;
       }
-      child.stdout?.on("data", (chunk: Buffer) => { stdout = appendOutputTail(stdout, chunk); });
-      child.stderr?.on("data", (chunk: Buffer) => { stderr = appendOutputTail(stderr, chunk); });
+      if (stdout && stderr) {
+        const failReading = (error: Error) => {
+          stop();
+          finish({ command: rule.command, ok: false, exitCode: null, error: processError(error) });
+        };
+        child.stdout?.on("data", stdout.append);
+        child.stderr?.on("data", stderr.append);
+        child.stdout?.on("error", failReading);
+        child.stderr?.on("error", failReading);
+      }
       timer = setTimeout(() => {
         stop();
         finish({ command: rule.command, ok: false, exitCode: null,
@@ -679,7 +716,7 @@ export class UserHooksRunner {
       timer.unref?.();
 
       child.on("error", (err) => {
-        finish({ command: rule.command, ok: false, exitCode: null, error: processError(err.message) });
+        finish({ command: rule.command, ok: false, exitCode: null, error: processError(err) });
       });
       child.on("close", (code, terminationSignal) => {
         const ok = code === 0 && !terminationSignal;
