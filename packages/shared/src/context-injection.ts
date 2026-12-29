@@ -153,3 +153,23 @@ export function parseLegacyInjectedUserPrompt(raw: string): LegacyInjectedUserPr
     headings: extractInjectedHeadings(injectedPrefix),
   };
 }
+
+/**
+ * Bilingual hot-reload notice injected when SOUL.md or long-term memory changed outside
+ * the session. Kept beside the other zh/en prompt markers so both languages stay in sync.
+ */
+export function buildHotReloadNotice(options: {
+  locale: "zh" | "en";
+  changed: readonly string[];
+  includeUpdatedPersonaBelow: boolean;
+}): string {
+  const { locale, changed, includeUpdatedPersonaBelow } = options;
+  if (locale === "en") {
+    return includeUpdatedPersonaBelow
+      ? `[Hot-reload notice: ${changed.join(" and ")} changed outside this session. Use the updated persona below and any long-term memory injected in this turn.]`
+      : `[Hot-reload notice: ${changed.join(" and ")} changed outside this session. Use the persona above and any long-term memory injected in this turn.]`;
+  }
+  return includeUpdatedPersonaBelow
+    ? `[增量更新通知：${changed.join("、")} 在本会话外已被更新，请以下方更新后的人设和本轮实际注入的长期记忆为准。]`
+    : `[增量更新通知：${changed.join("、")} 在本会话外已被更新，请以上文的人设和本轮实际注入的长期记忆为准。]`;
+}

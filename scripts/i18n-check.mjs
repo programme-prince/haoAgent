@@ -63,6 +63,7 @@ const CROSS_PACKAGE_HAN_EXEMPT_FILES = new Map([
   ["apps/desktop/src/browser/snapshot-engine.ts", "Chinese password/login page detection regexes"],
   ["apps/desktop/src/terminal-agent.ts", "GBK codepage comment/regex metadata"],
   ["packages/shared/src/constants.ts", "L4 SHARED_SYSTEM_PROMPT_BASE and legacy notice constants"],
+  ["packages/shared/src/context-injection.ts", "bilingual prompt prefix markers and hot-reload notice (zh-CN + en-US)"],
   ["packages/shared/src/messages/index.ts", "bilingual shared message registry (zh-CN + en-US)"],
   ["packages/shared/src/messages/zh-CN.ts", "zh-CN shared message dictionary"],
   ["packages/shared/src/messages/collab-errors.ts", "bilingual collab error catalog (zh-CN + en-US)"],

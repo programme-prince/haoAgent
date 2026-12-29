@@ -78,6 +78,7 @@ import {
   buildTaskProgressPrompt,
   estimatePromptTokens,
   truncateInjectionContent,
+  buildHotReloadNotice,
   resolveAgentLanguage,
   resolveUiLocale,
   USER_MEMORY_SCOPE,
@@ -11419,13 +11420,11 @@ export class CollabEngine implements HubBackendBridge {
         const includeUpdatedPersonaBelow = Boolean(
           options?.includeUpdatedPersonaInDynamic && changed.includes("SOUL.md")
         );
-        let hotReloadText = isEn
-          ? includeUpdatedPersonaBelow
-            ? `[Hot-reload notice: ${changed.join(" and ")} changed outside this session. Use the updated persona below and any long-term memory injected in this turn.]`
-            : `[Hot-reload notice: ${changed.join(" and ")} changed outside this session. Use the persona above and any long-term memory injected in this turn.]`
-          : includeUpdatedPersonaBelow
-            ? `[增量更新通知：${changed.join("、")} 在本会话外已被更新，请以下方更新后的人设和本轮实际注入的长期记忆为准。]`
-            : `[增量更新通知：${changed.join("、")} 在本会话外已被更新，请以上文的人设和本轮实际注入的长期记忆为准。]`;
+        let hotReloadText = buildHotReloadNotice({
+          locale: isEn ? "en" : "zh",
+          changed,
+          includeUpdatedPersonaBelow,
+        });
         if (includeUpdatedPersonaBelow) {
           hotReloadText = `${hotReloadText}\n\n${personaText}`;
         }
