@@ -1083,6 +1083,23 @@ export async function probeAntigravityAuthStatus(
   return { authStatus: "unknown" };
 }
 
+function piProvidersConfiguredResult(keys: string[]): RuntimeAuthProbeResult {
+  const preview = keys.slice(0, 3).join("、");
+  const hasMore = keys.length > 3;
+  return {
+    authStatus: "configured",
+    authLabel: "已配置凭证",
+    authLabelCode: AuthLabelCodes.credentialsConfigured,
+    authDetail: `已配置供应商凭证：${preview}${hasMore ? ` 等 ${keys.length} 项` : ""}`,
+    authDetailCode: hasMore
+      ? AuthDetailCodes.providersConfiguredMore
+      : AuthDetailCodes.providersConfigured,
+    authDetailParams: hasMore
+      ? { preview, count: keys.length }
+      : { preview },
+  };
+}
+
 export function probePiAuthStatus(
   homeDir = os.homedir(),
   env: NodeJS.ProcessEnv = process.env
@@ -1090,20 +1107,24 @@ export function probePiAuthStatus(
   const summary = readPiLocalAccountSummary({ homeDir, env });
   const keys = summary.authProviders;
   if (keys.length > 0) {
-    const preview = keys.slice(0, 3).join("、");
-    const hasMore = keys.length > 3;
-    return {
-      authStatus: "configured",
-      authLabel: "已配置凭证",
-      authLabelCode: AuthLabelCodes.credentialsConfigured,
-      authDetail: `已配置供应商凭证：${preview}${hasMore ? ` 等 ${keys.length} 项` : ""}`,
-      authDetailCode: hasMore
-        ? AuthDetailCodes.providersConfiguredMore
-        : AuthDetailCodes.providersConfigured,
-      authDetailParams: hasMore
-        ? { preview, count: keys.length }
-        : { preview },
-    };
+    return piProvidersConfiguredResult(keys);
+  }
+  // Pi's own explicit provider config (models.json inline credentials) takes priority over
+  // ambient environment variables, matching what Pi itself will actually use.
+  const inlineProviders = summary.modelCredentialProviders;
+  if (inlineProviders.length > 0) {
+    const defaultProvider = summary.defaultProvider;
+    const defaultUsesInlineCredential =
+      Boolean(defaultProvider) && inlineProviders.includes(defaultProvider!);
+    if (
+      defaultUsesInlineCredential &&
+      summary.defaultProviderBaseUrl &&
+      summary.defaultProviderIsCustomEndpoint
+    ) {
+      const baseUrl = summary.defaultProviderBaseUrl;
+      return thirdPartyConfigured(extractHostLabel(baseUrl) || baseUrl);
+    }
+    return piProvidersConfiguredResult(inlineProviders);
   }
   if (summary.envApiKeys.length > 0) {
     const envPreview = summary.envApiKeys.slice(0, 3).join("、");

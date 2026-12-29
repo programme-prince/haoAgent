@@ -4,7 +4,11 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { discoverPiModels, readPiLocalAccountSummary } from "./pi-models.js";
+import {
+  discoverPiModels,
+  readPiDefaultProviderConnection,
+  readPiLocalAccountSummary,
+} from "./pi-models.js";
 import {
   buildPiMcpExtension,
   buildRemotePiMcpWrapper,
@@ -49,6 +53,7 @@ describe("Pi model discovery & read-only account summary", () => {
       path.join(piDir, "models-store.json"),
       JSON.stringify({
         deepseek: {
+          apiKey: "cache-only-key",
           models: [
             {
               id: "deepseek-flash",
@@ -96,12 +101,16 @@ describe("Pi model discovery & read-only account summary", () => {
       })
     );
 
-    const summary = readPiLocalAccountSummary({ env: { PI_CODING_AGENT_DIR: piDir } });
+    const summary = readPiLocalAccountSummary({
+      env: { PI_CODING_AGENT_DIR: piDir, OPENAI_API_KEY: "ambient-secret-value" },
+    });
     expect(summary.configDir).toBe(path.resolve(piDir));
     expect(summary.authProviders).toEqual(["deepseek"]);
+    expect(summary.modelCredentialProviders).toEqual(["magpie"]);
     expect(summary.catalogProviders).toEqual(["deepseek", "magpie"]);
     expect(summary.modelCount).toBe(3);
     expect(JSON.stringify(summary)).not.toContain(secretKey);
+    expect(summary.fingerprint).not.toContain("OPENAI_API_KEY");
 
     const models = discoverPiModels({ env: { PI_CODING_AGENT_DIR: piDir } });
     // Default model is hoisted first with full provider prefix so gateway IDs never collide
@@ -173,6 +182,130 @@ describe("Pi model discovery & read-only account summary", () => {
       maxBytes: 100,
     });
     expect(models).toEqual([]);
+  });
+
+  it("exposes inline model credential providers and default provider endpoint without leaking keys", () => {
+    const piDir = makeTempDir("hao-pi-inline-");
+    const secretKey = "magpie-literal-secret-key";
+    fs.writeFileSync(
+      path.join(piDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "magpie", defaultModel: "deepseek/deepseek-flash" })
+    );
+    fs.writeFileSync(
+      path.join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          magpie: {
+            apiKey: secretKey,
+            baseUrl: "http://127.0.0.1:3425/v1",
+            models: [{ id: "deepseek/deepseek-flash", name: "DeepSeek via Magpie" }],
+          },
+        },
+      })
+    );
+
+    const summary = readPiLocalAccountSummary({ env: { PI_CODING_AGENT_DIR: piDir } });
+    expect(summary.modelCredentialProviders).toEqual(["magpie"]);
+    expect(summary.defaultProvider).toBe("magpie");
+    expect(summary.defaultProviderBaseUrl).toBe("http://127.0.0.1:3425/v1");
+    expect(summary.defaultProviderIsCustomEndpoint).toBe(true);
+    expect(JSON.stringify(summary)).not.toContain(secretKey);
+
+    const connection = readPiDefaultProviderConnection({ env: { PI_CODING_AGENT_DIR: piDir } });
+    expect(connection).toEqual({
+      provider: "magpie",
+      baseUrl: "http://127.0.0.1:3425/v1",
+      apiKey: secretKey,
+      model: "deepseek/deepseek-flash",
+      isCustomEndpoint: true,
+      hasInlineCredential: true,
+    });
+  });
+
+  it("only treats literal apiKey values as inline credentials and flags official endpoints separately", () => {
+    const piDir = makeTempDir("hao-pi-key-forms-");
+    fs.writeFileSync(
+      path.join(piDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-chat" })
+    );
+    fs.writeFileSync(
+      path.join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          deepseek: {
+            apiKey: "literal-key",
+            baseUrl: "https://api.deepseek.com/v1",
+            models: [{ id: "deepseek-chat" }],
+          },
+          cmd: {
+            apiKey: "!security find-generic-password -ws anthropic",
+            baseUrl: "https://relay.example.com/v1",
+            models: [{ id: "m1" }],
+          },
+          envRef: {
+            apiKey: "$MY_UPSTREAM_KEY",
+            baseUrl: "https://relay.example.com/v1",
+            models: [{ id: "m2" }],
+          },
+          envBraceRef: {
+            apiKey: "${MY_UPSTREAM_KEY}",
+            models: [{ id: "m3" }],
+          },
+          objectKey: {
+            apiKey: { value: "not-a-string" },
+            models: [{ id: "m4" }],
+          },
+          emptyKey: { apiKey: "   ", models: [{ id: "m5" }] },
+          escapedLiteral: { apiKey: "$!escaped-key", models: [{ id: "m6" }] },
+          credentialUrl: {
+            apiKey: "relay-key",
+            baseUrl: "http://user:pass@relay.example.com/v1",
+            models: [{ id: "m7" }],
+          },
+          querySecret: {
+            apiKey: "query-key",
+            baseUrl: "https://relay.example.com/v1?api_key=query-key#fragment",
+            models: [{ id: "m8" }],
+          },
+        },
+      })
+    );
+
+    const summary = readPiLocalAccountSummary({ env: { PI_CODING_AGENT_DIR: piDir } });
+    expect(summary.modelCredentialProviders).toEqual([
+      "deepseek",
+      "escapedLiteral",
+      "credentialUrl",
+      "querySecret",
+    ]);
+    expect(summary.defaultProviderBaseUrl).toBe("https://api.deepseek.com/v1");
+    expect(summary.defaultProviderIsCustomEndpoint).toBe(false);
+    const serialized = JSON.stringify(summary);
+    expect(serialized).not.toContain("literal-key");
+    expect(serialized).not.toContain("escaped-key");
+    expect(serialized).not.toContain("relay-key");
+    expect(serialized).not.toContain("user:pass");
+    expect(serialized).not.toContain("query-key");
+    expect(serialized).not.toContain("find-generic-password");
+  });
+
+  it("does not infer a Pi connection from a catalog cache when no default provider is set", () => {
+    const piDir = makeTempDir("hao-pi-no-default-");
+    fs.writeFileSync(
+      path.join(piDir, "models-store.json"),
+      JSON.stringify({
+        cached: { apiKey: "cache-key", models: [{ id: "m1" }] },
+      })
+    );
+    const connection = readPiDefaultProviderConnection({ env: { PI_CODING_AGENT_DIR: piDir } });
+    expect(connection).toEqual({
+      provider: null,
+      baseUrl: null,
+      apiKey: null,
+      model: null,
+      isCustomEndpoint: false,
+      hasInlineCredential: false,
+    });
   });
 });
 

@@ -928,6 +928,8 @@
       "customProviderWithHost": "自定义供应商（{{provider}} · {{host}}）",
       "customProvider": "自定义供应商（{{provider}}）",
       "customApiWithUrl": "自定义接口 ({{url}})",
+      "piCustomEndpoint": "自定义接口（{{provider}} · {{url}}）",
+      "piCustomEndpointWithModel": "自定义接口（{{provider}} · {{url}} · {{model}}）",
       "openaiApiKey": "已配置 OpenAI API Key",
       "openaiApiKeyWithSuffix": "已配置 OpenAI API Key ({{suffix}})",
       "openaiApiKeyAuthJson": "已配置 API Key（auth.json）",

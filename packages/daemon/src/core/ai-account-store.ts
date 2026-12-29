@@ -39,6 +39,7 @@ import {
   parseCodexProviderSettings,
   readOpenCodeDataDirAuth,
   readOpenCodeLocalAuthEntries,
+  readPiDefaultProviderConnection,
   readPiLocalAccountSummary,
   type OpenCodeLocalAuthSnapshot,
   type PiLocalAccountSummary,
@@ -83,6 +84,35 @@ export interface ActiveAccountModelHint {
 
 function hashFingerprintPart(raw: string): string {
   return crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
+}
+
+/**
+ * Build the Pi account hint fingerprint from display-safe configuration fields.
+ * Do not hash PiLocalAccountSummary.fingerprint because that summary also
+ * contains environment-derived credential identifiers for auth reporting.
+ */
+function buildPiFingerprintInput(summary: PiLocalAccountSummary): string {
+  return JSON.stringify([
+    "pi",
+    "system-default",
+    summary.defaultProvider,
+    summary.defaultModel,
+    summary.authProviders,
+    summary.modelCredentialProviders,
+    summary.catalogProviders,
+    summary.defaultProviderBaseUrl,
+    summary.defaultProviderIsCustomEndpoint,
+    summary.modelCount,
+    summary.models.map((model) => [
+      model.id,
+      model.providerId,
+      model.isDefault,
+      model.contextWindow,
+      model.reasoningEfforts,
+      model.isFree,
+      model.costLabel,
+    ]),
+  ]);
 }
 
 function extractSafeEndpointHost(rawUrl: string | undefined | null): string | undefined {
@@ -783,6 +813,14 @@ export class AiAccountStore {
       );
     } else if (provider === "claude-sdk") {
       connection = readClaudeConnection(readAccountConfigJson(path.join(this.getSystemClaudeConfigDir(), "settings.json")));
+    } else if (provider === "pi") {
+      const piConnection = readPiDefaultProviderConnection({ homeDir: this.homeDir, env: this.env });
+      connection = {
+        baseUrl: piConnection.baseUrl ?? undefined,
+        // Internal comparison only (model guard); never returned or logged.
+        apiKey: piConnection.apiKey ?? undefined,
+        model: piConnection.model ?? undefined,
+      };
     } else {
       return undefined;
     }
@@ -906,6 +944,41 @@ export class AiAccountStore {
           planLabel: `${authCount} 项凭证`,
           authMethod: "provider-keys",
           detail,
+        };
+      }
+      const inlineProviders = summary.modelCredentialProviders;
+      if (inlineProviders.length > 0) {
+        const defaultProvider = summary.defaultProvider;
+        const defaultUsesInlineCredential =
+          Boolean(defaultProvider) && inlineProviders.includes(defaultProvider!);
+        if (
+          defaultUsesInlineCredential &&
+          summary.defaultProviderBaseUrl &&
+          summary.defaultProviderIsCustomEndpoint
+        ) {
+          const provider = defaultProvider!;
+          const baseUrl = summary.defaultProviderBaseUrl;
+          const model = summary.defaultModel;
+          return {
+            authState: "configured",
+            email: null,
+            planLabel: "自定义接口",
+            authMethod: "custom-endpoint",
+            detail: `自定义接口（${provider} · ${baseUrl}${model ? ` · ${model}` : ""}）`,
+          };
+        }
+        const inlinePreview = inlineProviders.slice(0, 3).join("、");
+        const inlineHasMore = inlineProviders.length > 3;
+        const inlineMoreSuffix = inlineHasMore ? ` 等 ${inlineProviders.length} 项` : "";
+        const inlineDetail = modelCount > 0
+          ? `Pi 已配置供应商：${inlinePreview}${inlineMoreSuffix}（${modelCount} 个模型）`
+          : `已配置供应商凭证：${inlinePreview}${inlineMoreSuffix}`;
+        return {
+          authState: "configured",
+          email: null,
+          planLabel: `${inlineProviders.length} 项凭证`,
+          authMethod: "provider-keys",
+          detail: inlineDetail,
         };
       }
       if (envCount > 0) {
@@ -1109,15 +1182,17 @@ export class AiAccountStore {
     if (provider === "pi") {
       const summary = this.readSystemPiSummary();
       const defaultModel = summary.models.find((m) => m.isDefault)?.id ?? summary.defaultModel;
+      const endpointHost = extractSafeEndpointHost(summary.defaultProviderBaseUrl) ?? undefined;
       return {
         provider,
         activeAccountId: null,
         accountKind: "system-default",
-        isCustomApi: false,
+        isCustomApi: summary.defaultProviderIsCustomEndpoint,
         defaultModel,
         knownModelIds: summary.models.map((m) => m.id),
         quickModels: summary.models,
-        fingerprint: hashFingerprintPart(summary.fingerprint),
+        ...(endpointHost ? { endpointHost } : {}),
+        fingerprint: hashFingerprintPart(buildPiFingerprintInput(summary)),
       };
     }
 
