@@ -1053,6 +1053,64 @@
       "loadFailed": "加载扩展失败",
       "loadedToast": "已加载扩展：{{name}}",
       "empty": "当前配置文件暂未加载扩展程序。"
+    },
+    "proxy": {
+      "title": "网络与代理",
+      "description": "为内置浏览器配置系统代理、直连、HTTP / HTTPS / SOCKS4 / SOCKS5 自定义代理、PAC 脚本或跟随远程 SSH 主机隧道。",
+      "modeLabel": "全局代理模式",
+      "modes": {
+        "inherit": "跟随全局",
+        "system": "系统代理",
+        "direct": "直连",
+        "custom": "自定义代理",
+        "pac": "PAC 脚本",
+        "remote-workspace": "跟随远程主机"
+      },
+      "endpointLabel": "代理地址",
+      "protocolLabel": "代理协议",
+      "authLabel": "账密认证",
+      "usernamePlaceholder": "用户名",
+      "passwordPlaceholder": "密码（safeStorage 加密存储）",
+      "passwordSavedPlaceholder": "已加密保存 · 输入新密码以更换",
+      "savePassword": "加密保存",
+      "clearPassword": "清除密码",
+      "secretSavedToast": "代理密码已通过系统 safeStorage 加密保存",
+      "secretClearedToast": "已清除保存的代理密码",
+      "bypassLabel": "绕过规则",
+      "remoteDnsLabel": "SOCKS5 远端 DNS 解析",
+      "pacUrlLabel": "PAC URL",
+      "testLabel": "连通性自检",
+      "testButton": "测试代理",
+      "testing": "测试中…",
+      "testOk": "连通 · {{ms}}ms ({{rule}})",
+      "testFailed": "代理连接失败",
+      "profileOverridesLabel": "按配置文件覆盖",
+      "authFailedToast": "代理认证失败（{{host}}:{{port}}），请检查用户名和密码"
+    },
+    "securityGuard": {
+      "title": "安全访问守卫",
+      "description": "保护本地 Daemon/Relay 内部端口与云元数据地址，防御公网跨源访问内网（PNA）以及敏感操作越界。",
+      "networkPolicyLabel": "网络防护级别",
+      "policies": {
+        "strict": "严格",
+        "balanced": "平衡",
+        "permissive": "宽松"
+      },
+      "evalApprovalLabel": "执行 browser_eval 时请求审批",
+      "uploadGuardLabel": "限制上传文件位于工作区内",
+      "blockedDomainsLabel": "禁止访问域名（每行一个）",
+      "sensitiveDomainsLabel": "敏感域名（执行脚本需审批）"
+    },
+    "downloads": {
+      "title": "下载管理",
+      "description": "控制内置浏览器下载路径、Bot 静默落盘策略与高危文件拦截阈值。",
+      "dirLabel": "默认下载目录",
+      "defaultDirHint": "系统 Downloads/haoAgent",
+      "chooseDir": "选择目录",
+      "resetDir": "恢复默认",
+      "botAppDataLabel": "Bot 下载存入应用数据临时目录",
+      "askManualLabel": "手动下载每次询问保存位置",
+      "maxSizeLabel": "单文件拦截阈值"
     }
   },
   "hooks": {
@@ -1300,8 +1358,8 @@
     "backendLabel": "浏览器控制后端",
     "backendEmbedded": "内置浏览器",
     "backendSystemChrome": "真实 Chrome（扩展中继）",
-    "backendSystemChromeReserved": "自动切换尚未接入浏览器工具链，当前仅保留扩展中继连接状态与令牌管理。",
-    "reservedBadge": "暂未切换",
+    "backendSystemChromeOfflineFallback": "Chrome 扩展当前未连接，调用时将自动回退到内置浏览器。",
+    "offlineBadge": "离线将回退",
     "wsUrlLabel": "WebSocket 地址",
     "tokenLabel": "中继令牌",
     "show": "显示",

@@ -470,6 +470,38 @@
     "allow": "Allow",
     "deny": "Deny"
   },
+  "browserPrompts": {
+    "takeoverAria": "Browser human takeover request",
+    "takeoverHeading": "{{botName}} requests human takeover",
+    "takeoverKinds": {
+      "login": "Sign-in required",
+      "captcha": "CAPTCHA challenge",
+      "two_factor": "2FA verification",
+      "payment": "Payment confirmation",
+      "manual_confirm": "Manual action"
+    },
+    "locateTab": "Locate browser tab",
+    "importCookies": "Import browser cookies",
+    "takeoverOptionResume": "Done, hand control back to AI",
+    "takeoverOptionKeep": "Keep human takeover (pause AI browser actions)",
+    "takeoverConfirmResume": "Resume AI control",
+    "takeoverConfirmKeep": "Keep takeover",
+    "securityAria": "Browser security guard confirmation",
+    "securityHeading": "{{botName}} triggered browser security guard",
+    "securityKinds": {
+      "eval": "Script evaluation",
+      "upload": "External upload",
+      "lan_origin": "LAN access",
+      "security": "Security check"
+    },
+    "securityOptionAllow": "Allow once",
+    "securityOptionDeny": "Deny",
+    "downloadAria": "Browser download safety confirmation",
+    "downloadHeading": "{{botName}} triggered download safety check",
+    "downloadManualHeading": "Confirm risky file download",
+    "downloadOptionAllow": "Allow download",
+    "downloadOptionDeny": "Block and cancel"
+  },
   "prompts": {
     "queueAria": "Pending questions and confirmations",
     "position": "{{current}} of {{total}}",

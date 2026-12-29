@@ -104,7 +104,7 @@ export function ChromeRelaySection(props: {
               <input
                 type="radio"
                 name="browser-backend"
-                checked
+                checked={props.browserBackend !== "system-chrome"}
                 onChange={() => {
                   void props.onSave({ browserBackend: "embedded" }).catch((err) => {
                     props.onToast(err instanceof Error ? err.message : t("chromeRelay.rotateFailed"));
@@ -113,16 +113,26 @@ export function ChromeRelaySection(props: {
               />
               <span>{t("chromeRelay.backendEmbedded")}</span>
             </label>
-            <label className="settings-check" style={{ opacity: 0.6 }} title={t("chromeRelay.backendSystemChromeReserved")}>
+            <label
+              className="settings-check"
+              style={!status?.connected && props.browserBackend !== "system-chrome" ? { opacity: 0.6 } : undefined}
+              title={!status?.connected ? t("chromeRelay.backendSystemChromeOfflineFallback") : undefined}
+            >
               <input
                 type="radio"
                 name="browser-backend"
-                checked={false}
-                disabled
-                readOnly
+                checked={props.browserBackend === "system-chrome"}
+                disabled={!status?.connected && props.browserBackend !== "system-chrome"}
+                onChange={() => {
+                  void props.onSave({ browserBackend: "system-chrome" }).catch((err) => {
+                    props.onToast(err instanceof Error ? err.message : t("chromeRelay.rotateFailed"));
+                  });
+                }}
               />
               <span>{t("chromeRelay.backendSystemChrome")}</span>
-              <span className="settings-mini-pill">{t("chromeRelay.reservedBadge")}</span>
+              {!status?.connected && (
+                <span className="settings-mini-pill">{t("chromeRelay.offlineBadge")}</span>
+              )}
             </label>
           </div>
         </div>

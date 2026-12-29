@@ -4,9 +4,11 @@ import type {
   BrowserAutofillMatch,
   BrowserControlOwner,
   BrowserCursorEvent,
+  BrowserDownloadRecord,
   BrowserHistoryEntry,
   BrowserPreferences,
   BrowserProfileId,
+  BrowserSecurityBlockEvent,
   BrowserTabDescriptor,
   DesktopBrowserBridge,
 } from "@haoagent/shared";
@@ -58,6 +60,16 @@ export const BrowserTabHost = React.forwardRef<
     onCloseTab: (tabId: string) => void;
     onSendToChat?: (payload: BrowserChatCapturePayload) => void;
     onToast: (msg: string) => void;
+    downloads?: BrowserDownloadRecord[];
+    onPauseDownload?: (id: string) => void;
+    onResumeDownload?: (id: string) => void;
+    onCancelDownload?: (id: string) => void;
+    onShowDownloadInFolder?: (id: string) => void;
+    onOpenDownloadedFile?: (id: string) => void;
+    onClearCompletedDownloads?: () => void;
+    securityBlocksByPartition?: Record<string, BrowserSecurityBlockEvent[]>;
+    onOpenProxySettings?: () => void;
+    onRequestLanApproval?: (channelId: string, tabId: string, origin: string, rule: string, reason: string) => void;
   }
 >(function BrowserTabHost(props, ref) {
   const { t } = useTranslation("browser");
@@ -346,6 +358,15 @@ export const BrowserTabHost = React.forwardRef<
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  useEffect(() => {
+    if (!desktopBridge?.registerGuestChannel) return;
+    for (const tab of props.tabs) {
+      if (tab.guestId && tab.channelId) {
+        void desktopBridge.registerGuestChannel(tab.guestId, tab.channelId, tab.profilePartition).catch(() => {});
+      }
+    }
+  }, [desktopBridge, props.tabs]);
+
   const handleFillPassword = useCallback(
     async (guestId: number, entryId: string) => {
       if (!desktopBridge?.fillSavedPassword) return;
@@ -486,6 +507,31 @@ export const BrowserTabHost = React.forwardRef<
             recordingChannelId={tab.channelId || undefined}
             onSendToChat={props.onSendToChat}
             onToast={props.onToast}
+            proxyBadgeLabel={(() => {
+              const effective =
+                props.browserPrefs?.profileProxyOverrides?.[tab.profilePartition] ??
+                props.browserPrefs?.proxy;
+              if (!effective || effective.mode === "system") return undefined;
+              if (effective.mode === "custom") return effective.protocol.toUpperCase();
+              if (effective.mode === "remote-workspace") return "SSH Proxy";
+              if (effective.mode === "direct") return "DIRECT";
+              return "PAC";
+            })()}
+            onOpenProxySettings={props.onOpenProxySettings}
+            downloads={props.downloads}
+            onPauseDownload={props.onPauseDownload}
+            onResumeDownload={props.onResumeDownload}
+            onCancelDownload={props.onCancelDownload}
+            onShowDownloadInFolder={props.onShowDownloadInFolder}
+            onOpenDownloadedFile={props.onOpenDownloadedFile}
+            onClearCompletedDownloads={props.onClearCompletedDownloads}
+            securityBlocks={props.securityBlocksByPartition?.[tab.profilePartition] ?? []}
+            onRequestLanApproval={
+              props.onRequestLanApproval
+                ? (origin, rule, reason) =>
+                    props.onRequestLanApproval?.(tab.channelId, tab.tabId, origin, rule, reason)
+                : undefined
+            }
           />
         );
       })}

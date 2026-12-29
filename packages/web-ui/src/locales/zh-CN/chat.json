@@ -470,6 +470,38 @@
     "allow": "允许",
     "deny": "拒绝"
   },
+  "browserPrompts": {
+    "takeoverAria": "浏览器人工接管请求",
+    "takeoverHeading": "{{botName}} 请求人工接管浏览器",
+    "takeoverKinds": {
+      "login": "需要登录",
+      "captcha": "人机验证",
+      "two_factor": "双因素验证",
+      "payment": "支付确认",
+      "manual_confirm": "手动确认"
+    },
+    "locateTab": "定位到该浏览器标签",
+    "importCookies": "导入本地 Cookie",
+    "takeoverOptionResume": "我已完成操作，交还 AI 继续",
+    "takeoverOptionKeep": "保持人工接管（暂停本轮 AI 浏览器操作）",
+    "takeoverConfirmResume": "交还控制权并继续",
+    "takeoverConfirmKeep": "保持人工接管",
+    "securityAria": "浏览器安全访问守卫确认",
+    "securityHeading": "{{botName}} 触发浏览器安全守卫",
+    "securityKinds": {
+      "eval": "脚本执行",
+      "upload": "越界上传",
+      "lan_origin": "局域网访问",
+      "security": "安全确认"
+    },
+    "securityOptionAllow": "允许本次操作",
+    "securityOptionDeny": "拒绝本次操作",
+    "downloadAria": "浏览器高危下载确认",
+    "downloadHeading": "{{botName}} 触发下载安全确认",
+    "downloadManualHeading": "高危文件下载确认",
+    "downloadOptionAllow": "继续下载",
+    "downloadOptionDeny": "拦截并取消"
+  },
   "prompts": {
     "queueAria": "待处理的提问和确认",
     "position": "{{current}} / {{total}}",

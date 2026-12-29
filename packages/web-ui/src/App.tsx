@@ -291,6 +291,7 @@ import {
 import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
 import { BrowserTabHost, type BrowserTabHostHandle } from "./components/BrowserTabHost.js";
 import { BrowserDataImportModal } from "./components/BrowserDataImportModal.js";
+import { BrowserDownloadGuardModal } from "./components/BrowserPromptCards.js";
 import type { BrowserPaneMeta } from "./components/BrowserPreviewPane.js";
 import {
   browserTabKey,
@@ -650,6 +651,12 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const [browserImportModal, setBrowserImportModal] = useState<{ partition: string; profileLabel: string } | null>(null);
   const [browserCursorByTab, setBrowserCursorByTab] = useState<Record<string, BrowserCursorEvent | null>>({});
   const [browserAuthNoticeByTab, setBrowserAuthNoticeByTab] = useState<Record<string, string | null>>({});
+  const [browserDownloads, setBrowserDownloads] = useState<import("@haoagent/shared").BrowserDownloadRecord[]>([]);
+  const [browserSecurityBlocksByPartition, setBrowserSecurityBlocksByPartition] = useState<
+    Record<string, import("@haoagent/shared").BrowserSecurityBlockEvent[]>
+  >({});
+  const [manualDownloadGuard, setManualDownloadGuard] = useState<import("@haoagent/shared").BrowserDownloadRecord | null>(null);
+  const guardedDownloadIdsRef = useRef<Set<string>>(new Set());
   const browserOpHandlerRef = useRef<((op: BrowserAgentOpRequest) => void) | null>(null);
   const openTabIdsRef = useRef(openTabIds);
   openTabIdsRef.current = openTabIds;
@@ -2351,6 +2358,73 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     void api.setBrowserControlOwner(tabId, nextOwner, "user").catch(() => {});
   }, []);
 
+  // Sync proxy, security guard, and download preferences to desktop main process
+  useEffect(() => {
+    const bridge = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+    if (!bridge?.supported) return;
+    if (browserSettingsConfig?.proxy && bridge.syncProxyConfig) {
+      void bridge.syncProxyConfig({
+        global: browserSettingsConfig.proxy,
+        overrides: browserSettingsConfig.profileProxyOverrides ?? {},
+      }).catch(() => {});
+    }
+    if (browserSettingsConfig?.securityGuard && bridge.syncSecurityConfig) {
+      void bridge.syncSecurityConfig({ guard: browserSettingsConfig.securityGuard }).catch(() => {});
+    }
+    if (browserSettingsConfig?.downloads && bridge.syncDownloadPrefs) {
+      void bridge.syncDownloadPrefs(browserSettingsConfig.downloads).catch(() => {});
+    }
+  }, [browserSettingsConfig?.proxy, browserSettingsConfig?.profileProxyOverrides, browserSettingsConfig?.securityGuard, browserSettingsConfig?.downloads]);
+
+  // Listen to desktop browser downloads, security guard blocks, and proxy auth failures
+  useEffect(() => {
+    const bridge = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+    if (!bridge?.supported) return;
+    void bridge.listDownloads?.().then((items) => {
+      if (Array.isArray(items)) setBrowserDownloads(items);
+    }).catch(() => {});
+    const offDl = bridge.onDownloadUpdated?.((record) => {
+      setBrowserDownloads((prev) => {
+        const next = [record, ...prev.filter((d) => d.id !== record.id)].slice(0, 100);
+        return next;
+      });
+      void api.syncBrowserDownloads([record]).catch(() => {});
+      if (record.state === "pending_approval" && !guardedDownloadIdsRef.current.has(record.id)) {
+        guardedDownloadIdsRef.current.add(record.id);
+        if (record.triggeredBy === "agent" && record.channelId) {
+          void api
+            .requestBrowserDownloadGuard({ channelId: record.channelId, download: record })
+            .then((res) => {
+              if (res.allowed) void bridge.approveDownload?.(record.id);
+              else void bridge.denyDownload?.(record.id);
+            })
+            .catch(() => {
+              void bridge.denyDownload?.(record.id);
+            });
+        } else {
+          setManualDownloadGuard(record);
+        }
+      }
+    });
+    const offSec = bridge.onSecurityBlock?.((ev) => {
+      setBrowserSecurityBlocksByPartition((prev) => {
+        const list = prev[ev.partition] ?? [];
+        return {
+          ...prev,
+          [ev.partition]: [ev, ...list.filter((item) => item.id !== ev.id)].slice(0, 50),
+        };
+      });
+    });
+    const offProxy = bridge.onProxyAuthFailed?.((ev) => {
+      showToastMsg(i18n.t("settings:browser.proxy.authFailedToast", { host: ev.host, port: ev.port }));
+    });
+    return () => {
+      offDl?.();
+      offSec?.();
+      offProxy?.();
+    };
+  }, [showToastMsg]);
+
   // Sync open browser tabs per channel to daemon (including clearing channels whose last tab closed)
   const syncedBrowserChannelsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -2522,6 +2596,15 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
           return;
         }
         if (!guestId || !bridge?.execAgentOp) {
+          if (bridge?.execHeadlessOp && op.channelId) {
+            const headlessRes = await bridge.execHeadlessOp({
+              channelId: op.channelId,
+              partition: targetTab?.profilePartition,
+              op: op.payload,
+            });
+            await api.submitBrowserOpResult(op.opId, headlessRes);
+            return;
+          }
           await api.submitBrowserOpResult(op.opId, {
             ok: false,
             error: i18n.t("browser:agentErrors.unavailable"),
@@ -2963,6 +3046,18 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       } else if (ev.type === "approval.requested") {
         setApprovals((prev) => [ev.approval, ...prev.filter((a) => a.id !== ev.approval.id)]);
         setNeedsYouRefreshSignal((n) => n + 1);
+        if (ev.approval.actionType === "browser_human_takeover") {
+          const takeoverTabId = typeof ev.approval.detail?.tabId === "string" ? ev.approval.detail.tabId : "";
+          if (takeoverTabId) {
+            setActiveBrowserTabId(takeoverTabId);
+            setOpenBrowserTabs((prev) =>
+              prev.map((t) => (t.tabId === takeoverTabId ? { ...t, controlOwner: "human_takeover" } : t))
+            );
+            if (browserLayoutModeRef.current === "pip") {
+              setBrowserLayoutMode("split");
+            }
+          }
+        }
       } else if (ev.type === "approval.resolved") {
         setApprovals((prev) => prev.filter((a) => a.id !== ev.approvalId));
         setSelectedPromptId(current => current === ev.approvalId ? "" : current);
@@ -4796,6 +4891,19 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       onOfferResolved={resolveOfferPrompt}
       onOpenFullEditor={setFeedback}
       onOpenSession={openNotificationChannel}
+      onFocusBrowserTab={(tabId) => {
+        setActiveBrowserTabId(tabId);
+        if (browserLayoutModeRef.current === "pip") setBrowserLayoutMode("split");
+        terminalsSelectRef.current("");
+        closeSettings();
+        setWorkspaceView("chat");
+      }}
+      onOpenBrowserImport={() =>
+        setBrowserImportModal({
+          partition: "persist:haoagent-browser-default",
+          profileLabel: tc("browser.profileDefault"),
+        })
+      }
     />
   );
   const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string,
@@ -9150,7 +9258,68 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
           onCloseTab={(tabId) => closeBrowserTab(tabId)}
           onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
           onToast={showToastMsg}
+          downloads={browserDownloads}
+          onPauseDownload={(id) => {
+            const b = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+            void b?.pauseDownload?.(id);
+          }}
+          onResumeDownload={(id) => {
+            const b = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+            void b?.resumeDownload?.(id);
+          }}
+          onCancelDownload={(id) => {
+            const b = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+            void b?.cancelDownload?.(id);
+          }}
+          onShowDownloadInFolder={(id) => {
+            const b = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+            void b?.showDownloadInFolder?.(id);
+          }}
+          onOpenDownloadedFile={(id) => {
+            const b = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+            void b?.openDownloadedFile?.(id).then((res) => {
+              if (res && !res.ok && res.error) showToastMsg(res.error);
+            });
+          }}
+          onClearCompletedDownloads={() => {
+            const b = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+            void b?.clearCompletedDownloads?.().then(() => {
+              setBrowserDownloads((prev) =>
+                prev.filter((d) => d.state === "progressing" || d.state === "paused" || d.state === "pending_approval")
+              );
+            });
+          }}
+          securityBlocksByPartition={browserSecurityBlocksByPartition}
+          onOpenProxySettings={() => openSettings("browser")}
+          onRequestLanApproval={(channelId, tabId, origin, rule, reason) => {
+            const b = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+            const targetTab = openBrowserTabsRef.current.find((t) => t.tabId === tabId);
+            void api
+              .requestBrowserSecurityApproval({ channelId, origin, rule, reason, tabId })
+              .then((res) => {
+                if (res.allowed && targetTab) {
+                  void b?.allowSessionOrigin?.(targetTab.profilePartition, origin);
+                  showToastMsg(i18n.t("browser:security.allowedForSession", { origin }));
+                }
+              })
+              .catch(() => {});
+          }}
         />
+        {manualDownloadGuard && (
+          <BrowserDownloadGuardModal
+            download={manualDownloadGuard}
+            onApprove={(id) => {
+              const b = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+              void b?.approveDownload?.(id);
+              setManualDownloadGuard(null);
+            }}
+            onDeny={(id) => {
+              const b = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+              void b?.denyDownload?.(id);
+              setManualDownloadGuard(null);
+            }}
+          />
+        )}
         {browserImportModal && (
           <BrowserDataImportModal
             partition={browserImportModal.partition}
