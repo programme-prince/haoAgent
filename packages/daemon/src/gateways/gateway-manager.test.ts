@@ -19,6 +19,7 @@ function createImDb(): DatabaseSync {
       external_id TEXT NOT NULL,
       bot_id TEXT NOT NULL,
       channel_id TEXT NOT NULL,
+      chat_kind TEXT NOT NULL DEFAULT 'group',
       created_at TEXT NOT NULL,
       UNIQUE (platform, account_id, external_id)
     );
@@ -544,5 +545,15 @@ describe("ImGatewayManager", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+  it("persists Feishu discovered chat kind and derives Telegram kind from chat id", () => {
+    const db = createImDb();
+    db.exec("CREATE TABLE im_feishu_discovered_chats (account_id TEXT, chat_id TEXT, kind TEXT, last_seen_at TEXT)");
+    db.prepare("INSERT INTO im_feishu_discovered_chats VALUES (?, ?, ?, ?)").run("app", "oc_private", "p2p", new Date().toISOString());
+    const manager = new ImGatewayManager(db);
+    expect(manager.bindChannel("feishu", "oc_private", "bot", "ch", "app").chatKind).toBe("p2p");
+    expect(manager.bindChannel("telegram", "-100123:7", "bot", "ch").chatKind).toBe("group");
+    expect(manager.bindChannel("telegram", "12345", "bot", "ch2").chatKind).toBe("p2p");
+    db.close();
   });
 });

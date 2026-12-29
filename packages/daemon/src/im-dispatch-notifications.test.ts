@@ -121,9 +121,9 @@ describe("IM dispatch notifications", () => {
     expect(feishu.mock.calls[0]).toEqual(["feishu-chat", "已派发给 Reviewer · Review changes"]);
     const [heading, detail] = feishu.mock.calls[1][1].split("\n\n");
     expect(heading).toBe("任务完成 · Reviewer · Review changes");
-    expect(Array.from(detail)).toHaveLength(1200);
+    expect(Array.from(detail).length).toBeGreaterThan(1200);
     expect(detail).toMatch(/^检查通过/);
-    expect(detail).toMatch(/…$/);
+    expect(detail).not.toMatch(/…$/);
     expect(detail).not.toContain("ghp_");
     expect(telegram.mock.calls[1].slice(0, 2)).toEqual(["telegram-chat", feishu.mock.calls[1][1]]);
   });

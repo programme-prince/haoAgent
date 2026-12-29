@@ -52,6 +52,11 @@ function parseTargetChatId(externalId: string): { chatId: string; threadId?: num
   };
 }
 
+function telegramChatKind(externalId: string): "group" | "p2p" {
+  const chatId = parseTargetChatId(externalId).chatId;
+  return /^-\d+$/.test(chatId) ? "group" : /^\d+$/.test(chatId) ? "p2p" : "group";
+}
+
 /**
  * Bidirectional Telegram Bot adapter using long polling (`getUpdates`),
  * requiring no public domain or inbound webhook port.
@@ -199,6 +204,7 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
         externalId,
         externalMessageId: String(update.message.message_id),
         text: text.slice(0, 8000),
+        chatKind: telegramChatKind(externalId),
         ...(senderName ? { senderName } : {}),
       });
       advanceOffset();

@@ -150,6 +150,8 @@ export const MAX_OUTBOUND_FILE_BYTES = 30 * 1024 * 1024;
 /** Default Feishu `im/v1/images` upload limit (10 MiB). */
 export const MAX_OUTBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
 const OUTBOUND_UPLOAD_TIMEOUT_MS = 60_000;
+/** Conservative per-message text limit in bytes, below Feishu's documented cap. */
+export const FEISHU_MAX_TEXT_BYTES = 4_000;
 // Fit the channel upload name limit and leave room for its collision suffix on disk.
 const MAX_INBOUND_FILE_NAME_BYTES = 120;
 
@@ -681,6 +683,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       accountId: this.accountId,
       externalId: chatId,
       externalMessageId: messageId,
+      chatKind: kind,
     };
     if (type !== "text") {
       const resourceKey = type === "image" ? content?.image_key : content?.file_key;
@@ -1504,7 +1507,38 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
   }
 
   async sendMessage(chatId: string, text: string, options?: ImSendMessageOptions): Promise<{ messageId: string }> {
-    return this.sendRawMessage(chatId, "text", JSON.stringify({ text }), options);
+    const chunks: string[] = [];
+    let current = "";
+    for (const line of text.split(/(?<=\n)/)) {
+      const candidate = current + line;
+      if (Buffer.byteLength(candidate, "utf8") <= FEISHU_MAX_TEXT_BYTES || !current) {
+        if (Buffer.byteLength(candidate, "utf8") <= FEISHU_MAX_TEXT_BYTES) {
+          current = candidate;
+          continue;
+        }
+      }
+      if (current) chunks.push(current);
+      current = "";
+      let rest = line;
+      while (Buffer.byteLength(rest, "utf8") > FEISHU_MAX_TEXT_BYTES) {
+        let cut = Math.min(rest.length, FEISHU_MAX_TEXT_BYTES);
+        while (cut > 0 && Buffer.byteLength(rest.slice(0, cut), "utf8") > FEISHU_MAX_TEXT_BYTES) cut--;
+        chunks.push(rest.slice(0, cut));
+        rest = rest.slice(cut);
+      }
+      current = rest;
+    }
+    if (current || chunks.length === 0) chunks.push(current);
+    let last = "";
+    for (let index = 0; index < chunks.length; index++) {
+      const idempotencyKey = options?.idempotencyKey ? `${options.idempotencyKey}:${index}` : undefined;
+      const sent = await this.sendRawMessage(chatId, "text", JSON.stringify({ text: chunks[index] }), {
+        ...options,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      last = sent.messageId;
+    }
+    return { messageId: last };
   }
 
   async editMessage(_chatId: string, messageId: string, text: string): Promise<void> {

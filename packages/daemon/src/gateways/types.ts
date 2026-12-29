@@ -9,6 +9,7 @@ export interface ImChannelMapping {
   externalId: string;
   botId: string;
   channelId: string;
+  chatKind: "group" | "p2p";
   createdAt: string;
 }
 
@@ -33,6 +34,7 @@ export interface ImInboundMessageEvent {
   text: string;
   attachments?: ImInboundAttachment[];
   senderName?: string;
+  chatKind?: "group" | "p2p";
 }
 
 export interface ImApprovalDecisionEvent {

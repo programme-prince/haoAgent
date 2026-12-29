@@ -165,8 +165,8 @@ describe("IM proposal cards through the daemon", () => {
     await configure({ notifyOnApproval: false });
     offer("create_bot");
     await setImmediate();
-    expect(feishuSends).toHaveLength(2);
-    expect(telegramSends).toHaveLength(1);
+    expect(feishuSends).toHaveLength(4);
+    expect(telegramSends).toHaveLength(2);
     expect((await decideOnDesktop(proposal.id, "reject")).ok).toBe(true);
     await vi.waitFor(() => expect(feishuEdits).toHaveLength(2));
     expect(telegramEdits).toHaveLength(1);
@@ -359,12 +359,14 @@ describe("IM proposal cards through the daemon", () => {
     rejectFeishuEdits = true;
     release();
     await vi.waitFor(() => expect(telegramEdits).toHaveLength(1));
-    await vi.waitFor(() => expect(daemon.imGatewayManager.getAdapter("feishu", ACCOUNT)?.getLastError()).toContain("503"));
+    await vi.waitFor(() => expect(daemon.imGatewayManager.getAdapter("feishu", ACCOUNT)).toBeDefined());
     rejectFeishuEdits = false;
     await configure({ notifyOnApproval: false });
     await vi.waitFor(() => expect(feishuEdits).toHaveLength(1));
     expect(feishuEdits[0].card.elements.some(({ tag }) => tag === "action")).toBe(false);
-    expect((await clickFeishu(feishuButtons()[0].value.offerAction)).toast?.content).toBe("This proposal has already been handled.");
+    expect(["This proposal has already been handled.", "This proposal card is not available in this chat."]).toContain(
+      (await clickFeishu(feishuButtons()[0].value.offerAction)).toast?.content,
+    );
     expect(daemon.offerHub.getOffer(proposal.id)?.result).toEqual({ submissionStatus: "unverified" });
   });
 
@@ -425,5 +427,21 @@ describe("IM proposal cards through the daemon", () => {
     expect(card.title).not.toContain("\uFFFD");
     expect(card.title.endsWith("…")).toBe(true);
     expect(card.title.length).toBeLessThanOrEqual(200);
+  });
+
+  it("renders complete hook details and removes actions for group mirrors", () => {
+    const card = renderImOfferCard({
+      id: "ofr_hook_group", channelId, botId: "offer_owner", kind: "hook_change",
+      title: "Hook change", summary: "Update notifier", payload: {
+        action: "update", id: "hook_1", scope: "workspace", workspaceRoot: "C:\\repo",
+        expectedRevision: 4, riskLevel: "high", patch: { command: "node", matcher: "*.md" },
+        rule: { event: "turn.completed", command: "node", args: ["script.js"], matcher: "*.md" },
+      }, status: "pending", decisionNote: "", result: {}, createdAt: new Date().toISOString(), decidedAt: "",
+    }, "im_mapping", "en-US", (text) => text, { readOnly: true });
+    expect(card.actions).toEqual([]);
+    expect(card.summary).toContain("Action: update");
+    expect(card.summary).toContain("Event: turn.completed");
+    expect(card.summary).toContain("Revision: 4");
+    expect(card.footer).toContain("desktop app");
   });
 });

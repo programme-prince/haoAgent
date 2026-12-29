@@ -95,6 +95,7 @@ import {
   UpdateProjectSchema,
   ProjectRunRequestSchema,
   readUserQuestions,
+  NO_REPLY_TOKEN,
   SendMessageInputSchema,
   UpdateAppSettingsInputSchema,
   UpdateAutomationInputSchema,
@@ -1536,6 +1537,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           onInboundMessage: async (ev) => {
             const mapping = imGatewayManager.getMapping("telegram", ev.externalId);
             if (!mapping) return;
+            imGatewayManager.recordChatKind("telegram", ev.externalId, "", ev.chatKind);
             await collabEngine.handleUserMessage(mapping.channelId, {
               content: ev.text,
               mode: "normal",
@@ -1579,6 +1581,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             if (gen !== imConfigGeneration) return;
             const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
             if (!mapping) return;
+            imGatewayManager.recordChatKind("feishu", ev.externalId, app.id, ev.chatKind);
             const attachments: AttachmentRecord[] = [];
             if (ev.attachments?.length) {
               const channel = collabEngine.getChannel(mapping.channelId);
@@ -1654,10 +1657,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     if (gen === imConfigGeneration) {
       await imGatewayManager.startAll().catch(() => {});
       if (gen === imConfigGeneration) {
-        if (prefs?.notifyOnDispatch !== false) imGatewayManager.resumeDispatchResults();
+        imGatewayManager.resumeDispatchResults();
+        imGatewayManager.resumeOutbox();
         void imGatewayManager.resyncOfferStatuses(getImLocale(), imOfferStore).catch(() => {
           console.warn("[ImGatewayManager] Failed to reconcile proposal cards");
         });
+        if (gen === 1) {
+          void imGatewayManager.resyncPendingOffers(getImLocale(), imOfferStore).catch(() => {
+            console.warn("[ImGatewayManager] Failed to replay pending proposal cards");
+          });
+          void imGatewayManager.resyncPendingApprovals(approvalHub.listPending().map((apr) => ({
+            channelId: apr.channelId,
+            card: {
+              approvalId: apr.id,
+              summary: apr.summary.slice(0, 240),
+              danger: apr.actionType === "command",
+              ...(apr.detail?.toolName === "AskUserQuestion" ? { questions: readUserQuestions(apr.detail.input) } : {}),
+            },
+          }))).catch(() => {
+            console.warn("[ImGatewayManager] Failed to replay pending approval cards");
+          });
+        }
       }
     }
     } finally {
@@ -1728,7 +1748,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     },
     enqueueDispatchResult: (event) => {
       const settings = settingsStore.getSettings();
-      if (settings.imGateways?.notifyOnDispatch === false) return;
       const botName = botRegistry.getBot(event.botId)?.name || event.botId;
       const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
       imGatewayManager.enqueueDispatchResult(event, botName, locale);
@@ -5955,17 +5974,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           { workspaceRoot: wsRoot }
         )
         .catch(() => {});
-      if (settingsStore.getSettings().imGateways?.notifyOnApproval !== false) {
-        const questions = apr.detail?.toolName === "AskUserQuestion" ? readUserQuestions(apr.detail.input) : [];
-        void imGatewayManager
-          .broadcastApproval(envelope.channelId, {
-            approvalId: apr.id,
-            summary: apr.summary.slice(0, 240),
-            danger: apr.actionType === "command",
-            ...(questions.length > 0 && { questions }),
-          })
-          .catch(() => {});
-      }
+      const questions = apr.detail?.toolName === "AskUserQuestion" ? readUserQuestions(apr.detail.input) : [];
+      void imGatewayManager
+        .broadcastApproval(envelope.channelId, {
+          approvalId: apr.id,
+          summary: apr.summary.slice(0, 240),
+          danger: apr.actionType === "command",
+          ...(questions.length > 0 && { questions }),
+        })
+        .catch(() => {});
     } else if (envelope.event.type === "approval.resolved") {
       const stillPending = approvalHub
         .listPending()
@@ -5978,11 +5995,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         )
         .catch(() => {});
     } else if (envelope.event.type === "offer.created") {
-      if (settingsStore.getSettings().imGateways?.notifyOnApproval !== false) {
-        void imGatewayManager.broadcastOffer(envelope.event.offer, getImLocale(), imOfferStore).catch(() => {
-          console.warn("[ImGatewayManager] Failed to broadcast proposal card");
-        });
-      }
+      void imGatewayManager.broadcastOffer(envelope.event.offer, getImLocale(), imOfferStore).catch(() => {
+        console.warn("[ImGatewayManager] Failed to broadcast proposal card");
+      });
     } else if (envelope.event.type === "offer.resolved") {
       void imGatewayManager.updateOfferStatus(envelope.event.offer, getImLocale()).catch(() => {
         console.warn("[ImGatewayManager] Failed to synchronize proposal card status");
@@ -5994,8 +6009,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       envelope.event.message.senderType === "bot" &&
       envelope.event.message.status === "done" &&
       envelope.event.message.sourceGateway === "api" &&
-      envelope.event.message.attachments.length > 0 &&
-      settingsStore.getSettings().imGateways?.notifyOnBotReply !== false
+      envelope.event.message.attachments.length > 0
     ) {
       const msg = envelope.event.message;
       const settings = settingsStore.getSettings();
@@ -6007,7 +6021,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         (trimmed === formatMessage("artifact.defaultCaption", "zh-CN", { name: primaryName }) ||
           trimmed === formatMessage("artifact.defaultCaption", "en-US", { name: primaryName }));
       void (async () => {
-        if (trimmed && !isDefaultCaption) {
+        if (trimmed && trimmed !== NO_REPLY_TOKEN && !isDefaultCaption) {
           await imGatewayManager
             .sendToChannel(envelope.channelId, trimmed, `artifact_caption:${msg.id}`, {
               persistDedupe: true,
@@ -6027,20 +6041,23 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       })();
     } else if (
       envelope.event.type === "message.done" &&
-      envelope.event.status === "done" &&
-      !envelope.event.dispatchId &&
-      settingsStore.getSettings().imGateways?.notifyOnBotReply !== false
+      (envelope.event.status === "done" || envelope.event.status === "error" || envelope.event.status === "cancelled") &&
+      !envelope.event.dispatchId
     ) {
       const trimmedText = envelope.event.finalContent?.trim() ?? "";
       const attachments = readMessageAttachments(envelope.event.messageId);
-      if (trimmedText || attachments.length > 0) {
+      if ((trimmedText && trimmedText !== NO_REPLY_TOKEN) || attachments.length > 0) {
         const settings = settingsStore.getSettings();
         const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
         const messageId = envelope.event.messageId;
         void (async () => {
-          if (trimmedText) {
-            await imGatewayManager
-              .sendToChannel(envelope.channelId, trimmedText, `reply:${messageId}`)
+          if (trimmedText && trimmedText !== NO_REPLY_TOKEN) {
+            await imGatewayManager.sendToChannel(
+              envelope.channelId,
+              trimmedText,
+              `reply:${messageId}`,
+              { persistDedupe: true, dedupeKind: "reply" },
+            )
               .catch(() => {});
           }
           if (attachments.length > 0) {

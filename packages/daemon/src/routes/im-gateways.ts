@@ -25,6 +25,7 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
           configured: Boolean(app.appId && app.appSecret),
         })),
       }),
+      outbox: ctx.imGatewayManager.getOutboxStatus(),
     });
     return true;
   }

@@ -16,6 +16,7 @@ const IM_OFFER_VALID_MS = IM_OFFER_VALID_DAYS * 24 * 60 * 60_000;
 const MAX_IM_OPTIONS = 30;
 const MAX_IM_OPTION_LENGTH = 80;
 export const IM_OFFER_ACTION_PREFIX = "ofr:";
+const HOOK_CARD_MAX_DETAIL = 2200;
 
 export function parseImOfferAction(data: string): ImOfferAction | null {
   const match = /^ofr:(ofr_[a-z0-9_]+):(im_[a-f0-9]+):(a|r|0|[1-9][0-9]*)$/.exec(data);
@@ -132,13 +133,29 @@ export function renderImOfferCard(
   mappingId: string,
   locale: ResolvedUiLocale,
   redact: (text: string) => string,
+  renderOptions?: { readOnly?: boolean },
 ): ImOfferCardPayload {
   const status = getImOfferStatus(offer);
+  const hook = offer.kind === "hook_change" ? offer.payload : undefined;
+  const hookRule = hook && typeof hook.rule === "object" && hook.rule ? hook.rule as Record<string, unknown> : undefined;
+  const hookDetails = hook ? [
+    `Action: ${String(hook.action ?? "")}`,
+    `Hook: ${String(hook.id ?? hookRule?.name ?? offer.title ?? "")}`,
+    `Event: ${String(hookRule?.event ?? "")}`,
+    `Matcher: ${String(hookRule?.matcher ?? hookRule?.condition ?? "")}`,
+    `Command: ${String(hookRule?.command ?? "")}${Array.isArray(hookRule?.args) ? ` ${(hookRule.args as unknown[]).map(String).join(" ")}` : ""}`,
+    `Scope: ${String(hook.scope ?? "")}`,
+    `Workspace: ${String(hook.workspaceRoot ?? "")}`,
+    `Risk: ${String(hook.riskLevel ?? "")}`,
+    `Revision: ${String(hook.expectedRevision ?? "new")}`,
+    hook.base ? `Change: ${String(hook.patch ? JSON.stringify(hook.patch) : "create from proposed rule")}` : "",
+  ].filter((line) => line.endsWith(": ") === false && !line.endsWith(": undefined")).join("\n") : "";
+  const summary = hookDetails ? `${redact(offer.summary)}\n\n${redact(limitText(hookDetails, HOOK_CARD_MAX_DETAIL))}` : redact(offer.summary);
   const card: ImOfferCardPayload = {
     status,
     heading: `haoAgent · ${formatMessage(`imOffer.kind.${offer.kind}`, locale)}`,
     title: limitText(redact(offer.title), 200),
-    summary: limitText(redact(offer.summary), 2200),
+    summary: limitText(summary, 2200),
     footer: "",
     actions: [],
   };
@@ -147,10 +164,14 @@ export function renderImOfferCard(
     return card;
   }
 
+  if (renderOptions?.readOnly) {
+    card.footer = formatMessage("imOffer.hookReadOnly", locale);
+    return card;
+  }
   const prefix = `${IM_OFFER_ACTION_PREFIX}${offer.id}:${mappingId}:`;
-  const options = readImOfferOptions(offer);
-  if (options.length) {
-    for (const [index, option] of options.slice(0, MAX_IM_OPTIONS).entries()) {
+  const offerOptions = readImOfferOptions(offer);
+  if (offerOptions.length) {
+    for (const [index, option] of offerOptions.slice(0, MAX_IM_OPTIONS).entries()) {
       if (canShowImOfferOption(option, index)) {
         card.actions.push({ label: limitText(redact(option), MAX_IM_OPTION_LENGTH), style: "primary", data: `${prefix}${index}` });
       }
@@ -161,7 +182,7 @@ export function renderImOfferCard(
     card.actions.push({ label: formatMessage(confirm, locale), style: "primary", data: `${prefix}a` });
   }
   card.footer = formatMessage("imOffer.expires", locale, { days: IM_OFFER_VALID_DAYS });
-  if (options.length && card.actions.length < options.length) {
+  if (offerOptions.length && card.actions.length < offerOptions.length) {
     card.footer += `\n${formatMessage("imOffer.moreOptions", locale)}`;
   }
   card.actions.push({ label: formatMessage("imOffer.reject", locale), style: "danger", data: `${prefix}r` });

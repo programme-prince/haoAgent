@@ -908,6 +908,7 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       external_id TEXT NOT NULL,
       bot_id      TEXT NOT NULL,
       channel_id  TEXT NOT NULL,
+      chat_kind   TEXT NOT NULL DEFAULT 'group' CHECK (chat_kind IN ('group', 'p2p')),
       created_at  TEXT NOT NULL,
       UNIQUE (platform, account_id, external_id)
     );
@@ -977,10 +978,11 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
           external_id TEXT NOT NULL,
           bot_id      TEXT NOT NULL,
           channel_id  TEXT NOT NULL,
+          chat_kind   TEXT NOT NULL DEFAULT 'group' CHECK (chat_kind IN ('group', 'p2p')),
           created_at  TEXT NOT NULL,
           UNIQUE (platform, account_id, external_id)
         );
-        INSERT INTO im_channel_mappings_new (id, platform, account_id, external_id, bot_id, channel_id, created_at)
+        INSERT INTO im_channel_mappings_new (id, platform, account_id, external_id, bot_id, channel_id, chat_kind, created_at)
         SELECT
           id,
           platform,
@@ -988,6 +990,7 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
           external_id,
           bot_id,
           channel_id,
+          'group',
           created_at
         FROM im_channel_mappings;
         DROP TABLE im_channel_mappings;
@@ -998,6 +1001,10 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       db.exec("ROLLBACK");
       throw err;
     }
+  }
+  const imMappingKindCols = db.prepare("PRAGMA table_info(im_channel_mappings)").all() as Array<{ name: string }>;
+  if (!imMappingKindCols.some((c) => c.name === "chat_kind")) {
+    db.exec("ALTER TABLE im_channel_mappings ADD COLUMN chat_kind TEXT NOT NULL DEFAULT 'group' CHECK (chat_kind IN ('group', 'p2p'))");
   }
   const imSentCols = db.prepare("PRAGMA table_info(im_sent_messages)").all() as Array<{ name: string }>;
   if (!imSentCols.some((c) => c.name === "account_id")) {
@@ -1026,6 +1033,21 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       next_attempt_at_ms  INTEGER,
       PRIMARY KEY (dedupe_key, mapping_id)
     );
+    CREATE TABLE IF NOT EXISTS im_outbox (
+      dedupe_key          TEXT NOT NULL,
+      mapping_id          TEXT NOT NULL REFERENCES im_channel_mappings(id) ON DELETE CASCADE,
+      channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      kind                TEXT NOT NULL,
+      ref_id              TEXT NOT NULL,
+      payload_json        TEXT NOT NULL,
+      attempts            INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at_ms  INTEGER NOT NULL,
+      last_error          TEXT NOT NULL DEFAULT '',
+      created_at          TEXT NOT NULL,
+      PRIMARY KEY (dedupe_key, mapping_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_im_outbox_due ON im_outbox(next_attempt_at_ms, created_at);
+    CREATE INDEX IF NOT EXISTS idx_im_outbox_ref ON im_outbox(kind, ref_id);
     CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_due ON im_dispatch_outbox(next_attempt_at_ms);
     CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_mapping ON im_dispatch_outbox(mapping_id);
     CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_channel ON im_dispatch_outbox(channel_id);
