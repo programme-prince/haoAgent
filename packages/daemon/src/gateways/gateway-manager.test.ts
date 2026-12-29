@@ -10,28 +10,11 @@ import { ImGatewayManager } from "./gateway-manager.js";
 import type { ImGatewayAdapter } from "./types.js";
 
 function createImDb(): DatabaseSync {
-  const db = new DatabaseSync(":memory:");
+  const db = openDaemonDatabase(":memory:");
   db.exec(`
-    CREATE TABLE im_channel_mappings (
-      id TEXT PRIMARY KEY,
-      platform TEXT NOT NULL,
-      account_id TEXT NOT NULL DEFAULT '',
-      external_id TEXT NOT NULL,
-      bot_id TEXT NOT NULL,
-      channel_id TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      UNIQUE (platform, account_id, external_id)
-    );
-    CREATE TABLE im_sent_messages (
-      ref_key TEXT PRIMARY KEY,
-      platform TEXT NOT NULL,
-      account_id TEXT NOT NULL DEFAULT '',
-      external_id TEXT NOT NULL,
-      message_id TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      ref_id TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
+    INSERT INTO channels (id, type, name, created_at, updated_at)
+    VALUES ('ch_a', 'group', '', '', ''), ('ch_b', 'group', '', '', ''), ('ch_shared', 'group', '', '', ''),
+           ('ch_main', 'group', '', '', ''), ('ch_att', 'group', '', '', ''), ('ch', 'group', '', '', ''), ('ch2', 'group', '', '', '');
   `);
   return db;
 }
@@ -57,7 +40,7 @@ function makeFakeAdapter(
 }
 
 describe("ImGatewayManager", () => {
-  it("retries a failed dispatch binding without resending confirmed deliveries and stops after five attempts", async () => {
+  it("retries a failed dispatch binding without resending confirmed deliveries with capped backoff", async () => {
     const db = openDaemonDatabase(":memory:");
     const manager = new ImGatewayManager(db);
     const replay = new ImGatewayManager(db);
@@ -68,13 +51,13 @@ describe("ImGatewayManager", () => {
     manager.bindChannel("telegram", "tg-chat", "bot", "ch_main");
     manager.bindChannel("feishu", "fs-chat", "bot", "ch_main", DEFAULT_FEISHU_ACCOUNT_ID);
     const result = { id: "dsp_1", channelId: "ch_main", botId: "bot", title: "Task", status: "completed" } as const;
-    const exhausted = () => db.prepare("SELECT attempts, next_attempt_at_ms, body FROM im_dispatch_outbox").all();
+    const exhausted = () => db.prepare("SELECT attempts, next_attempt_at_ms FROM im_outbox").all();
 
     vi.useFakeTimers();
     try {
       manager.registerAdapter(telegram);
       manager.registerAdapter(feishu);
-      manager.resumeDispatchResults();
+      manager.resumeOutbox();
       manager.enqueueDispatchResult(result, "Worker", "en-US");
       manager.enqueueDispatchResult(result, "Worker", "en-US");
       await vi.advanceTimersByTimeAsync(10);
@@ -84,26 +67,67 @@ describe("ImGatewayManager", () => {
       const { idempotencyKey } = sendFeishu.mock.calls[0][2];
       expect(idempotencyKey).toEqual(expect.any(String));
       await manager.stopAll();
-      await manager.closeDispatchResults();
+      await manager.closeOutbox();
 
       replay.registerAdapter(telegram);
       replay.registerAdapter(feishu);
-      replay.resumeDispatchResults();
+      replay.resumeOutbox();
       await vi.advanceTimersByTimeAsync(156_000);
       expect(telegram.sendMessage).toHaveBeenCalledTimes(1);
       expect(sendFeishu).toHaveBeenCalledTimes(5);
       expect(sendFeishu.mock.calls.map((call) => call[2].idempotencyKey)).toEqual(Array(5).fill(idempotencyKey));
-      expect(exhausted()).toEqual([{ attempts: 5, next_attempt_at_ms: null, body: "" }]);
+      expect(exhausted()).toEqual([{ attempts: 5, next_attempt_at_ms: expect.any(Number) }]);
+      expect(replay.getOutboxStatus()).toMatchObject({ failed: 1, recentError: "unavailable" });
 
       await replay.stopAll();
       replay.registerAdapter(feishu);
-      replay.resumeDispatchResults();
+      replay.resumeOutbox();
       replay.enqueueDispatchResult(result, "Worker", "en-US");
       await vi.advanceTimersByTimeAsync(300_000);
-      expect(sendFeishu).toHaveBeenCalledTimes(5);
+      expect(sendFeishu).toHaveBeenCalledTimes(7);
     } finally {
-      await manager.closeDispatchResults();
-      await replay.closeDispatchResults();
+      await manager.closeOutbox();
+      await replay.closeOutbox();
+      vi.useRealTimers();
+      db.close();
+    }
+  });
+
+  it("holds later replies behind a failed reply and recovers its recorded segments", async () => {
+    const db = createImDb();
+    const manager = new ImGatewayManager(db);
+    const restarted = new ImGatewayManager(db);
+    let failed = false;
+    const send = vi.fn<ImGatewayAdapter["sendMessage"]>(async (_chat, text, options) => {
+      if (text === "first" && !failed) {
+        failed = true;
+        options?.saveSegmentReceipt?.(0, "confirmed-segment");
+        throw new Error("later segment failed");
+      }
+      if (text === "first") expect(options?.getSegmentReceipt?.(0)).toBe("confirmed-segment");
+      return { messageId: text };
+    });
+    const adapter = makeFakeAdapter("telegram", "", { sendMessage: send });
+    vi.useFakeTimers();
+    try {
+      manager.registerAdapter(adapter);
+      manager.bindChannel("telegram", "42", "bot", "ch_main");
+      const sendReply = (gateway: ImGatewayManager, text: string) => gateway.sendToChannel(
+        "ch_main", text, text, { persistDedupe: true, dedupeKind: "reply" },
+      );
+      await Promise.all([sendReply(manager, "first"), sendReply(manager, "second")]);
+      expect(send.mock.calls.map((call) => call[1])).toEqual(["first"]);
+      await manager.closeOutbox();
+      restarted.registerAdapter(adapter);
+      restarted.resumeOutbox();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(send.mock.calls.map((call) => call[1])).toEqual(["first", "first", "second"]);
+      await sendReply(restarted, "first");
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(db.prepare("SELECT COUNT(*) AS count FROM im_outbox_segments").get()?.count).toBe(0);
+    } finally {
+      await manager.closeOutbox();
+      await restarted.closeOutbox();
       vi.useRealTimers();
       db.close();
     }
@@ -120,17 +144,17 @@ describe("ImGatewayManager", () => {
       db.exec(`INSERT INTO channels (id, type, name, created_at, updated_at) VALUES ('ch_main', 'group', '', '', '')`);
       manager.bindChannel("telegram", "tg-chat", "bot", "ch_main");
       manager.registerAdapter(makeFakeAdapter("telegram", "", { sendMessage: send }));
-      manager.resumeDispatchResults();
+      manager.resumeOutbox();
       manager.enqueueDispatchResult({ id: "dsp_1", channelId: "ch_main", botId: "bot", title: "Task", status: "completed" }, "Worker", "en-US");
       await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-      await manager.closeDispatchResults();
+      await manager.closeOutbox();
       expect(send.mock.calls[0][2]?.signal?.aborted).toBe(true);
-      expect(db.prepare("SELECT attempts FROM im_dispatch_outbox").get()?.attempts).toBe(0);
+      expect(db.prepare("SELECT attempts FROM im_outbox").get()?.attempts).toBe(0);
       releaseSend({ messageId: "late-ack" });
       await Promise.resolve();
       expect(db.prepare("SELECT COUNT(*) AS count FROM im_sent_messages").get()?.count).toBe(0);
     } finally {
-      await manager.closeDispatchResults();
+      await manager.closeOutbox();
       db.close();
     }
   });
@@ -240,14 +264,20 @@ describe("ImGatewayManager", () => {
     // Bind both apps to ch_shared and broadcast approval -> both get separate ref_keys
     manager.bindChannel("feishu", "oc_shared", "bot_a", "ch_shared", "fapp_a");
     manager.bindChannel("feishu", "oc_shared", "bot_b", "ch_shared", "fapp_b");
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      INSERT INTO approvals (id, trace_id, channel_id, bot_id, action_type, summary, created_at)
+      VALUES ('apr_multi', '', 'ch_shared', 'bot_a', 'command', 'Deploy?', '');
+      PRAGMA foreign_keys = ON;
+    `);
     const count = await manager.broadcastApproval("ch_shared", {
       approvalId: "apr_multi",
       summary: "Deploy?",
     });
     expect(count).toBe(2);
-    await manager.updateApprovalStatus("apr_multi", "[Approval allowed]");
-    expect(editedA).toEqual([{ id: "oc_shared", msgId: "card_a", text: "[Approval allowed]" }]);
-    expect(editedB).toEqual([{ id: "oc_shared", msgId: "card_b", text: "[Approval allowed]" }]);
+    await manager.updateApprovalStatus("apr_multi", "allowed", "en-US");
+    expect(editedA).toEqual([{ id: "oc_shared", msgId: "card_a", text: "Approval granted" }]);
+    expect(editedB).toEqual([{ id: "oc_shared", msgId: "card_b", text: "Approval granted" }]);
 
     // Per-account status
     const statuses = manager.getStatus({
@@ -357,6 +387,38 @@ describe("ImGatewayManager", () => {
       reopened.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("imports unsent dispatch settlements once and preserves retry state", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "hao-im-outbox-migrate-"));
+    const dbPath = path.join(directory, "daemon.db");
+    try {
+      const db = openDaemonDatabase(dbPath);
+      try {
+        db.exec("INSERT INTO channels (id, type, name, created_at, updated_at) VALUES ('ch1', 'group', '', '', '')");
+        const mapping = new ImGatewayManager(db).bindChannel("telegram", "42", "bot", "ch1");
+        db.exec(`CREATE TABLE im_dispatch_outbox (
+          dedupe_key TEXT, mapping_id TEXT, channel_id TEXT, dispatch_id TEXT, body TEXT,
+          attempts INTEGER, next_attempt_at_ms INTEGER
+        )`);
+        db.prepare("INSERT INTO im_dispatch_outbox VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run("dispatch:dsp_1:result", mapping.id, "ch1", "dsp_1", "Pending result", 2, 1000);
+      } finally {
+        db.close();
+      }
+      for (let i = 0; i < 2; i++) {
+        const migrated = openDaemonDatabase(dbPath);
+        try {
+          expect(migrated.prepare("SELECT kind, ref_id, attempts, next_attempt_at_ms FROM im_outbox").all()).toEqual([
+            { kind: "dispatch", ref_id: "dispatch:dsp_1:result", attempts: 2, next_attempt_at_ms: 1000 },
+          ]);
+        } finally {
+          migrated.close();
+        }
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -544,5 +606,20 @@ describe("ImGatewayManager", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+  it("persists Feishu discovered chat kind and derives Telegram kind from chat id", () => {
+    const db = createImDb();
+
+    db.exec("INSERT INTO im_feishu_discovered_chats (account_id, app_id, chat_id, kind, last_seen_at) VALUES ('app', 'cli_real', 'oc_private', 'p2p', '')");
+    const manager = new ImGatewayManager(db);
+    manager.registerAdapter(makeFakeAdapter("feishu", "app", { providerId: "cli_real" }));
+    expect(manager.bindChannel("feishu", "oc_private", "bot", "ch", "app").chatKind).toBe("p2p");
+    manager.registerAdapter(makeFakeAdapter("feishu", "app", { providerId: "cli_different" }));
+    expect(manager.getInboundMapping("feishu", "oc_private", "app")).toBeNull();
+    expect(manager.bindChannel("feishu", "oc_other", "bot", "ch", "app").chatKind).toBe("group");
+    expect(manager.bindChannel("telegram", "-100123:7", "bot", "ch").chatKind).toBe("group");
+    expect(manager.bindChannel("telegram", "12345:7", "bot", "ch").chatKind).toBe("group");
+    expect(manager.bindChannel("telegram", "12345", "bot", "ch2").chatKind).toBe("p2p");
+    db.close();
   });
 });

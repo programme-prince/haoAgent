@@ -141,6 +141,7 @@ it("preserves cross-view edits, enforces validation, guards Feishu chat races, a
     let saveCalls = 0;
     const resolvers = {};
     api.getImGatewaysStatus = async () => ({
+      outbox: { pending: 5, retrying: 2, failed: 1, recentError: "Provider unreachable" },
       platforms: [
         { platform: "telegram", running: true },
         {
@@ -195,6 +196,7 @@ it("preserves cross-view edits, enforces validation, guards Feishu chat races, a
       await tick();
 
       // Overview shows Feishu error pill.
+      const outboxStatus = document.querySelector('[role="status"] .im-error-banner')?.parentElement?.textContent;
       const fsOverviewErrorPill = Boolean(document.querySelector('.im-platform-card[data-platform="feishu"] .status-pill.error'));
 
       // Enter Telegram detail, toggle enable and enter external ID.
@@ -279,6 +281,7 @@ it("preserves cross-view edits, enforces validation, guards Feishu chat races, a
 
       document.querySelector("body > pre").textContent = JSON.stringify({
         fsOverviewErrorPill,
+        outboxStatus,
         tgOverviewUnsaved,
         fsHeroErrorPill,
         fsAppErrorPill,
@@ -299,6 +302,8 @@ it("preserves cross-view edits, enforces validation, guards Feishu chat races, a
   `;
   const result = await runChromeFixture(root, fixtureCode, "1100,900", context.skip);
   expect(result.fsOverviewErrorPill).toBe(true);
+  expect(result.outboxStatus).toContain("IM delivery pending 5, retrying 2, failed 1");
+  expect(result.outboxStatus).toContain("Latest delivery error: Provider unreachable");
   expect(result.tgOverviewUnsaved).toBe(true);
   expect(result.fsHeroErrorPill).toBe(true);
   expect(result.fsAppErrorPill).toBe(1);

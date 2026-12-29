@@ -360,9 +360,9 @@ describe("IM dispatch notifications", () => {
     expect(feishu.mock.calls[0]).toEqual(["feishu-chat", "已派发给 Reviewer · Review changes"]);
     const [heading, detail] = feishu.mock.calls[1][1].split("\n\n");
     expect(heading).toBe("任务完成 · Reviewer · Review changes");
-    expect(Array.from(detail)).toHaveLength(1200);
+    expect(Array.from(detail).length).toBeGreaterThan(1200);
     expect(detail).toMatch(/^检查通过/);
-    expect(detail).toMatch(/…$/);
+    expect(detail).not.toMatch(/…$/);
     expect(detail).not.toContain("ghp_");
     expect(telegram.mock.calls[1].slice(0, 2)).toEqual(["telegram-chat", feishu.mock.calls[1][1]]);
   });
@@ -392,8 +392,10 @@ describe("IM dispatch notifications", () => {
     await daemon.collabEngine.runBotTurn({
       botId: master.id, channel: group, traceId: "tr_chat", hopDepth: 0, prompt: "Hello", parentMessageId: null,
     });
-    expect(send.mock.calls.map(([, text]) => text)).toHaveLength(3);
-    expect(send.mock.calls[2][1]).toBe("Ordinary reply");
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(4));
+    expect(send.mock.calls.slice(2).map(([, body]) => body)).toEqual(expect.arrayContaining([
+      expect.stringContaining("Task completed"), "Ordinary reply",
+    ]));
   });
 
   it("never forwards the internal NO_REPLY sentinel and stays independent from notifyOnBotReply", async () => {
@@ -410,6 +412,27 @@ describe("IM dispatch notifications", () => {
       "已派发给 Reviewer · Review changes",
       "任务完成 · Reviewer · Review changes",
     ]);
+  });
+
+  it("mirrors terminal errors and cancellations while dropping silent and delegated turns", async () => {
+    const { master, group } = seedGroup();
+    daemon.settingsStore.updateSettings({ uiLocale: "en-US", imGateways: { notifyOnBotReply: false } });
+    const send = bind("telegram", master.id, group.id);
+    daemon.collabEngine["eventBus"].emit(group.id, "tr_err", {
+      type: "message.done", messageId: "msg_failed", status: "error", finalContent: "  partial reply\n",
+    });
+    daemon.collabEngine["eventBus"].emit(group.id, "tr_cancel", {
+      type: "message.done", messageId: "msg_cancelled", status: "cancelled",
+    });
+    daemon.collabEngine["eventBus"].emit(group.id, "tr_silent", {
+      type: "message.done", messageId: "msg_silent", status: "error", finalContent: "  NO_REPLY  ",
+    });
+    daemon.collabEngine["eventBus"].emit(group.id, "tr_worker", {
+      type: "message.done", messageId: "msg_worker", status: "cancelled", dispatchId: "dsp_worker", finalContent: "worker copy",
+    });
+    await vi.waitFor(() => expect(send.mock.calls.map(([, body]) => body)).toEqual([
+      "  partial reply\n", "The reply was cancelled.",
+    ]));
   });
 
   it("skips an unbound origin even if another channel is bound", async () => {
@@ -538,7 +561,7 @@ describe("IM dispatch notifications", () => {
     await vi.waitFor(() => {
       const db = openDaemonDatabase(dbPath);
       try {
-        expect(db.prepare("SELECT COUNT(*) AS count FROM im_dispatch_outbox").get()?.count).toBe(0);
+        expect(db.prepare("SELECT COUNT(*) AS count FROM im_outbox WHERE kind = 'dispatch'").get()?.count).toBe(0);
       } finally {
         db.close();
       }
@@ -582,7 +605,7 @@ describe("IM dispatch notifications", () => {
     expect(feishu).toHaveBeenCalledTimes(1);
     const db = openDaemonDatabase(dbPath);
     try {
-      const rows = db.prepare("SELECT body, attempts FROM im_dispatch_outbox WHERE dispatch_id = ?").all(String(dispatch_id));
+      const rows = db.prepare("SELECT json_extract(payload_json, '$.text') AS body, attempts FROM im_outbox WHERE ref_id = ?").all(`dispatch:${dispatch_id}:result`);
       expect(rows).toHaveLength(2);
       expect(rows.every(({ body, attempts }) => String(body).includes("Result during shutdown") && attempts === 0)).toBe(true);
       expect(db.prepare("SELECT terminal_json FROM bot_dispatches WHERE id = ?").get(String(dispatch_id))?.terminal_json)

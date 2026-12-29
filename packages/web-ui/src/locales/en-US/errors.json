@@ -38,6 +38,24 @@
       "draft_issue": "Review issue draft",
       "hook_change": "Change hook"
     },
+    "hookReadOnly": "Please confirm this change in the haoAgent desktop app.",
+    "hookDetails": {
+      "action": "Action: {{value}}",
+      "hook": "Hook: {{value}}",
+      "event": "Event: {{value}}",
+      "matcher": "Matcher: {{value}}",
+      "command": "Command: {{value}}",
+      "scope": "Scope: {{value}}",
+      "workspace": "Workspace: {{value}}",
+      "risk": "Risk: {{value}}",
+      "revision": "Revision: {{value}}",
+      "new": "new",
+      "changes": "Changed fields: {{value}}",
+      "timeout": "Timeout: {{value}} ms",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "truncated": "Open haoAgent to review the full hook details."
+    },
     "confirm": "Confirm and run",
     "confirmDecision": "Confirm decision",
     "confirmDraft": "Confirm draft",
@@ -55,6 +73,15 @@
       "unavailable": "Unable to access this proposal. Try again or open haoAgent.",
       "failed": "Could not process the proposal. Check its details in haoAgent and try again."
     }
+  },
+  "imReply": {
+    "error": "The reply ended with an error.",
+    "cancelled": "The reply was cancelled."
+  },
+  "imApproval": {
+    "allowed": "Approval granted",
+    "denied": "Approval denied",
+    "expired": "Approval expired"
   },
   "imAttachment": {
     "sendFailed": "Failed to send attachment(s): {{items}}",
@@ -517,6 +544,8 @@
     "maxHopsReached": "Maximum channel collaboration depth reached ({{maxHops}})",
     "maxBotTurnsReached": "Maximum collaboration turns per request reached ({{maxTurns}})",
     "invalidRemoteCwd": "Invalid remote working directory: {{cwd}}",
+    "remoteAttachmentUnavailable": "Unable to read remote CLI attachment \"{{name}}\": {{detail}}",
+    "remoteAttachmentUploadFailed": "Unable to upload remote CLI attachment \"{{name}}\": {{detail}}",
     "cwdMissing": "Working directory does not exist: {{cwd}}",
     "nativeSessionChanged": "The native session's working directory or runtime changed. Resume it again from agent history.",
     "sshGatewayNotReady": "SSH remote gateway is not ready; cannot start remote session",

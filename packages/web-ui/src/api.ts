@@ -51,6 +51,7 @@ import type {
   FeishuChatSummary,
   ImChannelMappingRecord,
   ImGatewayPlatformStatus,
+  ImGatewayOutboxStatus,
   ImPlatform,
   PlanDefinition,
   PlanWeaveStatusResponse,
@@ -1484,7 +1485,7 @@ export const api = {
 
   // ── Alma P5: IM Gateways ──
   getImGatewaysStatus: (signal?: AbortSignal) =>
-    request<{ platforms: ImGatewayPlatformStatus[] }>("/api/v1/im-gateways/status", { signal }),
+    request<{ platforms: ImGatewayPlatformStatus[]; outbox?: ImGatewayOutboxStatus }>("/api/v1/im-gateways/status", { signal }),
   listFeishuChats: (accountId?: string, options?: { signal?: AbortSignal; discoveredOnly?: boolean }) => {
     const query = new URLSearchParams();
     if (accountId) query.set("accountId", accountId);

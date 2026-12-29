@@ -76,6 +76,37 @@ function cardButton(card: Record<string, unknown> | undefined, label: string): u
 }
 
 describe("FeishuGatewayAdapter", () => {
+  it("keeps long plain text intact and resumes only the unsent Feishu segments", async () => {
+    const calls: Array<{ text: string; uuid: string }> = [];
+    const receipts = new Map<number, string>();
+    let rejectSecond = true;
+    const adapter = new FeishuGatewayAdapter({
+      appId: "cli_test", appSecret: "test-secret", enableWs: false,
+      fetchImpl: async (input, init) => {
+        if (String(input).includes("tenant_access_token")) {
+          return jsonResponse({ code: 0, tenant_access_token: "fake_token" });
+        }
+        const body = JSON.parse(String(init?.body));
+        calls.push({ text: JSON.parse(body.content).text, uuid: body.uuid });
+        if (calls.length === 2 && rejectSecond) return jsonResponse({ code: 999 }, 503);
+        return jsonResponse({ code: 0, data: { message_id: String(calls.length) } });
+      },
+    });
+    const body = "opening line\n" + "x".repeat(3999) + "🚀" + "组".repeat(3100) + "\nclosing line";
+    const options = {
+      idempotencyKey: "test-receipt",
+      getSegmentReceipt: (index: number) => receipts.get(index),
+      saveSegmentReceipt: (index: number, id: string) => { receipts.set(index, id); },
+    };
+    await expect(adapter.sendMessage("oc_test", body, options)).rejects.toThrow();
+    rejectSecond = false;
+    await adapter.sendMessage("oc_test", body, options);
+    expect(calls[1]).toEqual(calls[2]);
+    expect(calls.filter((_, index) => index !== 1).map(({ text }) => text).join("")).toBe(body);
+    expect(calls.every(({ text }) => Buffer.byteLength(text, "utf8") <= 4000 && !text.includes("\uFFFD"))).toBe(true);
+    expect(new Set(calls.map(({ uuid }) => uuid)).size).toBe(calls.length - 1);
+  });
+
   it("parses inbound text messages, strips mentions, ignores bots/non-text, deduplicates, and truncates", async () => {
     const received: ImInboundMessageEvent[] = [];
     const adapter = new FeishuGatewayAdapter({
@@ -845,7 +876,7 @@ describe("FeishuGatewayAdapter", () => {
         callbacks.push({ onError, onReady: () => {}, close: vi.fn(() => {}) });
         return { start: vi.fn(async () => {}), close: vi.fn(() => {}) };
       },
-      fetchImpl: async () => jsonResponse({ code: 0, tenant_access_token: "tt_1", expire: 3600 }),
+      fetchImpl: async () => jsonResponse({ code: 0, tenant_access_token: "tt_1", expire: 3600, data: { message_id: "om_1" } }),
     });
     await restAdapter.start();
     callbacks[callbacks.length - 1].onError(new Error("ws fatal"));
