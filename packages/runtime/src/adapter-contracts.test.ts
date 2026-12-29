@@ -89,13 +89,26 @@ describe("Cross-engine runtime capability contracts", () => {
   it("enforces consistent approval policy normalization and side-chat routing across all engines", () => {
     for (const type of RuntimeTypeSchema.options) {
       const caps = RUNTIME_METADATA[type].capabilities;
+      const fallback = caps.supportedApprovalPolicies[0] ?? "ask-all";
       for (const policy of ["ask-all", "auto-safe", "full-auto"] as const) {
         const supported = caps.supportedApprovalPolicies.includes(policy);
         expect(supportsRuntimeApprovalPolicy(type, policy)).toBe(supported);
-        expect(normalizeRuntimeApprovalPolicy(policy, type)).toBe(supported ? policy : "ask-all");
+        expect(normalizeRuntimeApprovalPolicy(policy, type)).toBe(supported ? policy : fallback);
       }
       expect(sideChatEngine(type)).toBe(caps.supportsReviewOnly ? type : "claude-sdk");
     }
+
+    // Pi always auto-executes (no host approval path), so it only advertises full-auto.
+    expect(RUNTIME_METADATA.pi.capabilities.supportedApprovalPolicies).toEqual(["full-auto"]);
+    expect(normalizeRuntimeApprovalPolicy("ask-all", "pi")).toBe("full-auto");
+    expect(normalizeRuntimeApprovalPolicy("auto-safe", "pi")).toBe("full-auto");
+    expect(normalizeRuntimeApprovalPolicy("full-auto", "pi")).toBe("full-auto");
+    // Runtimes that only support ask-all still fall back to ask-all; unknown types keep the legacy fallback.
+    expect(normalizeRuntimeApprovalPolicy("full-auto", "acp")).toBe("ask-all");
+    expect(normalizeRuntimeApprovalPolicy("full-auto", "unknown-runtime")).toBe("ask-all");
+    expect(normalizeRuntimeApprovalPolicy("full-auto")).toBe("full-auto");
+    expect(supportsRuntimeApprovalPolicy("unknown-runtime", "ask-all")).toBe(true);
+    expect(supportsRuntimeApprovalPolicy("unknown-runtime", "full-auto")).toBe(false);
 
     // Turn-aggregated engines must be flagged consistently so >200K tier pricing is never misapplied.
     expect(isTurnAggregatedUsageRuntime("claude-sdk")).toBe(true);

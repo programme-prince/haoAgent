@@ -314,6 +314,7 @@
     "popoverTitle": "会话权限策略",
     "nextTurnTag": "下轮生效",
     "unsupportedFullAuto": "此代理不支持完全权限",
+    "unsupportedAskAll": "此引擎不支持审批拦截，始终自动执行",
     "confirmFullText": "启用完全权限后，代理可在原生限制内直接修改文件与执行命令。",
     "cancel": "取消",
     "saving": "保存中...",

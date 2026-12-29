@@ -314,6 +314,7 @@
     "popoverTitle": "Session permission policy",
     "nextTurnTag": "Next turn",
     "unsupportedFullAuto": "This agent does not support full access",
+    "unsupportedAskAll": "This engine cannot intercept approvals and always runs automatically",
     "confirmFullText": "With full access enabled, the agent can modify files and run commands directly within native limits.",
     "cancel": "Cancel",
     "saving": "Saving...",

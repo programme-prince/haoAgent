@@ -610,7 +610,10 @@
         "full-auto": {
           "label": "Full auto",
           "sublabel": "Modify files and run commands without confirmation"
-        }
+        },
+        "unsupportedAskAll": "This engine cannot intercept approvals and always runs automatically",
+        "unsupportedAutoSafe": "This agent does not support native auto-review",
+        "unsupportedFullAuto": "This agent does not support full-auto permissions"
       },
       "remoteSwitched": "Switched to remote {{label}}, using remote CLI default model",
       "runtimeSwitched": "Switched agent to {{label}}",

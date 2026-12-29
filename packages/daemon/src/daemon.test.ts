@@ -1566,20 +1566,24 @@ describe("haoAgent Daemon end-to-end", () => {
     expect((await res.json()).channel.session).toMatchObject({ parentSessionId: parent.id, approvalPolicy: "ask-all" });
   });
 
-  it.each(["acp", "pi"] as const)("clamps legacy %s policies when reading a session and when starting a turn", async (runtimeType) => {
-    const bot = daemon.botRegistry.createBot({ id: "legacy-approval", name: "Legacy Approval", role: "", persona: "", avatar: "",
+  it.each([
+    { runtimeType: "acp" as const, stored: "full-auto" as const, expected: "ask-all" as const },
+    { runtimeType: "pi" as const, stored: "ask-all" as const, expected: "full-auto" as const },
+    { runtimeType: "pi" as const, stored: "auto-safe" as const, expected: "full-auto" as const },
+  ])("normalizes legacy $runtimeType $stored policies when reading a session and when starting a turn", async ({ runtimeType, stored, expected }) => {
+    const bot = daemon.botRegistry.createBot({ id: `legacy-approval-${runtimeType}-${stored}`, name: "Legacy Approval", role: "", persona: "", avatar: "",
       runtimeType, runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
     const channelId = `ch_dm_${bot.id}`;
     const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
     try {
-      db.prepare(`INSERT INTO dm_session_settings (channel_id, approval_policy) VALUES (?, 'full-auto')
-        ON CONFLICT(channel_id) DO UPDATE SET approval_policy = excluded.approval_policy`).run(channelId);
+      db.prepare(`INSERT INTO dm_session_settings (channel_id, approval_policy) VALUES (?, ?)
+        ON CONFLICT(channel_id) DO UPDATE SET approval_policy = excluded.approval_policy`).run(channelId, stored);
     } finally {
       db.close();
     }
     const engine = daemon.collabEngine;
     const channel = engine.getChannel(channelId)!;
-    expect(channel.session).toMatchObject({ runtimeType, approvalPolicy: "ask-all" });
+    expect(channel.session).toMatchObject({ runtimeType, approvalPolicy: expected });
 
     const create = vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
       id: "legacy-approval",
@@ -1587,12 +1591,13 @@ describe("haoAgent Daemon end-to-end", () => {
       async resolveApproval() {}, async close() {}, async cancelTurn() {},
     });
     // A caller can already hold a channel snapshot with an outdated policy.
+    const stalePolicy = expected === "ask-all" ? "full-auto" : "ask-all";
     await engine.runBotTurn({
       botId: bot.id,
-      channel: { ...channel, session: { ...channel.session!, approvalPolicy: "full-auto" } },
+      channel: { ...channel, session: { ...channel.session!, approvalPolicy: stalePolicy } },
       prompt: "test", traceId: "legacy-approval", parentMessageId: null, hopDepth: 0,
     });
-    expect(create).toHaveBeenCalledWith(runtimeType, expect.objectContaining({ approvalPolicy: "ask-all" }));
+    expect(create).toHaveBeenCalledWith(runtimeType, expect.objectContaining({ approvalPolicy: expected }));
   });
 
   it("keeps native sessions on rejected engine switches and stores a supported inherited policy on success", async () => {
@@ -1608,7 +1613,7 @@ describe("haoAgent Daemon end-to-end", () => {
       db.prepare(`INSERT INTO runtime_sessions
         (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at)
         VALUES ('old-session', ?, ?, 'codex-app', 'old-native', ?, '', '')`).run(bot.id, channel.id, tmpDir);
-      for (const approvalPolicy of ["auto-safe", "full-auto"] as const) {
+      for (const approvalPolicy of ["auto-safe", "ask-all"] as const) {
         await expect(engine.updateSessionConfig(channel.id, { runtimeType: "pi", approvalPolicy })).rejects.toThrow("此代理不支持");
         expect(engine.getChannel(channel.id)?.session).toMatchObject({
           runtimeType: "codex-app", externalSessionId: "old-native", approvalPolicy: "auto-safe",
@@ -1616,14 +1621,84 @@ describe("haoAgent Daemon end-to-end", () => {
         expect(db.prepare("SELECT status FROM runtime_sessions WHERE id = 'old-session'").get()).toMatchObject({ status: "active" });
       }
       const updated = await engine.updateSessionConfig(channel.id, { runtimeType: "pi" });
-      expect(updated.session).toMatchObject({ runtimeType: "pi", approvalPolicy: "ask-all" });
+      expect(updated.session).toMatchObject({ runtimeType: "pi", approvalPolicy: "full-auto" });
       expect(updated.session?.externalSessionId).toBeUndefined();
       expect(db.prepare("SELECT approval_policy FROM dm_session_settings WHERE channel_id = ?").get(channel.id))
-        .toMatchObject({ approval_policy: "ask-all" });
+        .toMatchObject({ approval_policy: "full-auto" });
       expect(db.prepare("SELECT status FROM runtime_sessions WHERE id = 'old-session'").get()).toMatchObject({ status: "archived" });
     } finally {
       checkHealth.mockRestore();
       db.close();
+    }
+  });
+
+  it("normalizes Pi permissions on creation, permission updates and runtime switches", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "pi-permissions", name: "Pi Permissions", role: "", persona: "", avatar: "",
+      runtimeType: "pi", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const created = engine.createBotSession(bot.id, { runtimeType: "pi", approvalPolicy: "ask-all" });
+    expect(created.session?.approvalPolicy).toBe("full-auto");
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      expect(db.prepare("SELECT approval_policy FROM dm_session_settings WHERE channel_id = ?").get(created.id))
+        .toMatchObject({ approval_policy: "full-auto" });
+    } finally {
+      db.close();
+    }
+
+    const updated = await engine.updateSessionPermissions(created.id, "full-auto");
+    expect(updated.session?.approvalPolicy).toBe("full-auto");
+    await expect(engine.updateSessionPermissions(created.id, "ask-all")).rejects.toThrow("此代理不支持所选权限策略");
+    await expect(engine.updateSessionPermissions(created.id, "auto-safe")).rejects.toThrow("此代理不支持");
+
+    const switched = await engine.updateSessionConfig(created.id, { runtimeType: "codex-app" });
+    expect(switched.session).toMatchObject({ runtimeType: "codex-app", approvalPolicy: "full-auto" });
+    const backToPi = await engine.updateSessionConfig(created.id, { runtimeType: "pi" });
+    expect(backToPi.session).toMatchObject({ runtimeType: "pi", approvalPolicy: "full-auto" });
+
+    const dispatchBot = daemon.botRegistry.createBot({ id: "pi-dispatch", name: "Pi Dispatch", role: "", persona: "", avatar: "",
+      runtimeType: "pi", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: true, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const primary = engine.getChannel(`ch_dm_${dispatchBot.id}`)!;
+    expect(primary.session?.approvalPolicy).toBe("full-auto");
+    const health = vi.spyOn(daemon.runtimeManager, "getCachedHealth").mockReturnValue([
+      { type: "codex-app", available: true },
+      { type: "pi", available: true },
+    ] as ReturnType<typeof daemon.runtimeManager.getCachedHealth>);
+    const createSession = vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "pi-dispatch",
+      async *sendTurn() { yield { type: "turn_complete", stopReason: "end_turn", finalText: "ok" }; },
+      async resolveApproval() {}, async close() {}, async cancelTurn() {},
+    });
+    try {
+      const child = await engine.dispatchSubsession(
+        { botId: dispatchBot.id, channelId: primary.id, traceId: "trc_pi_dispatch", hopDepth: 0 },
+        {
+          title: "Pi 派发的 Codex 子会话",
+          task: "verify inherited permissions",
+          runtimeType: "codex-app",
+          approvalPolicy: "full-auto",
+          waitResult: true,
+          notifyOnComplete: false,
+          timeoutSec: 30,
+        }
+      );
+      expect(child).toMatchObject({ approval_policy: "full-auto" });
+      const piChild = await engine.dispatchSubsession(
+        { botId: dispatchBot.id, channelId: primary.id, traceId: "trc_pi_child", hopDepth: 0 },
+        {
+          title: "Pi 子会话",
+          task: "verify normalized permissions",
+          runtimeType: "pi",
+          approvalPolicy: "ask-all",
+          waitResult: true,
+          notifyOnComplete: false,
+          timeoutSec: 30,
+        }
+      );
+      expect(piChild).toMatchObject({ runtime_type: "pi", approval_policy: "full-auto" });
+    } finally {
+      health.mockRestore();
+      createSession.mockRestore();
     }
   });
 

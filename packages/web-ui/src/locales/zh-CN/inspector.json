@@ -610,7 +610,10 @@
         "full-auto": {
           "label": "完全权限",
           "sublabel": "免确认直接修改文件与运行命令"
-        }
+        },
+        "unsupportedAskAll": "此引擎不支持审批拦截，始终自动执行",
+        "unsupportedAutoSafe": "此代理不支持原生自动审查",
+        "unsupportedFullAuto": "此代理不支持完全权限"
       },
       "remoteSwitched": "已切换至远端 {{label}}，使用远端 CLI 默认模型",
       "runtimeSwitched": "已切换智能体为 {{label}}",

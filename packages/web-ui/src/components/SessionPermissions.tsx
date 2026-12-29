@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getRuntimeCapabilities,
+  normalizeRuntimeApprovalPolicy,
   supportsRuntimeApprovalPolicy,
   type ApprovalPolicy,
   type ChannelRecord,
@@ -41,6 +42,69 @@ const CHOICES = [
   },
 ] as const;
 
+type PermissionChoice = (typeof CHOICES)[number];
+type Translate = (key: string) => string;
+
+export interface SessionPermissionChoiceView {
+  choice: PermissionChoice;
+  isSelected: boolean;
+  disabledReason?: string;
+}
+
+export interface SessionPermissionsView {
+  effectivePolicy: ApprovalPolicy;
+  activeChoice: PermissionChoice;
+  choices: SessionPermissionChoiceView[];
+}
+
+export function resolveSessionPermissionsView(
+  session: NonNullable<ChannelRecord["session"]>,
+  runtime: RuntimeHealthInfo | undefined,
+  t: Translate
+): SessionPermissionsView {
+  const runtimeCaps = runtime?.capabilities ?? getRuntimeCapabilities(session.runtimeType);
+  const effectivePolicy = normalizeRuntimeApprovalPolicy(
+    session.approvalPolicy,
+    session.runtimeType,
+    runtimeCaps
+  );
+  const native = Boolean(runtimeCaps?.nativeAutoApproval);
+  const autoReason = native
+    ? runtime?.automaticApproval?.reason ||
+      (runtime?.automaticApproval?.available ? undefined : t("permissions.noNativeAuto"))
+    : t("permissions.unsupportedNativeAuto");
+
+  const choices = CHOICES.map((choice) => {
+    const supported = supportsRuntimeApprovalPolicy(
+      session.runtimeType,
+      choice.id,
+      runtimeCaps
+    );
+    let disabledReason: string | undefined;
+    if (!supported) {
+      disabledReason =
+        choice.id === "ask-all"
+          ? t("permissions.unsupportedAskAll")
+          : choice.id === "auto-safe"
+            ? autoReason
+            : t("permissions.unsupportedFullAuto");
+    } else if (choice.id === "auto-safe") {
+      disabledReason = autoReason;
+    }
+    return {
+      choice,
+      isSelected: choice.id === effectivePolicy,
+      disabledReason,
+    };
+  });
+
+  return {
+    effectivePolicy,
+    activeChoice: CHOICES.find((choice) => choice.id === effectivePolicy) ?? CHOICES[0],
+    choices,
+  };
+}
+
 export function SessionPermissions({
   session,
   runtime,
@@ -58,19 +122,11 @@ export function SessionPermissions({
   const [confirmFull, setConfirmFull] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const runtimeCaps = runtime?.capabilities ?? getRuntimeCapabilities(session.runtimeType);
-  const supportsFullAuto = supportsRuntimeApprovalPolicy(
-    session.runtimeType,
-    "full-auto",
-    runtimeCaps
+  const { effectivePolicy, activeChoice: active, choices } = resolveSessionPermissionsView(
+    session,
+    runtime,
+    (key) => t(key as never)
   );
-  const native = Boolean(runtimeCaps?.nativeAutoApproval);
-  const autoReason = native
-    ? runtime?.automaticApproval?.reason ||
-      (runtime?.automaticApproval?.available ? undefined : t("permissions.noNativeAuto"))
-    : t("permissions.unsupportedNativeAuto");
-
-  const active = CHOICES.find((c) => c.id === session.approvalPolicy) ?? CHOICES[0];
   const ActiveIcon = active.Icon;
   const activeLabel = t(active.labelKey);
   const activeDetail = t(active.detailKey);
@@ -97,7 +153,8 @@ export function SessionPermissions({
   }, [open]);
 
   const applyPolicy = async (policy: ApprovalPolicy) => {
-    if (policy === session.approvalPolicy) {
+    if (policy === effectivePolicy) {
+      setConfirmFull(false);
       setOpen(false);
       return;
     }
@@ -139,15 +196,8 @@ export function SessionPermissions({
           </div>
 
           <div className="perm-list">
-            {CHOICES.map((choice) => {
+            {choices.map(({ choice, isSelected, disabledReason }) => {
               const Icon = choice.Icon;
-              const isSelected = choice.id === session.approvalPolicy;
-              const disabledReason =
-                choice.id === "auto-safe"
-                  ? autoReason
-                  : choice.id === "full-auto" && !supportsFullAuto
-                    ? t("permissions.unsupportedFullAuto")
-                    : undefined;
               const isDisabled = Boolean(disabledReason) || saving;
 
               return (
