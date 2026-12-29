@@ -440,6 +440,57 @@ describe("AiAccountStore (read-only mode)", () => {
     expect(JSON.stringify(hint)).not.toContain(piSecret);
   });
 
+  it("keeps Pi fingerprints secret-free while changing when model configuration changes", () => {
+    const piDir = path.join(homeDir, ".pi", "agent");
+    fs.mkdirSync(piDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(piDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "magpie", defaultModel: "m1" })
+    );
+    fs.writeFileSync(
+      path.join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          magpie: {
+            apiKey: "inline-secret-value",
+            baseUrl: "http://127.0.0.1:3425/v1",
+            models: [{ id: "m1", contextWindow: 1000 }],
+          },
+        },
+      })
+    );
+
+    const store = new AiAccountStore({
+      dataDir,
+      homeDir,
+      env: { PI_CODING_AGENT_DIR: piDir, OPENAI_API_KEY: "ambient-secret-value" },
+    });
+    const before = store.getActiveAccountModelHint("pi");
+    expect(before.fingerprint).not.toContain("OPENAI_API_KEY");
+    expect(before.fingerprint).not.toContain("ambient-secret-value");
+
+    fs.writeFileSync(
+      path.join(piDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "magpie", defaultModel: "m2" })
+    );
+    fs.writeFileSync(
+      path.join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          magpie: {
+            apiKey: "inline-secret-value",
+            baseUrl: "http://127.0.0.1:3425/v1",
+            models: [{ id: "m2", contextWindow: 1000 }],
+          },
+        },
+      })
+    );
+
+    const after = store.getActiveAccountModelHint("pi");
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    expect(after.fingerprint).not.toContain("inline-secret-value");
+  });
+
   it("labels Pi inline credentials on an official endpoint as provider credentials", async () => {
     const piDir = path.join(homeDir, ".pi", "agent");
     fs.mkdirSync(piDir, { recursive: true });

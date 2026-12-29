@@ -101,13 +101,16 @@ describe("Pi model discovery & read-only account summary", () => {
       })
     );
 
-    const summary = readPiLocalAccountSummary({ env: { PI_CODING_AGENT_DIR: piDir } });
+    const summary = readPiLocalAccountSummary({
+      env: { PI_CODING_AGENT_DIR: piDir, OPENAI_API_KEY: "ambient-secret-value" },
+    });
     expect(summary.configDir).toBe(path.resolve(piDir));
     expect(summary.authProviders).toEqual(["deepseek"]);
     expect(summary.modelCredentialProviders).toEqual(["magpie"]);
     expect(summary.catalogProviders).toEqual(["deepseek", "magpie"]);
     expect(summary.modelCount).toBe(3);
     expect(JSON.stringify(summary)).not.toContain(secretKey);
+    expect(summary.fingerprint).not.toContain("OPENAI_API_KEY");
 
     const models = discoverPiModels({ env: { PI_CODING_AGENT_DIR: piDir } });
     // Default model is hoisted first with full provider prefix so gateway IDs never collide

@@ -86,6 +86,35 @@ function hashFingerprintPart(raw: string): string {
   return crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
 }
 
+/**
+ * Build the Pi account hint fingerprint from display-safe configuration fields.
+ * Do not hash PiLocalAccountSummary.fingerprint because that summary also
+ * contains environment-derived credential identifiers for auth reporting.
+ */
+function buildPiFingerprintInput(summary: PiLocalAccountSummary): string {
+  return JSON.stringify([
+    "pi",
+    "system-default",
+    summary.defaultProvider,
+    summary.defaultModel,
+    summary.authProviders,
+    summary.modelCredentialProviders,
+    summary.catalogProviders,
+    summary.defaultProviderBaseUrl,
+    summary.defaultProviderIsCustomEndpoint,
+    summary.modelCount,
+    summary.models.map((model) => [
+      model.id,
+      model.providerId,
+      model.isDefault,
+      model.contextWindow,
+      model.reasoningEfforts,
+      model.isFree,
+      model.costLabel,
+    ]),
+  ]);
+}
+
 function extractSafeEndpointHost(rawUrl: string | undefined | null): string | undefined {
   if (!rawUrl?.trim()) return undefined;
   try {
@@ -1163,7 +1192,7 @@ export class AiAccountStore {
         knownModelIds: summary.models.map((m) => m.id),
         quickModels: summary.models,
         ...(endpointHost ? { endpointHost } : {}),
-        fingerprint: hashFingerprintPart(summary.fingerprint),
+        fingerprint: hashFingerprintPart(buildPiFingerprintInput(summary)),
       };
     }
 

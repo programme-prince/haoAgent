@@ -588,7 +588,9 @@ export function readPiLocalAccountSummary(options: PiDiscoveryOptions = {}): PiL
     authRead.stamp,
     storeRead.stamp,
     modelsRead.stamp,
-    envApiKeys,
+    // Environment credentials are intentionally excluded. They are only
+    // re-read when the daemon probes Pi again and must not flow into any
+    // fingerprint hash.
     modelCredentialProviders,
     defaultProviderBaseUrl,
     defaultProviderIsCustomEndpoint,
