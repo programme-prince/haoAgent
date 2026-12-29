@@ -432,11 +432,18 @@ async function ensureRemoteDirectory(fsImpl: ReturnType<typeof createRemoteWorks
   let current = "";
   for (const part of parts) {
     current += `/${part}`;
+    const existing = await fsImpl.lstat(current).catch(() => undefined);
+    if (existing) {
+      if (existing.isSymbolicLink || !existing.isDirectory) {
+        throw new Error("remote upload directory is not a real directory");
+      }
+      continue;
+    }
     try {
       await fsImpl.mkdir(current);
     } catch (error) {
-      const stat = await fsImpl.stat(current).catch(() => undefined);
-      if (!stat?.isDirectory) throw error;
+      const stat = await fsImpl.lstat(current).catch(() => undefined);
+      if (!stat || stat.isSymbolicLink || !stat.isDirectory) throw error;
     }
   }
 }
@@ -4430,6 +4437,12 @@ export class CollabEngine implements HubBackendBridge {
             detail: "file is unreadable",
           }, 400);
         }
+        if (bytes.length > REMOTE_ATTACHMENT_MAX_BYTES) {
+          throw new CodedError("collab.remoteAttachmentUnavailable", {
+            name: resolved.name,
+            detail: "file exceeds the 25 MB limit",
+          }, 413);
+        }
         const hash = crypto.createHash("sha256").update(bytes).digest("hex");
         prepared.push({
           attachment,
@@ -4440,7 +4453,8 @@ export class CollabEngine implements HubBackendBridge {
       }
 
       const pendingUploads = prepared.filter(item => item.bytes && item.hash);
-      if (pendingUploads.length === 0) return prepared.map(item => item.attachment);
+      const workspaceAttachments = prepared.filter(item => !item.bytes && item.attachment.scope === "workspace");
+      if (pendingUploads.length === 0 && workspaceAttachments.length === 0) return prepared.map(item => item.attachment);
 
       try {
         return await this.sshGateway.withSftp(remoteHost, async sftp => {
@@ -4451,10 +4465,23 @@ export class CollabEngine implements HubBackendBridge {
           }
           const channelSegment = sanitizeRemoteAttachmentSegment(params.channel.id, "channel");
           const uploadRoot = path.posix.join(home, ".haoagent", "uploads", channelSegment);
-          await ensureRemoteDirectory(remoteFs, uploadRoot);
+          if (pendingUploads.length > 0) await ensureRemoteDirectory(remoteFs, uploadRoot);
           const output: AttachmentRecord[] = [];
           for (const item of prepared) {
             if (!item.bytes || !item.hash) {
+              if (item.attachment.scope === "workspace") {
+                const remotePath = item.attachment.path;
+                try {
+                  await assertRemotePathWithinRoot(remoteFs, cwd, remotePath);
+                  const stat = await remoteFs.stat(remotePath);
+                  if (!stat.isFile) throw new Error("remote workspace attachment is not a regular file");
+                } catch (error) {
+                  throw new CodedError("collab.remoteAttachmentUnavailable", {
+                    name: item.attachment.name || path.posix.basename(remotePath),
+                    detail: error instanceof Error ? error.message : String(error),
+                  }, 400);
+                }
+              }
               output.push(item.attachment);
               continue;
             }
@@ -4465,6 +4492,13 @@ export class CollabEngine implements HubBackendBridge {
               ? cached
               : path.posix.join(uploadRoot, `${item.hash}${item.extension ?? ""}`);
             if (!cachedStat?.isFile) {
+              const existing = await remoteFs.lstat(remotePath).catch(() => undefined);
+              if (existing?.isSymbolicLink) {
+                throw new CodedError("collab.remoteAttachmentUploadFailed", {
+                  name: item.attachment.name || item.hash,
+                  detail: "remote upload target is a symbolic link",
+                }, 502);
+              }
               try {
                 await remoteFs.writeFile(remotePath, item.bytes);
               } catch (error) {

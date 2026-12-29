@@ -91,6 +91,12 @@ function remoteSftpFixture(options?: { writeError?: Error }) {
       if (file) return cb(null, { mode: 0o100644, size: file.length, mtime: 0 });
       cb(new Error("ENOENT"));
     },
+    lstat(target: string, cb: (error: Error | null, attrs?: { mode: number; size: number; mtime: number }) => void) {
+      if (dirs.has(target)) return cb(null, { mode: 0o40755, size: 0, mtime: 0 });
+      const file = files.get(target);
+      if (file) return cb(null, { mode: 0o100644, size: file.length, mtime: 0 });
+      cb(new Error("ENOENT"));
+    },
     mkdir(target: string, cb: (error?: Error | null) => void) {
       if (dirs.has(target)) return cb(callbackError("EEXIST"));
       dirs.add(target);
@@ -152,6 +158,7 @@ it("uploads remote-cli image and file attachments with byte-identical POSIX path
 it("maps workspace-scope remote-cli attachments without uploading them", async () => {
   const state = remoteSftpFixture();
   const withSftp = installSftpMock(state);
+  state.files.set("/srv/my app/docs/design.md", Buffer.from("workspace file", "utf8"));
   const { run, turn } = fixture();
   const attachment = {
     type: "file" as const,
@@ -164,10 +171,30 @@ it("maps workspace-scope remote-cli attachments without uploading them", async (
 
   await run([attachment]);
 
-  expect(withSftp).toHaveBeenCalledTimes(1);
-  expect(state.files.size).toBe(0);
+  expect(withSftp).toHaveBeenCalledTimes(2);
+  expect([...state.files.keys()].some(value => value.includes("/.haoagent/uploads/"))).toBe(false);
   expect(turn.prompt).toContain("/srv/my app/docs/design.md");
   expect(turn.prompt).not.toContain(dir);
+});
+
+it("rejects missing workspace-scope remote-cli attachments before creating the session", async () => {
+  const state = remoteSftpFixture();
+  installSftpMock(state);
+  const { run, launch } = fixture();
+
+  const result = await run([{
+    type: "file",
+    path: "docs/missing.md",
+    name: "missing.md",
+    mimeType: "text/markdown",
+    size: 12,
+    scope: "workspace",
+  }]);
+
+  expect(launch).not.toHaveBeenCalled();
+  expect(result.message.status).toBe("error");
+  expect(result.message.error).toMatchObject({ code: "collab.remoteAttachmentUnavailable" });
+  expect(result.finalText).toContain("missing.md");
 });
 
 it("surfaces remote attachment upload failures before creating the remote CLI session", async () => {
