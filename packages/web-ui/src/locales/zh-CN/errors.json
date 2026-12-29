@@ -516,6 +516,7 @@
     "selectUserOrBotMessage": "请选择用户消息或 Bot 回复",
     "dmOnlySessionPermissions": "只能为 Bot 私聊设置会话权限",
     "fullAutoUnsupported": "此代理不支持完全权限",
+    "approvalPolicyUnsupported": "此代理不支持所选权限策略",
     "dmOnlySessionConfig": "只能为 Bot 私聊设置会话配置",
     "runningCannotSwitchRuntime": "当前会话正在运行，请等待或停止后再切换智能体引擎",
     "runtimeChangedDuringApproval": "审批校验期间会话引擎已变更，请重试",

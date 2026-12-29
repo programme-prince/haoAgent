@@ -1373,8 +1373,10 @@ export class CollabEngine implements HubBackendBridge {
           channel.id
         );
       const defaultPolicy = this.resolveDefaultApprovalPolicy(bot, effectiveRuntimeType);
-      const effectivePolicy =
-        internalOptions?.approvalPolicy ?? input.approvalPolicy ?? defaultPolicy;
+      const effectivePolicy = normalizeSessionApprovalPolicy(
+        internalOptions?.approvalPolicy ?? input.approvalPolicy ?? defaultPolicy,
+        effectiveRuntimeType
+      );
       const effectiveModel = input.model?.trim() || null;
       const effectiveEffort = input.reasoningEffort ?? null;
       this.db
@@ -1494,7 +1496,9 @@ export class CollabEngine implements HubBackendBridge {
           .run(
             newChannel.id,
             runtimeType,
-            source.session?.approvalPolicy ?? null,
+            source.session?.approvalPolicy
+              ? normalizeSessionApprovalPolicy(source.session.approvalPolicy, runtimeType)
+              : null,
             source.session?.model ?? null,
             source.session?.reasoningEffort ?? null,
             source.session?.orchestrator ? JSON.stringify(source.session.orchestrator) : null,
@@ -1563,25 +1567,25 @@ export class CollabEngine implements HubBackendBridge {
   async updateSessionPermissions(channelId: string, policy: ApprovalPolicy): Promise<ChannelRecord> {
     const channel = this.getChannel(channelId);
     if (!channel?.session) throw new CodedError("collab.dmOnlySessionPermissions", undefined, 400);
+    const runtimeType = channel.session.runtimeType;
     if (policy === "auto-safe") {
       const bot = this.botRegistry.getBot(channel.memberBotIds[0]);
-      const type = channel.session.runtimeType;
+      const type = runtimeType;
       const override = (bot?.runtimeType === type ? bot.runtimeConfig.binary : undefined) ||
         this.settingsStore?.getSettings().runtimeBinaryOverrides?.[type];
       const supported = await this.runtimeManager.checkHealth(type, override);
       if (!supported.automaticApproval?.available) {
         throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
       }
-    }
-    if (
-      policy === "full-auto" &&
+    } else if (
       !supportsRuntimeApprovalPolicy(
-        channel.session.runtimeType,
-        "full-auto",
-        this.runtimeManager.getCapabilities(channel.session.runtimeType)
+        runtimeType,
+        policy,
+        this.runtimeManager.getCapabilities(runtimeType)
       )
     ) {
-      throw new CodedError("collab.fullAutoUnsupported", undefined, 400);
+      if (policy === "full-auto") throw new CodedError("collab.fullAutoUnsupported", undefined, 400);
+      throw new CodedError("collab.approvalPolicyUnsupported", undefined, 400);
     }
     this.db.prepare(`INSERT INTO dm_session_settings (channel_id, approval_policy) VALUES (?, ?)
       ON CONFLICT(channel_id) DO UPDATE SET approval_policy = excluded.approval_policy`).run(channelId, policy);
@@ -1627,14 +1631,17 @@ export class CollabEngine implements HubBackendBridge {
         throw new CodedError("collab.runtimeChangedDuringApproval", undefined, 409);
       }
     } else if (
-      patch.approvalPolicy === "full-auto" &&
+      patch.approvalPolicy &&
       !supportsRuntimeApprovalPolicy(
         nextRuntime,
-        "full-auto",
+        patch.approvalPolicy,
         this.runtimeManager.getCapabilities(nextRuntime)
       )
     ) {
-      throw new CodedError("collab.fullAutoUnsupported", undefined, 400);
+      if (patch.approvalPolicy === "full-auto") {
+        throw new CodedError("collab.fullAutoUnsupported", undefined, 400);
+      }
+      throw new CodedError("collab.approvalPolicyUnsupported", undefined, 400);
     }
 
     const modeChanged = !!channel.hostId && patch.remoteExecutionMode !== undefined &&
@@ -1659,7 +1666,10 @@ export class CollabEngine implements HubBackendBridge {
     const inheritedPolicy = runtimeChanged
       ? normalizeRuntimeApprovalPolicy(channel.session.approvalPolicy, nextRuntime)
       : existingRow?.approval_policy ?? channel.session.approvalPolicy;
-    const storedPolicy = patch.approvalPolicy ?? inheritedPolicy;
+    const storedPolicy = normalizeSessionApprovalPolicy(
+      patch.approvalPolicy ?? inheritedPolicy,
+      nextRuntime
+    );
     const storedModel =
       patch.model !== undefined
         ? patch.model?.trim() || null
@@ -3729,7 +3739,10 @@ export class CollabEngine implements HubBackendBridge {
         workspaceRoot: params.workspaceRoot,
         maxHops: 4,
       });
-      const effectivePolicy = this.resolveDefaultApprovalPolicy(params.bot, params.runtimeType);
+      const effectivePolicy = normalizeSessionApprovalPolicy(
+        this.resolveDefaultApprovalPolicy(params.bot, params.runtimeType),
+        params.runtimeType
+      );
       const effectiveModel = params.model?.trim() || null;
       const effectiveEffort = params.reasoningEffort ?? null;
       this.db

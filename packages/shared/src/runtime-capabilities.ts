@@ -109,9 +109,10 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
     shortLabel: "Pi",
     capabilities: {
       interactive: true,
-      // Pi has no host approval path at all: the adapter never reads `approvalPolicy`,
-      // so declaring `full-auto` would promise an enforcement that does not exist.
-      supportedApprovalPolicies: ["ask-all"],
+      // Pi has no host approval path: the adapter never reads `approvalPolicy` and
+      // always executes tools automatically. `full-auto` honestly reflects that
+      // behavior; `ask-all` and `auto-safe` cannot be enforced by this runtime.
+      supportedApprovalPolicies: ["full-auto"],
       nativeAutoApproval: false,
       supportsReviewOnly: true,
       supportsNativeContextUsage: false,
@@ -272,7 +273,12 @@ export function normalizeRuntimeApprovalPolicy(
   capabilities?: RuntimeCapabilities
 ): ApprovalPolicy {
   if (!type && !capabilities) return policy;
-  return supportsRuntimeApprovalPolicy(type, policy, capabilities) ? policy : "ask-all";
+  if (supportsRuntimeApprovalPolicy(type, policy, capabilities)) return policy;
+  // Fall back to the runtime's first supported policy so runtimes whose only real
+  // mode is not `ask-all` (e.g. Pi always auto-executes → `full-auto`) report
+  // their actual behavior. Unknown runtimes/capabilities keep the legacy fallback.
+  const caps = capabilities ?? getRuntimeCapabilities(type);
+  return caps?.supportedApprovalPolicies[0] ?? "ask-all";
 }
 
 export function supportsRuntimeNativeContext(

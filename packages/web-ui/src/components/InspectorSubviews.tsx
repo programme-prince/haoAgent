@@ -4,8 +4,11 @@ import { formatDateTime, i18n, useLocale } from "../i18n/index.js";
 import {
   getModelReasoningEffortOptions,
   getReasoningEffortMeta,
+  getRuntimeCapabilities,
   INTERACTIVE_RUNTIME_TYPES,
+  normalizeRuntimeApprovalPolicy,
   RUNTIME_SHORT_LABELS,
+  supportsRuntimeApprovalPolicy,
   type ApprovalPolicy,
   type AutomationMode,
   type AutomationRecord,
@@ -1058,7 +1061,12 @@ export function InspectorBotSettingsSubview(props: {
   const activeRuntime = props.activeChannel?.session?.runtimeType ?? props.bot.runtimeType;
   const remoteCli = isRemoteCli(props.activeChannel);
   const availableRemote = remoteChoices(props.runtimes);
-  const activePolicy = props.activeChannel?.session?.approvalPolicy ?? props.bot.approvalPolicy;
+  const activeRuntimeCaps = getRuntimeCapabilities(activeRuntime);
+  const activePolicy = normalizeRuntimeApprovalPolicy(
+    props.activeChannel?.session?.approvalPolicy ?? props.bot.approvalPolicy,
+    activeRuntime,
+    activeRuntimeCaps
+  );
 
   const runtimeSelectOptions: InspectorSelectOption[] = [
     {
@@ -1105,26 +1113,35 @@ export function InspectorBotSettingsSubview(props: {
     },
   ];
 
-  const policySelectOptions: InspectorSelectOption[] = [
-    {
-      value: "ask-all",
-      label: t("subviews.botSettings.policyOptions.ask-all.label"),
-      sublabel: t("subviews.botSettings.policyOptions.ask-all.sublabel"),
-      icon: <IconShieldAsk size={14} />,
-    },
-    {
-      value: "auto-safe",
-      label: t("subviews.botSettings.policyOptions.auto-safe.label"),
-      sublabel: t("subviews.botSettings.policyOptions.auto-safe.sublabel"),
-      icon: <IconShieldSafe size={14} />,
-    },
-    {
-      value: "full-auto",
-      label: t("subviews.botSettings.policyOptions.full-auto.label"),
-      sublabel: t("subviews.botSettings.policyOptions.full-auto.sublabel"),
-      icon: <IconShieldZap size={14} />,
-    },
-  ];
+  const policyUnavailableReason = (policy: ApprovalPolicy): string | undefined => {
+    if (!supportsRuntimeApprovalPolicy(activeRuntime, policy, activeRuntimeCaps)) {
+      if (policy === "ask-all") return t("subviews.botSettings.policyOptions.unsupportedAskAll");
+      if (policy === "auto-safe") return t("subviews.botSettings.policyOptions.unsupportedAutoSafe");
+      return t("subviews.botSettings.policyOptions.unsupportedFullAuto");
+    }
+    if (policy === "auto-safe" && !activeRuntimeCaps?.nativeAutoApproval) {
+      return t("subviews.botSettings.policyOptions.unsupportedAutoSafe");
+    }
+    return undefined;
+  };
+  const policySelectOptions: InspectorSelectOption[] = (["ask-all", "auto-safe", "full-auto"] as const).map(
+    (policy) => {
+      const unavailableReason = policyUnavailableReason(policy);
+      const icons = {
+        "ask-all": IconShieldAsk,
+        "auto-safe": IconShieldSafe,
+        "full-auto": IconShieldZap,
+      } as const;
+      const Icon = icons[policy];
+      return {
+        value: policy,
+        label: t(`subviews.botSettings.policyOptions.${policy}.label`),
+        sublabel: unavailableReason ?? t(`subviews.botSettings.policyOptions.${policy}.sublabel`),
+        icon: <Icon size={14} />,
+        disabled: Boolean(unavailableReason),
+      };
+    }
+  );
 
   const runtimeIcon = <RuntimeBrandIcon type={activeRuntime} size={14} />;
 

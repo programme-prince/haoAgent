@@ -516,6 +516,7 @@
     "selectUserOrBotMessage": "Select a user message or Bot reply",
     "dmOnlySessionPermissions": "Session permissions can only be configured for Bot DMs",
     "fullAutoUnsupported": "This agent does not support full-auto permissions",
+    "approvalPolicyUnsupported": "This agent does not support the selected permission policy",
     "dmOnlySessionConfig": "Session configuration can only be set for Bot DMs",
     "runningCannotSwitchRuntime": "The current session is running. Wait or stop it before switching agent engines.",
     "runtimeChangedDuringApproval": "Session engine changed during approval validation. Please retry.",
