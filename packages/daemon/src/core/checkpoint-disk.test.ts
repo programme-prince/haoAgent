@@ -61,11 +61,21 @@ it("captures ordinary Git deltas and excludes ignored, linked and sensitive cont
   } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); }
 }, 30000);
 
+function isInsideDir(target: string, parent: string): boolean {
+  const norm = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const rel = path.relative(norm(parent), norm(target));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 async function expectPidGone(pid: number) {
   await vi.waitFor(
     () => {
       let alive = true;
-      try { process.kill(pid, 0); } catch { alive = false; }
+      try {
+        process.kill(pid, 0);
+      } catch (err) {
+        alive = (err as NodeJS.ErrnoException)?.code === "EPERM";
+      }
       expect(alive).toBe(false);
     },
     { timeout: 5000, interval: 50 }
@@ -102,7 +112,7 @@ async function cleanupHangTemp(temp: string, pidFile: string, failedInTry: boole
   // Never mask an earlier assertion error, and on Windows allow transient AV/kernel handle locks
   // inside run-tests.mjs's managed temp root once the child PID is confirmed dead.
   const ownedTmp = process.env.HAOAGENT_TEST_TMP_DIR?.trim();
-  const inManagedTmp = Boolean(ownedTmp && path.resolve(temp).toLowerCase().startsWith(path.resolve(ownedTmp).toLowerCase()));
+  const inManagedTmp = Boolean(ownedTmp && isInsideDir(temp, ownedTmp));
   if (failedInTry || (process.platform === "win32" && pidConfirmedGone && inManagedTmp)) {
     console.warn(`[checkpoint-disk.test] deferred temp cleanup for ${temp}:`, lastError);
     return;

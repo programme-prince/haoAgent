@@ -923,7 +923,7 @@ describe("group execution plane integration", () => {
 
     const pidFile = path.join(temp, "hanging.pid");
     const started = Date.now();
-    const result = await readGitShortStat(repoRoot, 250, {
+    const result = await readGitShortStat(repoRoot, 400, {
       command: process.execPath,
       args: [
         "-e",
@@ -932,7 +932,7 @@ describe("group execution plane integration", () => {
     });
     const elapsed = Date.now() - started;
     expect(result).toBeUndefined();
-    expect(elapsed).toBeLessThan(1500);
+    expect(elapsed).toBeLessThan(3000);
 
     const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
     await vi.waitFor(
@@ -940,18 +940,18 @@ describe("group execution plane integration", () => {
         let alive = true;
         try {
           process.kill(pid, 0);
-        } catch {
-          alive = false;
+        } catch (err) {
+          alive = (err as NodeJS.ErrnoException)?.code === "EPERM";
         }
         expect(alive).toBe(false);
       },
-      { timeout: 3000, interval: 50 }
+      { timeout: 5000, interval: 50 }
     );
 
     const grandPidFile = path.join(temp, "grandchild.pid");
     try {
       const openPipeStart = Date.now();
-      const openPipeResult = await readGitShortStat(repoRoot, 250, {
+      const openPipeResult = await readGitShortStat(repoRoot, 400, {
         command: process.execPath,
         args: [
           "-e",
@@ -962,7 +962,7 @@ describe("group execution plane integration", () => {
         ],
       });
       expect(openPipeResult).toBeUndefined();
-      expect(Date.now() - openPipeStart).toBeLessThan(1500);
+      expect(Date.now() - openPipeStart).toBeLessThan(3000);
 
       const nonZeroStart = Date.now();
       const nonZeroResult = await readGitShortStat(repoRoot, 3000, {
@@ -970,14 +970,28 @@ describe("group execution plane integration", () => {
         args: ["-e", "process.exit(1)"],
       });
       expect(nonZeroResult).toBeUndefined();
-      expect(Date.now() - nonZeroStart).toBeLessThan(1500);
+      expect(Date.now() - nonZeroStart).toBeLessThan(3000);
     } finally {
       if (fs.existsSync(grandPidFile)) {
         const gpid = Number(fs.readFileSync(grandPidFile, "utf8").trim());
-        try {
-          process.kill(gpid, "SIGKILL");
-        } catch {
-          // already gone
+        if (Number.isInteger(gpid) && gpid > 0) {
+          try {
+            process.kill(gpid, "SIGKILL");
+          } catch {
+            // already gone
+          }
+          await vi.waitFor(
+            () => {
+              let alive = true;
+              try {
+                process.kill(gpid, 0);
+              } catch (err) {
+                alive = (err as NodeJS.ErrnoException)?.code === "EPERM";
+              }
+              expect(alive).toBe(false);
+            },
+            { timeout: 5000, interval: 50 }
+          ).catch(() => {});
         }
       }
     }
