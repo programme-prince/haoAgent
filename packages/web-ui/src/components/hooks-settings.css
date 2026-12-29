@@ -789,6 +789,15 @@ textarea.hooks-args-input {
     align-items: flex-start;
   }
 
+  .hooks-meta-group {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .hooks-settings .settings-card-head {
+    flex-wrap: wrap;
+  }
+
   .hooks-field-event,
   .hooks-field-timeout {
     width: 100%;

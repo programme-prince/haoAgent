@@ -27,7 +27,7 @@ import {
   IconXCircle,
   IconZap,
 } from "../icons.js";
-import { formatDateTime, formatRelativeTime, formatTime } from "../i18n/format.js";
+import { formatDateTime, formatNumber, formatRelativeTime, formatTime } from "../i18n/format.js";
 import type { ResolvedLocale } from "../i18n/index.js";
 import { InspectorCompactSelect } from "./InspectorSelect.js";
 import { DecisionPrompt } from "./DecisionPrompt.js";
@@ -42,22 +42,34 @@ function getBaseName(raw: string): string {
   return parts[parts.length - 1] ?? trimmed;
 }
 
-function normalizeRuntimeName(command: string): { key: string; label: string } | null {
+function normalizeRuntimeName(command: string): { key: string; base: string; label: string } | null {
   const base = getBaseName(command).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
-  if (base === "node" || base === "nodejs") return { key: "node", label: "Node.js" };
-  if (base === "deno") return { key: "deno", label: "Deno" };
-  if (base === "bun") return { key: "bun", label: "Bun" };
-  if (base === "python" || base === "python3" || base === "py") return { key: "python", label: "Python" };
-  if (base === "bash") return { key: "shell", label: "Bash" };
-  if (base === "sh") return { key: "shell", label: "sh" };
-  if (base === "zsh") return { key: "shell", label: "zsh" };
-  if (base === "pwsh" || base === "powershell") return { key: "shell", label: "PowerShell" };
-  if (base === "cmd") return { key: "shell", label: "cmd" };
+  if (base === "node" || base === "nodejs") return { key: "node", base, label: "Node.js" };
+  if (base === "deno") return { key: "deno", base, label: "Deno" };
+  if (base === "bun") return { key: "bun", base, label: "Bun" };
+  if (base === "python" || base === "python3" || base === "py") return { key: "python", base, label: "Python" };
+  if (base === "bash") return { key: "shell", base, label: "Bash" };
+  if (base === "sh") return { key: "shell", base, label: "sh" };
+  if (base === "zsh") return { key: "shell", base, label: "zsh" };
+  if (base === "pwsh" || base === "powershell") return { key: "shell", base, label: "PowerShell" };
+  if (base === "cmd") return { key: "shell", base, label: "cmd" };
   return null;
 }
 
 function formatFullCommand(command: string, args?: string[]): string {
   return [command, ...(args ?? [])].filter(Boolean).join(" ");
+}
+
+function formatCopyPart(part: string): string {
+  return part === "" || /[\s"']/.test(part) ? JSON.stringify(part) : part;
+}
+
+function formatCopyCommand(command: string, args?: string[]): string {
+  return [command, ...(args ?? [])].map(formatCopyPart).join(" ");
+}
+
+function formatTimeoutSeconds(timeoutMs: number, locale: ResolvedLocale): string {
+  return formatNumber(timeoutMs / 1000, locale, { maximumFractionDigits: 1 });
 }
 
 function describeHookCommand(command: string, args: string[] | undefined, t: TFunction<"settings">): string {
@@ -67,35 +79,50 @@ function describeHookCommand(command: string, args: string[] | undefined, t: TFu
 
   if (runtime) {
     if (runtime.key === "node" || runtime.key === "deno" || runtime.key === "bun") {
-      const hasEval = argList.some(
-        (arg) => arg === "-e" || arg === "--eval" || arg === "-p" || arg === "--print" || arg.startsWith("--eval="),
-      );
-      if (hasEval) {
-        return t("hooks.commandSummary.inlineScript", { runtime: runtime.label, count: fullLength });
-      }
-      const script = argList.find((arg) => !arg.startsWith("-"));
-      if (script) {
-        return t("hooks.commandSummary.script", { runtime: runtime.label, name: getBaseName(script) });
+      for (const arg of argList) {
+        if (arg === "--") break;
+        if (
+          arg === "-e" ||
+          arg === "--eval" ||
+          arg === "-p" ||
+          arg === "--print" ||
+          arg.startsWith("--eval=") ||
+          arg.startsWith("--print=")
+        ) {
+          return t("hooks.commandSummary.inlineScript", { runtime: runtime.label, count: fullLength });
+        }
+        if (!arg.startsWith("-")) {
+          return t("hooks.commandSummary.script", { runtime: runtime.label, name: getBaseName(arg) });
+        }
       }
     } else if (runtime.key === "python") {
-      if (argList.includes("-c")) {
-        return t("hooks.commandSummary.inlineScript", { runtime: runtime.label, count: fullLength });
-      }
-      const script = argList.find((arg) => !arg.startsWith("-"));
-      if (script) {
-        return t("hooks.commandSummary.script", { runtime: runtime.label, name: getBaseName(script) });
+      for (const arg of argList) {
+        if (arg === "--") break;
+        if (arg === "-c") {
+          return t("hooks.commandSummary.inlineScript", { runtime: runtime.label, count: fullLength });
+        }
+        if (!arg.startsWith("-")) {
+          return t("hooks.commandSummary.script", { runtime: runtime.label, name: getBaseName(arg) });
+        }
       }
     } else if (runtime.key === "shell") {
-      const hasInline = argList.some((arg) => {
+      const isCmd = runtime.base === "cmd";
+      const isPwsh = runtime.base === "pwsh" || runtime.base === "powershell";
+      for (const arg of argList) {
+        if (arg === "--") break;
         const lower = arg.toLowerCase();
-        return lower === "-c" || lower === "-command" || lower === "/c";
-      });
-      if (hasInline) {
-        return t("hooks.commandSummary.inlineShell", { runtime: runtime.label, count: fullLength });
-      }
-      const script = argList.find((arg) => !arg.startsWith("-") && !arg.startsWith("/"));
-      if (script) {
-        return t("hooks.commandSummary.script", { runtime: runtime.label, name: getBaseName(script) });
+        const isInline = isCmd
+          ? lower === "/c" || lower === "/k"
+          : isPwsh
+            ? lower === "-c" || lower === "-command" || lower === "-encodedcommand" || lower === "-enc"
+            : /^-[a-z]*c[a-z]*$/i.test(arg);
+        if (isInline) {
+          return t("hooks.commandSummary.inlineShell", { runtime: runtime.label, count: fullLength });
+        }
+        const isFlag = arg.startsWith("-") || (isCmd && arg.startsWith("/"));
+        if (!isFlag) {
+          return t("hooks.commandSummary.script", { runtime: runtime.label, name: getBaseName(arg) });
+        }
       }
     }
   }
@@ -136,6 +163,7 @@ function CommandDetailPanel({
   error,
   onCopy,
   copied,
+  locale,
   t,
 }: {
   id: string;
@@ -147,25 +175,29 @@ function CommandDetailPanel({
   error?: string;
   onCopy: (text: string) => void;
   copied: boolean;
+  locale: ResolvedLocale;
   t: TFunction<"settings">;
 }) {
-  const fullCommand = formatFullCommand(command, args);
+  const hasCommand = command.length > 0;
+  const copyText = hasCommand ? formatCopyCommand(command, args) : "";
   return (
     <div id={id} className="hooks-detail-panel">
-      <div className="hooks-detail-panel-head">
-        <span className="hooks-detail-label">{t("hooks.commandField")}</span>
-        <button
-          type="button"
-          className="btn sm"
-          onClick={() => onCopy(fullCommand)}
-        >
-          {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-          <span>{copied ? t("hooks.copied") : t("hooks.copyCommand")}</span>
-        </button>
-      </div>
+      {hasCommand && (
+        <div className="hooks-detail-panel-head">
+          <span className="hooks-detail-label">{t("hooks.commandField")}</span>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => onCopy(copyText)}
+          >
+            {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+            <span>{copied ? t("hooks.copied") : t("hooks.copyCommand")}</span>
+          </button>
+        </div>
+      )}
       <div className="hooks-detail-grid">
-        <code className="hooks-code">{command}</code>
-        {args && args.length > 0 && (
+        {hasCommand && <code className="hooks-code">{command}</code>}
+        {hasCommand && args && args.length > 0 && (
           <div className="hooks-detail-kv">
             <span className="hooks-detail-label">{t("hooks.argsField")}</span>
             <code className="hooks-code">{args.join("\n")}</code>
@@ -184,13 +216,15 @@ function CommandDetailPanel({
           </div>
         )}
       </div>
-      <div className="hooks-detail-meta">
-        {timeoutMs != null && (
-          <span>{t("hooks.timeoutLabel", { seconds: Math.round(timeoutMs / 1000) })}</span>
-        )}
-        {exitCode != null && <span>{t("hooks.exitCodeLabel", { code: exitCode })}</span>}
-        {(!args || args.length === 0) && <span>{t("hooks.noArgs")}</span>}
-      </div>
+      {(timeoutMs != null || exitCode != null || (hasCommand && (!args || args.length === 0))) && (
+        <div className="hooks-detail-meta">
+          {timeoutMs != null && (
+            <span>{t("hooks.timeoutLabel", { seconds: formatTimeoutSeconds(timeoutMs, locale) })}</span>
+          )}
+          {exitCode != null && <span>{t("hooks.exitCodeLabel", { code: exitCode })}</span>}
+          {hasCommand && (!args || args.length === 0) && <span>{t("hooks.noArgs")}</span>}
+        </div>
+      )}
     </div>
   );
 }
@@ -322,9 +356,16 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
   const workspaceRules = rules.filter((r) => r.source === "workspace");
   const globalEffectiveCount = effectiveHooks.filter((h) => h.scope === "global").length;
   const workspaceEffectiveCount = effectiveHooks.filter((h) => h.scope === "workspace").length;
-  const filteredEffectiveHooks = scopeFilter === "all"
+  const activeScopeFilter: ScopeFilter = workspaceEffectiveCount > 0 ? scopeFilter : "all";
+  const filteredEffectiveHooks = activeScopeFilter === "all"
     ? effectiveHooks
-    : effectiveHooks.filter((h) => h.scope === scopeFilter);
+    : effectiveHooks.filter((h) => h.scope === activeScopeFilter);
+
+  useEffect(() => {
+    if (workspaceEffectiveCount === 0 && scopeFilter !== "all") {
+      setScopeFilter("all");
+    }
+  }, [workspaceEffectiveCount, scopeFilter]);
 
   const failedLogCount = logs.filter((entry) => !entry.ok).length;
 
@@ -591,8 +632,8 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                 <button
                   key={filter}
                   type="button"
-                  className={`hooks-filter-btn ${scopeFilter === filter ? "is-active" : ""}`}
-                  aria-pressed={scopeFilter === filter}
+                  className={`hooks-filter-btn ${activeScopeFilter === filter ? "is-active" : ""}`}
+                  aria-pressed={activeScopeFilter === filter}
                   onClick={() => setScopeFilter(filter)}
                 >
                   {filter === "all"
@@ -749,6 +790,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                         error={latest && !latest.ok ? latest.error : undefined}
                         copied={copiedKey === detailKey}
                         onCopy={(text) => void handleCopyCommand(detailKey, text)}
+                        locale={locale}
                         t={t}
                       />
                     )}
@@ -838,7 +880,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                               </span>
                             )}
                             <span className="hooks-meta">
-                              {t("hooks.timeoutLabel", { seconds: Math.round((rule.timeoutMs ?? 30_000) / 1000) })}
+                              {t("hooks.timeoutLabel", { seconds: formatTimeoutSeconds(rule.timeoutMs ?? 30_000, locale) })}
                             </span>
                           </div>
                           <button
@@ -864,6 +906,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                             workspaceRoot={selectedWs}
                             copied={copiedKey === detailKey}
                             onCopy={(text) => void handleCopyCommand(detailKey, text)}
+                            locale={locale}
                             t={t}
                           />
                         )}
@@ -994,6 +1037,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                           workspaceRoot={entry.workspaceRoot}
                           copied={copiedKey === detailKey}
                           onCopy={(text) => void handleCopyCommand(detailKey, text)}
+                          locale={locale}
                           t={t}
                         />
                       )}
@@ -1100,6 +1144,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                           error={entry.error}
                           copied={copiedKey === detailKey}
                           onCopy={(text) => void handleCopyCommand(detailKey, text)}
+                          locale={locale}
                           t={t}
                         />
                       )}
