@@ -6,7 +6,7 @@ import {
   type RuntimeConfig,
   type RuntimeType,
 } from "@haoagent/shared";
-import { runToolFree } from "./tool-free.js";
+import { runToolFree, type ToolFreeDispatchCheck } from "./tool-free.js";
 
 /** 只喂最近几轮对话，够判断"下一步"即可，避免每轮都把整段历史重发一遍。 */
 const MAX_CONTEXT_MESSAGES = 6;
@@ -123,16 +123,17 @@ function contextPayload(context: ComposerContext, extra?: Record<string, unknown
 }
 
 export async function generateSuggestions(manager: Pick<RuntimeManager, "createSession">, channelId: string,
-  config: RuntimeConfig, runtimeType: RuntimeType, context: ComposerContext, signal: AbortSignal) {
+  config: RuntimeConfig, runtimeType: RuntimeType, context: ComposerContext, signal: AbortSignal, checkDispatchBefore?: ToolFreeDispatchCheck) {
   if (context.messages.length === 0) return [];
   const answer = await runToolFree(manager, channelId, config, suggestionInstructions,
-    contextPayload(context), signal, runtimeType);
+    contextPayload(context), signal, runtimeType, checkDispatchBefore);
   return parseSuggestions(answer);
 }
 
 export async function generateEnhanced(manager: Pick<RuntimeManager, "createSession">, channelId: string,
-  config: RuntimeConfig, runtimeType: RuntimeType, context: ComposerContext, draft: string, signal: AbortSignal) {
+  config: RuntimeConfig, runtimeType: RuntimeType, context: ComposerContext, draft: string, signal: AbortSignal,
+  checkDispatchBefore?: ToolFreeDispatchCheck) {
   const answer = await runToolFree(manager, channelId, config, enhanceInstructions,
-    contextPayload(context, { draft }), signal, runtimeType);
+    contextPayload(context, { draft }), signal, runtimeType, checkDispatchBefore);
   return parseEnhanced(answer);
 }

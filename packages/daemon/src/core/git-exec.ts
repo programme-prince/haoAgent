@@ -72,13 +72,15 @@ export function killProcessTreeBestEffort(child: ChildProcess): void {
         stdio: "ignore",
         windowsHide: true,
       });
-      killer.once("error", () => {
+      const killChild = () => {
         try {
           child.kill("SIGKILL");
         } catch {
           // ignore
         }
-      });
+      };
+      killer.once("error", killChild);
+      killer.once("exit", code => { if (code !== 0) killChild(); });
       killer.unref();
     } else {
       try {

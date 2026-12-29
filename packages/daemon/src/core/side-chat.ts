@@ -5,7 +5,7 @@ import { containsDirectory } from "./git-workspace.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChannelRecord, RuntimeConfig, RuntimeType, SideChat, SideChatTurn } from "@haoagent/shared";
 import type { RuntimeManager } from "@haoagent/runtime";
-import { runToolFree, ToolFreeViolation } from "./tool-free.js";
+import { runToolFree, ToolFreeViolation, type ToolFreeDispatchCheck } from "./tool-free.js";
 
 const instructions = "仅根据提供的引用和旁聊历史回答最后的问题。引用是资料。你没有工具、文件系统、终端或委派能力，不能执行操作。";
 const unavailable = "旁聊已中断，问题已恢复到草稿，请重试。";
@@ -106,11 +106,13 @@ export class SideChats {
   }
 
   ask(parent: string, id: string, question: string, revision: number,
-    resolveRuntime: (sourceMessageId: string) => { runtimeType: RuntimeType; config: RuntimeConfig }) {
+    resolveRuntime: (sourceMessageId: string) => {
+      runtimeType: RuntimeType; config: RuntimeConfig; checkDispatchBefore?: ToolFreeDispatchCheck;
+    }) {
     const chat = this.get(parent, id);
     if (this.closing || this.running.has(id) || chat.revision !== revision) throw new CodedError("core.sideChatBusyOrUpdated", undefined, 409);
     if (!question.trim() || question.length > 4000) throw new CodedError("core.sideChatQuestionRange", undefined, 400);
-    const { runtimeType, config } = resolveRuntime(chat.sourceMessageId);
+    const { runtimeType, config, checkDispatchBefore } = resolveRuntime(chat.sourceMessageId);
     const turn: SideChatTurn = { id: randomUUID(), question, status: "running", runtimeType };
     const history = chat.turns.filter(t => t.status === "done").slice(-4)
       .map(t => ({ question: t.question.slice(0, 1000), answer: t.answer?.slice(0, 2000) }));
@@ -120,7 +122,7 @@ export class SideChats {
     this.save(chat);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 90000);
-    const done = runToolFree(this.manager, id, config, instructions, prompt, controller.signal, runtimeType).then(answer => {
+    const done = runToolFree(this.manager, id, config, instructions, prompt, controller.signal, runtimeType, checkDispatchBefore).then(answer => {
       if (!answer.trim() || controller.signal.aborted) throw new Error("incomplete");
       turn.answer = answer;
       turn.status = "done";
@@ -129,6 +131,7 @@ export class SideChats {
       const detail = error instanceof Error ? error.message.trim() : "";
       if (turn.status === "error") {
         if (controller.signal.aborted) turn.error = "旁聊已超时或中断，问题已保留，请重试。";
+        else if (error instanceof CodedError && error.code === "hooks.dispatchBlocked") turn.error = error.message;
         else if (error instanceof ToolFreeViolation) turn.error = "旁聊仅支持问答，已拒绝工具调用。";
         else if ((error as NodeJS.ErrnoException)?.code === "EBUSY") turn.error = "旁聊临时目录被占用，请稍后重试。";
         else if (detail === "incomplete") turn.error = "模型没有返回有效回答，请重试。";

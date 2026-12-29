@@ -1269,7 +1269,7 @@ export const HUB_MCP_TOOLS = [
   },
   {
     name: "validate_hook",
-    description: "校验 Hook 规则并返回风险分析，校验过程不会执行命令。",
+    description: "校验 Hook 规则并返回风险分析，校验时不执行命令。dispatch.before 在运行时启动前执行，全部退出码为 0 才放行；非零、超时、启动失败或信号终止均会阻断。",
     inputSchema: { type: "object", required: ["rule"], additionalProperties: false, properties: { rule: HOOK_RULE_INPUT } },
   },
   {
@@ -2031,10 +2031,13 @@ export class HubMcpHandler {
       try {
         const output = await this.dispatchTool(ctx, toolName, args);
         const text = typeof output === "string" ? output : JSON.stringify(output, null, 2);
+        const dispatchBlocked = (toolName === "send_to_bot" || toolName === "dispatch_subsession") &&
+          output != null && typeof output === "object" && "code" in output && output.code === "hooks.dispatchBlocked";
         return {
           jsonrpc: "2.0",
           id,
           result: {
+            ...(dispatchBlocked ? { isError: true } : {}),
             content: [{ type: "text", text }],
           },
         };

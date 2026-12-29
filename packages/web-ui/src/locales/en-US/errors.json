@@ -10,6 +10,24 @@
     "untitled": "Untitled task",
     "interrupted": "The task was interrupted when the service restarted."
   },
+  "hooks": {
+    "proposalTitle": "Hook change proposal",
+    "permissionDenied": "This operation requires hook management permission.",
+    "desktopOnly": "Use the local desktop main window to approve or modify hooks.",
+    "workspaceNotRegistered": "Choose a registered workspace.",
+    "workspaceNotTrusted": "Trust this workspace before changing its hooks.",
+    "unsafePath": "Hook configuration must be inside the real workspace directory and must not use symbolic links.",
+    "invalidRule": "The hook rule, action, or revision is invalid.",
+    "dispatchBlocked": "Blocked by dispatch.before hook {{hookId}}: {{reason}}",
+    "exitCode": "Exit code {{code}}",
+    "signal": "Process terminated by signal {{signal}}",
+    "timeout": "Timed out after {{ms}} ms",
+    "processError": "Process error: {{detail}}",
+    "notFound": "The hook or audit entry could not be found.",
+    "conflict": "The hook has changed. Refresh the list or submit a new proposal.",
+    "offerExpired": "This hook proposal has expired. Submit a new proposal.",
+    "unavailable": "Hook management is temporarily unavailable."
+  },
   "imOffer": {
     "kind": {
       "create_bot": "Create Bot",
@@ -17,7 +35,26 @@
       "add_mcp_server": "Configure MCP server",
       "create_automation": "Create automation",
       "human_decision": "Decision requested",
-      "draft_issue": "Review issue draft"
+      "draft_issue": "Review issue draft",
+      "hook_change": "Change hook"
+    },
+    "hookReadOnly": "Please confirm this change in the haoAgent desktop app.",
+    "hookDetails": {
+      "action": "Action: {{value}}",
+      "hook": "Hook: {{value}}",
+      "event": "Event: {{value}}",
+      "matcher": "Matcher: {{value}}",
+      "command": "Command: {{value}}",
+      "scope": "Scope: {{value}}",
+      "workspace": "Workspace: {{value}}",
+      "risk": "Risk: {{value}}",
+      "revision": "Revision: {{value}}",
+      "new": "new",
+      "changes": "Changed fields: {{value}}",
+      "timeout": "Timeout: {{value}} ms",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "truncated": "Open haoAgent to review the full hook details."
     },
     "confirm": "Confirm and run",
     "confirmDecision": "Confirm decision",
@@ -36,6 +73,15 @@
       "unavailable": "Unable to access this proposal. Try again or open haoAgent.",
       "failed": "Could not process the proposal. Check its details in haoAgent and try again."
     }
+  },
+  "imReply": {
+    "error": "The reply ended with an error.",
+    "cancelled": "The reply was cancelled."
+  },
+  "imApproval": {
+    "allowed": "Approval granted",
+    "denied": "Approval denied",
+    "expired": "Approval expired"
   },
   "imAttachment": {
     "sendFailed": "Failed to send attachment(s): {{items}}",
@@ -498,6 +544,8 @@
     "maxHopsReached": "Maximum channel collaboration depth reached ({{maxHops}})",
     "maxBotTurnsReached": "Maximum collaboration turns per request reached ({{maxTurns}})",
     "invalidRemoteCwd": "Invalid remote working directory: {{cwd}}",
+    "remoteAttachmentUnavailable": "Unable to read remote CLI attachment \"{{name}}\": {{detail}}",
+    "remoteAttachmentUploadFailed": "Unable to upload remote CLI attachment \"{{name}}\": {{detail}}",
     "cwdMissing": "Working directory does not exist: {{cwd}}",
     "nativeSessionChanged": "The native session's working directory or runtime changed. Resume it again from agent history.",
     "sshGatewayNotReady": "SSH remote gateway is not ready; cannot start remote session",

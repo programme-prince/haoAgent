@@ -155,6 +155,41 @@ it("uploads remote-cli image and file attachments with byte-identical POSIX path
   expect((turn.attachments as Array<{ path: string }>).every(att => att.path.startsWith("/home/dev/"))).toBe(true);
 });
 
+it("runs dispatch.before before remote CLI attachment and runtime setup", async () => {
+  const { run } = fixture();
+  const state = remoteSftpFixture();
+  const withSftp = installSftpMock(state);
+  const createSession = vi.spyOn(daemon.runtimeManager, "createSession");
+  const bytes = Buffer.from("guarded remote upload", "utf8");
+  const attachmentPath = putBotAttachment("guarded.txt", bytes);
+  const hook = daemon.userHooksRunner.createHook({
+    scope: "global",
+    actor: "test",
+    rule: {
+      event: "dispatch.before",
+      command: process.execPath,
+      args: ["-e", `const { payload } = JSON.parse(require("node:fs").readFileSync(0));
+        if (payload.runtimeType === "claude-sdk" && payload.cwd === "/srv/my app") {
+          console.error("SSH dispatch denied");
+          process.exitCode = 17;
+        }`],
+    },
+  });
+
+  const result = await run([{
+    type: "file", path: attachmentPath, name: "guarded.txt", mimeType: "text/plain", size: bytes.length,
+  }]);
+
+  expect(result.message).toMatchObject({
+    status: "error",
+    error: { code: "hooks.dispatchBlocked", params: { hookId: hook.id } },
+  });
+  expect(result.finalText).toContain("SSH dispatch denied");
+  expect(withSftp).not.toHaveBeenCalled();
+  expect(probeRuntimes).not.toHaveBeenCalled();
+  expect(createSession).not.toHaveBeenCalled();
+});
+
 it("maps workspace-scope remote-cli attachments without uploading them", async () => {
   const state = remoteSftpFixture();
   const withSftp = installSftpMock(state);

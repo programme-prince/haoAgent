@@ -1286,11 +1286,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const pulls = new GitHubPulls(db, githubReader, notificationService);
   const needsYouHub = new NeedsYouHub(db, approvalHub);
   const initialSettings = settingsStore.getSettings();
+  const outboundSecretGuard = new OutboundSecretGuard({
+    getConfiguredSecrets: () => {
+      const settings = settingsStore.getSettings();
+      const prefs = settings.imGateways;
+      return [
+        settings.browser?.chromeRelayToken,
+        prefs?.telegram.botToken,
+        ...(prefs?.feishuApps.map((app) => app.appSecret) ?? []),
+      ].filter((secret): secret is string => Boolean(secret));
+    },
+  });
   const userHooksRunner = new UserHooksRunner({
     globalHooksPath: path.join(dataDir, "hooks.json"),
     trustedWorkspaces: initialSettings.hooks?.trustedWorkspaces ?? [],
-    onEmit: (_event, channelId, failed) => {
-      collabEngine.recordRearviewWaypoint(channelId, "hook", failed);
+    outputGuard: outboundSecretGuard,
+    onEmit: (event, channelId, failed) => {
+      // The guarded turn records its own waypoint after admission.
+      if (event !== "dispatch.before") collabEngine.recordRearviewWaypoint(channelId, "hook", failed);
     },
   });
   const boardEngine = new BoardEngine({
@@ -1368,17 +1381,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore.setChromeRelayToken(persistedRelayToken);
   }
   const rearviewLedger = new RearviewLedger(path.join(dataDir, "rearview"));
-  const outboundSecretGuard = new OutboundSecretGuard({
-    getConfiguredSecrets: () => {
-      const settings = settingsStore.getSettings();
-      const prefs = settings.imGateways;
-      return [
-        settings.browser?.chromeRelayToken,
-        prefs?.telegram.botToken,
-        ...(prefs?.feishuApps.map((app) => app.appSecret) ?? []),
-      ].filter((secret): secret is string => Boolean(secret));
-    },
-  });
   const mcpOAuthManager = new McpOAuthManager(db);
   const runAfterTurnPrompt = async (
     channelId: string,
@@ -1387,7 +1389,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   ): Promise<string | null> => {
     if (dbPath === ":memory:") return null;
     const channel = collabEngine.getChannel(channelId);
-    const bot = channel?.memberBotIds?.[0] ? botRegistry.getBot(channel.memberBotIds[0]) : botRegistry.listBots()[0];
+    if (!channel) return null;
+    const bot = channel.memberBotIds[0] ? botRegistry.getBot(channel.memberBotIds[0]) : botRegistry.listBots()[0];
     if (!bot) return null;
     const rt = sideChatRuntimePicker(channel?.session?.runtimeType ?? bot.runtimeType);
     if (!rt) return null;
@@ -1405,7 +1408,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         systemPrompt,
         prompt,
         controller.signal,
-        rt
+        rt,
+        collabEngine.toolFreeDispatchCheck(channel, bot)
       );
     } catch {
       return null;
@@ -1889,6 +1893,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     return {
       runtimeType,
       config: { binary, model, ...(efforts.length > 0 ? { reasoningEffort: efforts[0] } : {}), env: base.env },
+      checkDispatchBefore: collabEngine.toolFreeDispatchCheck(channel, bot),
     };
   }
 
@@ -2096,9 +2101,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         res.once("close", () => controller.abort());
         reviewing.add(id);
         try {
-          const steps = await generateReview(runtimeManager, id, reviewGuideConfig(channel), files, controller.signal);
+          const steps = await generateReview(runtimeManager, id, reviewGuideConfig(channel), files, controller.signal,
+            collabEngine.toolFreeDispatchCheck(channel));
           if (!res.destroyed) sendJson(res, 200, { steps });
-        } catch {
+        } catch (error) {
+          if (!res.destroyed && error instanceof CodedError && error.code === "hooks.dispatchBlocked") {
+            return sendCaughtError(res, req, 403, error);
+          }
           if (!res.destroyed) sendJson(res, 502, { error: controller.signal.aborted ? "导览生成超时" :
             "Claude SDK 不可用或导览格式不完整，请检查登录和模型设置后重试" });
         } finally {
@@ -2137,14 +2146,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         try {
           if (enhance) {
             const text = await generateEnhanced(runtimeManager, id, runtime.config, runtime.runtimeType,
-              context, (body as { draft: string }).draft, controller.signal);
+              context, (body as { draft: string }).draft, controller.signal, runtime.checkDispatchBefore);
             if (!res.destroyed) sendJson(res, 200, { text });
           } else {
             const suggestions = await generateSuggestions(runtimeManager, id, runtime.config, runtime.runtimeType,
-              context, controller.signal);
+              context, controller.signal, runtime.checkDispatchBefore);
             if (!res.destroyed) sendJson(res, 200, { suggestions });
           }
-        } catch {
+        } catch (error) {
+          if (!res.destroyed && error instanceof CodedError && error.code === "hooks.dispatchBlocked") {
+            return sendCaughtError(res, req, 403, error);
+          }
           if (!res.destroyed) sendJson(res, 502, { error: controller.signal.aborted ? "生成超时" :
             "模型不可用或返回格式不完整，请检查登录和模型设置后重试" });
         } finally {
@@ -3195,7 +3207,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!caller || caller.channelId !== channel.id) return sendError(res, req, 403, "server.dispatchCredentialRequired", undefined, resolveRequestLocale(req));
         const input = DispatchTaskSchema.parse(await readJsonBody(req));
         const result = await collabEngine.dispatchSubsession(caller, { ...input, waitResult: false, notifyOnComplete: true, timeoutSec: 600 });
-        return sendJson(res, 202, result);
+        return sendJson(res, result.code === "hooks.dispatchBlocked" ? 403 : result.status === "cancelled" ? 409 : 202, result);
       }
       const homeMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/home$/);
       if (homeMatch && req.method === "POST") {

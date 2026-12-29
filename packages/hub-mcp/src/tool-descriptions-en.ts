@@ -10,7 +10,7 @@ export interface ToolTextTranslation {
  */
 export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
   list_hooks: { description: "List effective lifecycle hooks and their metadata.", properties: { workspace_root: "Optional registered workspace root" } },
-  validate_hook: { description: "Validate a hook rule and return risk analysis without executing it.", properties: { rule: "Hook rule object" } },
+  validate_hook: { description: "Validate a hook rule and return risk analysis without executing it. All dispatch.before hooks must exit with code 0 before the runtime starts. A nonzero exit, timeout, launch failure, or signal blocks the dispatch.", properties: { rule: "Hook rule object" } },
   create_hook: { description: "Propose a lifecycle hook change. The hook is written only after user confirmation.", properties: { scope: "Hook scope, global or workspace", workspace_root: "Registered trusted workspace root", rule: "Hook rule object" } },
   update_hook: { description: "Propose an update to a lifecycle hook using optimistic revision locking.", properties: { id: "Stable hook ID", patch: "Fields to update", expected_revision: "Expected current revision", workspace_root: "Registered trusted workspace root" } },
   delete_hook: { description: "Propose deletion of a lifecycle hook using optimistic revision locking.", properties: { id: "Stable hook ID", expected_revision: "Expected current revision", workspace_root: "Registered trusted workspace root" } },

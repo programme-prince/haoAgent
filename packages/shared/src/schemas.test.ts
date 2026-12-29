@@ -24,9 +24,21 @@ import {
   UpdateAppSettingsInputSchema,
   UpdateBotInputSchema,
   UpdateGlobalMcpInputSchema,
+  HookChangeRequestSchema,
+  UserHookRuleSchema,
 } from "./index.js";
 
 describe("shared Zod v4 schemas", () => {
+  it("accepts the blocking hook in create and update rules and rejects unknown events", () => {
+    const rule = { event: "dispatch.before", command: "node" };
+    expect(UserHookRuleSchema.parse(rule)).toEqual(rule);
+    expect(HookChangeRequestSchema.safeParse({ action: "create", scope: "global", rule }).success).toBe(true);
+    expect(HookChangeRequestSchema.safeParse({
+      action: "update", scope: "global", id: "hook_1", patch: { event: "dispatch.before" },
+    }).success).toBe(true);
+    expect(UserHookRuleSchema.safeParse({ ...rule, event: "dispatch.invalid" }).success).toBe(false);
+  });
+
   it("does not inject default fields when parsing partial bot updates", () => {
     expect(UpdateBotInputSchema.parse({ name: "Renamed Bot" })).toEqual({
       name: "Renamed Bot",

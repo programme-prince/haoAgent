@@ -36,14 +36,14 @@ it("reviews hook details and refreshes the settings after accepting or rejecting
     import { HooksSettings } from "./src/components/HooksSettings.tsx";
     const calls = [];
     let refreshes = 0;
-    const hook = { id: "h1", event: "turn.completed", command: "node", args: ["script.js"], timeoutMs: 30000, enabled: true, scope: "global", createdBy: "bot-main", createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-29T00:00:00.000Z", revision: 1, riskLevel: "low" };
-    const offer = { id: "offer-h1", channelId: "c1", botId: "bot-main", kind: "hook_change", title: "Enable notifier", summary: "Run the completion notifier", payload: { action: "enable", scope: "global", rule: { event: "turn.completed", command: "node", args: ["script with spaces.js"], timeoutMs: 1500 }, riskLevel: "medium" }, status: "pending", decisionNote: "", result: {}, createdAt: "2026-12-29T00:00:00.000Z", decidedAt: "" };
+    const hook = { id: "h1", event: "dispatch.before", command: "node", args: ["script.js"], timeoutMs: 30000, enabled: true, scope: "global", createdBy: "bot-main", createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-29T00:00:00.000Z", revision: 1, riskLevel: "low" };
+    const offer = { id: "offer-h1", channelId: "c1", botId: "bot-main", kind: "hook_change", title: "Enable notifier", summary: "Run the completion notifier", payload: { action: "enable", scope: "global", rule: { event: "dispatch.before", command: "node", args: ["script with spaces.js"], timeoutMs: 1500 }, riskLevel: "medium" }, status: "pending", decisionNote: "", result: {}, createdAt: "2026-12-29T00:00:00.000Z", decidedAt: "" };
     const other = { ...offer, id: "offer-h2", title: "Delete notifier", payload: { ...offer.payload, action: "delete" } };
     const offers = [offer, other];
     api.listProjects = async () => ({ projects: [{ root: "/tmp/project" }] });
     api.listChannels = async () => ({ channels: [{ workspaceRoot: "/tmp/project" }] });
-    api.listHooks = async () => { refreshes++; return { events: ["turn.completed", "subsession.completed", "worktree.created", "approval.requested", "board.card_moved"], rules: [{ ...hook, source: "global" }], hooks: [hook], trustedWorkspaces: [], workspaceTrusted: false }; };
-    api.getHooksLog = async () => ({ entries: [{ at: "2026-12-29T00:01:00.000Z", event: "turn.completed", command: "node", hookId: "h1", scope: "global", ok: true, exitCode: 0 }] });
+    api.listHooks = async () => { refreshes++; return { events: ["dispatch.before", "turn.completed", "subsession.completed", "worktree.created", "approval.requested", "board.card_moved"], rules: [{ ...hook, source: "global" }], hooks: [hook], trustedWorkspaces: [], workspaceTrusted: false }; };
+    api.getHooksLog = async () => ({ entries: [{ at: "2026-12-29T00:01:00.000Z", event: "dispatch.before", command: "node", hookId: "h1", scope: "global", ok: false, exitCode: 17, error: "Exit code 17 ? probe offline" }] });
     api.getHooksAudit = async () => ({ entries: [{ id: "a1", hookId: "h1", action: "create", actor: "bot-main", at: "2026-12-29T00:00:00.000Z", scope: "global", revision: 1 }] });
     api.listOffers = async () => ({ offers: offers.filter((item) => item.status === "pending") });
     api.decideOffer = async (id, decision) => {
@@ -75,7 +75,10 @@ it("reviews hook details and refreshes the settings after accepting or rejecting
       await waitFor(() => cards().length === 1);
       cards()[0].querySelector("button[type=button]").click();
       await waitFor(() => cards().length === 0);
-      document.querySelector("pre").textContent = JSON.stringify({ before, after: document.body.innerText, cardDisplay, calls, refreshes: refreshes - refreshBefore });
+      const after = document.body.innerText;
+      await i18n.changeLanguage("zh-CN");
+      await waitFor(() => document.body.innerText.includes("派活前（拦截）"));
+      document.querySelector("pre").textContent = JSON.stringify({ before, after, zh: document.body.innerText, cardDisplay, calls, refreshes: refreshes - refreshBefore });
     })().catch((error) => { document.querySelector("pre").textContent = JSON.stringify({ error: String(error) }); });
   `;
   const output = await build({
@@ -109,7 +112,10 @@ it("reviews hook details and refreshes the settings after accepting or rejecting
     expect(result.before).toContain("1.5");
     expect(result.after).toContain("No pending hook suggestions");
     expect(result.after).toContain("Created by bot-main");
-    expect(result.after).toContain("Last result: OK");
+    expect(result.after).toContain("Before dispatch (blocking)");
+    expect(result.after).toContain("Last result: Failed");
+    expect(result.after).toContain("probe offline");
+    expect(result.zh).toContain("派活前（拦截）");
     expect(result.after).toContain("Actor: bot-main");
     expect(result.refreshes).toBeGreaterThanOrEqual(2);
     expect(result.calls).toEqual([["offer-h1", "accept"], ["offer-h2", "reject"]]);
@@ -117,4 +123,4 @@ it("reviews hook details and refreshes the settings after accepting or rejecting
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true });
   }
-});
+}, 35_000);

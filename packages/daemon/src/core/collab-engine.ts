@@ -21,7 +21,8 @@ import {
 } from "./subsession-routing.js";
 import crypto from "node:crypto";
 import { taskProject } from "./project-root.js";
-import { isRegisteredHookWorkspace, normalizeWorkspaceKey, storedHookFingerprint, type UserHooksRunner } from "./user-hooks.js";
+import { isRegisteredHookWorkspace, normalizeWorkspaceKey, storedHookFingerprint, type DispatchBeforePayload, type UserHooksRunner } from "./user-hooks.js";
+import type { ToolFreeDispatchCheck } from "./tool-free.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -347,6 +348,10 @@ interface BotTurnParams {
   workspaceRoot?: string;
   sourceGateway?: GatewaySource;
   reservedReply?: MessageRecord;
+  dispatchKind?: DispatchBeforePayload["kind"];
+  sessionConfigPatch?: UpdateSessionConfigInput;
+  /** Publishes launch-side effects after admission and returns the task's parent message, if newly created. */
+  onDispatchAllowed?: () => string | null;
   /** 本轮提示词允许用 NO_REPLY 静默收口（wake/自动化/工作项回填等），可剥离正文尾缀的 NO_REPLY。 */
   silentReply?: boolean;
 }
@@ -359,6 +364,23 @@ function isSilentReplyTurn(params: BotTurnParams): boolean {
 }
 
 type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean; emptyReply?: boolean };
+
+function createDispatchAdmission() {
+  let allowed = false;
+  let resolveAdmission: (() => void) | undefined;
+  return {
+    allow() {
+      allowed = true;
+      resolveAdmission?.();
+    },
+    wait(turn: Promise<BotTurnResult>) {
+      if (allowed) return undefined;
+      const ready = new Promise<void>(resolve => { resolveAdmission = resolve; });
+      return Promise.race([ready, turn]);
+    },
+    get allowed() { return allowed; },
+  };
+}
 
 /** Structured error codes that adapters may attach to thrown errors (as opposed to `code: "error"` events). */
 const STRUCTURED_ERROR_CODES = new Set([
@@ -672,7 +694,7 @@ export class CollabEngine implements HubBackendBridge {
     effectiveModel?: string;
     notice?: string;
     fallbackEffort?: ReasoningEffort;
-    healedBot?: boolean;
+    healBot?: () => void;
   } {
     const { bot, channel, runtimeType, sessionModel, botModel, remoteHost, agentLocale } = input;
     const effectiveModel = input.effectiveModel?.trim() || undefined;
@@ -703,7 +725,7 @@ export class CollabEngine implements HubBackendBridge {
 
     const defaultOpt = catalogModels.find((m) => m.isDefault) ?? catalogModels[0];
     const fallbackLabel = hint.defaultModel || defaultOpt?.id;
-    let healedBot = false;
+    let healBot: (() => void) | undefined;
 
     // Only do a single lightweight correction on the affected Bot when its
     // configured model no longer exists on the active external account.
@@ -713,16 +735,15 @@ export class CollabEngine implements HubBackendBridge {
       const nextEffort = prevEffort
         ? resolveReasoningEffortForModel(defaultOpt, runtimeType, prevEffort)
         : undefined;
-      const updatedBot = this.botRegistry.updateBot(bot.id, {
-        runtimeConfig: {
-          ...restConfig,
-          ...(nextEffort ? { reasoningEffort: nextEffort } : {}),
-        },
-      });
-      if (updatedBot) {
-        healedBot = true;
-        this.eventBus.emit("*", "bot-update", { type: "bot.updated", bot: updatedBot });
-      }
+      healBot = () => {
+        // A hook may have waited while someone edited the bot. Keep the newer config.
+        const current = this.botRegistry.getBot(bot.id);
+        if (current?.runtimeType !== runtimeType || JSON.stringify(current.runtimeConfig) !== JSON.stringify(bot.runtimeConfig)) return;
+        const updatedBot = this.botRegistry.updateBot(bot.id, {
+          runtimeConfig: { ...restConfig, ...(nextEffort ? { reasoningEffort: nextEffort } : {}) },
+        });
+        if (updatedBot) this.eventBus.emit("*", "bot-update", { type: "bot.updated", bot: updatedBot });
+      };
     }
 
     const fallbackEffort =
@@ -739,7 +760,7 @@ export class CollabEngine implements HubBackendBridge {
       : isEn
         ? `Model "${effectiveModel}" is not available on the active external account; using the account default for this turn.`
         : `模型「${effectiveModel}」在当前外部账户不可用，本轮已改用账户默认模型。`;
-    return { effectiveModel: undefined, notice, fallbackEffort, healedBot };
+    return { effectiveModel: undefined, notice, fallbackEffort, healBot };
   }
   private readonly liveStreamingMessages = new Map<
     string,
@@ -977,11 +998,9 @@ export class CollabEngine implements HubBackendBridge {
       discardRun?: (runId: string) => void;
     };
     userHooksRunner?: {
-      emit: (
-        event: "turn.completed" | "subsession.completed" | "worktree.created" | "approval.requested" | "board.card_moved",
-        payload: Record<string, unknown>,
-        options?: { workspaceRoot?: string }
-      ) => Promise<unknown>;
+      emit: (...args: Parameters<UserHooksRunner["emit"]>) => Promise<unknown>;
+      checkDispatchBefore?: UserHooksRunner["checkDispatchBefore"];
+      mayCheckDispatchBefore?: UserHooksRunner["mayCheckDispatchBefore"];
       listStoredHooks?: UserHooksRunner["listStoredHooks"];
       validateHook?: UserHooksRunner["validateHook"];
       createHook?: UserHooksRunner["createHook"];
@@ -1015,6 +1034,41 @@ export class CollabEngine implements HubBackendBridge {
     } catch {
       return false;
     }
+  }
+
+  private checkDispatchBefore(
+    params: Pick<DispatchBeforePayload, "kind" | "runtimeType" | "model" | "cwd" | "dispatchId" | "subsessionTaskId">,
+    bot: { id: string; name?: string },
+    channel: ChannelRecord,
+    signal: AbortSignal
+  ): Promise<void> | undefined {
+    const workspaceRoot = channel.hostId ? undefined : (params.kind === "tool_free" ? channel.workspaceRoot : params.cwd || channel.workspaceRoot);
+    const runner = this.almaExtensions.userHooksRunner;
+    if (runner?.mayCheckDispatchBefore?.(workspaceRoot ?? null) === false) return;
+    return runner?.checkDispatchBefore?.({
+      ...params,
+      botId: bot.id,
+      botName: bot.name,
+      channelId: channel.id,
+      ...(channel.type === "dm" || channel.type === "group" ? { channelType: channel.type } : {}),
+      projectId: channel.projectId,
+      workspaceRoot: channel.workspaceRoot || params.cwd,
+    }, {
+      workspaceRoot,
+      signal,
+      locale: this.currentUiLocale(),
+    });
+  }
+
+  private mayCheckDispatchBefore(): boolean {
+    const runner = this.almaExtensions.userHooksRunner;
+    return runner?.mayCheckDispatchBefore?.() ?? !!runner?.checkDispatchBefore;
+  }
+
+  toolFreeDispatchCheck(channel: ChannelRecord, bot?: BotConfig): ToolFreeDispatchCheck {
+    const selectedBot = bot ?? this.botRegistry.getBot(channel.masterBotId || channel.memberBotIds[0]);
+    return (runtimeType, model, cwd, signal) =>
+      this.checkDispatchBefore({ kind: "tool_free", runtimeType, model, cwd }, selectedBot ?? { id: "readonly" }, channel, signal);
   }
 
   getPendingDeliveryCount(channelId: string): number {
@@ -1343,7 +1397,11 @@ export class CollabEngine implements HubBackendBridge {
     const reasoningEffort = this.resolveRuntimeEffortForModel(runtimeType, model,
       session?.reasoningEffort ?? base.reasoningEffort);
     const binary = base.binary || this.settingsStore?.getSettings().runtimeBinaryOverrides?.[runtimeType];
-    return { runtimeType, config: { binary, model, reasoningEffort, orchestrator: session?.orchestrator, env: base.env } };
+    return {
+      runtimeType,
+      config: { binary, model, reasoningEffort, orchestrator: session?.orchestrator, env: base.env },
+      checkDispatchBefore: this.toolFreeDispatchCheck(channel, bot),
+    };
   }
 
   openSideChat(channelId: string, workspaceRoot: string, messageId: string, selection?: string) {
@@ -1507,10 +1565,20 @@ export class CollabEngine implements HubBackendBridge {
     channelId: string,
     patch: UpdateSessionConfigInput
   ): Promise<ChannelRecord> {
+    return this.applySessionConfig(channelId, patch);
+  }
+
+  private async applySessionConfig(
+    channelId: string,
+    patch: UpdateSessionConfigInput,
+    admissionSignal?: AbortSignal
+  ): Promise<ChannelRecord> {
     let channel = this.getChannel(channelId);
     if (!channel?.session) throw new CodedError("collab.dmOnlySessionConfig", undefined, 400);
+    const turn = this.activeTurns.get(JSON.stringify([channelId, channel.memberBotIds[0]]));
+    const ownsTurn = admissionSignal !== undefined && turn?.controller.signal === admissionSignal;
     const nextRuntime = patch.runtimeType ?? channel.session.runtimeType;
-    if (nextRuntime !== channel.session.runtimeType && channel.session.busy) {
+    if (nextRuntime !== channel.session.runtimeType && channel.session.busy && !ownsTurn) {
       throw new CodedError("collab.runningCannotSwitchRuntime", undefined, 409);
     }
 
@@ -1520,6 +1588,7 @@ export class CollabEngine implements HubBackendBridge {
         (bot?.runtimeType === nextRuntime ? bot.runtimeConfig.binary : undefined) ||
         this.settingsStore?.getSettings().runtimeBinaryOverrides?.[nextRuntime];
       const supported = await this.runtimeManager.checkHealth(nextRuntime, override);
+      admissionSignal?.throwIfAborted();
       if (!supported.automaticApproval?.available) {
         throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
       }
@@ -1542,7 +1611,7 @@ export class CollabEngine implements HubBackendBridge {
     const modeChanged = !!channel.hostId && patch.remoteExecutionMode !== undefined &&
       (patch.remoteExecutionMode ?? "local-proxy") !== channel.session.remoteExecutionMode;
     const runtimeChanged = nextRuntime !== channel.session.runtimeType || modeChanged;
-    if (runtimeChanged && channel.session.busy) {
+    if (runtimeChanged && channel.session.busy && !ownsTurn) {
       throw new CodedError("collab.runningCannotSwitchRuntime", undefined, 409);
     }
     const existingRow = this.db
@@ -2617,14 +2686,14 @@ export class CollabEngine implements HubBackendBridge {
 
       const appSettings = this.settingsStore?.getSettings();
       let cwd: string;
+      let createCwd = false;
       if (channel.type === "group") {
-        this.ensureGroupScaffold(channel.id);
         const defaultGroupWs = this.dataDir
           ? getGroupWorkspaceDir(channel.id, this.dataDir)
           : process.cwd();
         cwd = channel.workspaceRoot || defaultGroupWs;
         this.assertWorkspaceAvailable(cwd);
-        fs.mkdirSync(cwd, { recursive: true });
+        createCwd = true;
       } else {
         const fallbackWorkspace = this.dataDir
           ? getBotWorkspaceDir(bot.id, this.dataDir)
@@ -2636,9 +2705,7 @@ export class CollabEngine implements HubBackendBridge {
             ? getBotDir(bot.id, this.dataDir)
             : bot.workspaceRoot || expandHomePath(appSettings?.defaultWorkspaceRoot || "") || fallbackWorkspace);
         this.assertWorkspaceAvailable(cwd);
-        if (cwd === fallbackWorkspace && this.dataDir) {
-          fs.mkdirSync(cwd, { recursive: true });
-        }
+        createCwd = cwd === fallbackWorkspace && !!this.dataDir;
       }
       const activeTurn = this.activeTurns.get(key);
       if (activeTurn) activeTurn.cwd = cwd;
@@ -2664,6 +2731,14 @@ export class CollabEngine implements HubBackendBridge {
         agentLocale,
       });
       const effectiveModel = validatedModel.effectiveModel;
+      const dispatchCheck = this.checkDispatchBefore({
+        kind: "revision", runtimeType, model: effectiveModel, cwd,
+      }, bot, channel, controller.signal);
+      if (dispatchCheck) await dispatchCheck;
+      controller.signal.throwIfAborted();
+      if (channel.type === "group") this.ensureGroupScaffold(channel.id);
+      if (createCwd) fs.mkdirSync(cwd, { recursive: true });
+      validatedModel.healBot?.();
       const rawEffort = validatedModel.notice
         ? validatedModel.fallbackEffort ?? baseRuntimeConfig.reasoningEffort
         : channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
@@ -3706,6 +3781,7 @@ export class CollabEngine implements HubBackendBridge {
         channel: targetChannel,
         traceId,
         hopDepth: 0,
+        dispatchKind: "automation",
         prompt: `${lookAroundGuard}${automation.prompt}`,
         parentMessageId: null,
         sourceGateway: "api",
@@ -3861,6 +3937,73 @@ export class CollabEngine implements HubBackendBridge {
     try { await remove(); } finally { this.removingWorktrees.delete(cwd); }
   }
 
+  private finishBlockedTurn(params: BotTurnParams, bot: BotConfig, failure?: CodedError): BotTurnResult {
+    const status: "error" | "cancelled" = failure ? "error" : "cancelled";
+    const error = failure ? { code: failure.code, params: failure.params, detail: failure.message } : undefined;
+    const reply = { content: "", thought: "", toolCalls: [], status, error };
+    const message = this.writeTimelineTransaction(() => {
+      const message = params.reservedReply
+        ? this.updateMessage(params.reservedReply.id, reply)
+        : this.insertMessage({
+            ...reply,
+            channelId: params.channel.id,
+            traceId: params.traceId,
+            parentMessageId: params.parentMessageId,
+            senderType: "bot",
+            senderBotId: bot.id,
+            targetBotId: params.targetBotId ?? null,
+            hopDepth: params.hopDepth,
+            attachments: [],
+            sourceGateway: params.sourceGateway ?? "desktop",
+          }, { publish: false });
+      if (params.dispatchId) {
+        this.db.prepare("UPDATE bot_dispatches SET target_message_id = ? WHERE id = ?").run(message.id, params.dispatchId);
+      }
+      // The waiting caller receives this terminal result directly.
+      if (params.subsessionTaskId) {
+        this.db.prepare("UPDATE subsession_tasks SET delivery = 'off' WHERE id = ? AND delivery = 'pending'").run(params.subsessionTaskId);
+      }
+      if (failure && params.dispatchCallbackIds?.length) {
+        const stopCallback = this.db.prepare("UPDATE bot_dispatches SET callback_status = 'off', callback_retry_at_ms = 0 WHERE id = ? AND callback_status = 'sending'");
+        for (const id of params.dispatchCallbackIds) stopCallback.run(id);
+      }
+      if (failure && params.traceId.startsWith("wake_")) {
+        this.db.prepare("UPDATE subsession_tasks SET delivery = 'failed' WHERE parent_id = ? AND wake_trace_id = ? AND delivery = 'sending'")
+          .run(params.channel.id, params.traceId);
+      }
+      return message;
+    });
+    if (params.reservedReply) this.eventBus.emit(message.channelId, message.traceId, { type: "message.updated", message });
+    else this.publishMessage(message);
+    const dispatchId = params.dispatchId ?? params.subsessionTaskId;
+    this.emitChannelStats(message.channelId, message.traceId);
+    this.eventBus.emit(message.channelId, message.traceId, {
+      type: "message.done",
+      messageId: message.id,
+      finishedAt: message.updatedAt,
+      status,
+      reason: failure ? "error" : "aborted",
+      finalContent: "",
+      blocks: [],
+      ...(dispatchId ? { dispatchId } : {}),
+      ...(error ? { error } : {}),
+    });
+    const ledger = this.almaExtensions.rearviewLedger;
+    if (ledger && failure) {
+      try {
+        const id = ledger.startRun(message.channelId);
+        ledger.recordWaypoint(id, "turn", true);
+        ledger.recordWaypoint(id, "hook", true);
+        ledger.setOutcome(id, "!");
+        ledger.commitRun(id);
+      } catch {
+        // Rearview is best-effort.
+      }
+    }
+    if (params.channel.type === "group") this.syncGroupChatLog(params.channel.id);
+    return { message, finalText: failure?.message ?? "" };
+  }
+
   private async executeBotTurn(params: BotTurnParams, signal: AbortSignal): Promise<BotTurnResult> {
     const bot = this.botRegistry.getBot(params.botId);
     if (!bot || !bot.enabled) {
@@ -3878,6 +4021,131 @@ export class CollabEngine implements HubBackendBridge {
       }
       this.traceTurnCounts.set(params.traceId, usedTurns + 1);
     }
+
+    const remoteHost = remoteCliHost(params.channel);
+    const runtimeType = params.sessionConfigPatch?.runtimeType ?? params.channel.session?.runtimeType ?? bot.runtimeType;
+    const changesRuntime = !!params.sessionConfigPatch && runtimeType !== params.channel.session?.runtimeType;
+    const existingSession = changesRuntime ? undefined : this.db
+      .prepare(
+        "SELECT external_session_id, cwd FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND runtime_type = ? AND status = 'active'"
+      )
+      .get(bot.id, params.channel.id, runtimeType) as { external_session_id: string; cwd: string } | undefined;
+
+    const appSettings = this.settingsStore?.getSettings();
+    let cwd: string;
+    let createCwd = false;
+    const isRemoteChannel = Boolean(params.channel.hostId);
+    const explicitWorkspaceOverride = params.workspaceRoot?.trim() || undefined;
+    if (isRemoteChannel) {
+      cwd = explicitWorkspaceOverride || existingSession?.cwd || params.channel.workspaceRoot;
+      if (!validRemoteCwd(cwd)) {
+        throw new CodedError("collab.invalidRemoteCwd", { cwd }, 400);
+      }
+      this.assertWorkspaceAvailable(cwd);
+    } else if (explicitWorkspaceOverride) {
+      cwd = explicitWorkspaceOverride;
+      this.assertWorkspaceAvailable(cwd);
+      if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new CodedError("collab.cwdMissing", { cwd }, 404);
+      }
+    } else if (params.channel.type === "group") {
+      const defaultGroupWs = this.dataDir
+        ? getGroupWorkspaceDir(params.channel.id, this.dataDir)
+        : process.cwd();
+      cwd = params.channel.workspaceRoot || defaultGroupWs;
+      this.assertWorkspaceAvailable(cwd);
+      createCwd = true;
+    } else {
+      const fallbackWorkspace = this.dataDir
+        ? getBotWorkspaceDir(bot.id, this.dataDir)
+        : process.cwd();
+      // A resumed native session keeps its original cwd (Claude indexes by cwd).
+      cwd =
+        existingSession?.cwd ||
+        params.channel.workspaceRoot ||
+        (params.channel.session && !params.channel.session.primary && this.dataDir
+          ? getBotDir(bot.id, this.dataDir)
+          : bot.workspaceRoot ||
+            expandHomePath(appSettings?.defaultWorkspaceRoot || "") ||
+            fallbackWorkspace);
+      this.assertWorkspaceAvailable(cwd);
+      createCwd = cwd === fallbackWorkspace && !!this.dataDir;
+    }
+    const workspacePath = isRemoteChannel ? path.posix : path;
+    const shouldReuseExistingSession = Boolean(
+      existingSession &&
+        (!explicitWorkspaceOverride || workspacePath.relative(existingSession.cwd, cwd) === "")
+    );
+    const shouldPersistRuntimeSession = !existingSession || shouldReuseExistingSession;
+    const historyLink = changesRuntime ? undefined : this.db.prepare(`SELECT provider_session_id, runtime_type, storage_home, canonical_cwd
+      FROM external_agent_session_links WHERE channel_id=?`).get(params.channel.id) as
+      { provider_session_id: string; runtime_type: string; storage_home: string; canonical_cwd: string } | undefined;
+    const activeTurn = this.activeTurns.get(JSON.stringify([params.channel.id, params.botId]));
+    if (activeTurn) activeTurn.cwd = cwd;
+
+    const baseRuntimeConfig = !remoteHost && bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
+    const binaryOverride = remoteHost ? undefined : appSettings?.runtimeBinaryOverrides?.[runtimeType];
+    const sessionModel = params.sessionConfigPatch?.model === undefined
+      ? params.channel.session?.model
+      : params.sessionConfigPatch.model ?? undefined;
+    const rawEffectiveModel = resolveEffectiveModel({
+      sessionModel,
+      botModel: baseRuntimeConfig.model,
+      runtimeType,
+      botRuntimeType: bot.runtimeType,
+      remoteCli: Boolean(remoteHost),
+    });
+    const validatedModel = this.resolveModelForExternalAccount({
+      bot,
+      channel: params.channel,
+      runtimeType,
+      sessionModel,
+      botModel: baseRuntimeConfig.model,
+      effectiveModel: rawEffectiveModel,
+      remoteHost: Boolean(remoteHost),
+      agentLocale: this.currentAgentLanguage(),
+    });
+    const effectiveModel = validatedModel.effectiveModel;
+    const sessionEffort = params.sessionConfigPatch?.reasoningEffort === undefined
+      ? params.channel.session?.reasoningEffort
+      : params.sessionConfigPatch.reasoningEffort ?? undefined;
+    const rawEffort = validatedModel.notice
+      ? validatedModel.fallbackEffort ?? baseRuntimeConfig.reasoningEffort
+      : sessionEffort ?? baseRuntimeConfig.reasoningEffort;
+    const effectiveEffort = remoteHost ? rawEffort : this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
+    const dispatchCheck = this.checkDispatchBefore({
+      kind: params.dispatchKind ?? (params.subsessionTaskId ? "dispatch_subsession" : params.dispatchId ? "send_to_bot" : "turn"),
+      runtimeType,
+      model: effectiveModel,
+      cwd,
+      dispatchId: params.dispatchId,
+      subsessionTaskId: params.subsessionTaskId,
+    }, bot, params.channel, signal);
+    if (dispatchCheck) {
+      try {
+        await dispatchCheck;
+      } catch (error) {
+        if (signal.aborted) return this.finishBlockedTurn(params, bot);
+        if (!(error instanceof CodedError && error.code === "hooks.dispatchBlocked")) throw error;
+        return this.finishBlockedTurn(params, bot, error);
+      }
+    }
+    if (signal.aborted) return this.finishBlockedTurn(params, bot);
+    if (params.sessionConfigPatch) {
+      try {
+        const channel = await this.applySessionConfig(params.channel.id, params.sessionConfigPatch, signal);
+        params = { ...params, channel };
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        return this.finishBlockedTurn(params, bot);
+      }
+    }
+    if (!isRemoteChannel && !explicitWorkspaceOverride && params.channel.type === "group") {
+      this.ensureGroupScaffold(params.channel.id);
+    }
+    if (createCwd) fs.mkdirSync(cwd, { recursive: true });
+    validatedModel.healBot?.();
+    if (params.onDispatchAllowed) params = { ...params, parentMessageId: params.onDispatchAllowed() };
 
     let botMessage = params.reservedReply ? this.startReservedReply(params.reservedReply) : this.insertMessage({
       channelId: params.channel.id,
@@ -3961,8 +4229,6 @@ export class CollabEngine implements HubBackendBridge {
       return fresh;
     };
 
-    const remoteHost = remoteCliHost(params.channel);
-    const isRemoteCli = Boolean(remoteHost);
     if (this.dataDir) {
       try {
         syncBotSkills(getBotDir(bot.id, this.dataDir));
@@ -3984,14 +4250,6 @@ export class CollabEngine implements HubBackendBridge {
       headers: { Authorization: `Bearer ${hubToken}` },
     };
 
-    const runtimeType = params.channel.session?.runtimeType ?? bot.runtimeType;
-    const existingSession = this.db
-      .prepare(
-        "SELECT external_session_id, cwd FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND runtime_type = ? AND status = 'active'"
-      )
-      .get(bot.id, params.channel.id, runtimeType) as { external_session_id: string; cwd: string } | undefined;
-
-    const appSettings = this.settingsStore?.getSettings();
     const globalMcps = this.settingsStore?.listEnabledMcpConfigs() ?? [];
     const mergedMcpMap = new Map<string, McpServerConfig>();
     mergedMcpMap.set(hubMcpServer.name, hubMcpServer);
@@ -4026,84 +4284,6 @@ export class CollabEngine implements HubBackendBridge {
         }
       }
     }
-    let cwd: string;
-    const isRemoteChannel = Boolean(params.channel.hostId);
-    const explicitWorkspaceOverride = params.workspaceRoot?.trim() || undefined;
-    if (isRemoteChannel) {
-      cwd = explicitWorkspaceOverride || existingSession?.cwd || params.channel.workspaceRoot;
-      if (!validRemoteCwd(cwd)) {
-        throw new CodedError("collab.invalidRemoteCwd", { cwd }, 400);
-      }
-      this.assertWorkspaceAvailable(cwd);
-    } else if (explicitWorkspaceOverride) {
-      cwd = explicitWorkspaceOverride;
-      this.assertWorkspaceAvailable(cwd);
-      if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
-        throw new CodedError("collab.cwdMissing", { cwd }, 404);
-      }
-    } else if (params.channel.type === "group") {
-      this.ensureGroupScaffold(params.channel.id);
-      const defaultGroupWs = this.dataDir
-        ? getGroupWorkspaceDir(params.channel.id, this.dataDir)
-        : process.cwd();
-      cwd = params.channel.workspaceRoot || defaultGroupWs;
-      this.assertWorkspaceAvailable(cwd);
-      fs.mkdirSync(cwd, { recursive: true });
-    } else {
-      const fallbackWorkspace = this.dataDir
-        ? getBotWorkspaceDir(bot.id, this.dataDir)
-        : process.cwd();
-      // A resumed native session keeps its original cwd (Claude indexes by cwd).
-      cwd =
-        existingSession?.cwd ||
-        params.channel.workspaceRoot ||
-        (params.channel.session && !params.channel.session.primary && this.dataDir
-          ? getBotDir(bot.id, this.dataDir)
-          : bot.workspaceRoot ||
-            expandHomePath(appSettings?.defaultWorkspaceRoot || "") ||
-            fallbackWorkspace);
-      this.assertWorkspaceAvailable(cwd);
-      if (cwd === fallbackWorkspace && this.dataDir) {
-        fs.mkdirSync(cwd, { recursive: true });
-      }
-    }
-    const workspacePath = isRemoteChannel ? path.posix : path;
-    const shouldReuseExistingSession = Boolean(
-      existingSession &&
-        (!explicitWorkspaceOverride || workspacePath.relative(existingSession.cwd, cwd) === "")
-    );
-    const shouldPersistRuntimeSession = !existingSession || shouldReuseExistingSession;
-    const historyLink = this.db.prepare(`SELECT provider_session_id, runtime_type, storage_home, canonical_cwd
-      FROM external_agent_session_links WHERE channel_id=?`).get(params.channel.id) as
-      { provider_session_id: string; runtime_type: string; storage_home: string; canonical_cwd: string } | undefined;
-    const activeTurn = this.activeTurns.get(JSON.stringify([params.channel.id, params.botId]));
-    if (activeTurn) activeTurn.cwd = cwd;
-
-    const baseRuntimeConfig = !remoteHost && bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
-    const binaryOverride = remoteHost ? undefined : appSettings?.runtimeBinaryOverrides?.[runtimeType];
-    const sessionModel = params.channel.session?.model;
-    const rawEffectiveModel = resolveEffectiveModel({
-      sessionModel,
-      botModel: baseRuntimeConfig.model,
-      runtimeType,
-      botRuntimeType: bot.runtimeType,
-      remoteCli: Boolean(remoteHost),
-    });
-    const validatedModel = this.resolveModelForExternalAccount({
-      bot,
-      channel: params.channel,
-      runtimeType,
-      sessionModel,
-      botModel: baseRuntimeConfig.model,
-      effectiveModel: rawEffectiveModel,
-      remoteHost: Boolean(remoteHost),
-      agentLocale: this.currentAgentLanguage(),
-    });
-    const effectiveModel = validatedModel.effectiveModel;
-    const rawEffort = validatedModel.notice
-      ? validatedModel.fallbackEffort ?? baseRuntimeConfig.reasoningEffort
-      : params.channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
-    const effectiveEffort = remoteHost ? rawEffort : this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
     const dispatchToken = params.channel.session?.primary ? crypto.randomBytes(32).toString("hex") : undefined;
     if (dispatchToken) this.dispatchTokens.set(dispatchToken, { botId: bot.id, channelId: params.channel.id, traceId: params.traceId, hopDepth: params.hopDepth, issuedAt: Date.now() });
     const effectiveRuntimeConfig = {
@@ -4380,8 +4560,8 @@ export class CollabEngine implements HubBackendBridge {
     let disallowedTools: string[] | undefined;
     let steerClosed = false;
     const prepareRemoteAttachments = async (attachments?: AttachmentRecord[]): Promise<AttachmentRecord[] | undefined> => {
-      if (!isRemoteCli || !attachments || attachments.length === 0) return attachments;
-      if (!this.sshGateway || !remoteHost) {
+      if (!remoteHost || !attachments || attachments.length === 0) return attachments;
+      if (!this.sshGateway) {
         throw new CodedError("collab.sshGatewayNotReady", undefined, 503);
       }
 
@@ -4549,7 +4729,7 @@ export class CollabEngine implements HubBackendBridge {
           }
           if (remoteExecMode === "remote-cli") {
             assertRemoteSelection(runtimeType, sessionModel);
-            remoteHealth = await this.runtimePool(params.channel);
+            remoteHealth = await this.runtimePool(params.channel, false, !params.subsessionTaskId);
             assertRemoteSelection(runtimeType, sessionModel, remoteHealth);
             effectiveRuntimeConfig.reasoningEffort = this.resolveRuntimeEffortForModel(
               runtimeType, sessionModel, rawEffort, remoteHealth
@@ -4684,7 +4864,7 @@ export class CollabEngine implements HubBackendBridge {
         if (!attachments || attachments.length === 0) return basePrompt;
         const attachmentLines = attachments.map((att) => {
           let resolvedAbs = att.path;
-          if (!isRemoteCli && !path.isAbsolute(att.path) && this.dataDir) {
+          if (!remoteHost && !path.isAbsolute(att.path) && this.dataDir) {
             if (att.scope === "workspace") {
               const wsRoot = this.resolveChannelPreviewWorkspaceRoot(params.channel, bot);
               resolvedAbs = path.resolve(wsRoot, att.path);
@@ -4737,6 +4917,9 @@ export class CollabEngine implements HubBackendBridge {
                   throw new CodedError("collab.turnEnded", undefined, 409);
                 }
                 const steeredAttachments = await prepareRemoteAttachments(steerInput.attachments);
+                if (steerClosed || signal.aborted) {
+                  throw new CodedError("collab.turnEnded", undefined, 409);
+                }
                 const steeredPrompt = formatPromptWithAttachments(
                   steerInput.content,
                   steeredAttachments
@@ -4780,6 +4963,7 @@ export class CollabEngine implements HubBackendBridge {
           this.activeRearviewRunIds.set(params.channel.id, rvId);
           this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "turn", false);
           this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "provider", false);
+          if (dispatchCheck) this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "hook", false);
           if (effectiveMcpServers.length > 1) {
             this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "mcp", false);
           }
@@ -6303,7 +6487,8 @@ export class CollabEngine implements HubBackendBridge {
         const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
         const status: BotDispatchTimelineBlock["status"] =
           target.status === "done" ? "completed" : target.status === "cancelled" ? "cancelled" : "error";
-        const errorText = describeMessageError(parseStoredMessageError(target.error_json), this.currentUiLocale());
+        const messageError = parseStoredMessageError(target.error_json);
+        const errorText = describeMessageError(messageError, this.currentUiLocale());
         const rawText = String(target.content || "") || (status === "completed" ? "" : errorText || target.status);
         const isProjectMode = Boolean(sent.sessionMode && sent.sessionMode !== "inline");
         const summaryText =
@@ -6361,6 +6546,7 @@ export class CollabEngine implements HubBackendBridge {
         const settled = this.settleBotDispatch(sent, {
           status,
           text: summaryText,
+          suppressCallback: messageError?.code === "hooks.dispatchBlocked",
           notificationDetail: status === "cancelled" ? "" : rawText,
           durationMs,
           targetMessageId: status === "completed" && !rawText.trim() ? undefined : row.target_message_id,
@@ -6424,6 +6610,7 @@ export class CollabEngine implements HubBackendBridge {
       gitSummary?: BotDispatchGitSummary;
       notificationDetail?: string;
       interrupted?: boolean;
+      suppressCallback?: boolean;
     }
   ): boolean {
     const {
@@ -6447,7 +6634,7 @@ export class CollabEngine implements HubBackendBridge {
       targetMessageId,
       ...(groupReceiptMessageId ? { groupReceiptMessageId } : {}),
     };
-    const notify = !sent.waitReply && sent.notifyOnComplete;
+    const notify = !outcome.suppressCallback && !sent.waitReply && sent.notifyOnComplete;
     const callbackLocale = this.currentAgentLanguage();
     const isCbEn = callbackLocale === "en-US";
     const callbackPayload = (() => {
@@ -6740,8 +6927,9 @@ export class CollabEngine implements HubBackendBridge {
       const targetFinished = target?.status === "done" || target?.status === "error" || target?.status === "cancelled";
       const status = target?.status === "done" ? "completed" : target?.status === "error" ? "error" : "cancelled";
       const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
+      const messageError = parseStoredMessageError(target?.error_json);
       const rawText = targetFinished
-        ? (String(target.content) || describeMessageError(parseStoredMessageError(target.error_json), this.currentUiLocale()) || "执行失败")
+        ? (String(target.content) || describeMessageError(messageError, this.currentUiLocale()) || "执行失败")
         : "服务重启，Bot 委派执行中断";
       const text =
         targetFinished && sent.sessionMode && sent.sessionMode !== "inline"
@@ -6751,7 +6939,8 @@ export class CollabEngine implements HubBackendBridge {
       this.settleBotDispatch(sent, {
         status,
         text,
-        notificationDetail: targetFinished ? String(target.content) || describeMessageError(parseStoredMessageError(target.error_json)) : "",
+        notificationDetail: targetFinished ? String(target.content) || describeMessageError(messageError, this.currentUiLocale()) : "",
+        suppressCallback: messageError?.code === "hooks.dispatchBlocked",
         interrupted: !targetFinished,
         durationMs: Number.isFinite(finishedAt) ? Math.max(0, finishedAt - row.started_at_ms) : undefined,
         targetMessageId: targetFinished ? row.target_message_id ?? undefined : undefined,
@@ -7206,6 +7395,7 @@ export class CollabEngine implements HubBackendBridge {
         status: "cancelled",
         text: cancelText,
         notificationDetail: "",
+        suppressCallback: !row.target_message_id,
         durationMs,
         channelId: groupId,
         groupReceiptMessageId,
@@ -7467,8 +7657,7 @@ export class CollabEngine implements HubBackendBridge {
         const wakePrompt = isSyncEn
           ? `[Manual execution session sync] "${bot?.name || botId}" updated results in project primary session "${session.name}" (channel_id="${session.id}", message_id="${botMsg.id}"), manually synced to this group by the user.\nLatest summary:\n<<<\n${summary}\n>>>\nReview or advance as needed; if no user-facing update is necessary, reply only ${NO_REPLY_TOKEN}.`
           : `[执行会话人工同步] 「${bot?.name || botId}」在项目主会话「${session.name}」（channel_id="${session.id}", message_id="${botMsg.id}"）中更新了最新结果，已由用户手动同步回本群。\n最新摘要：\n<<<\n${summary}\n>>>\n请按需验收或继续推进；若无需打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
-        const masterKey = JSON.stringify([group.id, masterId]);
-        const wakeState: { value: "pending" | "fulfilled" | "rejected" } = { value: "pending" };
+        const admission = createDispatchAdmission();
         const wakePromise = this.runBotTurn({
           botId: masterId,
           channel: group,
@@ -7476,24 +7665,17 @@ export class CollabEngine implements HubBackendBridge {
           hopDepth: 0,
           prompt: wakePrompt,
           parentMessageId: receiptMsg.id,
+          onDispatchAllowed: () => {
+            admission.allow();
+            return receiptMsg.id;
+          },
           sourceGateway: "api",
           silentReply: true,
         });
-        wakePromise.then(
-          () => {
-            wakeState.value = "fulfilled";
-          },
-          (err) => {
-            wakeState.value = "rejected";
-            console.error("Failed to wake group master after sync-to-group", err);
-          }
-        );
-        // Give synchronous validation failures a chance to surface before reporting success,
-        // without blocking the HTTP response on the whole master turn.
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        wokeMaster =
-          wakeState.value !== "rejected" &&
-          (wakeState.value === "fulfilled" || this.activeTurns.has(masterKey));
+        void wakePromise.catch(err => console.error("Failed to wake group master after sync-to-group", err));
+        const pendingAdmission = admission.wait(wakePromise);
+        if (pendingAdmission) await pendingAdmission.catch(() => {});
+        wokeMaster = admission.allowed;
       }
     }
 
@@ -7672,28 +7854,11 @@ export class CollabEngine implements HubBackendBridge {
     let originMessageId: string | null = null;
     let promptForTarget: string;
     let runPromise: Promise<BotTurnResult>;
+    const admission = createDispatchAdmission();
     try {
       if (params.itemId && this.workItemStore) this.workItemStore.linkDispatch(params.itemId, dispatchId);
-      const created = this.writeTimelineTransaction(() => {
-        const dispatchMsg = mirrorToChannel ? this.insertMessage({
-          channelId: channel.id,
-          traceId: ctx.traceId,
-          parentMessageId: null,
-          senderType: "bot",
-          senderBotId: ctx.botId,
-          targetBotId: target.id,
-          hopDepth: ctx.hopDepth,
-          content: `**@${target.name}** ${params.message}`,
-          thought: "",
-          toolCalls: [],
-          attachments: [],
-          status: "done",
-          sourceGateway: "api",
-        }, { publish: false }) : undefined;
-        if (!useProjectSessionMode) {
-          sent.targetMessageId = dispatchMsg?.id;
-        }
-        const originMessageId = appender?.messageId() ?? dispatchMsg?.id ?? null;
+      originMessageId = appender?.messageId() ?? null;
+      this.writeTimelineTransaction(() => {
         this.db.prepare(`INSERT INTO bot_dispatches
           (id, channel_id, from_bot_id, origin_message_id, started_at_ms, sent_json, callback_status,
            target_bot_id, target_channel_id, session_mode, workspace_root, worktree_branch, expected_write,
@@ -7716,20 +7881,7 @@ export class CollabEngine implements HubBackendBridge {
             params.message,
             params.itemId ?? null
           );
-        if (originMessageId) this.appendStoredBlock(originMessageId, sent);
-        return { dispatchMsg, originMessageId };
       });
-      dispatchMsg = created.dispatchMsg;
-      originMessageId = created.originMessageId;
-      this.notifyDispatchStarted({
-        id: dispatchId,
-        channelId: channel.id,
-        botId: target.id,
-        title: explicitTitle || params.message,
-        status: "started",
-      });
-      if (dispatchMsg) this.publishMessage(dispatchMsg.id === originMessageId ? { ...dispatchMsg, blocks: [sent] } : dispatchMsg);
-      if (originMessageId && originMessageId !== dispatchMsg?.id) this.publishStoredBlock(originMessageId, sent);
 
       const dispatchAgentLocale = this.currentAgentLanguage();
       const isDispatchEn = dispatchAgentLocale === "en-US";
@@ -7757,7 +7909,6 @@ export class CollabEngine implements HubBackendBridge {
           reusedExistingSession,
           locale: dispatchAgentLocale,
         });
-        this.emitDispatchProgress(dispatchId, executionChannel.id, target.id, "running", "已派发，正在启动…", true);
       } else {
         const itemHint = params.itemId
           ? isDispatchEn
@@ -7781,44 +7932,87 @@ export class CollabEngine implements HubBackendBridge {
           : `来自协作伙伴「${sender?.name || ctx.botId}」的委派任务（dispatch:${dispatchId}）${itemHint}${workspaceHint}：\n\n${params.message}${replyInstruction}`;
       }
 
-      let projectTaskMsgId: string | null = null;
-      if (useProjectSessionMode) {
-        const taskCardBlock: BotDispatchTimelineBlock = {
-          ...sent,
-          sourceGroupId: channel.id,
-          ...(originMessageId ? { originMessageId } : {}),
-        };
-        const taskCardMsg = this.insertMessage(
-          {
-            channelId: executionChannel.id,
-            traceId: `dsp_${dispatchId}`,
-            parentMessageId: null,
-            senderType: "user",
-            senderBotId: null,
-            targetBotId: target.id,
-            hopDepth: 0,
-            content: `[来自群聊「${channel.name}」的委派任务]（dispatch:${dispatchId}）\n\n${params.message}`,
-            thought: "",
-            toolCalls: [],
-            attachments: [],
-            status: "done",
-            sourceGateway: "api",
-          },
-          { publish: false }
-        );
-        this.appendStoredBlock(taskCardMsg.id, taskCardBlock);
-        this.publishMessage({ ...taskCardMsg, blocks: [taskCardBlock] });
-        projectTaskMsgId = taskCardMsg.id;
-        if (createdProjectSessionId) createdProjectTaskMsgId = taskCardMsg.id;
-      }
+      const onDispatchAllowed = () => {
+        if (mirrorToChannel) {
+          dispatchMsg = this.writeTimelineTransaction(() => {
+            const mirror = this.insertMessage({
+              channelId: channel.id,
+              traceId: ctx.traceId,
+              parentMessageId: null,
+              senderType: "bot",
+              senderBotId: ctx.botId,
+              targetBotId: target.id,
+              hopDepth: ctx.hopDepth,
+              content: `**@${target.name}** ${params.message}`,
+              thought: "",
+              toolCalls: [],
+              attachments: [],
+              status: "done",
+              sourceGateway: "api",
+            }, { publish: false });
+            if (!useProjectSessionMode) sent.targetMessageId = mirror.id;
+            originMessageId ??= mirror.id;
+            this.db.prepare("UPDATE bot_dispatches SET origin_message_id = ?, sent_json = ? WHERE id = ?")
+              .run(originMessageId, JSON.stringify(sent), dispatchId);
+            this.appendStoredBlock(originMessageId, sent);
+            return mirror;
+          });
+          this.publishMessage(dispatchMsg.id === originMessageId ? { ...dispatchMsg, blocks: [sent] } : dispatchMsg);
+        }
+        if (!dispatchMsg && originMessageId) this.appendStoredBlock(originMessageId, sent);
+        if (originMessageId && originMessageId !== dispatchMsg?.id) this.publishStoredBlock(originMessageId, sent);
+        let parentMessageId = dispatchMsg?.id ?? null;
+        if (useProjectSessionMode) {
+          const taskCardBlock: BotDispatchTimelineBlock = {
+            ...sent,
+            sourceGroupId: channel.id,
+            ...(originMessageId ? { originMessageId } : {}),
+          };
+          const taskCardMsg = this.insertMessage(
+            {
+              channelId: executionChannel.id,
+              traceId: `dsp_${dispatchId}`,
+              parentMessageId: null,
+              senderType: "user",
+              senderBotId: null,
+              targetBotId: target.id,
+              hopDepth: 0,
+              content: `[来自群聊「${channel.name}」的委派任务]（dispatch:${dispatchId}）\n\n${params.message}`,
+              thought: "",
+              toolCalls: [],
+              attachments: [],
+              status: "done",
+              sourceGateway: "api",
+            },
+            { publish: false }
+          );
+          this.appendStoredBlock(taskCardMsg.id, taskCardBlock);
+          this.publishMessage({ ...taskCardMsg, blocks: [taskCardBlock] });
+          parentMessageId = taskCardMsg.id;
+          if (createdProjectSessionId) createdProjectTaskMsgId = taskCardMsg.id;
+          this.emitDispatchProgress(dispatchId, executionChannel.id, target.id, "running",
+            isDispatchEn ? "Dispatched, starting…" : "已派发，正在启动…", true);
+        }
+        this.notifyDispatchStarted({
+          id: dispatchId,
+          channelId: channel.id,
+          botId: target.id,
+          title: explicitTitle || params.message,
+          status: "started",
+        });
+        admission.allow();
+        return parentMessageId;
+      };
 
+      const launchImmediately = !this.mayCheckDispatchBefore();
       runPromise = this.runBotTurn({
         botId: target.id,
         channel: executionChannel,
         traceId: useProjectSessionMode ? `dsp_${dispatchId}` : ctx.traceId,
         hopDepth: nextHop,
         prompt: promptForTarget,
-        parentMessageId: useProjectSessionMode ? projectTaskMsgId : (dispatchMsg?.id ?? null),
+        parentMessageId: launchImmediately ? onDispatchAllowed() : null,
+        onDispatchAllowed: launchImmediately ? undefined : onDispatchAllowed,
         dispatchId,
         workspaceRoot: useProjectSessionMode ? effectiveWorkspaceRoot : explicitWorkspaceRoot,
       });
@@ -7841,6 +8035,7 @@ export class CollabEngine implements HubBackendBridge {
         result.message.status === "done" ? "completed" : result.message.status === "cancelled" ? "cancelled" : "error";
       const rawText = result.finalText || (result.message.status === "done" ? "" : result.message.status);
       const fullText = rawText;
+      const suppressCallback = !admission.allowed;
 
       if (useProjectSessionMode) {
         const summaryText = status === "completed" ? (extractGroupResultSummary(rawText) || rawText) : rawText;
@@ -7893,6 +8088,7 @@ export class CollabEngine implements HubBackendBridge {
             status,
             text: summaryText,
             notificationDetail: result.finalText,
+            suppressCallback,
             durationMs,
             targetMessageId: result.suppressed ? undefined : result.message.id,
             channelId: channel.id,
@@ -7921,6 +8117,7 @@ export class CollabEngine implements HubBackendBridge {
             status,
             text: rawText,
             notificationDetail: result.finalText,
+            suppressCallback,
             durationMs,
             targetMessageId: result.suppressed ? undefined : result.message.id,
             channelId: channel.id,
@@ -7940,6 +8137,7 @@ export class CollabEngine implements HubBackendBridge {
         this.settleBotDispatch(sent, {
           status,
           text: errText,
+          suppressCallback: !admission.allowed,
           notificationDetail: status === "timeout" ? "" : errText,
           durationMs: Math.max(0, Date.now() - startTime),
           channelId: channel.id,
@@ -7961,7 +8159,15 @@ export class CollabEngine implements HubBackendBridge {
       }
     };
 
-    if (!params.waitReply) {
+    let prelaunchResult: BotTurnResult | void;
+    try {
+      const pendingAdmission = admission.wait(runPromise);
+      prelaunchResult = pendingAdmission ? await pendingAdmission : undefined;
+    } catch (error) {
+      settleError(error);
+      throw error;
+    }
+    if (!params.waitReply && admission.allowed) {
       void runPromise
         .then((res) => finalizeProjectResult(res), settleError)
         .catch((error) => console.error("Failed to persist Bot dispatch outcome", error));
@@ -7987,7 +8193,7 @@ export class CollabEngine implements HubBackendBridge {
     const timeoutMs = Math.max(10_000, params.timeoutSec * 1000);
     let result: BotTurnResult;
     try {
-      result = await waitForCollaborationResult(runPromise, timeoutMs, `等待 ${target.name} 回复超时`);
+      result = prelaunchResult ?? await waitForCollaborationResult(runPromise, timeoutMs, `等待 ${target.name} 回复超时`);
     } catch (error) {
       settleError(error);
       throw error;
@@ -8010,6 +8216,7 @@ export class CollabEngine implements HubBackendBridge {
       // Project sessions receive the complete final text; the short summary is only
       // used for the group receipt / async callback payload.
       reply_text: useProjectSessionMode ? fullText : summaryText,
+      ...(result.message.error?.code === "hooks.dispatchBlocked" ? { code: "hooks.dispatchBlocked", error: result.finalText } : {}),
       duration_ms: durationMs,
     };
   }
@@ -8249,7 +8456,8 @@ export class CollabEngine implements HubBackendBridge {
     try {
       const result = await this.runBotTurn({ botId, channel: parent, traceId, hopDepth: 0, parentMessageId: null, sourceGateway: "api", prompt, silentReply: true });
       delivered = result.message.status === "done";
-      paused = Boolean(result.emptyReply) || result.message.status === "cancelled" || (!delivered && result.message.toolCalls.length > 0);
+      paused = Boolean(result.emptyReply) || result.message.status === "cancelled" ||
+        result.message.error?.code === "hooks.dispatchBlocked" || (!delivered && result.message.toolCalls.length > 0);
     } finally {
       if (!this.deliveryStopped) {
         this.db.prepare("UPDATE subsession_tasks SET delivery = ? WHERE wake_trace_id = ? AND delivery = 'sending'")
@@ -8362,11 +8570,14 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
-  private async runtimePool(channel?: ChannelRecord | null, refresh = false) {
+  private async runtimePool(channel?: ChannelRecord | null, refresh = false, includeVersions = true) {
     const hostId = remoteCliHost(channel);
     if (!hostId) return this.runtimeManager.getCachedHealth();
     if (!this.sshGateway) throw new CodedError("collab.sshProbeNotReady", undefined, 503);
-    return (await this.sshGateway.probeRuntimes(hostId, refresh)).runtimes;
+    const result = includeVersions
+      ? await this.sshGateway.probeRuntimes(hostId, refresh)
+      : await this.sshGateway.probeRuntimes(hostId, refresh, false);
+    return result.runtimes;
   }
 
   async dispatchSubsession(
@@ -8407,7 +8618,8 @@ export class CollabEngine implements HubBackendBridge {
       : "codex-app";
     const appSettings = this.settingsStore?.getSettings();
     const remote = remoteCliHost(callerChannel);
-    const pool = await this.runtimePool(callerChannel);
+    // Discover the host's catalog without spawning an agent before the dispatch hook.
+    const pool = await this.runtimePool(callerChannel, false, false);
     const cachedRuntimes = pool
       .filter((r) => r.available && isInteractiveRuntime(r.type));
     const primaryBaseline = {
@@ -8422,6 +8634,7 @@ export class CollabEngine implements HubBackendBridge {
     };
     let targetChannel: ChannelRecord;
     let effectiveRuntime: InteractiveRuntimeType;
+    let sessionConfigPatch: UpdateSessionConfigInput | undefined;
     let resolvedProfile: SubsessionProfile | undefined;
     let resolvedSelectionReason: string | undefined;
     let routingNote: string | undefined;
@@ -8471,7 +8684,6 @@ export class CollabEngine implements HubBackendBridge {
       if (project && workspacePath.relative(existing.workspaceRoot, project) !== "") {
         throw new CodedError("collab.subsessionBoundOtherDir", { bound: existing.workspaceRoot, target: project }, 409);
       }
-      const reusePolicy = clampApprovalPolicy(params.approvalPolicy ?? existing.session.approvalPolicy, callerChannel.session.approvalPolicy);
       const resolved = resolveSubsessionDispatchConfig({
         profile: params.profile,
         runtimeType: params.runtimeType,
@@ -8503,19 +8715,17 @@ export class CollabEngine implements HubBackendBridge {
       const runtimeChanged = resolved.runtimeType !== existing.session.runtimeType;
       const modelChanged = resolved.model !== existing.session.model;
       const effortChanged = resolved.reasoningEffort !== existing.session.reasoningEffort;
+      const reusePolicy = clampApprovalPolicy(params.approvalPolicy ?? existing.session.approvalPolicy, callerChannel.session.approvalPolicy);
       if (runtimeChanged || modelChanged || effortChanged || reusePolicy !== existing.session.approvalPolicy) {
-        targetChannel = await this.updateSessionConfig(existing.id, {
+        sessionConfigPatch = {
           runtimeType: resolved.runtimeType,
           model: resolved.model ?? null,
           reasoningEffort: resolved.reasoningEffort ?? null,
           approvalPolicy: reusePolicy,
-        });
-      } else {
-        targetChannel = existing;
+        };
       }
-      effectiveRuntime = isInteractiveRuntime(targetChannel.session?.runtimeType)
-        ? targetChannel.session!.runtimeType as InteractiveRuntimeType
-        : "codex-app";
+      targetChannel = existing;
+      effectiveRuntime = resolved.runtimeType;
     } else {
       const resolved = resolveSubsessionDispatchConfig({
         profile: params.profile,
@@ -8567,50 +8777,56 @@ export class CollabEngine implements HubBackendBridge {
     this.db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(subTraceId, callerChannel.id, targetChannel.id, params.title,
         params.notifyOnComplete ? "pending" : "off", appender?.messageId() ?? ctx.traceId, taskCreatedAt, taskCreatedAt);
-    this.notifyDispatchStarted({
-      id: subTraceId,
-      channelId: callerChannel.id,
-      botId: bot.id,
-      title: params.title,
-      status: "started",
-    });
-    this.publishTaskChannels(targetChannel.id, callerChannel.id);
     this.traceTurnCounts.set(subTraceId, 0);
+    const admission = createDispatchAdmission();
+    const onDispatchAllowed = () => {
+      targetChannel = this.getChannel(targetChannel.id) ?? targetChannel;
+      this.publishTaskChannels(targetChannel.id, callerChannel.id);
 
-    const messageId = appender?.messageId();
-    if (messageId) {
-      const block: SubsessionTimelineBlock = {
-        type: "subsession",
-        kind: params.sessionId ? "reused" : "dispatched",
-        sessionId: targetChannel.id,
-        taskId: subTraceId,
+      const messageId = appender?.messageId();
+      if (messageId) {
+        const block: SubsessionTimelineBlock = {
+          type: "subsession",
+          kind: params.sessionId ? "reused" : "dispatched",
+          sessionId: targetChannel.id,
+          taskId: subTraceId,
+          title: params.title,
+          runtimeType: effectiveRuntime,
+          model: targetChannel.session?.model,
+          reasoningEffort: targetChannel.session?.reasoningEffort,
+          ...(resolvedProfile ? { profile: resolvedProfile } : {}),
+          ...(resolvedSelectionReason ? { selectionReason: resolvedSelectionReason } : {}),
+          ...(routingNote ? { routingNote } : {}),
+          summary: summarizeSubsessionText(params.task),
+        };
+        if (this.appendStoredBlock(messageId, block)) this.publishStoredBlock(messageId, block);
+      }
+
+      const taskMessage = this.insertMessage({
+        channelId: targetChannel.id,
+        traceId: subTraceId,
+        parentMessageId: null,
+        senderType: "user",
+        senderBotId: null,
+        targetBotId: ctx.botId,
+        hopDepth: 0,
+        content: `[主会话派发任务] ${params.title}\n\n${params.task}`,
+        thought: "",
+        toolCalls: [],
+        attachments: [],
+        status: "done",
+        sourceGateway: "api",
+      });
+      this.notifyDispatchStarted({
+        id: subTraceId,
+        channelId: callerChannel.id,
+        botId: bot.id,
         title: params.title,
-        runtimeType: effectiveRuntime,
-        model: targetChannel.session?.model,
-        reasoningEffort: targetChannel.session?.reasoningEffort,
-        ...(resolvedProfile ? { profile: resolvedProfile } : {}),
-        ...(resolvedSelectionReason ? { selectionReason: resolvedSelectionReason } : {}),
-        ...(routingNote ? { routingNote } : {}),
-        summary: summarizeSubsessionText(params.task),
-      };
-      if (this.appendStoredBlock(messageId, block)) this.publishStoredBlock(messageId, block);
-    }
-
-    const taskMsg = this.insertMessage({
-      channelId: targetChannel.id,
-      traceId: subTraceId,
-      parentMessageId: null,
-      senderType: "user",
-      senderBotId: null,
-      targetBotId: ctx.botId,
-      hopDepth: 0,
-      content: `[主会话派发任务] ${params.title}\n\n${params.task}`,
-      thought: "",
-      toolCalls: [],
-      attachments: [],
-      status: "done",
-      sourceGateway: "api",
-    });
+        status: "started",
+      });
+      admission.allow();
+      return taskMessage.id;
+    };
 
     const workerPrompt =
       this.currentAgentLanguage() === "en-US"
@@ -8626,13 +8842,16 @@ export class CollabEngine implements HubBackendBridge {
           `执行要求：围绕派发目标完成任务，在最终回复中说明结果、产出和验证情况。若已确认某个问题妨碍任务目标达成，用 report_subsession_blocker 提前报告一次，说明受影响的目标、依据和仍可推进的部分；可自行恢复的工具错误按正常流程处理。`;
 
     const startedAt = Date.now();
+    const launchImmediately = !sessionConfigPatch && !this.mayCheckDispatchBefore();
     const runPromise = this.runBotTurn({
       botId: ctx.botId,
       channel: targetChannel,
       traceId: subTraceId,
       hopDepth: 1,
       prompt: workerPrompt,
-      parentMessageId: taskMsg.id,
+      parentMessageId: launchImmediately ? onDispatchAllowed() : null,
+      onDispatchAllowed: launchImmediately ? undefined : onDispatchAllowed,
+      sessionConfigPatch,
       subsessionTaskId: subTraceId,
       sourceGateway: "api",
     });
@@ -8652,12 +8871,18 @@ export class CollabEngine implements HubBackendBridge {
     void runPromise.then(
       res => this.finishTask(subTraceId, res.message.status, res.finalText),
       err => {
-        if (!remote) this.recordRuntimeFailure(effectiveRuntime, String(err));
+        if (!admission.allowed) {
+          this.db.prepare("UPDATE subsession_tasks SET delivery = 'off' WHERE id = ? AND delivery = 'pending'").run(subTraceId);
+        } else if (!remote) {
+          this.recordRuntimeFailure(effectiveRuntime, String(err));
+        }
         this.finishTask(subTraceId, "error", String(err));
       },
     ).catch(err => console.error("Failed to persist subtask result", err));
 
-    if (!params.waitResult) {
+    const pendingAdmission = admission.wait(runPromise);
+    const prelaunchResult = pendingAdmission ? await pendingAdmission : undefined;
+    if (!params.waitResult && admission.allowed) {
       return {
         status: "dispatched",
         task_id: subTraceId,
@@ -8676,7 +8901,7 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     const timeoutMs = Math.max(15_000, params.timeoutSec * 1000);
-    const result = await waitForCollaborationResult(runPromise, timeoutMs, `等待分会话「${targetChannel.name}」完成超时`);
+    const result = prelaunchResult ?? await waitForCollaborationResult(runPromise, timeoutMs, `等待分会话「${targetChannel.name}」完成超时`);
     const task = this.getSubsessionTask(subTraceId);
     if (task && task.state !== "running") this.recordSubsessionReport(task, true, appender);
     const durationMs = Math.max(0, Date.now() - startedAt);
@@ -8694,6 +8919,7 @@ export class CollabEngine implements HubBackendBridge {
       approval_policy: targetChannel.session?.approvalPolicy ?? null,
       message_id: result.message.id,
       reply_text: result.finalText,
+      ...(result.message.error?.code === "hooks.dispatchBlocked" ? { code: "hooks.dispatchBlocked", error: result.finalText } : {}),
       duration_ms: durationMs,
     };
   }

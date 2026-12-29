@@ -300,7 +300,7 @@ export interface RemoteRuntimesProbeResult {
   capabilities: RemoteHostCapabilities;
 }
 
-export function buildRemoteProbeScript(shellEnv?: RemoteShellEnv): string {
+export function buildRemoteProbeScript(shellEnv?: RemoteShellEnv, includeVersions = true): string {
   const assignments = remoteEnvAssignments(shellEnv);
   const envPrefix = assignments.length ? `env ${assignments.join(" ")} ` : "";
   return [
@@ -313,9 +313,12 @@ export function buildRemoteProbeScript(shellEnv?: RemoteShellEnv): string {
     '    v=""',
     '    case "$bin" in claude|codex|pi)',
     '      set -- "$@" "$bin"',
-    '      if command -v timeout >/dev/null 2>&1; then',
-    '        v=$(timeout -k 1 1 "$p" --version 2>/dev/null | head -c 512 | grep -Eo "[0-9]+[.][0-9]+[.][0-9]+" | head -n 1)',
-    '      fi ;;',
+    ...(includeVersions ? [
+      '      if command -v timeout >/dev/null 2>&1; then',
+      '        v=$(timeout -k 1 1 "$p" --version 2>/dev/null | head -c 512 | grep -Eo "[0-9]+[.][0-9]+[.][0-9]+" | head -n 1)',
+      '      fi',
+    ] : []),
+    '      ;;',
     '    esac',
     '    printf "BIN=%s\\t%s\\t%s\\n" "$bin" "$p" "$v"',
     '  fi',
@@ -486,7 +489,8 @@ export function probeRemoteRuntimes(
   client: Client,
   signal: AbortSignal,
   timeoutMs = 15_000,
-  shellEnv?: RemoteShellEnv
+  shellEnv?: RemoteShellEnv,
+  includeVersions = true
 ): Promise<RemoteRuntimesProbeResult> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new SshError("channel", "远程连接已断开"));
@@ -513,7 +517,7 @@ export function probeRemoteRuntimes(
     signal.addEventListener("abort", onAbort, { once: true });
 
     try {
-      client.exec(buildRemoteProbeScript(shellEnv), (err, stream) => {
+      client.exec(buildRemoteProbeScript(shellEnv, includeVersions), (err, stream) => {
         if (err || !stream) {
           return finish(new SshError("channel", err?.message || "无法探测远程主机环境"));
         }
