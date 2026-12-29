@@ -1,4 +1,5 @@
 import { dtCurrent } from "../desktop-locale.js";
+import type { BrowserTakeoverSignal } from "@haoagent/shared";
 import type { AxNodeRef } from "./cdp-session.js";
 
 export const MASKED_PASSWORD_VALUE = "••••••••";
@@ -195,6 +196,68 @@ export function computeSnapshotDelta(prevText: string, nextText: string, maxLine
     out.push(`... (${added.length} added, ${removed.length} removed)`);
   }
   return out.length > 0 ? out.join("\n") : "unchanged";
+}
+
+/**
+ * Strictly READ-ONLY detector for human-takeover challenges (CAPTCHA, 2FA/QR,
+ * login walls, payment checkouts). Never clicks, solves, or bypasses challenges.
+ */
+export function detectTakeoverSignal(
+  url: string,
+  title: string,
+  snapshotText: string,
+  hasPasswordField: boolean,
+  domSignals?: { hasCaptchaWidget?: boolean; hasPaymentForm?: boolean }
+): BrowserTakeoverSignal | null {
+  const head = `${url}\n${title}`.toLowerCase();
+  const body = snapshotText.slice(0, 4000);
+  const combined = `${head}\n${body}`;
+
+  // 1. Human verification / CAPTCHA challenges (highest priority)
+  if (
+    domSignals?.hasCaptchaWidget ||
+    /just a moment\.{0,3}|verify you are human|checking your browser|cf-turnstile|challenges\.cloudflare\.com|recaptcha|hcaptcha|geetest|captcha|人机验证|安全验证|请完成验证|滑动验证|拖动滑块/i.test(
+      combined
+    )
+  ) {
+    return {
+      kind: "captcha",
+      message: dtCurrent("browser.takeoverCaptcha"),
+    };
+  }
+
+  // 2. Two-factor authentication / QR code sign-in
+  if (
+    /two[- ]factor|2fa|verification code|authenticator|one[- ]time password|\botp\b|security code|扫码登录|扫描二维码|双因素|短信验证码|动态口令|邮箱验证码/i.test(
+      combined
+    )
+  ) {
+    return {
+      kind: "two_factor",
+      message: dtCurrent("browser.takeoverTwoFactor"),
+    };
+  }
+
+  // 3. Payment / checkout confirmation
+  if (
+    domSignals?.hasPaymentForm ||
+    /checkout\.stripe\.com|paypal\.com\/checkout|alipay\.com|wx\.tenpay\.com|收银台|确认付款|立即支付|complete purchase|payment method|billing address|card number|cvv|银行卡号/i.test(
+      combined
+    )
+  ) {
+    return {
+      kind: "payment",
+      message: dtCurrent("browser.takeoverPayment"),
+    };
+  }
+
+  // 4. Login wall (reuse existing heuristic)
+  const authNotice = detectAuthNotice(url, title, snapshotText, hasPasswordField);
+  if (authNotice) {
+    return { kind: "login", message: authNotice };
+  }
+
+  return null;
 }
 
 export function detectAuthNotice(url: string, title: string, snapshotText: string, hasPasswordField: boolean): string | null {

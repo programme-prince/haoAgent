@@ -6,6 +6,7 @@ import {
   app,
   dialog,
   ipcMain,
+  safeStorage,
   session,
   shell,
   systemPreferences,
@@ -13,9 +14,50 @@ import {
   type BrowserWindow,
   type Rectangle,
 } from "electron";
-import type { BrowserAgentOpPayload } from "@haoagent/shared";
+import type {
+  BrowserAgentOpPayload,
+  BrowserDownloadPreferences,
+  BrowserProxyRuleConfig,
+  BrowserSecurityGuardConfig,
+} from "@haoagent/shared";
 import { executeBrowserAgentOp, fillCredentialsViaCdp } from "./browser/action-executor.js";
 import { disposeCdpSession } from "./browser/cdp-session.js";
+import {
+  approveDownload,
+  attachDownloadManager,
+  cancelDownload,
+  clearCompletedDownloads,
+  configureDownloadManagerPaths,
+  denyDownload,
+  getDownloadRecord,
+  listDownloads,
+  pauseDownload,
+  registerGuestChannelForDownloads,
+  resumeDownload,
+  setDownloadDangerGuardListener,
+  setDownloadPreferences,
+  setDownloadUpdateListener,
+  DANGEROUS_DOWNLOAD_EXTENSIONS,
+} from "./browser/download-manager.js";
+import { executeHeadlessBrowserOp } from "./browser/headless-guest-pool.js";
+import {
+  ProxyCredentialVault,
+  applyProxyToSession,
+  handleProxyLoginChallenge,
+  registerManagedProxySession,
+  runProxyConnectivityTest,
+  setActiveProxyState,
+  setProxyAuthFailedListener,
+  setProxyCredentialVault,
+} from "./browser/proxy-manager.js";
+import {
+  allowSessionOrigin,
+  attachSecurityGuard,
+  clearSecurityBlockEvents,
+  listSecurityBlockEvents,
+  setSecurityBlockListener,
+  updateSecurityGuardConfig,
+} from "./browser/security-guard.js";
 import { registerBrowserImportIpc } from "./browser-import/ipc.js";
 import { matchPasswordsForOrigin, unsealPasswordEntry } from "./browser-import/password-vault.js";
 
@@ -261,10 +303,72 @@ export function buildStandardBrowserUserAgent(rawUa: string): string {
     .trim();
 }
 
+/**
+ * Remove the `"Electron"` brand entry from `Sec-CH-UA` / `Sec-CH-UA-Full-Version-List`
+ * client hint headers so HTTP headers stay consistent with clean User-Agent mode.
+ */
+export function stripElectronFromClientHints(rawHeader: string): string {
+  if (!rawHeader) return rawHeader;
+  const entries = rawHeader
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part && !/^"?Electron"?\s*;/i.test(part));
+  return entries.join(", ");
+}
+
 let webContentsGuardRegistered = false;
+let proxyLoginHookRegistered = false;
+let proxyVaultInstance: ProxyCredentialVault | null = null;
 const configuredUaSessions = new WeakSet<Electron.Session>();
+const configuredChUaSessions = new WeakSet<Electron.Session>();
 const configuredPermSessions = new WeakSet<Electron.Session>();
 const sessionPartitionMap = new WeakMap<Electron.Session, string>();
+const trackedManagedPartitions = new Set<string>([DEFAULT_BROWSER_PARTITION]);
+const previewGuestIds = new Set<number>();
+
+function ensureProxyVault(): ProxyCredentialVault {
+  if (!proxyVaultInstance) {
+    const vaultPath = path.join(app.getPath("userData"), "browser-proxy-vault.json");
+    proxyVaultInstance = new ProxyCredentialVault(vaultPath, safeStorage);
+    setProxyCredentialVault(proxyVaultInstance);
+  }
+  return proxyVaultInstance;
+}
+
+function attachClientHintsCleaner(ses: Electron.Session): void {
+  if (configuredChUaSessions.has(ses)) return;
+  configuredChUaSessions.add(ses);
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const headers = details.requestHeaders;
+    if (activeBrowserIdentityMode === "clean" && headers) {
+      for (const key of Object.keys(headers)) {
+        const lower = key.toLowerCase();
+        if (lower === "sec-ch-ua" || lower === "sec-ch-ua-full-version-list") {
+          const val = headers[key];
+          if (typeof val === "string") {
+            const cleaned = stripElectronFromClientHints(val);
+            if (cleaned) headers[key] = cleaned;
+            else delete headers[key];
+          }
+        }
+      }
+    }
+    callback({ requestHeaders: headers });
+  });
+}
+
+function ensureManagedSessionGuards(ses: Electron.Session, partition: string): void {
+  trackedManagedPartitions.add(partition);
+  sessionPartitionMap.set(ses, partition);
+  registerManagedProxySession(ses, partition);
+  attachPermissionHandler(ses);
+  attachSecurityGuard(ses, partition, {
+    isPreviewGuest: (wcId) => Boolean(wcId && previewGuestIds.has(wcId)),
+  });
+  attachDownloadManager(ses, partition);
+  attachClientHintsCleaner(ses);
+  void applyProxyToSession(ses, partition).catch(() => {});
+}
 let activeBrowserIdentityMode: "clean" | "native" = "clean";
 let activeRequireBiometric = false;
 let activeExtensionsEnabled = false;
@@ -342,7 +446,7 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     // Remember which partition each guest session belongs to so permission
     // rules can be scoped per profile (Electron sessions carry no partition label).
     // session.fromPartition returns the same Session instance the guest will use.
-    sessionPartitionMap.set(
+    ensureManagedSessionGuards(
       session.fromPartition(webPreferences.partition),
       webPreferences.partition
     );
@@ -351,6 +455,58 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       event.preventDefault();
     }
   });
+
+  // Configure download paths once and wire live events to this window
+  configureDownloadManagerPaths({
+    userDownloadsDir: app.getPath("downloads"),
+    appDataDir: app.getPath("userData"),
+    showSaveDialog: async (opts) => {
+      const pick = await dialog.showSaveDialog(win, {
+        defaultPath: opts.defaultPath,
+      });
+      return pick.canceled || !pick.filePath ? null : pick.filePath;
+    },
+  });
+  ensureProxyVault();
+
+  setDownloadUpdateListener((record) => {
+    if (!win.isDestroyed()) {
+      win.webContents.send("haoagent:browser-download-updated", record);
+    }
+  });
+  setDownloadDangerGuardListener((record) => {
+    if (!win.isDestroyed()) {
+      win.webContents.send("haoagent:browser-download-updated", record);
+    }
+  });
+  setSecurityBlockListener((event) => {
+    if (!win.isDestroyed()) {
+      win.webContents.send("haoagent:browser-security-block", event);
+    }
+  });
+  setProxyAuthFailedListener((event) => {
+    if (!win.isDestroyed()) {
+      win.webContents.send("haoagent:browser-proxy-auth-failed", event);
+    }
+  });
+
+  if (!proxyLoginHookRegistered) {
+    proxyLoginHookRegistered = true;
+    app.on("login", (event, wc, _details, authInfo, callback) => {
+      const res = handleProxyLoginChallenge({
+        sessionObj: wc.session,
+        authInfo: {
+          isProxy: Boolean(authInfo?.isProxy),
+          host: String(authInfo?.host || ""),
+          port: Number(authInfo?.port || 0),
+        },
+        callback,
+      });
+      if (res.preventedDefault) {
+        event.preventDefault();
+      }
+    });
+  }
 
   if (!webContentsGuardRegistered) {
     webContentsGuardRegistered = true;
@@ -379,7 +535,8 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       if (contents.getType() !== "webview") return;
       // Strip Electron/app tokens in clean identity mode so embedded tabs report standard Chromium UA.
       const guestSession = contents.session;
-      attachPermissionHandler(guestSession);
+      const partition = sessionPartitionMap.get(guestSession) || DEFAULT_BROWSER_PARTITION;
+      ensureManagedSessionGuards(guestSession, partition);
       if (activeBrowserIdentityMode === "clean") {
         if (!configuredUaSessions.has(guestSession)) {
           configuredUaSessions.add(guestSession);
@@ -720,4 +877,266 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
 
   // Phase 3: Local browser data import IPC handlers
   registerBrowserImportIpc(win, verifySender);
+
+  // Module B: Native Proxy Manager IPC
+  win.webContents.ipc.handle(
+    "haoagent:browser-proxy-sync",
+    async (
+      event,
+      payload: {
+        global?: BrowserProxyRuleConfig;
+        overrides?: Record<string, BrowserProxyRuleConfig>;
+        remoteSocksPorts?: Record<string, number>;
+      } | undefined
+    ) => {
+      verifySender(event);
+      if (!payload?.global) return { ok: false, appliedPartitions: [] };
+      const overrides = payload.overrides && typeof payload.overrides === "object" ? payload.overrides : {};
+      setActiveProxyState({
+        global: payload.global,
+        overrides,
+        remoteSocksPorts: payload.remoteSocksPorts,
+      });
+      const partitions = new Set<string>([...trackedManagedPartitions, ...Object.keys(overrides)]);
+      const applied: string[] = [];
+      for (const partition of partitions) {
+        const safePartition = sanitizeWebviewPartition(partition);
+        const ses = session.fromPartition(safePartition);
+        const res = await applyProxyToSession(ses, safePartition).catch(() => ({ ok: false }));
+        if (res.ok) applied.push(safePartition);
+      }
+      return { ok: true, appliedPartitions: applied };
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-proxy-set-password",
+    async (event, payload: { partition?: unknown; password?: unknown } | undefined) => {
+      verifySender(event);
+      const safePartition = sanitizeWebviewPartition(payload?.partition);
+      const password = typeof payload?.password === "string" ? payload.password : "";
+      if (!password) return { ok: false, hasSecret: ensureProxyVault().hasSecret(safePartition) };
+      ensureProxyVault().setPassword(safePartition, password);
+      return { ok: true, hasSecret: true };
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-proxy-clear-password",
+    async (event, partitionRaw: unknown) => {
+      verifySender(event);
+      const safePartition = sanitizeWebviewPartition(partitionRaw);
+      ensureProxyVault().deletePassword(safePartition);
+      return { ok: true };
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-proxy-secret-status",
+    async (event, partitionsRaw: unknown) => {
+      verifySender(event);
+      const vault = ensureProxyVault();
+      const out: Record<string, boolean> = {};
+      if (Array.isArray(partitionsRaw)) {
+        for (const p of partitionsRaw) {
+          if (typeof p === "string" && p.trim()) {
+            out[p] = vault.hasSecret(sanitizeWebviewPartition(p));
+          }
+        }
+      }
+      return out;
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-proxy-test",
+    async (
+      event,
+      payload: {
+        config?: BrowserProxyRuleConfig;
+        partition?: string;
+        passwordOverride?: string;
+        testUrl?: string;
+      } | undefined
+    ) => {
+      verifySender(event);
+      if (!payload?.config) {
+        return { ok: false, resolvedProxy: "", latencyMs: 0, error: "Invalid proxy config" };
+      }
+      return runProxyConnectivityTest({
+        config: payload.config,
+        testUrl: payload.testUrl,
+        createSession: (part) => session.fromPartition(part, { cache: false }),
+        fetchImpl: async (url, init) => {
+          const targetSes = init.session as Electron.Session;
+          const resp = await targetSes.fetch(url, {
+            method: init.method,
+            signal: init.signal,
+          });
+          return { status: resp.status, ok: resp.ok };
+        },
+      });
+    }
+  );
+
+  // Module E: Security Access Guard IPC
+  win.webContents.ipc.handle(
+    "haoagent:browser-security-sync",
+    async (
+      event,
+      payload: {
+        guard?: Partial<BrowserSecurityGuardConfig>;
+        protectedPorts?: number[];
+        daemonPort?: number;
+        relayPort?: number;
+      } | undefined
+    ) => {
+      verifySender(event);
+      if (payload) {
+        updateSecurityGuardConfig(payload);
+      }
+      return { ok: true };
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-security-blocks-list",
+    async (event, partitionRaw: unknown) => {
+      verifySender(event);
+      return listSecurityBlockEvents(typeof partitionRaw === "string" ? partitionRaw : undefined);
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-security-blocks-clear",
+    async (event, partitionRaw: unknown) => {
+      verifySender(event);
+      clearSecurityBlockEvents(typeof partitionRaw === "string" ? partitionRaw : undefined);
+      return { ok: true };
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-security-allow-origin",
+    async (event, payload: { partition?: unknown; origin?: unknown } | undefined) => {
+      verifySender(event);
+      const safePartition = sanitizeWebviewPartition(payload?.partition);
+      const ok = typeof payload?.origin === "string" ? allowSessionOrigin(safePartition, payload.origin) : false;
+      return { ok };
+    }
+  );
+
+  // Module D: Native Download Manager IPC
+  win.webContents.ipc.handle(
+    "haoagent:browser-downloads-sync-prefs",
+    async (event, prefs: Partial<BrowserDownloadPreferences> | undefined) => {
+      verifySender(event);
+      if (prefs && typeof prefs === "object") {
+        setDownloadPreferences(prefs);
+      }
+      return { ok: true };
+    }
+  );
+
+  win.webContents.ipc.handle(
+    "haoagent:browser-register-guest-channel",
+    async (event, payload: { guestId?: unknown; channelId?: unknown; partition?: unknown } | undefined) => {
+      verifySender(event);
+      if (typeof payload?.guestId === "number" && typeof payload?.channelId === "string") {
+        registerGuestChannelForDownloads(payload.guestId, payload.channelId);
+        if (typeof payload.partition === "string") {
+          const safePartition = sanitizeWebviewPartition(payload.partition);
+          ensureManagedSessionGuards(session.fromPartition(safePartition), safePartition);
+        }
+      }
+      return { ok: true };
+    }
+  );
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-list", async (event) => {
+    verifySender(event);
+    return listDownloads();
+  });
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-pause", async (event, id: unknown) => {
+    verifySender(event);
+    return { ok: typeof id === "string" ? pauseDownload(id) : false };
+  });
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-resume", async (event, id: unknown) => {
+    verifySender(event);
+    return { ok: typeof id === "string" ? resumeDownload(id) : false };
+  });
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-cancel", async (event, id: unknown) => {
+    verifySender(event);
+    return { ok: typeof id === "string" ? cancelDownload(id) : false };
+  });
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-approve", async (event, id: unknown) => {
+    verifySender(event);
+    return { ok: typeof id === "string" ? approveDownload(id) : false };
+  });
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-deny", async (event, id: unknown) => {
+    verifySender(event);
+    return { ok: typeof id === "string" ? denyDownload(id) : false };
+  });
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-clear", async (event) => {
+    verifySender(event);
+    return { removed: clearCompletedDownloads() };
+  });
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-reveal", async (event, id: unknown) => {
+    verifySender(event);
+    const rec = typeof id === "string" ? getDownloadRecord(id) : undefined;
+    if (!rec?.savePath) return { ok: false, error: "Download record not found" };
+    if (!fs.existsSync(rec.savePath)) return { ok: false, error: "File does not exist" };
+    shell.showItemInFolder(rec.savePath);
+    return { ok: true };
+  });
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-open", async (event, id: unknown) => {
+    verifySender(event);
+    const rec = typeof id === "string" ? getDownloadRecord(id) : undefined;
+    if (!rec?.savePath) return { ok: false, error: "Download record not found" };
+    if (!fs.existsSync(rec.savePath)) return { ok: false, error: "File does not exist" };
+    const ext = path.extname(rec.savePath).toLowerCase();
+    if (ext && DANGEROUS_DOWNLOAD_EXTENSIONS.has(ext)) {
+      // Secondary safety check: refuse direct auto-execution of dangerous scripts/binaries
+      return { ok: false, error: dtCurrent("browser.downloadDangerousOpenBlocked", { ext }) };
+    }
+    const err = await shell.openPath(rec.savePath);
+    return err ? { ok: false, error: err } : { ok: true };
+  });
+
+  win.webContents.ipc.handle("haoagent:browser-downloads-choose-dir", async (event) => {
+    verifySender(event);
+    const pick = await dialog.showOpenDialog(win, {
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (pick.canceled || !pick.filePaths[0]) return { ok: false, cancelled: true };
+    return { ok: true, path: pick.filePaths[0] };
+  });
+
+  // Module A: Headless hidden BrowserWindow fallback for background ops
+  win.webContents.ipc.handle(
+    "haoagent:browser-headless-op",
+    async (
+      event,
+      payload: { channelId?: string; partition?: string; op?: BrowserAgentOpPayload } | undefined
+    ) => {
+      verifySender(event);
+      if (!payload?.channelId || !payload?.op) {
+        return { ok: false, error: dtCurrent("browser.invalidOpParams") };
+      }
+      const safePartition = sanitizeWebviewPartition(payload.partition);
+      return executeHeadlessBrowserOp({
+        channelId: payload.channelId,
+        partition: safePartition,
+        op: payload.op,
+      });
+    }
+  );
 }

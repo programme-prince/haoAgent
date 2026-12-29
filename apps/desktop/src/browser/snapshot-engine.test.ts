@@ -4,6 +4,7 @@ import {
   buildAxSnapshot,
   computeSnapshotDelta,
   detectAuthNotice,
+  detectTakeoverSignal,
   type RawAxNode,
 } from "./snapshot-engine.js";
 
@@ -60,5 +61,23 @@ describe("snapshot-engine", () => {
     expect(scoped.refCount).toBe(1);
     expect(scoped.text).toContain("Inside");
     expect(scoped.text).not.toContain("Outside");
+  });
+
+  it("detects CAPTCHA, 2FA, payment, and login takeover signals (read-only)", () => {
+    expect(
+      detectTakeoverSignal("https://example.com", "Just a moment...", "Verify you are human cf-turnstile", false)
+    )?.toMatchObject({ kind: "captcha" });
+    expect(
+      detectTakeoverSignal("https://example.com/auth", "Verify", "Enter your two-factor verification code", false)
+    )?.toMatchObject({ kind: "two_factor" });
+    expect(
+      detectTakeoverSignal("https://checkout.stripe.com/pay/123", "Checkout", "Card number CVV", false)
+    )?.toMatchObject({ kind: "payment" });
+    expect(
+      detectTakeoverSignal("https://example.com/login", "Login", "", true)
+    )?.toMatchObject({ kind: "login" });
+    expect(
+      detectTakeoverSignal("https://docs.example.com", "Docs", "Welcome to the docs", false)
+    ).toBeNull();
   });
 });

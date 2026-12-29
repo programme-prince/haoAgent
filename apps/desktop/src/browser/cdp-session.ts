@@ -1,6 +1,6 @@
 import { dtCurrent } from "../desktop-locale.js";
 import type { WebContents } from "electron";
-import type { BrowserDialogInfo } from "@haoagent/shared";
+import type { BrowserDialogInfo, BrowserFileChooserInfo } from "@haoagent/shared";
 
 const DEFAULT_CDP_TIMEOUT_MS = 15_000;
 const MAX_LOGS = 50;
@@ -42,6 +42,7 @@ export class CdpGuestSession {
   private domainsEnabled = false;
   private queue: Promise<void> = Promise.resolve();
   private activeDialog: BrowserDialogInfo | null = null;
+  private lastFileChooser: BrowserFileChooserInfo | null = null;
   private lastHttpStatus: number | undefined;
   private lastSnapshotText = "";
   private refMap = new Map<string, AxNodeRef>();
@@ -83,6 +84,12 @@ export class CdpGuestSession {
         for (const w of waiters) w(dialog);
       } else if (method === "Page.javascriptDialogClosed") {
         this.activeDialog = null;
+      } else if (method === "Page.fileChooserOpened") {
+        this.lastFileChooser = {
+          mode: typeof params.mode === "string" ? params.mode : "selectSingle",
+          backendNodeId: typeof params.backendNodeId === "number" ? params.backendNodeId : undefined,
+          at: Date.now(),
+        };
       } else if (method === "Network.responseReceived") {
         const res = params.response as { url?: string; status?: number } | undefined;
         const type = String(params.type ?? "");
@@ -126,6 +133,12 @@ export class CdpGuestSession {
 
   clearActiveDialog(): void {
     this.activeDialog = null;
+  }
+
+  consumeFileChooser(): BrowserFileChooserInfo | null {
+    const fc = this.lastFileChooser;
+    this.lastFileChooser = null;
+    return fc;
   }
 
   getLastHttpStatus(): number | undefined {
@@ -195,6 +208,9 @@ export class CdpGuestSession {
     await this.rawSend("Accessibility.enable");
     await this.rawSend("Runtime.enable");
     await this.rawSend("Network.enable").catch(() => {});
+    // Intercept native OS file chooser dialogs so Bot clicks on <input type="file">
+    // never hang the desktop process.
+    await this.rawSend("Page.setInterceptFileChooserDialog", { enabled: true }).catch(() => {});
     this.domainsEnabled = true;
   }
 
