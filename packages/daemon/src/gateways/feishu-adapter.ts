@@ -1,3 +1,4 @@
+import { splitImText } from "./im-text.js";
 import fs from "node:fs/promises";
 import { win32 as windowsPath } from "node:path";
 import { toUSVString } from "node:util";
@@ -72,6 +73,7 @@ export interface FeishuAdapterOptions {
   acceptsInboundAttachment?: (chatId: string) => boolean;
   getLocale?: () => ResolvedUiLocale;
   onApprovalDecision?: (event: ImApprovalDecisionEvent) => Promise<{ ok: boolean; message?: string }>;
+  onReconnected?: () => void;
   onOfferDecision?: (event: ImOfferDecisionEvent) => ImOfferDecisionResult;
   redactQuestionText?: (text: string) => string;
   /** Maximum outbound file upload size in bytes (defaults to 30 MiB). */
@@ -150,6 +152,8 @@ export const MAX_OUTBOUND_FILE_BYTES = 30 * 1024 * 1024;
 /** Default Feishu `im/v1/images` upload limit (10 MiB). */
 export const MAX_OUTBOUND_IMAGE_BYTES = 10 * 1024 * 1024;
 const OUTBOUND_UPLOAD_TIMEOUT_MS = 60_000;
+/** Conservative per-message text limit in bytes, below Feishu's documented cap. */
+export const FEISHU_MAX_TEXT_BYTES = 4_000;
 // Fit the channel upload name limit and leave room for its collision suffix on disk.
 const MAX_INBOUND_FILE_NAME_BYTES = 120;
 
@@ -260,7 +264,7 @@ function parseApprovalStatusText(statusText: string): {
 } {
   const normalized = statusText.trim();
   const lower = normalized.toLowerCase();
-  if (/\ballow(ed)?\b|\bapprove(d)?\b|已批准|已允许/.test(lower)) {
+  if (/\ballow(ed)?\b|\bapprove(d)?\b|\bgranted\b|已批准|已允许|已通过/.test(lower)) {
     return {
       title: "haoAgent 审批已完成 / Approval Allowed",
       label: "已批准 / Approved",
@@ -374,6 +378,8 @@ function sanitizeInboundFileName(value: unknown, fallbackStem: string, defaultEx
  * SDK (`@larksuiteoapi/node-sdk`), requiring no public callback URL.
  */
 export class FeishuGatewayAdapter implements ImGatewayAdapter {
+  get providerId(): string { return this.options.appId; }
+
   readonly platform = "feishu" as const;
   readonly accountId: string;
   readonly mode = "bidirectional" as const;
@@ -527,6 +533,7 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
       if (!isCurrentClient() || !this.running) return;
       this.wsError = undefined;
       this.lastError = undefined;
+      this.options.onReconnected?.();
     };
 
     client = this.options.createWsClient
@@ -1504,7 +1511,19 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
   }
 
   async sendMessage(chatId: string, text: string, options?: ImSendMessageOptions): Promise<{ messageId: string }> {
-    return this.sendRawMessage(chatId, "text", JSON.stringify({ text }), options);
+    const chunks = splitImText(text, FEISHU_MAX_TEXT_BYTES, (part) => Buffer.byteLength(part, "utf8"));
+    let messageId = "";
+    for (const [index, chunk] of chunks.entries()) {
+      const confirmed = options?.getSegmentReceipt?.(index);
+      if (confirmed) { messageId = confirmed; continue; }
+      const idempotencyKey = options?.idempotencyKey && (chunks.length > 1
+        ? `${options.idempotencyKey}:${index}` : options.idempotencyKey);
+      const sent = await this.sendRawMessage(chatId, "text", JSON.stringify({ text: chunk }), { ...options, idempotencyKey });
+      if (!sent.messageId) throw new Error("Feishu did not return a message ID");
+      messageId = sent.messageId;
+      options?.saveSegmentReceipt?.(index, messageId);
+    }
+    return { messageId };
   }
 
   async editMessage(_chatId: string, messageId: string, text: string): Promise<void> {
@@ -1570,32 +1589,34 @@ export class FeishuGatewayAdapter implements ImGatewayAdapter {
     };
   }
 
-  async sendOfferCard(chatId: string, card: ImOfferCardPayload): Promise<{ messageId: string }> {
-    return this.sendRawMessage(chatId, "interactive", JSON.stringify(this.buildOfferCard(card)));
+  async sendOfferCard(chatId: string, card: ImOfferCardPayload, options?: ImSendMessageOptions): Promise<{ messageId: string }> {
+    return this.sendRawMessage(chatId, "interactive", JSON.stringify(this.buildOfferCard(card)), options);
   }
 
   async updateOfferCard(_chatId: string, messageId: string, card: ImOfferCardPayload): Promise<void> {
     await this.patchInteractiveCard(messageId, this.buildOfferCard(card));
   }
 
-  async sendApprovalCard(chatId: string, card: ImApprovalCardPayload): Promise<{ messageId: string }> {
+  async sendApprovalCard(chatId: string, card: ImApprovalCardPayload, options?: ImSendMessageOptions): Promise<{ messageId: string }> {
     const cardPayload = this.buildApprovalCardPayload(card);
-    const sent = await this.sendRawMessage(chatId, "interactive", JSON.stringify(cardPayload));
-    setBounded(this.approvalCardsById, card.approvalId, card, MAX_CACHED_CARDS);
-    if (sent.messageId) {
-      setBounded(this.approvalCardsByMessageId, sent.messageId, card, MAX_CACHED_CARDS);
-      if (card.questions?.length) {
-        setBounded(this.questionCards, sent.messageId, {
-          chatId,
-          card: { ...card, questions: card.questions },
-          answers: [],
-          selected: new Set<number>(),
-          revision: 0,
-          submitting: false,
-        }, MAX_CACHED_CARDS);
-      }
-    }
+    const sent = await this.sendRawMessage(chatId, "interactive", JSON.stringify(cardPayload), options);
+    if (sent.messageId) this.restoreApprovalCard(chatId, sent.messageId, card);
     return sent;
+  }
+
+  restoreApprovalCard(chatId: string, messageId: string, card: ImApprovalCardPayload): void {
+    setBounded(this.approvalCardsById, card.approvalId, card, MAX_CACHED_CARDS);
+    setBounded(this.approvalCardsByMessageId, messageId, card, MAX_CACHED_CARDS);
+    if (card.questions?.length && !this.questionCards.has(messageId)) {
+      setBounded(this.questionCards, messageId, {
+        chatId,
+        card: { ...card, questions: card.questions },
+        answers: [],
+        selected: new Set<number>(),
+        revision: 0,
+        submitting: false,
+      }, MAX_CACHED_CARDS);
+    }
   }
 
   listDiscoveredChats(): FeishuDiscoveredChat[] {

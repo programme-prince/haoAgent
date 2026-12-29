@@ -171,7 +171,7 @@ describe("Feishu outbound attachments integration", () => {
       expect(sendMessage).not.toHaveBeenCalled();
       expect(sendAttachment.mock.calls[0][1].name).toBe("data.csv");
 
-      // notifyOnBotReply = false suppresses both text and attachments (and send_artifact).
+      // notifyOnBotReply remains for compatibility. Key replies are always mirrored.
       sendMessage.mockClear();
       sendAttachment.mockClear();
       daemon.settingsStore.updateSettings({ imGateways: { notifyOnBotReply: false } });
@@ -187,8 +187,8 @@ describe("Feishu outbound attachments integration", () => {
         { path: "data.csv" }
       );
       await new Promise((r) => setTimeout(r, 80));
-      expect(sendMessage).not.toHaveBeenCalled();
-      expect(sendAttachment).not.toHaveBeenCalled();
+      expect(sendMessage).toHaveBeenCalled();
+      expect(sendAttachment).toHaveBeenCalled();
     } finally {
       db.close();
     }

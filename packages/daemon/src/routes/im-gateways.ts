@@ -1,3 +1,4 @@
+import { telegramProviderId } from "../gateways/im-text.js";
 import { ImPlatformSchema } from "@haoagent/shared";
 import { FeishuGatewayAdapter } from "../gateways/feishu-adapter.js";
 import type { AlmaRouteHandler } from "./types.js";
@@ -25,6 +26,7 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
           configured: Boolean(app.appId && app.appSecret),
         })),
       }),
+      outbox: ctx.imGatewayManager.getOutboxStatus(),
     });
     return true;
   }
@@ -122,8 +124,10 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
       return true;
     }
     let accountId = "";
+    const imSettings = ctx.settingsStore.getSettings().imGateways;
+    let providerId: string | undefined;
     if (platformParsed.data === "feishu") {
-      const apps = ctx.settingsStore.getSettings().imGateways?.feishuApps ?? [];
+      const apps = imSettings?.feishuApps ?? [];
       const requestedAccountId = body?.accountId?.trim() || "";
       if (requestedAccountId) {
         accountId = requestedAccountId;
@@ -145,14 +149,19 @@ export const handleImGatewaysRoute: AlmaRouteHandler = async (ctx, req, res, url
         ctx.sendJson(res, 400, { error: "Feishu account must be enabled and configured" });
         return true;
       }
+      providerId = app.appId;
+    } else {
+      providerId = telegramProviderId(imSettings?.telegram.botToken);
     }
     const mapping = ctx.imGatewayManager.bindChannel(
       platformParsed.data,
       externalId,
       botId,
       channelId,
-      accountId
+      accountId,
+      providerId,
     );
+    void ctx.syncPendingIm?.(channelId);
     ctx.sendJson(res, 201, { mapping });
     return true;
   }

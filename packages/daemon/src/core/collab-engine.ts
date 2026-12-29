@@ -3470,7 +3470,7 @@ export class CollabEngine implements HubBackendBridge {
   /**
    * 用户在前端确认/拒绝提议卡片（Offer Card）时执行实际动作并回传结果
    */
-  decideOffer(offerId: string, input: DecideOfferInput): OfferRecord {
+  decideOffer(offerId: string, input: DecideOfferInput, source: "desktop" | "feishu" | "telegram" = "desktop"): OfferRecord {
     if (!this.offerHub) throw new CodedError("collab.offerHubNotReady", undefined, 500);
     const offer = this.offerHub.getOffer(offerId);
     if (!offer) throw new CodedError("core.offerNotFound", { id: offerId }, 404);
@@ -3568,7 +3568,7 @@ export class CollabEngine implements HubBackendBridge {
         note: input.note ?? "",
       };
     } else if (offer.kind === "hook_change") {
-      result = this.applyHookOffer(offer);
+      result = this.applyHookOffer(offer, source);
     }
 
     const note = [input.selectedOption, input.note].filter(Boolean).join(" — ");
@@ -9533,10 +9533,12 @@ export class CollabEngine implements HubBackendBridge {
       action, scope, workspaceRoot, id, expectedRevision: current.revision, rule: preview,
       riskLevel: validation.ok ? validation.riskLevel : current.riskLevel,
       base: storedHookFingerprint(current),
+      ...(patch ? { changedFields: Object.keys(patch).filter((field) =>
+        JSON.stringify(current[field as keyof typeof current]) !== JSON.stringify(changed[field as keyof typeof changed])) } : {}),
     };
   }
 
-  private applyHookOffer(offer: OfferRecord): Record<string, unknown> {
+  private applyHookOffer(offer: OfferRecord, source: string): Record<string, unknown> {
     const runner = this.almaExtensions.userHooksRunner;
     if (!runner?.getAudit || !runner.createHook || !runner.updateHook || !runner.deleteHook || !runner.setHookEnabled) {
       throw new CodedError("hooks.unavailable", undefined, 503);
@@ -9550,7 +9552,7 @@ export class CollabEngine implements HubBackendBridge {
     if (!identity.manager) throw new CodedError("hooks.permissionDenied", undefined, 403);
     const proposal = offer.payload as unknown as HookChangePreview;
     const { action, scope, id, rule, expectedRevision, workspaceRoot } = proposal;
-    const actor = { actor: "user:desktop", proposedBy: offer.botId, offerId: offer.id };
+    const actor = { actor: `user:${source}`, proposedBy: offer.botId, offerId: offer.id };
     if (action === "create") {
       const safe = this.normalizeHookProposal(offer.payload, identity) as unknown as HookChangePreview;
       const hook = runner.createHook({ scope, workspaceRoot: safe.workspaceRoot, rule: safe.rule, actor });

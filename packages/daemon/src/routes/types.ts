@@ -29,6 +29,7 @@ export interface AlmaRouteContext {
   afterTurnPipeline: AfterTurnPipeline;
   mcpOAuthManager: McpOAuthManager;
   imGatewayManager: ImGatewayManager;
+  syncPendingIm?: (channelId: string) => Promise<void>;
   chromeRelayHub: ChromeRelayHub;
   desktopControl: DesktopControlService;
   rearviewLedger: RearviewLedger;

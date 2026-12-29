@@ -796,6 +796,7 @@ describe("haoAgent Daemon end-to-end", () => {
       { id: "voice", type: "audio", name: "feishu-om_voice.opus", mimeType: "audio/ogg", bytes: Buffer.from("OggS\0OpusHead") },
     ] as const;
     const sendCard = vi.fn();
+    const sendText = vi.fn();
     const nativeFetch = globalThis.fetch;
     const start = vi.spyOn(FeishuGatewayAdapter.prototype, "start").mockResolvedValue();
     const requests = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
@@ -808,8 +809,14 @@ describe("haoAgent Daemon end-to-end", () => {
         headers: { "content-type": file.type === "audio" ? "application/octet-stream" : file.mimeType },
       });
       if (init?.method === "POST") {
-        sendCard(JSON.parse(JSON.parse(String(init.body)).content));
-        return Response.json({ code: 0, data: { message_id: "om_question" } });
+        const body = JSON.parse(String(init.body));
+        const content = JSON.parse(body.content);
+        if (body.msg_type === "interactive") {
+          sendCard(content);
+          return Response.json({ code: 0, data: { message_id: "om_question" } });
+        }
+        sendText(content.text);
+        return Response.json({ code: 0, data: { message_id: `om_reply_${sendText.mock.calls.length}` } });
       }
       return Response.json({ code: 0 });
     });
@@ -905,6 +912,7 @@ describe("haoAgent Daemon end-to-end", () => {
         applyDecision: applied, signal: abort.signal,
       });
       await vi.waitFor(() => expect(daemon.imGatewayManager.listSentMessagesForRef("approval", pending.record.id)).toHaveLength(1));
+      await vi.waitFor(() => expect(sendText.mock.calls.flat()).toEqual(Array(files.length + 1).fill("received")));
       const sent = sendCard.mock.calls[0][0];
       expect(sent.header.title.content).toContain("Question");
       const select = sent.elements.find((element: { tag: string }) => element.tag === "action").actions[0].value;

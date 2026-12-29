@@ -16,6 +16,7 @@ const IM_OFFER_VALID_MS = IM_OFFER_VALID_DAYS * 24 * 60 * 60_000;
 const MAX_IM_OPTIONS = 30;
 const MAX_IM_OPTION_LENGTH = 80;
 export const IM_OFFER_ACTION_PREFIX = "ofr:";
+const HOOK_CARD_MAX_DETAIL = 2200;
 
 export function parseImOfferAction(data: string): ImOfferAction | null {
   const match = /^ofr:(ofr_[a-z0-9_]+):(im_[a-f0-9]+):(a|r|0|[1-9][0-9]*)$/.exec(data);
@@ -73,6 +74,18 @@ export function readImOfferSecrets(offer: OfferRecord): string[] | null {
       servers = normalizeMcpServerPayload(offer.payload);
     } catch {
       return null;
+    }
+  } else if (offer.kind === "hook_change") {
+    const rule = offer.payload.rule as { args?: unknown } | undefined;
+    if (Array.isArray(rule?.args)) {
+      let sensitiveNext = false;
+      for (const arg of rule.args) {
+        if (typeof arg !== "string") continue;
+        if (sensitiveNext) secrets.add(arg);
+        const assignment = /^(?:--)?[\w-]*(?:token|secret|password|api[_-]?key|authorization)[\w-]*=(.+)$/i.exec(arg);
+        if (assignment) secrets.add(assignment[1]);
+        sensitiveNext = /^--[\w-]*(?:token|secret|password|api[_-]?key|authorization)$/i.test(arg);
+      }
     }
   } else if (offer.kind === "create_bot") {
     if (Array.isArray(offer.payload.extraMcpServers)) {
@@ -132,13 +145,43 @@ export function renderImOfferCard(
   mappingId: string,
   locale: ResolvedUiLocale,
   redact: (text: string) => string,
+  renderOptions?: { readOnly?: boolean },
 ): ImOfferCardPayload {
   const status = getImOfferStatus(offer);
+  const hook = offer.kind === "hook_change" ? offer.payload : undefined;
+  const hookRule = hook && typeof hook.rule === "object" && hook.rule ? hook.rule as Record<string, unknown> : undefined;
+  const detail = (field: "action" | "hook" | "event" | "matcher" | "command" | "scope" | "workspace" | "risk" | "revision" | "changes" | "timeout", value: unknown) => {
+    if (typeof value !== "string" && typeof value !== "number") return "";
+    const safe = redact(String(value)).replace(/[\u202a-\u202e\u2066-\u2069]/g, "").replace(/\r?\n|\r/g, "\\n");
+    return formatMessage(`imOffer.hookDetails.${field}`, locale, { value: safe });
+  };
+  // Render review-critical fields before the long command and the free-form summary.
+  const hookDetails = hook ? [
+    detail("action", hook.action),
+    detail("hook", hook.id ?? hookRule?.name ?? offer.title),
+    detail("event", hookRule?.event),
+    detail("scope", hook.scope),
+    detail("workspace", hook.workspaceRoot),
+    detail("risk", hook.riskLevel),
+    detail("revision", hook.expectedRevision ?? formatMessage("imOffer.hookDetails.new", locale)),
+    typeof hookRule?.enabled === "boolean"
+      ? formatMessage(hookRule.enabled ? "imOffer.hookDetails.enabled" : "imOffer.hookDetails.disabled", locale) : "",
+    detail("timeout", hookRule?.timeoutMs),
+    detail("matcher", hookRule?.matcher ?? hookRule?.condition),
+    detail("changes", Array.isArray(hook.changedFields) && hook.changedFields.length
+      ? hook.changedFields.join(", ") : undefined),
+    detail("command", typeof hookRule?.command === "string"
+      ? [hookRule.command, ...(Array.isArray(hookRule.args) ? hookRule.args.map((arg) => JSON.stringify(redact(String(arg)))) : [])].join(" ")
+      : undefined),
+  ].filter(Boolean).join("\n") : "";
+  const summary = [hookDetails, redact(offer.summary)].filter(Boolean).join("\n\n");
+  const truncated = Boolean(hook && summary.length > HOOK_CARD_MAX_DETAIL);
+  const truncationNote = truncated ? formatMessage("imOffer.hookDetails.truncated", locale) : "";
   const card: ImOfferCardPayload = {
     status,
     heading: `haoAgent · ${formatMessage(`imOffer.kind.${offer.kind}`, locale)}`,
     title: limitText(redact(offer.title), 200),
-    summary: limitText(redact(offer.summary), 2200),
+    summary: limitText(summary, HOOK_CARD_MAX_DETAIL),
     footer: "",
     actions: [],
   };
@@ -147,10 +190,14 @@ export function renderImOfferCard(
     return card;
   }
 
+  if (renderOptions?.readOnly) {
+    card.footer = [formatMessage("imOffer.hookReadOnly", locale), truncationNote].filter(Boolean).join("\n");
+    return card;
+  }
   const prefix = `${IM_OFFER_ACTION_PREFIX}${offer.id}:${mappingId}:`;
-  const options = readImOfferOptions(offer);
-  if (options.length) {
-    for (const [index, option] of options.slice(0, MAX_IM_OPTIONS).entries()) {
+  const offerOptions = readImOfferOptions(offer);
+  if (offerOptions.length) {
+    for (const [index, option] of offerOptions.slice(0, MAX_IM_OPTIONS).entries()) {
       if (canShowImOfferOption(option, index)) {
         card.actions.push({ label: limitText(redact(option), MAX_IM_OPTION_LENGTH), style: "primary", data: `${prefix}${index}` });
       }
@@ -160,8 +207,8 @@ export function renderImOfferCard(
       : offer.kind === "human_decision" ? "imOffer.confirmDecision" : "imOffer.confirm";
     card.actions.push({ label: formatMessage(confirm, locale), style: "primary", data: `${prefix}a` });
   }
-  card.footer = formatMessage("imOffer.expires", locale, { days: IM_OFFER_VALID_DAYS });
-  if (options.length && card.actions.length < options.length) {
+  card.footer = [formatMessage("imOffer.expires", locale, { days: IM_OFFER_VALID_DAYS }), truncationNote].filter(Boolean).join("\n");
+  if (offerOptions.length && card.actions.length < offerOptions.length) {
     card.footer += `\n${formatMessage("imOffer.moreOptions", locale)}`;
   }
   card.actions.push({ label: formatMessage("imOffer.reject", locale), style: "danger", data: `${prefix}r` });

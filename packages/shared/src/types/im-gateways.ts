@@ -65,6 +65,7 @@ export interface ImChannelMappingRecord {
   externalId: string;
   botId: string;
   channelId: string;
+  chatKind: "group" | "p2p";
   createdAt: string;
 }
 
@@ -88,6 +89,13 @@ export interface ImGatewayPlatformStatus {
   mode: "bidirectional" | "outbound_only";
   /** Per-account statuses for multi-account platforms such as Feishu. */
   accounts?: ImGatewayAccountStatus[];
+}
+
+export interface ImGatewayOutboxStatus {
+  pending: number;
+  retrying: number;
+  failed: number;
+  recentError?: string;
 }
 
 export interface FeishuChatSummary {

@@ -1,5 +1,5 @@
 import http from "node:http";
-import { DatabaseSync } from "node:sqlite";
+import { openDaemonDatabase } from "../db/schema.js";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeImGatewayPreferences } from "@haoagent/shared";
 import { FeishuGatewayAdapter } from "../gateways/feishu-adapter.js";
@@ -41,19 +41,7 @@ function makeReq(method = "GET"): http.IncomingMessage {
 }
 
 function createMultiAppTestContext() {
-  const db = new DatabaseSync(":memory:");
-  db.exec(`
-    CREATE TABLE im_channel_mappings (
-      id TEXT PRIMARY KEY,
-      platform TEXT NOT NULL,
-      account_id TEXT NOT NULL DEFAULT '',
-      external_id TEXT NOT NULL,
-      bot_id TEXT NOT NULL,
-      channel_id TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      UNIQUE (platform, account_id, external_id)
-    );
-  `);
+  const db = openDaemonDatabase(":memory:");
   const manager = new ImGatewayManager(db);
   const imGateways = normalizeImGatewayPreferences({
     feishuApps: [
@@ -334,19 +322,7 @@ describe("handleImGatewaysRoute (multi-app Feishu)", () => {
   });
 
   it("defaults single-app (legacy migrated) configs to the sole account for chats, mappings, and test", async () => {
-    const db = new DatabaseSync(":memory:");
-    db.exec(`
-      CREATE TABLE im_channel_mappings (
-        id TEXT PRIMARY KEY,
-        platform TEXT NOT NULL,
-        account_id TEXT NOT NULL DEFAULT '',
-        external_id TEXT NOT NULL,
-        bot_id TEXT NOT NULL,
-        channel_id TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        UNIQUE (platform, account_id, external_id)
-      );
-    `);
+    const db = openDaemonDatabase(":memory:");
     const manager = new ImGatewayManager(db);
     // Legacy single-object config normalized to feishu_default.
     const imGateways = normalizeImGatewayPreferences({
