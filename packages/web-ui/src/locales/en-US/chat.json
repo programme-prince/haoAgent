@@ -506,6 +506,12 @@
   },
   "composer": {
     "scrollBottom": "Scroll to bottom",
+    "collapseTitle": "Collapse composer",
+    "collapseAria": "Collapse composer",
+    "expandTitle": "Expand composer",
+    "expandAria": "Expand composer",
+    "collapsedPlaceholder": "Type a message… / Click to expand",
+    "collapsedPendingAria": "Unsent draft or attachment pending",
     "dropHint": "Release to attach images or files",
     "dropTreeHint": "Release to reference paths in composer (images attach automatically; hold Shift for path only)",
     "quotingPrefix": "Quoting {{name}}: ",

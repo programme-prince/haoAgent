@@ -88,12 +88,15 @@ import {
   copyRichMessageToClipboard,
   downloadAttachment,
   extractClipboardFiles,
+  extractHtmlEmbeddedImages,
   formatAttachmentTypeLabel,
   formatFileSize,
   isImageAttachment,
   isLargeImageSize,
+  isRichMessageClipboardHtml,
   MAX_ATTACHMENT_BYTES,
   readFileAsDataUrl,
+  shouldAttachPastedFiles,
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
 import { FilePreviewThumbnail } from "./components/FilePreviewThumbnail.js";
@@ -252,7 +255,12 @@ import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
 import { collectComposerHistory } from "./composer-history.js";
 import { useComposerAssist } from "./use-composer-assist.js";
+import {
+  readComposerCollapsedPreference,
+  writeComposerCollapsedPreference,
+} from "./composer-collapse.js";
 import { ComposerSuggestions } from "./components/ComposerSuggestions.js";
+import { ComposerCollapsedBar } from "./components/ComposerCollapsedBar.js";
 import { EnhancePreview } from "./components/EnhancePreview.js";
 import { TasksHubView, type TasksTab } from "./components/TasksHubView.js";
 import { BrowserPip } from "./components/BrowserPip.js";
@@ -715,6 +723,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const setDraft = (value: string | ((prior: string) => string)) => setDrafts((previous) => ({
     ...previous, [activeChannelId]: typeof value === "function" ? value(previous[activeChannelId] || "") : value,
   }));
+  const [composerCollapsed, setComposerCollapsed] = useState(() =>
+    readComposerCollapsedPreference(typeof window === "undefined" ? undefined : window),
+  );
   const [searchQuery, setSearchQuery] = useState("");
 
   // 布局折叠与弹窗状态
@@ -1304,10 +1315,39 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const prevVisibleChatIdRef = useRef<string>("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<RichComposerHandle>(null);
+  const collapsedComposerRef = useRef<HTMLButtonElement>(null);
+  const focusCollapsedComposerRef = useRef(false);
   const tabsRef = useRef<HTMLDivElement>(null);
   const fileUploadRef = useRef<HTMLInputElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const newSessionMenuRef = useRef<HTMLDivElement>(null);
+
+  const focusComposer = useCallback(() => {
+    setComposerCollapsed(false);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, []);
+
+  const collapseComposer = () => {
+    setShowMentionMenu(false);
+    setMentionQuery("");
+    focusCollapsedComposerRef.current = true;
+    setComposerCollapsed(true);
+  };
+
+  useLayoutEffect(() => {
+    if (!composerCollapsed || !focusCollapsedComposerRef.current) return;
+    focusCollapsedComposerRef.current = false;
+    collapsedComposerRef.current?.focus({ preventScroll: true });
+  }, [composerCollapsed]);
+
+  useEffect(() => {
+    writeComposerCollapsedPreference(composerCollapsed, window);
+  }, [composerCollapsed]);
+
+  const openComposerPrompt = useCallback((id: string) => {
+    setComposerCollapsed(false);
+    setSelectedPromptId(id);
+  }, []);
 
   const saveVisibleChatScroll = (container?: HTMLDivElement | null) => {
     const channelId = visibleChatIdRef.current;
@@ -1486,8 +1526,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         }
       }
       if (matchShortcutEvent(e, resolveShortcutChord("chat.focusComposer", prefs))) {
+        if (!visibleChatIdRef.current) return;
         e.preventDefault();
-        requestAnimationFrame(() => composerRef.current?.focus());
+        focusComposer();
         return;
       }
       if (!isEditing && matchShortcutEvent(e, resolveShortcutChord("chat.newGroup", prefs))) {
@@ -1684,7 +1725,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         return;
       }
     }
-    if (promptId) setSelectedPromptId(promptId);
+    if (promptId) openComposerPrompt(promptId);
     openChannelTabRef.current(channelId);
   };
   // 关闭会话视图：仅隐藏中间区的聊天界面并回到默认工作区首页，会话本身保留在侧边栏，
@@ -1715,7 +1756,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     );
     const offer = notification.kind === "offer_requested" && offers.find(offer => offer.id === notification.refId);
     if (pendingPrompt && offer && offer.kind !== "draft_issue" && !away) {
-      setSelectedPromptId(offer.id);
+      openComposerPrompt(offer.id);
       if (activeChannelId) openChannelTab(activeChannelId);
       else {
         closeSettings();
@@ -3510,6 +3551,26 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     return () => cancelAnimationFrame(raf);
   }, [messageRows, visibleChatId, loadedChannelId, loadingOlder]);
 
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (!el || !visibleChatId || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (
+        visibleChatIdRef.current !== visibleChatId ||
+        loadedChannelIdRef.current !== visibleChatId ||
+        pendingRestoreChannelRef.current ||
+        programmaticScrollRef.current
+      ) return;
+      if (autoFollowRef.current) {
+        scrollToBottom(false);
+      } else {
+        setShowScrollBottom(!isNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visibleChatId]);
+
   const syncActiveJumpMessage = (el?: HTMLDivElement | null) => {
     const container = el ?? chatScrollRef.current;
     if (!container || userMessages.length === 0) {
@@ -3666,6 +3727,52 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       setUploadingFiles(false);
     }
   };
+
+  const handleComposerPastedFiles = (files: File[], meta?: { skippedDirectoryCount: number }) => {
+    if (meta?.skippedDirectoryCount) {
+      showToastMsg(files.length > 0 ? tc("toast.skippedFoldersSome") : tc("toast.folderPasteUnsupported"));
+    }
+    if (files.length > 0) void handleUploadFiles(files, { fromPaste: true });
+  };
+
+  const collapsedPasteRef = useRef<(event: ClipboardEvent) => void>(() => {});
+  collapsedPasteRef.current = (event) => {
+    const target = event.target;
+    const clipboard = event.clipboardData;
+    if (!composerCollapsed || !visibleChatId || event.defaultPrevented || !clipboard ||
+        document.querySelector("[aria-modal=true], dialog[open]")) return;
+    if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, [role=textbox]"))) return;
+
+    const { files, skippedDirectoryCount } = extractClipboardFiles(clipboard);
+    const plainText = clipboard.getData("text/plain");
+    const html = clipboard.getData("text/html");
+    let richImages: File[] = [];
+    if (isRichMessageClipboardHtml(html)) {
+      richImages = extractHtmlEmbeddedImages(html);
+      if (!richImages.length) richImages = files.filter(file => file.type.startsWith("image/"));
+    }
+    const attachments = richImages.length ? richImages : files;
+    if (!richImages.length && !shouldAttachPastedFiles({ files, plainText, html })) {
+      if (skippedDirectoryCount && !plainText.trim() && !html.trim()) {
+        event.preventDefault();
+        handleComposerPastedFiles([], { skippedDirectoryCount });
+      }
+      return;
+    }
+    event.preventDefault();
+    if (richImages.length && plainText) {
+      setDraft(prior => prior ? `${prior}\n\n${plainText}` : plainText);
+    }
+    focusComposer();
+    handleComposerPastedFiles(attachments, { skippedDirectoryCount });
+  };
+
+  useEffect(() => {
+    if (!composerCollapsed || !visibleChatId) return;
+    const onPaste = (event: ClipboardEvent) => collapsedPasteRef.current(event);
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [composerCollapsed, visibleChatId]);
 
   /**
    * 发送前把仍停留在本地的待发送附件上传到会话工作区。
@@ -3830,7 +3937,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     }
     setActiveFileTabId("");
     setActiveBrowserTabId("");
-    setTimeout(() => composerRef.current?.focus(), 60);
+    focusComposer();
     showToastMsg(tc("toast.attachedToComposer"));
   };
 
@@ -3841,15 +3948,16 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     return null;
   };
 
-  const handleComposerDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleComposerDragEnter = (e: React.DragEvent<HTMLElement>) => {
     const kind = detectComposerDropKind(e.dataTransfer);
     if (!kind) return;
     e.preventDefault();
+    setComposerCollapsed(false);
     composerDragDepthRef.current += 1;
     setComposerDragOver(kind);
   };
 
-  const handleComposerDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleComposerDragOver = (e: React.DragEvent<HTMLElement>) => {
     const kind = detectComposerDropKind(e.dataTransfer);
     if (!kind) return;
     e.preventDefault();
@@ -3857,7 +3965,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     if (composerDragOver !== kind) setComposerDragOver(kind);
   };
 
-  const handleComposerDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleComposerDragLeave = (e: React.DragEvent<HTMLElement>) => {
     const kind = detectComposerDropKind(e.dataTransfer);
     if (!kind) return;
     e.preventDefault();
@@ -3903,18 +4011,20 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 
     if (fallbackRefItems.length > 0) {
       const text = formatTreeDropReferences(fallbackRefItems, !sameWorkspace);
-      if (composerRef.current) {
+      const isVisibleChannel = visibleChatIdRef.current === activeChannelId;
+      if (isVisibleChannel && composerRef.current) {
         composerRef.current.insertText(text);
       } else {
         setDraft((prior) => `${prior}${prior && !/\s$/.test(prior) ? " " : ""}${text} `);
       }
-      requestAnimationFrame(() => composerRef.current?.focus());
+      if (isVisibleChannel) focusComposer();
     }
   };
 
-  const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleComposerDrop = (e: React.DragEvent<HTMLElement>) => {
     const kind = detectComposerDropKind(e.dataTransfer);
     if (!kind) return;
+    setComposerCollapsed(false);
     e.preventDefault();
     composerDragDepthRef.current = 0;
     setComposerDragOver(null);
@@ -4248,7 +4358,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         preview,
       },
     }));
-    requestAnimationFrame(() => composerRef.current?.focus());
+    focusComposer();
   };
 
   const handleQuoteSelection = (message: MessageRecord, selectedText: string) => {
@@ -4268,7 +4378,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         preview,
       },
     }));
-    requestAnimationFrame(() => composerRef.current?.focus());
+    focusComposer();
   };
 
   const handleMoveQuestionToComposer = (
@@ -4348,7 +4458,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       }
       openChannelTab(res.channel.id);
       showToastMsg(tc("toast.forkedSession", { name: res.channel.name, count: res.copiedCount }));
-      requestAnimationFrame(() => composerRef.current?.focus());
+      focusComposer();
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -4599,7 +4709,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     historyLoaded: loadedChannelId === activeChannelId,
     prefs: composerAssistPrefs,
     setDraft: (value) => setDraft(value),
-    focusComposer: () => requestAnimationFrame(() => composerRef.current?.focus()),
+    focusComposer,
     onToast: showToastMsg,
   });
   const lastReply = useMemo(() => {
@@ -4727,7 +4837,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       if (reused) {
         showToastMsg(tc("toast.switchedEmptySession", { name: channel.name }));
       }
-      requestAnimationFrame(() => composerRef.current?.focus());
+      focusComposer();
     } catch (error) {
       if (workspace) throw error;
       showToastMsg(error instanceof Error ? error.message : String(error));
@@ -5059,7 +5169,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     if (toolOutputs.active) toolOutputs.select("");
     openChannelTab(activeChannel.id);
     setDraft(prior => `${prior}${prior ? "\n\n" : ""}${fence}text\n${text}\n${fence}\n`);
-    requestAnimationFrame(() => composerRef.current?.focus());
+    focusComposer();
   } : undefined;
 
   const channelWorkspace = (target: ChannelRecord) => {
@@ -5096,7 +5206,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     codeRefs.add({ ...selection, savedVersion, workspace, scope, botId: tab.botId, channelId: target.id,
       id: crypto.randomUUID(), tabId: tab.tabId, path: tab.relPath });
     openChannelTab(target.id);
-    requestAnimationFrame(() => composerRef.current?.focus());
+    focusComposer();
   };
 
   const jumpToReference = (ref: CodeReference) => {
@@ -5932,7 +6042,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                   messageActions.current.showToastMsg(tc("toast.dispatchCancelled"));
                 }
               }
-              onOpenApproval={setSelectedPromptId}
+              onOpenApproval={openComposerPrompt}
               onReworkDispatch={(block) => {
                 const targetBot = botMap?.get(block.targetBotId);
                 const name = targetBot?.name || block.targetBotId;
@@ -8299,7 +8409,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                   </button>
                 )}
 
-                {showMentionMenu && activeChannel.type === "group" && mentionCandidates.length > 0 && (
+                {!composerCollapsed && showMentionMenu && activeChannel.type === "group" && mentionCandidates.length > 0 && (
                   <div className="mention-menu" ref={mentionMenuRef} role="listbox" aria-label={tc("mention.menuAria")}>
                     {mentionCandidates.map((item, idx) => {
                       const isSelected = idx === Math.min(mentionSelectedIdx, mentionCandidates.length - 1);
@@ -8411,11 +8521,15 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                   />
                 )}
                 <div
-                  className={`composer-card ${composerDragOver ? "drag-over" : ""}`}
+                  className={`composer-card-shell ${composerCollapsed ? "is-collapsed" : ""}`}
                   onDragEnter={handleComposerDragEnter}
                   onDragOver={handleComposerDragOver}
                   onDragLeave={handleComposerDragLeave}
                   onDrop={handleComposerDrop}
+                >
+                <div className="composer-card-slot" id="chat-composer-editor" inert={composerCollapsed ? true : undefined}>
+                <div
+                  className={`composer-card ${composerDragOver ? "drag-over" : ""}`}
                 >
                   {composerDragOver && (
                     <div className="composer-drop-overlay" aria-hidden="true">
@@ -8654,18 +8768,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                         void handleSend("normal");
                       }
                     }}
-                    onPasteFiles={(files, meta) => {
-                      if (meta?.skippedDirectoryCount) {
-                        showToastMsg(
-                          files.length > 0
-                            ? tc("toast.skippedFoldersSome")
-                            : tc("toast.folderPasteUnsupported")
-                        );
-                      }
-                      if (files.length > 0) {
-                        void handleUploadFiles(files, { fromPaste: true });
-                      }
-                    }}
+                    onPasteFiles={handleComposerPastedFiles}
                   />
                   <div className="composer-toolbar">
                     <div className="composer-left">
@@ -8728,7 +8831,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                               }
                               return next;
                             });
-                            composerRef.current?.focus();
+                            focusComposer();
                           }}
                         >
                           <IconAt size={15} />
@@ -8878,6 +8981,17 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                           />
                         );
                       })()}
+                      <button
+                        type="button"
+                        className="icon-btn composer-collapse-btn"
+                        title={tc("composer.collapseTitle")}
+                        aria-label={tc("composer.collapseAria")}
+                        aria-controls="chat-composer-editor"
+                        aria-expanded={!composerCollapsed}
+                        onClick={collapseComposer}
+                      >
+                        <IconChevronDown size={16} />
+                      </button>
                       {isStreaming && !draft.trim() && !channelAttachments.length && !codeRefs.items.length ? (
                         <button type="button" className="send-circle stop" title={tc("composer.stopRunning")} aria-label={tc("composer.stopRunning")}
                           onClick={() => void api.cancelChannel(activeChannel.id)}><IconStop size={11} /></button>
@@ -8888,6 +9002,21 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                       )}
                     </div>
                   </div>
+                </div>
+                </div>
+                {composerCollapsed && (
+                  <ComposerCollapsedBar
+                    draft={draft}
+                    attachmentCount={channelAttachments.length + codeRefs.items.length}
+                    placeholder={tc("composer.collapsedPlaceholder")}
+                    pendingAriaLabel={tc("composer.collapsedPendingAria")}
+                    expandAriaLabel={tc("composer.expandAria")}
+                    expandTitle={tc("composer.expandTitle")}
+                    editorId="chat-composer-editor"
+                    buttonRef={collapsedComposerRef}
+                    onExpand={focusComposer}
+                  />
+                )}
                 </div>
                 <ComposerWorkspace
                   actions={activeChannel && activeChannelProject && <ProjectActionBar key={activeChannel.id}
@@ -9055,7 +9184,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
             onReturn={text => {
               if (activeChannelRef.current !== sideSource.parent) return;
               setDraft(prior => `${prior}${prior ? "\n\n" : ""}${text}`);
-              requestAnimationFrame(() => composerRef.current?.focus());
+              focusComposer();
               showToastMsg(tc("toast.addedToMainDraft"));
             }} />
         )}
@@ -9131,7 +9260,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               recordChannelUpsert(channel);
               setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
               openChannelTab(channel.id);
-              requestAnimationFrame(() => composerRef.current?.focus());
+              focusComposer();
             }}
             onOpenAgentHistoryTerminal={terminals.available ? (session) => {
               const agent = session.agent === "codex" || session.agent === "claude"
@@ -9154,7 +9283,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
             onAnalyzePull={(text) => {
               openChannelTab(activeChannelId);
               setDraft(prev => prev ? prev.trimEnd() + "\n\n" + text : text);
-              requestAnimationFrame(() => composerRef.current?.focus());
+              focusComposer();
               showToastMsg(tc("toast.analysisRequestInserted"));
             }}
             onOpenGitChanges={openGitChangesInCenter}

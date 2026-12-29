@@ -506,6 +506,12 @@
   },
   "composer": {
     "scrollBottom": "回到底部",
+    "collapseTitle": "折叠输入框",
+    "collapseAria": "折叠输入框",
+    "expandTitle": "展开输入框",
+    "expandAria": "展开输入框",
+    "collapsedPlaceholder": "输入消息… / 点击展开",
+    "collapsedPendingAria": "有未发送的草稿或附件",
     "dropHint": "松开鼠标以添加图片或文件附件",
     "dropTreeHint": "松开鼠标以引用路径到输入框（图片将自动附带，按住 Shift 仅插路径）",
     "quotingPrefix": "引用 {{name}}：",
