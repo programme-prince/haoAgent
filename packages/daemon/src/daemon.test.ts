@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { setImmediate as flushImmediate } from "node:timers/promises";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
-import { buildSharedSystemPrompt, buildTaskProgressPrompt, parseMcpServerInput, USER_MEMORY_SCOPE, type MessageRecord } from "@haoagent/shared";
+import { buildSharedSystemPrompt, buildTaskProgressPrompt, estimatePromptTokens, parseMcpServerInput, USER_MEMORY_SCOPE, type MessageRecord } from "@haoagent/shared";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { ModelPricingService } from "./core/model-pricing.js";
 import { MagpieUsageResolver } from "./core/magpie-usage.js";
@@ -3362,7 +3362,12 @@ describe("haoAgent Daemon end-to-end", () => {
       const streaming = daemon.collabEngine
         .listMessages(dmId)
         .find((m) => m.senderType === "bot" && m.status === "streaming");
-      expect(streaming?.blocks).toEqual([
+      expect(streaming?.blocks?.[0]).toMatchObject({
+        type: "context_injection",
+        mode: "initial",
+        delivery: "native_system",
+      });
+      expect(streaming?.blocks?.filter((b) => b.type !== "context_injection")).toEqual([
         { type: "thought", text: "第一步思考" },
         { type: "text", text: "先看看工作区状态。" },
         { type: "tool", callId: "tc-1-1" },
@@ -3406,7 +3411,7 @@ describe("haoAgent Daemon end-to-end", () => {
       .listMessages(dmId)
       .filter((m) => m.senderType === "bot" && m.status === "done");
     expect(completedBotMsgs.length).toBeGreaterThanOrEqual(2);
-    expect(completedBotMsgs[0].blocks).toEqual([
+    expect(completedBotMsgs[0].blocks?.filter((b) => b.type !== "context_injection")).toEqual([
       { type: "thought", text: "第一步思考" },
       { type: "text", text: "先看看工作区状态。" },
       { type: "tool", callId: "tc-2-1" },
@@ -3764,6 +3769,195 @@ describe("haoAgent Daemon end-to-end", () => {
       expect(runs[0].finishedAt).not.toBe("");
     } finally {
       db.close();
+    }
+  });
+
+  it("emits initial context_injection block on first turn, delta-only on resumed turn with dynamic context, and none when resumed without dynamic context", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "ctx-bot",
+      name: "CtxBot",
+      role: "tester",
+      persona: "Test persona body.",
+      avatar: "",
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      approvalPolicy: "ask-all",
+      extraMcpServers: [],
+      isMaster: false,
+    });
+    const dmId = `ch_dm_${bot.id}`;
+
+    const capturedSessions: Array<{ staticSystemPrompt?: string; dynamicSystemPrompt?: string; resumeExternalSessionId?: string }> = [];
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_rt, opts) => {
+      capturedSessions.push({
+        staticSystemPrompt: opts.staticSystemPrompt,
+        dynamicSystemPrompt: opts.dynamicSystemPrompt,
+        resumeExternalSessionId: opts.resumeExternalSessionId,
+      });
+      return {
+        id: `stub_${capturedSessions.length}`,
+        externalSessionId: "ext_ctx_session_1",
+        async *sendTurn() {
+          yield { type: "session_ready", externalSessionId: "ext_ctx_session_1" };
+          yield { type: "text_delta", text: `reply-${capturedSessions.length}` };
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: `reply-${capturedSessions.length}` };
+        },
+        async resolveApproval() {},
+        async cancelTurn() {},
+        async close() {},
+      };
+    });
+
+    // Turn 1: fresh session, no memory yet -> initial block with static sections only.
+    await daemon.collabEngine.handleUserMessage(dmId, { content: "first message" });
+    await vi.waitFor(() => {
+      const bots = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot" && m.status === "done");
+      expect(bots).toHaveLength(1);
+    });
+    const turn1Bot = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot")[0];
+    const turn1Ctx = turn1Bot.blocks?.find((b) => b.type === "context_injection");
+    expect(turn1Ctx).toBeDefined();
+    if (turn1Ctx?.type === "context_injection") {
+      expect(turn1Ctx.mode).toBe("initial");
+      expect(turn1Ctx.sections.map((s) => s.kind)).toContain("base_rules");
+      expect(turn1Ctx.sections.map((s) => s.kind)).toContain("persona");
+      expect(turn1Ctx.sections.map((s) => s.kind)).toContain("mcp_config");
+    }
+    expect(capturedSessions[0].staticSystemPrompt).toContain("Test persona body.");
+    expect(capturedSessions[0].dynamicSystemPrompt).toBe("");
+
+    // Turn 2: resumed session, still no dynamic context -> NO context_injection block emitted.
+    await daemon.collabEngine.handleUserMessage(dmId, { content: "second message" });
+    await vi.waitFor(() => {
+      const bots = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot" && m.status === "done");
+      expect(bots).toHaveLength(2);
+    });
+    const turn2Bot = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot")[1];
+    expect(turn2Bot.blocks?.find((b) => b.type === "context_injection")).toBeUndefined();
+    expect(capturedSessions[1].resumeExternalSessionId).toBe("ext_ctx_session_1");
+
+    // Turn 3: add an alwaysInject identity memory fact -> resumed turn emits delta block with dynamic sections only.
+    await daemon.memoryStore.saveFact(USER_MEMORY_SCOPE, {
+      text: "User prefers concise bullet points",
+      category: "identity",
+      importance: 0.9,
+      confidence: 1,
+      source: "manual",
+      tags: [],
+      proactive: true,
+      alwaysInject: true,
+    });
+    await daemon.collabEngine.handleUserMessage(dmId, { content: "third message" });
+    await vi.waitFor(() => {
+      const bots = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot" && m.status === "done");
+      expect(bots).toHaveLength(3);
+    });
+    const turn3Bot = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot")[2];
+    const turn3Ctx = turn3Bot.blocks?.find((b) => b.type === "context_injection");
+    expect(turn3Ctx).toBeDefined();
+    if (turn3Ctx?.type === "context_injection") {
+      expect(turn3Ctx.mode).toBe("delta");
+      expect(turn3Ctx.sections.every((s) => s.layer === "dynamic")).toBe(true);
+      expect(turn3Ctx.sections.map((s) => s.kind)).toContain("hot_reload");
+      expect(turn3Ctx.sections.map((s) => s.kind)).toContain("memory");
+      expect(turn3Ctx.sections.map((s) => s.kind)).not.toContain("base_rules");
+      const memSec = turn3Ctx.sections.find((s) => s.kind === "memory");
+      expect(memSec).toBeDefined();
+      expect(memSec!.estimatedTokens).toBe(estimatePromptTokens(memSec!.content));
+      expect(turn3Ctx.totalTokens).toBe(
+        turn3Ctx.sections.reduce((sum, s) => sum + s.estimatedTokens, 0)
+      );
+    }
+    expect(capturedSessions[2].dynamicSystemPrompt).toContain("User prefers concise bullet points");
+
+    // Turn 4: simulate silent runtime resume fallback (returns a different externalSessionId)
+    // -> context_injection must promote to "initial" so re-sent static instructions are visible.
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementationOnce(async () => ({
+      id: "stub_fallback",
+      externalSessionId: "ext_ctx_session_new",
+      async *sendTurn() {
+        yield { type: "session_ready", externalSessionId: "ext_ctx_session_new" };
+        yield { type: "text_delta", text: "reply-fallback" };
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "reply-fallback" };
+      },
+      async resolveApproval() {},
+      async cancelTurn() {},
+      async close() {},
+    }));
+    await daemon.collabEngine.handleUserMessage(dmId, { content: "fourth message" });
+    await vi.waitFor(() => {
+      const bots = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot" && m.status === "done");
+      expect(bots).toHaveLength(4);
+    });
+    const turn4Bot = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot")[3];
+    const turn4Ctx = turn4Bot.blocks?.find((b) => b.type === "context_injection");
+    expect(turn4Ctx).toBeDefined();
+    if (turn4Ctx?.type === "context_injection") {
+      expect(turn4Ctx.mode).toBe("initial");
+      expect(turn4Ctx.sections.map((s) => s.kind)).toContain("base_rules");
+    }
+  });
+
+  it("reports mixed delivery when claude-sdk injects turn-prompt revisions alongside native system instructions", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "claude-ctx-bot",
+      name: "ClaudeCtxBot",
+      role: "tester",
+      persona: "Claude test persona.",
+      avatar: "",
+      runtimeType: "claude-sdk",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      approvalPolicy: "ask-all",
+      extraMcpServers: [],
+      isMaster: false,
+    });
+    const dmId = `ch_dm_${bot.id}`;
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async () => ({
+      id: "stub_claude",
+      externalSessionId: "claude_sess_1",
+      async *sendTurn() {
+        yield { type: "session_ready", externalSessionId: "claude_sess_1" };
+        yield { type: "text_delta", text: "ok" };
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "ok" };
+      },
+      async resolveApproval() {},
+      async cancelTurn() {},
+      async close() {},
+    }));
+
+    await daemon.collabEngine.handleUserMessage(dmId, { content: "turn 1" });
+    await vi.waitFor(() => {
+      expect(daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot" && m.status === "done")).toHaveLength(1);
+    });
+    const firstBotMsg = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot")[0];
+    const turn1Ctx = firstBotMsg.blocks?.find((b) => b.type === "context_injection");
+    expect(turn1Ctx?.type === "context_injection" ? turn1Ctx.delivery : undefined).toBe("native_system");
+
+    // Seed an unsynced revision directly to verify turnPrompt-prefixed revisions switch delivery to "mixed" (initial) / "prompt_prefix" (delta without system sections).
+    daemon.collabEngine["db"].prepare(
+      `INSERT INTO message_revisions (id, channel_id, message_id, status, patches_json, user_instruction, synced_to_runtime, created_at)
+       VALUES (?, ?, ?, 'applied', ?, ?, 0, ?)`
+    ).run(
+      "rev_ctx_1",
+      dmId,
+      firstBotMsg.id,
+      JSON.stringify([{ originalText: "ok", revisedText: "confirmed" }]),
+      "clarify wording",
+      new Date().toISOString()
+    );
+    await daemon.collabEngine.handleUserMessage(dmId, { content: "turn 2" });
+    await vi.waitFor(() => {
+      expect(daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot" && m.status === "done")).toHaveLength(2);
+    });
+    const turn2Bot = daemon.collabEngine.listMessages(dmId).filter((m) => m.senderType === "bot")[1];
+    const turn2Ctx = turn2Bot.blocks?.find((b) => b.type === "context_injection");
+    expect(turn2Ctx).toBeDefined();
+    if (turn2Ctx?.type === "context_injection") {
+      expect(turn2Ctx.mode).toBe("delta");
+      expect(turn2Ctx.sections.map((s) => s.kind)).toContain("revisions");
+      expect(turn2Ctx.delivery).toBe("prompt_prefix");
     }
   });
 });

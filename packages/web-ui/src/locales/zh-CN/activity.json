@@ -242,6 +242,40 @@
       "retry": "重试",
       "resuming": "正在继续…",
       "resumeTask": "继续任务"
+    },
+    "contextInjection": {
+      "initialTitle": "已注入初始上下文",
+      "deltaTitle": "已注入本轮上下文",
+      "tokenEstimate": "约 {{tokens}} tokens",
+      "deliveryLabel": "注入通道：{{channel}}",
+      "delivery": {
+        "native_system": "原生系统指令",
+        "prompt_prefix": "提示词前缀",
+        "mixed": "原生系统指令 + 本轮动态上下文"
+      },
+      "layer": {
+        "static": "会话初始",
+        "dynamic": "本轮动态"
+      },
+      "truncatedNotice": "内容较长，此处仅预览前部片段",
+      "copyAll": "复制全部",
+      "sections": {
+        "base_rules": "基础规范",
+        "task_progress": "任务进度指引",
+        "browser_rules": "浏览器守卫规范",
+        "persona": "身份与人设 (SOUL.md)",
+        "workspace": "工作目录",
+        "session_role": "会话角色",
+        "mcp_config": "MCP 自助配置",
+        "remote_env": "远程执行环境",
+        "hot_reload": "增量热更新通知",
+        "memory": "长期记忆",
+        "work_items": "活跃工作项",
+        "other_channels": "其他活跃频道",
+        "history_context": "历史对话上下文",
+        "references": "引用卡片",
+        "revisions": "消息修订同步"
+      }
     }
   },
   "timeline": {

@@ -1027,9 +1027,11 @@ class AntigravitySession implements RuntimeSession {
   externalSessionId?: string;
   private activeChild: ChildProcess | null = null;
   private cancelled = false;
+  private hasSentStaticPrompt: boolean;
 
   constructor(private readonly options: StartSessionOptions) {
     this.externalSessionId = options.resumeExternalSessionId;
+    this.hasSentStaticPrompt = Boolean(options.resumeExternalSessionId && !options.forceInitialStaticPrompt);
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
@@ -1041,9 +1043,11 @@ class AntigravitySession implements RuntimeSession {
 
   private async run(prompt: string, queue: AsyncEventQueue<RuntimeEvent>): Promise<void> {
     const binary = resolveAntigravityBinary(this.options.runtimeConfig.binary);
-    const fullPrompt = this.options.systemPrompt
-      ? `${this.options.systemPrompt}\n\n---\n\n${prompt}`
-      : prompt;
+    const staticPrompt = (this.options.staticSystemPrompt ?? this.options.systemPrompt).trim();
+    const dynamicPrompt = (this.options.dynamicSystemPrompt ?? "").trim();
+    const includeStatic = !this.hasSentStaticPrompt && Boolean(staticPrompt);
+    const prefix = [includeStatic ? staticPrompt : "", dynamicPrompt].filter(Boolean).join("\n\n");
+    const fullPrompt = prefix ? `${prefix}\n\n---\n\n${prompt}` : prompt;
     const mergedEnv = { ...process.env, ...this.options.runtimeConfig.env };
     const configuredModel = this.options.runtimeConfig.model;
     const configuredEffort = this.options.runtimeConfig.reasoningEffort;
@@ -1146,6 +1150,7 @@ class AntigravitySession implements RuntimeSession {
               finalText: parserState.finalText,
             });
           } else {
+            if (includeStatic) this.hasSentStaticPrompt = true;
             queue.push({
               type: "turn_complete",
               stopReason: "end_turn",

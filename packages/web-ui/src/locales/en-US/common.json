@@ -341,7 +341,11 @@
     "dividerContinued": "History from {{agent}} before resume · Continued in haoAgent below",
     "unavailable": "Could not load original {{agent}} history: {{reason}}",
     "empty": "No displayable messages in the original {{agent}} session. Send a message to continue.",
-    "toolGroup": "Tool activity ({{count}})"
+    "toolGroup": "Tool activity ({{count}})",
+    "injectedContext": "Collapsed injected system context ({{count}} sections)",
+    "injectedContext_one": "Collapsed injected system context ({{count}} section)",
+    "injectedContext_other": "Collapsed injected system context ({{count}} sections)",
+    "injectedContextSimple": "Collapsed injected system context"
   },
   "references": {
     "loading": "Resolving reference…",

@@ -34,6 +34,19 @@ export interface StartSessionOptions {
   readClaudeCostState?: (sessionId: string) => Promise<string | undefined>;
   disallowedTools?: string[];
   systemPrompt: string;
+  /**
+   * Optional split of `systemPrompt` into stable session-level instructions vs.
+   * turn-specific dynamic context (memory recall, work items, hot-reload notices).
+   * Adapters with native instruction channels or session resume use this split to
+   * avoid re-prepending static instructions into user messages on every turn.
+   */
+  staticSystemPrompt?: string;
+  dynamicSystemPrompt?: string;
+  /**
+   * Forces prompt-prefix adapters (ACP / Antigravity / legacy Codex fallback) to include
+   * `staticSystemPrompt` on the first turn even when resuming an externally created session.
+   */
+  forceInitialStaticPrompt?: boolean;
   mcpServers: McpServerConfig[];
   resumeExternalSessionId?: string;
   requireNativeResume?: true;

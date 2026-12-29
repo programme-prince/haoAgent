@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { AgentHistoryTranscript, ChannelRecord, ExternalAgentName } from "@haoagent/shared";
+import {
+  parseLegacyInjectedUserPrompt,
+  type AgentHistoryTranscript,
+  type ChannelRecord,
+  type ExternalAgentName,
+} from "@haoagent/shared";
 import { api } from "../api.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import "./linked-history.css";
@@ -178,6 +183,25 @@ export function LinkedHistoryTranscript({ channelId, history, hasLocalMessages, 
           );
         }
         if (item.kind === "user") {
+          const parsed = parseLegacyInjectedUserPrompt(item.content);
+          if (parsed) {
+            const summaryLabel = parsed.headings.length > 0
+              ? t("linkedHistory.injectedContext", { count: parsed.headings.length })
+              : t("linkedHistory.injectedContextSimple");
+            return (
+              <React.Fragment key={index}>
+                <details className="linked-history-injected">
+                  <summary>{summaryLabel}</summary>
+                  <pre className="linked-history-injected-pre">{parsed.injectedPrefix}</pre>
+                </details>
+                <div className="msg-row user linked-history-msg">
+                  <div className="msg-user-bubble">
+                    <MarkdownContent content={parsed.userPrompt} preserveLineBreaks className="md-body-user" />
+                  </div>
+                </div>
+              </React.Fragment>
+            );
+          }
           return (
             <div key={index} className="msg-row user linked-history-msg">
               <div className="msg-user-bubble">

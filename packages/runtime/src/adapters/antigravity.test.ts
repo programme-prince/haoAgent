@@ -1044,4 +1044,50 @@ describe("antigravity model discovery", () => {
       },
     });
   });
+
+  it("omits staticSystemPrompt on resumed Antigravity turns while keeping dynamicSystemPrompt", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-agy-prompt-split-"));
+    tempDirs.push(dir);
+    const script = path.join(dir, "capture.cjs");
+    fs.writeFileSync(script, "require('node:fs').writeFileSync('args.json',JSON.stringify(process.argv.slice(2)))");
+    const binary = process.platform === "win32" ? path.join(dir, "antigravity-fixture.cmd") : process.execPath;
+    if (process.platform === "win32") {
+      fs.writeFileSync(binary, '@ECHO off\r\nnode "%~dp0\\capture.cjs" %*\r\n');
+    }
+
+    const fresh = await new AntigravityAdapter().createSession({
+      botId: "test",
+      botName: "Test",
+      channelId: "test",
+      cwd: dir,
+      systemPrompt: "STATIC\n\nDYN",
+      staticSystemPrompt: "STATIC",
+      dynamicSystemPrompt: "DYN",
+      mcpServers: [],
+      approvalPolicy: "ask-all",
+      runtimeConfig: { binary, args: process.platform === "win32" ? [] : [script] },
+    });
+    for await (const _e of fresh.sendTurn("hello")) { /* drain */ }
+    const freshArgs = JSON.parse(fs.readFileSync(path.join(dir, "args.json"), "utf8")) as string[];
+    expect(freshArgs[freshArgs.indexOf("-p") + 1]).toBe("STATIC\n\nDYN\n\n---\n\nhello");
+    await fresh.close();
+
+    const resumed = await new AntigravityAdapter().createSession({
+      botId: "test",
+      botName: "Test",
+      channelId: "test",
+      cwd: dir,
+      systemPrompt: "STATIC\n\nDYN",
+      staticSystemPrompt: "STATIC",
+      dynamicSystemPrompt: "DYN",
+      resumeExternalSessionId: "conv-existing",
+      mcpServers: [],
+      approvalPolicy: "ask-all",
+      runtimeConfig: { binary, args: process.platform === "win32" ? [] : [script] },
+    });
+    for await (const _e of resumed.sendTurn("next")) { /* drain */ }
+    const resumedArgs = JSON.parse(fs.readFileSync(path.join(dir, "args.json"), "utf8")) as string[];
+    expect(resumedArgs[resumedArgs.indexOf("-p") + 1]).toBe("DYN\n\n---\n\nnext");
+    await resumed.close();
+  });
 });

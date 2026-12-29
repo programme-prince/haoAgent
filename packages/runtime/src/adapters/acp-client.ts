@@ -577,6 +577,7 @@ export class AcpRuntimeSession implements RuntimeSession {
   private agentSupportsList = false;
   private initialized = false;
   private closed = false;
+  private hasSentStaticPrompt = false;
 
   get supportsSessionList(): boolean {
     return this.agentSupportsList;
@@ -835,6 +836,7 @@ export class AcpRuntimeSession implements RuntimeSession {
       configState = this.captureConfigState(sessionRes.configOptions) ?? configState;
     }
 
+    this.hasSentStaticPrompt = resumed && !this.options.forceInitialStaticPrompt;
     this.initialized = true;
     if (this.policy.applyRuntimeConfig) {
       await this.applyRuntimeConfig(configState);
@@ -867,7 +869,11 @@ export class AcpRuntimeSession implements RuntimeSession {
       queue.push({ type: "runtime_notice", message: this.pendingNotices.shift()! });
     }
 
-    const fullPrompt = `${this.options.systemPrompt}\n\n---\n\n${prompt}`;
+    const staticPrompt = (this.options.staticSystemPrompt ?? this.options.systemPrompt).trim();
+    const dynamicPrompt = (this.options.dynamicSystemPrompt ?? "").trim();
+    const includeStatic = !this.hasSentStaticPrompt && Boolean(staticPrompt);
+    const prefix = [includeStatic ? staticPrompt : "", dynamicPrompt].filter(Boolean).join("\n\n");
+    const fullPrompt = prefix ? `${prefix}\n\n---\n\n${prompt}` : prompt;
 
     this.rpc
       .request<{ stopReason?: string; usage?: unknown }>("session/prompt", {
@@ -875,6 +881,7 @@ export class AcpRuntimeSession implements RuntimeSession {
         prompt: [{ type: "text", text: fullPrompt }],
       })
       .then((res) => {
+        if (includeStatic) this.hasSentStaticPrompt = true;
         const model = this.policy.usageSource === "dsh" ? dshUsageModel(this.configState?.currentModel) : undefined;
         const usage = tokenUsage(this.policy.usageSource, res.usage, model);
         // session/prompt reports the turn total, without per-request timings.
