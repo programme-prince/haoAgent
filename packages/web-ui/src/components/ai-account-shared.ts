@@ -323,6 +323,7 @@ const STATUS_ENGINE_NAMES: Record<AiAccountProvider, string> = {
   antigravity: "Antigravity",
   opencode: "OpenCode",
   dsh: "DeepSeek",
+  pi: "Pi",
 };
 
 /**

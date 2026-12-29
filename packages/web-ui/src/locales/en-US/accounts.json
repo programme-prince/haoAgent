@@ -896,7 +896,8 @@
       "claude-sdk": "Read-only view of the active Claude Code account and quota from local ~/.claude (CLAUDE_CONFIG_DIR), cc-switch, or magpie",
       "antigravity": "Read-only view of the Google account and quota currently signed in to the local agy CLI",
       "dsh": "Read-only view of the active DeepSeek Harness account and balance from local ~/.dsh (DSH_HOME)",
-      "opencode": "Read-only view of currently configured local OpenCode provider credentials"
+      "opencode": "Read-only view of currently configured local OpenCode provider credentials",
+      "pi": "Read-only view of configured providers and model summary from PI_CODING_AGENT_DIR / ~/.pi/agent (no quota API)"
     },
     "plan": {
       "customApi": "Custom API",
@@ -904,7 +905,10 @@
       "credentials": "Credentials configured",
       "credentialCount": "{{count}} credentials",
       "credentialCount_one": "{{count}} credential",
-      "credentialCount_other": "{{count}} credentials"
+      "credentialCount_other": "{{count}} credentials",
+      "modelCount": "{{count}} models",
+      "modelCount_one": "{{count}} model",
+      "modelCount_other": "{{count}} models"
     },
     "detail": {
       "signedInWith": "Signed in ({{account}})",
@@ -935,6 +939,7 @@
       "openCodeSignedInWith": "Signed in to OpenCode official account ({{account}})",
       "openCodeSignedInWithProviders": "Signed in to OpenCode official account (credentials: {{providers}})",
       "openCodeProvidersConfigured": "Configured provider credentials: {{providers}}",
+      "piProvidersAndModels": "Pi configured providers: {{providers}} ({{modelCount}} models)",
       "openCodeNone": "No provider credentials configured yet",
       "openCodeConfigured": "Configured: {{providers}}",
       "customApiNotFound": "Third-party API configuration not found",

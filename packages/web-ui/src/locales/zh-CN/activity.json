@@ -529,6 +529,7 @@
     "openCodeRetrying": "OpenCode 正在重试（第 {{attempt}} 次，约 {{delay}} 秒后）：{{message}}",
     "openCodeUpstreamError": "上游限流或网络异常",
     "sshForwardUnavailable": "远端 SSH 反向转发不可用，本轮无法使用 haoagent-hub 工具。请检查 sshd 的 AllowTcpForwarding 设置。",
+    "wslBridgeUnavailable": "WSL haoagent-hub 回环桥不可用，本轮无法使用 haoagent-hub 工具。请确保 WSL 内已安装 python3 或 node。",
     "accountSwitched": "账号「{{from}}」已达用量上限，已自动切换至「{{to}}」并重试…",
     "accountSwitchRebuildFailed": "已切换至账号「{{to}}」，但重建会话失败：{{error}}",
     "accountSwitchSkipped": "自动切换账号未执行：{{reason}}",

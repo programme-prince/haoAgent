@@ -325,4 +325,51 @@ describe("AiAccountStore (read-only mode)", () => {
     expect(openCodeAfterHint.fingerprint).not.toBe(openCodeBefore);
     expect(JSON.stringify(openCodeAfterHint)).not.toContain("sk-opencode-secret");
   });
+
+  it("exposes Pi as a read-only provider with auth/model summary, watch files, and no fabricated quota", async () => {
+    const piDir = path.join(homeDir, ".pi", "agent");
+    fs.mkdirSync(piDir, { recursive: true });
+    const secret = "sk-pi-readonly-secret";
+    fs.writeFileSync(
+      path.join(piDir, "auth.json"),
+      JSON.stringify({ deepseek: { apiKey: secret } })
+    );
+    fs.writeFileSync(
+      path.join(piDir, "models-store.json"),
+      JSON.stringify({
+        deepseek: {
+          models: [
+            { id: "deepseek-flash", name: "DeepSeek Flash", reasoning: true, contextWindow: 1000000 },
+          ],
+        },
+      })
+    );
+    fs.writeFileSync(
+      path.join(piDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-flash" })
+    );
+
+    const store = new AiAccountStore({ dataDir, homeDir, env: {} });
+    const watchFiles = store.getExternalWatchFiles().map((w) => w.file);
+    expect(watchFiles).toContain(path.join(piDir, "models-store.json"));
+    expect(watchFiles).toContain(path.join(piDir, "auth.json"));
+
+    const snap = await store.getSnapshot();
+    const pi = snap.providers.find((p) => p.provider === "pi");
+    expect(pi).toBeDefined();
+    expect(pi?.isolationMode).toBe("env-home");
+    expect(pi?.systemDefaultStatus?.authState).toBe("configured");
+    expect(pi?.systemDefaultStatus?.planLabel).toBe("1 项凭证");
+    expect(pi?.systemDefaultStatus?.detail).toContain("deepseek");
+    expect(pi?.systemDefaultStatus?.detail).toContain("1 个模型");
+    expect(pi?.systemDefaultStatus?.quota).toBeUndefined();
+    expect(JSON.stringify(snap)).not.toContain(secret);
+
+    const hint = store.getActiveAccountModelHint("pi");
+    expect(hint.defaultModel).toBe("deepseek/deepseek-flash");
+    expect(hint.knownModelIds).toEqual(["deepseek/deepseek-flash"]);
+
+    const refreshed = await store.refreshQuota("pi", { force: true });
+    expect(refreshed.providers.find((p) => p.provider === "pi")?.systemDefaultStatus?.quota).toBeUndefined();
+  });
 });

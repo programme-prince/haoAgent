@@ -373,6 +373,7 @@ export async function openWslHubBridge(
     let stdoutPaused = false;
     const decoder = new BridgeFrameDecoder();
     let headerBuf: Buffer = Buffer.alloc(0);
+    let stderrTail = "";
     let ready = false;
     let closed = false;
 
@@ -526,7 +527,9 @@ export async function openWslHubBridge(
       }
     });
 
-    child.stderr.resume();
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-512);
+    });
     child.once("error", (err) => {
       if (!ready) {
         close();
@@ -538,7 +541,11 @@ export async function openWslHubBridge(
     child.once("close", (code) => {
       if (!ready) {
         close();
-        reject(new SshError("channel", `WSL loopback bridge failed (exit ${code ?? -1})`, "wsl.bridgeFailed"));
+        const missingRuntime = stderrTail.includes("HAOAGENT_NO_BRIDGE_RUNTIME");
+        const detail = missingRuntime
+          ? "neither python3 nor node is available inside WSL"
+          : `exit ${code ?? -1}`;
+        reject(new SshError("channel", `WSL loopback bridge failed (${detail})`, "wsl.bridgeFailed"));
       } else {
         close();
       }

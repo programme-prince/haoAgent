@@ -2,6 +2,7 @@
   "_comment": "Legacy daemon/runtime payload strings (persisted values and protocol messages) mapped to web-ui i18n keys. Keys are matched in order; first match wins.",
   "planLabels": [
     { "pattern": "^(\\d+) 项凭证$", "key": "accounts:daemon.plan.credentialCount", "captures": ["count"] },
+    { "pattern": "^(\\d+) 个模型$", "key": "accounts:daemon.plan.modelCount", "captures": ["count"] },
     { "match": "自定义接口", "key": "accounts:daemon.plan.customApi" },
     { "match": "API Key", "key": "accounts:daemon.plan.apiKey" },
     { "match": "已配置凭证", "key": "accounts:daemon.plan.credentials" }
@@ -52,6 +53,13 @@
       "pattern": "^已登录 OpenCode 官方账号（(.+)）$",
       "key": "accounts:daemon.detail.openCodeSignedInWith",
       "captures": ["account"]
+    },
+    {
+      "pattern": "^Pi 已配置供应商：(.+?)(?: 等 (\\d+) 项)?（(\\d+) 个模型）$",
+      "key": "accounts:daemon.detail.piProvidersAndModels",
+      "captures": ["preview", "count", "modelCount"],
+      "previewCapture": "preview",
+      "countCapture": "count"
     },
     {
       "pattern": "^已配置供应商凭证：(.+?)(?: 等 (\\d+) 项)?$",
@@ -121,6 +129,10 @@
     {
       "match": "远端 SSH 反向转发不可用，本轮无法使用 haoagent-hub 工具。请检查 sshd 的 AllowTcpForwarding 设置。",
       "key": "activity:daemonNotices.sshForwardUnavailable"
+    },
+    {
+      "match": "WSL haoagent-hub 回环桥不可用，本轮无法使用 haoagent-hub 工具。请确保 WSL 内已安装 python3 或 node。",
+      "key": "activity:daemonNotices.wslBridgeUnavailable"
     },
     {
       "pattern": "^账号「(.+)」已达用量上限，已自动切换至「(.+)」并重试…$",

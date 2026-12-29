@@ -6,6 +6,7 @@ export const AiAccountProviderSchema = z.enum([
   "antigravity",
   "opencode",
   "dsh",
+  "pi",
 ]);
 export type AiAccountProvider = z.infer<typeof AiAccountProviderSchema>;
 
@@ -15,6 +16,7 @@ export const AI_ACCOUNT_PROVIDERS: readonly AiAccountProvider[] = [
   "antigravity",
   "opencode",
   "dsh",
+  "pi",
 ] as const;
 
 export const AiAccountAuthStateSchema = z.enum([

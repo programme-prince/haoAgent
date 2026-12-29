@@ -104,7 +104,7 @@ describe("list_agent_quotas MCP tool", () => {
     expect(text).toContain("AI 账户额度总览");
     expect(text).toContain("`claude-sdk`");
     expect(text).toContain("dev@example.com");
-    expect(text).toContain("provider=\"<codex-app|claude-sdk|antigravity|opencode|dsh>\"");
+    expect(text).toContain("provider=\"<codex-app|claude-sdk|antigravity|opencode|dsh|pi>\"");
     // Safety: no credential / filesystem leaks
     expect(text).not.toMatch(/homeDir|CODEX_HOME|CLAUDE_CONFIG_DIR|apiKey|sk-|oauth-token-secret/);
     expect(text).not.toContain(claudeDir);

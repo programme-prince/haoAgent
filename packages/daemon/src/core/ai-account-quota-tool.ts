@@ -274,6 +274,11 @@ function localizePlanLabel(label: string | null, isEn: boolean): string | null {
     const n = Number(credMatch[1]);
     return `${n} ${n === 1 ? "credential" : "credentials"}`;
   }
+  const modelMatch = label.match(/^(\d+)\s*个模型$/);
+  if (modelMatch) {
+    const n = Number(modelMatch[1]);
+    return `${n} ${n === 1 ? "model" : "models"}`;
+  }
   return label;
 }
 
@@ -324,7 +329,7 @@ function formatCooldownLine(cd: RuntimeUnavailableInfo, locale: "zh-CN" | "en-US
 function formatProviderSection(group: SanitizedProviderGroup, locale: "zh-CN" | "en-US" = "zh-CN"): string[] {
   const isEn = locale === "en-US";
   const lines: string[] = [];
-  const noQuotaSupport = group.provider === "opencode";
+  const noQuotaSupport = group.provider === "opencode" || group.provider === "pi";
   lines.push(
     `### \`${group.provider}\` (${group.displayName})${noQuotaSupport ? (isEn ? " — quota query not supported" : " — 该引擎暂不支持额度查询") : ""}`
   );

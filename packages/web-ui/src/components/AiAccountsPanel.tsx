@@ -328,7 +328,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             const activeQuota = getActiveQuota(group);
             const headerQuotaBuckets = pickHeaderQuotaBuckets(activeQuota);
             const isProviderQuotaLoading = Boolean(quotaLoading[group.provider]);
-            const supportsQuota = group.provider !== "opencode";
+            const supportsQuota = group.provider !== "opencode" && group.provider !== "pi";
             const systemConnection = group.systemDefaultConnection;
             const activeLabel =
               systemConnection?.ccSwitchProvider ||

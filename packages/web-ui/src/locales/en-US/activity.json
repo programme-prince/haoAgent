@@ -529,6 +529,7 @@
     "openCodeRetrying": "OpenCode is retrying (attempt {{attempt}}, in about {{delay}}s): {{message}}",
     "openCodeUpstreamError": "upstream rate limit or network error",
     "sshForwardUnavailable": "Remote SSH reverse forwarding is unavailable, so haoagent-hub tools cannot be used this turn. Check the sshd AllowTcpForwarding setting.",
+    "wslBridgeUnavailable": "WSL haoagent-hub loopback bridge is unavailable, so haoagent-hub tools cannot be used this turn. Ensure python3 or node is installed inside WSL.",
     "accountSwitched": "Account \"{{from}}\" reached its usage limit; switched to \"{{to}}\" and retrying…",
     "accountSwitchRebuildFailed": "Switched to account \"{{to}}\", but rebuilding the session failed: {{error}}",
     "accountSwitchSkipped": "Automatic account switch skipped: {{reason}}",

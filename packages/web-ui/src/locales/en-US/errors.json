@@ -677,6 +677,7 @@
       "openCodeNotFound": "OpenCode CLI ({{bin}}) was not detected. Install it or configure a custom path.",
       "openCodeProbeTimeout": "OpenCode CLI ({{bin}}) was found, but the health probe timed out or did not respond. Please refresh and retry.",
       "piNotFound": "Pi CLI ({{bin}}) was not detected. Install it or configure a custom path.",
+      "piNoModels": "Pi CLI was detected, but no models were found in models-store.json / models.json. Run pi to sign in or configure models.",
       "ptyDesktopRequired": "PTY fallback sessions require the desktop interactive terminal bridge (headless HTTP mode does not expose a local shell)."
     },
     "modelDesc": {
