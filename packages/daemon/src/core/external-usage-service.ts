@@ -6,6 +6,10 @@ import type {
   UsageRow,
 } from "@haoagent/shared";
 import type { ModelPricingService } from "./model-pricing.js";
+import {
+  scanAntigravityUsage,
+  type AntigravityScannerOptions,
+} from "./antigravity-usage-scanner.js";
 import { scanDshUsage, type DshScannerOptions } from "./dsh-usage-scanner.js";
 import {
   normalizeProjectKey,
@@ -35,6 +39,8 @@ export interface ExternalUsageServiceOptions {
   platform?: NodeJS.Platform;
   /** Optional DSH path overrides for tests. */
   dshOptions?: Pick<DshScannerOptions, "dshHome" | "ledgerPath" | "sessionsDir" | "cachePath">;
+  /** Optional Antigravity path overrides for tests. */
+  antigravityOptions?: Pick<AntigravityScannerOptions, "appDirs" | "cliDirs" | "cachePath">;
   concurrency?: number;
 }
 
@@ -458,6 +464,7 @@ export class ExternalUsageService {
   private readonly home?: string;
   private readonly platform?: NodeJS.Platform;
   private readonly dshOptions?: ExternalUsageServiceOptions["dshOptions"];
+  private readonly antigravityOptions?: ExternalUsageServiceOptions["antigravityOptions"];
   private readonly concurrency: number;
 
   private inFlight: Promise<ExternalUsageScanStatus> | null = null;
@@ -480,6 +487,7 @@ export class ExternalUsageService {
     this.home = options.home;
     this.platform = options.platform;
     this.dshOptions = options.dshOptions;
+    this.antigravityOptions = options.antigravityOptions;
     this.concurrency = Math.max(1, Math.min(8, options.concurrency ?? 4));
   }
 
@@ -514,7 +522,7 @@ export class ExternalUsageService {
   }
 
   /**
-   * Executes a single-flight scan across claude, codex, opencode, and dsh.
+   * Executes a single-flight scan across claude, codex, opencode, dsh, and antigravity.
    * Concurrent callers share the same in-flight promise.
    */
   scanNow(): Promise<ExternalUsageScanStatus> {
@@ -570,6 +578,15 @@ export class ExternalUsageService {
             ...optsFor("dsh"),
             ...this.dshOptions,
             cachePath: dshCachePath,
+          }),
+      },
+      {
+        name: "antigravity",
+        run: () =>
+          scanAntigravityUsage({
+            ...optsFor("antigravity"),
+            ...this.antigravityOptions,
+            shouldAbort: () => this.closed,
           }),
       },
     ];

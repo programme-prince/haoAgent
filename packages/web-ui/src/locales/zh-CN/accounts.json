@@ -778,6 +778,9 @@
       "dshDailyMeta": "按日聚合 · {{origin}}",
       "originFold": "日志 fold",
       "originLedger": "账本 ledger",
+      "antigravityMeta": "{{origin}} · {{project}}",
+      "originApp": "桌面 App",
+      "originCli": "CLI",
       "unattributed": "未归属项目"
     },
     "filter": {
