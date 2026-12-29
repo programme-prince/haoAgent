@@ -653,6 +653,9 @@
         "configuredPreview": "Configured: {{preview}}",
         "configuredPreviewMore": "Configured: {{preview}} and {{count}} total",
         "envApiKey": "Detected API Key environment variable",
+        "envApiKeyNames": "Detected API Key environment variables: {{preview}}",
+        "envApiKeyNamesMore": "Detected API Key environment variables: {{preview}} and {{count}} total",
+        "piModelsConfigured": "Local models configured: {{preview}}",
         "noCredentials": "No provider credentials configured",
         "openCodeFreeOnly": "No paid credentials configured; built-in free OpenCode models are ready to use",
         "withBuiltInFreeModels": " (includes built-in free models)"

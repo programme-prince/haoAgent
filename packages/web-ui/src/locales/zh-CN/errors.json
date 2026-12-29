@@ -653,6 +653,9 @@
         "configuredPreview": "已配置：{{preview}}",
         "configuredPreviewMore": "已配置：{{preview}} 等 {{count}} 项",
         "envApiKey": "已检测到环境变量 API Key",
+        "envApiKeyNames": "已检测到环境变量 API Key：{{preview}}",
+        "envApiKeyNamesMore": "已检测到环境变量 API Key：{{preview}} 等 {{count}} 项",
+        "piModelsConfigured": "已配置本地模型：{{preview}}",
         "noCredentials": "尚未配置供应商凭证",
         "openCodeFreeOnly": "未配置付费凭证，可直接使用 OpenCode 内置免费模型",
         "withBuiltInFreeModels": "（另含内置免费模型）"
