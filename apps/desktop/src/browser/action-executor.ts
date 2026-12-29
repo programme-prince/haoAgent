@@ -6,8 +6,15 @@ import path from "node:path";
 import type { WebContents } from "electron";
 import type { BrowserAgentOpPayload, BrowserAgentOpResult, BrowserEffects } from "@haoagent/shared";
 import { BrowserDialogOpenedError, getOrCreateCdpSession, type CdpGuestSession } from "./cdp-session.js";
-import { getRecentDownloadsForGuest, markGuestAgentActive, resolveControlledDownloadDir } from "./download-manager.js";
-import { evaluateUrlSecurity, listSecurityBlockEvents } from "./security-guard.js";
+import {
+  cancelDownload,
+  getRecentDownloadsForGuest,
+  listDownloads,
+  markGuestAgentActive,
+  resolveControlledDownloadDir,
+} from "./download-manager.js";
+import { getManagedProxyPartition } from "./proxy-manager.js";
+import { checkHostDnsRebinding, evaluateUrlSecurity, listSecurityBlockEvents } from "./security-guard.js";
 import {
   DOM_CLICKABLE_FALLBACK_SCRIPT,
   buildAxSnapshot,
@@ -503,9 +510,10 @@ export async function executeBrowserAgentOp(
           if (!rawUrl || !isSafeNavigateUrl(rawUrl)) {
             return { ok: false, code: "security_blocked", error: dtCurrent("browser.invalidUrl", { url: rawUrl }) };
           }
+          const partition = (guest.session && getManagedProxyPartition(guest.session)) || "persist:haoagent-browser-default";
           const guardDecision = evaluateUrlSecurity({
             url: rawUrl,
-            partition: "persist:haoagent-browser-default",
+            partition,
             isTopLevel: true,
             caller: op.approvedByUser ? "user" : "agent",
           });
@@ -514,6 +522,14 @@ export async function executeBrowserAgentOp(
               ok: false,
               code: guardDecision.rule === "lan_approval_required" ? "lan_approval_required" : "security_blocked",
               error: guardDecision.reason || dtCurrent("browser.invalidUrl", { url: rawUrl }),
+            };
+          }
+          const dnsDecision = await checkHostDnsRebinding(rawUrl);
+          if (!dnsDecision.allowed) {
+            return {
+              ok: false,
+              code: "security_blocked",
+              error: dnsDecision.reason || dtCurrent("browser.invalidUrl", { url: rawUrl }),
             };
           }
           await guest.loadURL(rawUrl).catch(() => {});
@@ -828,8 +844,14 @@ export async function executeBrowserAgentOp(
       }
 
       case "upload_files": {
+        const primaryRoot = Array.isArray(op.workspaceRoots) ? op.workspaceRoots.find(Boolean) : undefined;
         const files = Array.isArray(op.filePaths)
-          ? op.filePaths.filter((p) => typeof p === "string" && p.trim() && !p.includes("\0"))
+          ? op.filePaths
+              .filter((p) => typeof p === "string" && p.trim() && !p.includes("\0"))
+              .map((p) => {
+                const trimmed = p.trim();
+                return !path.isAbsolute(trimmed) && primaryRoot ? path.resolve(primaryRoot, trimmed) : trimmed;
+              })
           : [];
         if (files.length === 0) {
           return { ok: false, error: "filePaths is required for upload_files" };
@@ -942,6 +964,21 @@ export async function executeBrowserAgentOp(
           returnByValue: true,
         })) as { result?: { value?: unknown } };
         return { ok: true, data: { results: evaluated?.result?.value ?? [] } };
+      }
+
+      case "downloads": {
+        const sub = op.downloadAction ?? "list";
+        if (sub === "cancel") {
+          if (!op.downloadId) {
+            return { ok: false, error: "downloadId is required for cancel" };
+          }
+          const ok = cancelDownload(op.downloadId);
+          return ok
+            ? { ok: true, data: { id: op.downloadId, cancelled: true } }
+            : { ok: false, code: "not_found", error: `Download cannot be cancelled or not found: ${op.downloadId}` };
+        }
+        const items = listDownloads().filter((d) => !op.channelId || !d.channelId || d.channelId === op.channelId);
+        return { ok: true, data: { downloads: items } };
       }
 
       default:

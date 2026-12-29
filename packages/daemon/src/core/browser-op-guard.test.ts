@@ -48,6 +48,20 @@ describe("browser-op-guard", () => {
 
       expect(
         evaluateDaemonBrowserOp({
+          payload: { action: "upload_files", filePaths: ["doc.pdf"] },
+          workspaceRoots: [tmp],
+        }).action
+      ).toBe("allow");
+
+      expect(
+        evaluateDaemonBrowserOp({
+          payload: { action: "upload_files", filePaths: [".env"] },
+          workspaceRoots: [tmp],
+        }).action
+      ).toBe("block");
+
+      expect(
+        evaluateDaemonBrowserOp({
           payload: { action: "upload_files", filePaths: [envFile] },
           workspaceRoots: [tmp],
         }).action
@@ -104,5 +118,23 @@ describe("browser-op-guard", () => {
   it("returns concise bilingual browser default routing prompt hints", () => {
     expect(buildDefaultBrowserPromptHint("zh-CN")).toContain("browser_request_takeover");
     expect(buildDefaultBrowserPromptHint("en-US")).toContain("browser_request_takeover");
+  });
+
+  it("falls back to default sensitiveDomains when securityGuard is omitted and enforces path boundary", () => {
+    expect(
+      evaluateDaemonBrowserOp({
+        payload: { action: "eval", expression: "document.cookie" },
+        currentUrl: "https://github.com/settings/tokens",
+        workspaceRoots: [],
+      }).action
+    ).toBe("approve");
+
+    expect(
+      evaluateDaemonBrowserOp({
+        payload: { action: "eval", expression: "document.title" },
+        currentUrl: "https://github.com/settings-docs",
+        workspaceRoots: [],
+      }).action
+    ).toBe("allow");
   });
 });

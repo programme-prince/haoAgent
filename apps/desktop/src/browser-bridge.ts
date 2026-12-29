@@ -30,6 +30,7 @@ import {
   configureDownloadManagerPaths,
   denyDownload,
   getDownloadRecord,
+  isGuestAgentActive,
   listDownloads,
   pauseDownload,
   registerGuestChannelForDownloads,
@@ -364,6 +365,7 @@ function ensureManagedSessionGuards(ses: Electron.Session, partition: string): v
   attachPermissionHandler(ses);
   attachSecurityGuard(ses, partition, {
     isPreviewGuest: (wcId) => Boolean(wcId && previewGuestIds.has(wcId)),
+    isAgentGuest: (wcId) => Boolean(wcId && isGuestAgentActive(wcId)),
   });
   attachDownloadManager(ses, partition);
   attachClientHintsCleaner(ses);
@@ -916,8 +918,16 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       const safePartition = sanitizeWebviewPartition(payload?.partition);
       const password = typeof payload?.password === "string" ? payload.password : "";
       if (!password) return { ok: false, hasSecret: ensureProxyVault().hasSecret(safePartition) };
-      ensureProxyVault().setPassword(safePartition, password);
-      return { ok: true, hasSecret: true };
+      try {
+        ensureProxyVault().setPassword(safePartition, password);
+        return { ok: true, hasSecret: true };
+      } catch (err) {
+        return {
+          ok: false,
+          hasSecret: ensureProxyVault().hasSecret(safePartition),
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
     }
   );
 
@@ -963,9 +973,17 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       if (!payload?.config) {
         return { ok: false, resolvedProxy: "", latencyMs: 0, error: "Invalid proxy config" };
       }
+      const safePartition = payload.partition ? sanitizeWebviewPartition(payload.partition) : undefined;
+      const savedPassword =
+        typeof payload.passwordOverride === "string" && payload.passwordOverride
+          ? payload.passwordOverride
+          : safePartition
+            ? ensureProxyVault().getPassword(safePartition) ?? undefined
+            : ensureProxyVault().getPassword(DEFAULT_BROWSER_PARTITION) ?? undefined;
       return runProxyConnectivityTest({
         config: payload.config,
         testUrl: payload.testUrl,
+        password: payload.config.authEnabled ? savedPassword : undefined,
         createSession: (part) => session.fromPartition(part, { cache: false }),
         fetchImpl: async (url, init) => {
           const targetSes = init.session as Electron.Session;

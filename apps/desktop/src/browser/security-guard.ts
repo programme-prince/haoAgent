@@ -368,7 +368,7 @@ export function matchesDomainPattern(urlOrHost: string, patterns: string[]): str
       continue;
     }
     if (pattern.includes("/")) {
-      if (hostAndPath === pattern || hostAndPath.startsWith(`${pattern}/`) || hostAndPath.startsWith(pattern)) {
+      if (hostAndPath === pattern || hostAndPath.startsWith(`${pattern}/`)) {
         return rawPattern;
       }
       continue;
@@ -610,7 +610,10 @@ export function evaluateUrlSecurity(input: UrlGuardInput): UrlGuardDecision {
 /**
  * Optional async DNS check to defend against DNS rebinding on agent navigation.
  */
-export async function checkHostDnsRebinding(rawUrl: string): Promise<UrlGuardDecision> {
+export async function checkHostDnsRebinding(
+  rawUrl: string,
+  protectedPorts: number[] = getProtectedInternalPorts()
+): Promise<UrlGuardDecision> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -621,6 +624,7 @@ export async function checkHostDnsRebinding(rawUrl: string): Promise<UrlGuardDec
   const literalClass = classifyIpOrHostname(parsed.hostname);
   if (literalClass !== "public") return { allowed: true };
 
+  const port = getEffectivePort(parsed);
   try {
     const records = await dns.lookup(parsed.hostname, { all: true, verbatim: true });
     for (const rec of records) {
@@ -630,6 +634,13 @@ export async function checkHostDnsRebinding(rawUrl: string): Promise<UrlGuardDec
           allowed: false,
           rule: "cloud_metadata",
           reason: `DNS resolved ${parsed.hostname} to blocked metadata/link-local address (${rec.address})`,
+        };
+      }
+      if (isLoopbackOrUnspecified(resolvedClass) && protectedPorts.includes(port)) {
+        return {
+          allowed: false,
+          rule: "internal_port",
+          reason: `DNS resolved ${parsed.hostname} to loopback internal port ${port} (${rec.address})`,
         };
       }
     }
@@ -706,7 +717,11 @@ interface MinimalSessionForSecurity {
 export function attachSecurityGuard(
   ses: MinimalSessionForSecurity,
   partition: string,
-  options?: { isPreviewGuest?: (webContentsId?: number) => boolean; getWorkspaceRoots?: () => string[] }
+  options?: {
+    isPreviewGuest?: (webContentsId?: number) => boolean;
+    isAgentGuest?: (webContentsId?: number) => boolean;
+    getWorkspaceRoots?: () => string[];
+  }
 ): void {
   if (configuredSecuritySessions.has(ses as object)) return;
   configuredSecuritySessions.add(ses as object);
@@ -714,13 +729,14 @@ export function attachSecurityGuard(
   ses.webRequest.onBeforeRequest((details, callback) => {
     const isTopLevel = details.resourceType === "mainFrame";
     const previewMode = Boolean(isTopLevel && options?.isPreviewGuest?.(details.webContentsId));
+    const agentMode = Boolean(!previewMode && options?.isAgentGuest?.(details.webContentsId));
     const decision = evaluateUrlSecurity({
       url: details.url,
       partition,
       initiator: details.initiator,
       resourceType: details.resourceType,
       isTopLevel,
-      caller: previewMode ? "user" : "network",
+      caller: previewMode ? "user" : agentMode ? "agent" : "network",
       previewMode,
       workspaceRoots: options?.getWorkspaceRoots?.(),
     });

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   allowSessionOrigin,
+  checkHostDnsRebinding,
   classifyIpOrHostname,
   clearSecurityBlockEvents,
   evaluateUrlSecurity,
@@ -173,6 +174,7 @@ describe("security-guard", () => {
       expect(matchesDomainPattern("https://github.com/settings/tokens", ["github.com/settings"])).toBe(
         "github.com/settings"
       );
+      expect(matchesDomainPattern("https://github.com/settings-overview", ["github.com/settings"])).toBeNull();
       expect(
         evaluateUrlSecurity({
           ...base,
@@ -186,6 +188,24 @@ describe("security-guard", () => {
           },
         })
       ).toMatchObject({ allowed: false, rule: "blocked_domain" });
+    });
+
+    it("blocks DNS names resolving to internal protected ports", async () => {
+      const dns = await import("node:dns/promises");
+      const spy = (await import("vitest")).vi
+        .spyOn(dns.default, "lookup")
+        .mockResolvedValue([{ address: "127.0.0.1", family: 4 }] as any);
+      try {
+        await expect(checkHostDnsRebinding("http://rebind.example:18790/api/v1/health", [18790])).resolves.toMatchObject({
+          allowed: false,
+          rule: "internal_port",
+        });
+        await expect(checkHostDnsRebinding("http://rebind.example:3000/", [18790])).resolves.toMatchObject({
+          allowed: true,
+        });
+      } finally {
+        spy.mockRestore();
+      }
     });
   });
 

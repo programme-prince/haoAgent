@@ -10,6 +10,7 @@ import {
   registerManagedProxySession,
   resetProxyAuthRetries,
   runProxyConnectivityTest,
+  setActiveProxyState,
   toElectronProxyConfig,
 } from "./proxy-manager.js";
 
@@ -188,5 +189,79 @@ describe("proxy-manager", () => {
     expect(res.resolvedProxy).toBe("SOCKS5 127.0.0.1:7890");
     expect(mockSes.closeAllConnections).toHaveBeenCalledTimes(1);
     expect(mockSes.clearStorageData).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not leak default partition proxy password to overridden profile partitions", () => {
+    const ses = {};
+    const overridePart = "persist:haoagent-browser-isolated";
+    const overrideCfg = {
+      ...DEFAULT_BROWSER_PROXY,
+      mode: "custom" as const,
+      host: "other-proxy.example",
+      port: 9000,
+      authEnabled: true,
+      username: "bob",
+    };
+    setActiveProxyState({
+      global: DEFAULT_BROWSER_PROXY,
+      overrides: { [overridePart]: overrideCfg },
+    });
+    registerManagedProxySession(ses, overridePart);
+    const cb = vi.fn();
+    const res = handleProxyLoginChallenge({
+      sessionObj: ses,
+      authInfo: { isProxy: true, host: "other-proxy.example", port: 9000 },
+      getConfig: () => overrideCfg,
+      getPassword: (part) => (part === "persist:haoagent-browser-default" ? "default-secret" : null),
+      callback: cb,
+    });
+    expect(res.authFailed).toBe(true);
+    expect(cb).toHaveBeenCalledWith();
+    setActiveProxyState({ global: DEFAULT_BROWSER_PROXY, overrides: {} });
+  });
+
+  it("registers temporary auth credentials during connectivity test and cleans up", async () => {
+    const mockSes = {
+      setProxy: vi.fn().mockResolvedValue(undefined),
+      resolveProxy: vi.fn().mockResolvedValue("HTTP auth-proxy.example:8080"),
+      closeAllConnections: vi.fn().mockResolvedValue(undefined),
+      clearStorageData: vi.fn().mockResolvedValue(undefined),
+    };
+    let duringTestResult: ReturnType<typeof handleProxyLoginChallenge> | undefined;
+    const cb = vi.fn();
+    const res = await runProxyConnectivityTest({
+      config: {
+        ...DEFAULT_BROWSER_PROXY,
+        mode: "custom",
+        protocol: "http",
+        host: "auth-proxy.example",
+        port: 8080,
+        authEnabled: true,
+        username: "tester",
+      },
+      password: "test-password",
+      createSession: () => mockSes,
+      fetchImpl: async () => {
+        duringTestResult = handleProxyLoginChallenge({
+          sessionObj: mockSes,
+          authInfo: { isProxy: true, host: "auth-proxy.example", port: 8080 },
+          callback: cb,
+        });
+        return { status: 200, ok: true };
+      },
+    });
+    expect(res.ok).toBe(true);
+    expect(duringTestResult?.handled).toBe(true);
+    expect(cb).toHaveBeenCalledWith("tester", "test-password");
+
+    // After test completes, temp session registration and credentials are cleared
+    const cbAfter = vi.fn();
+    const afterRes = handleProxyLoginChallenge({
+      sessionObj: mockSes,
+      authInfo: { isProxy: true, host: "auth-proxy.example", port: 8080 },
+      callback: cbAfter,
+    });
+    expect(afterRes.handled).toBe(false);
+    expect(cbAfter).not.toHaveBeenCalled();
   });
 });

@@ -209,6 +209,7 @@ let activeProfileProxyOverrides: Record<string, BrowserProxyRuleConfig> = {};
 let activeRemoteSocksPorts: Record<string, number> = {};
 const managedSessionMap = new WeakMap<object, string>();
 const partitionConfigCache = new Map<string, BrowserProxyRuleConfig>();
+const tempProxyPasswordMap = new Map<string, string>();
 const authRetryCounts = new Map<string, number>();
 let proxyAuthFailedListener: ((event: BrowserProxyAuthFailedEvent) => void) | null = null;
 let activeVault: ProxyCredentialVault | null = null;
@@ -345,8 +346,15 @@ export function handleProxyLoginChallenge(params: {
     return { handled: true, preventedDefault: true, authFailed: true };
   }
 
-  const readPwd = params.getPassword ?? ((part: string) => activeVault?.getPassword(part) ?? null);
-  const password = readPwd(partition) ?? readPwd("persist:haoagent-browser-default");
+  const readPwd = params.getPassword ?? ((part: string) => tempProxyPasswordMap.get(part) ?? activeVault?.getPassword(part) ?? null);
+  const hasOverride = Object.prototype.hasOwnProperty.call(activeProfileProxyOverrides, partition);
+  // Prevent cross-partition credential leakage: only fall back to the default
+  // partition secret when this partition inherits the global proxy config.
+  const password =
+    readPwd(partition) ??
+    (!hasOverride && partition !== "persist:haoagent-browser-default"
+      ? readPwd("persist:haoagent-browser-default")
+      : null);
   if (password === null) {
     authRetryCounts.delete(retryKey);
     proxyAuthFailedListener?.({
@@ -368,6 +376,7 @@ export function handleProxyLoginChallenge(params: {
 export async function runProxyConnectivityTest(params: {
   config: BrowserProxyRuleConfig;
   testUrl?: string;
+  password?: string;
   remoteSocksPort?: number;
   createSession: (partition: string) => ManagedProxySessionLike & {
     clearStorageData?: () => Promise<void>;
@@ -407,6 +416,12 @@ export async function runProxyConnectivityTest(params: {
 
   const tempPartition = `haoagent-browser-proxytest-${crypto.randomBytes(6).toString("hex")}`;
   const ses = params.createSession(tempPartition);
+  const shouldRegisterAuth = Boolean(params.config.mode === "custom" && params.config.authEnabled && params.config.username && params.password);
+  if (shouldRegisterAuth && params.password !== undefined) {
+    registerManagedProxySession(ses as object, tempPartition);
+    partitionConfigCache.set(tempPartition, params.config);
+    tempProxyPasswordMap.set(tempPartition, params.password);
+  }
   try {
     await ses.setProxy(converted.config);
     const resolvedProxy = typeof ses.resolveProxy === "function"
@@ -431,6 +446,12 @@ export async function runProxyConnectivityTest(params: {
       error: err instanceof Error ? err.message : String(err),
     };
   } finally {
+    if (shouldRegisterAuth) {
+      managedSessionMap.delete(ses as object);
+      partitionConfigCache.delete(tempPartition);
+      tempProxyPasswordMap.delete(tempPartition);
+      resetProxyAuthRetries(tempPartition);
+    }
     await ses.closeAllConnections?.().catch(() => {});
     await ses.clearStorageData?.().catch(() => {});
   }

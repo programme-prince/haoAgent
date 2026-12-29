@@ -66,7 +66,10 @@ export async function getOrCreateHeadlessGuest(
   if (existing) pool.delete(key);
 
   const ses = session.fromPartition(partition);
-  attachSecurityGuard(ses, partition);
+  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  attachSecurityGuard(ses, partition, {
+    isAgentGuest: (wcId) => Boolean(wcId),
+  });
   attachDownloadManager(ses, partition);
   await applyProxyToSession(ses, partition).catch(() => {});
 

@@ -21939,7 +21939,7 @@ textarea.input {
 }
 
 .browser-security-btn.is-alert {
-  color: var(--color-danger);
+  color: var(--color-error);
 }
 
 .browser-proxy-pill {
@@ -21993,7 +21993,7 @@ textarea.input {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--shadow-modal);
   color: var(--color-primary);
 }
 

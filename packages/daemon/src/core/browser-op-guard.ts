@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { BrowserAgentOpPayload, BrowserPreferences } from "@haoagent/shared";
+import { DEFAULT_BROWSER_SECURITY_GUARD, type BrowserAgentOpPayload, type BrowserPreferences } from "@haoagent/shared";
 
 const SENSITIVE_UPLOAD_BASENAME_RE =
   /^(?:\.env(?:\..+)?|id_rsa.*|id_dsa.*|id_ecdsa.*|id_ed25519.*|.*\.pem|.*\.key|.*\.p12|.*\.pfx|credentials(?:\.json)?|\.npmrc|\.pypirc|\.netrc|kubeconfig|authorized_keys|known_hosts)$/i;
@@ -52,7 +52,7 @@ export function matchesDomainRule(urlOrHost: string, patterns: string[]): string
       const suffix = pattern.slice(2);
       if (suffix && (hostname === suffix || hostname.endsWith(`.${suffix}`))) return rawPattern;
     } else if (pattern.includes("/")) {
-      if (hostAndPath === pattern || hostAndPath.startsWith(`${pattern}/`) || hostAndPath.startsWith(pattern)) {
+      if (hostAndPath === pattern || hostAndPath.startsWith(`${pattern}/`)) {
         return rawPattern;
       }
     } else if (hostname === pattern || hostname.endsWith(`.${pattern}`)) {
@@ -117,11 +117,13 @@ export function evaluateDaemonBrowserOp(params: {
 
   // L4: browser_upload path boundary + sensitive filename guard
   if (payload.action === "upload_files" && Array.isArray(payload.filePaths)) {
+    const primaryRoot = workspaceRoots.find(Boolean);
     const blockedSensitive: string[] = [];
     const outsideWorkspace: string[] = [];
     for (const raw of payload.filePaths) {
       if (typeof raw !== "string" || !raw.trim() || raw.includes("\0")) continue;
-      const resolved = path.resolve(raw.trim());
+      const trimmed = raw.trim();
+      const resolved = !path.isAbsolute(trimmed) && primaryRoot ? path.resolve(primaryRoot, trimmed) : path.resolve(trimmed);
       if (isSensitiveFilename(resolved)) {
         blockedSensitive.push(raw);
         continue;
@@ -153,7 +155,8 @@ export function evaluateDaemonBrowserOp(params: {
 
   // L4: browser_eval approval gate on sensitiveDomains or requireApprovalForEval
   if (payload.action === "eval") {
-    const sensitiveMatch = currentUrl ? matchesDomainRule(currentUrl, guard?.sensitiveDomains ?? []) : null;
+    const sensitiveDomains = guard?.sensitiveDomains ?? DEFAULT_BROWSER_SECURITY_GUARD.sensitiveDomains;
+    const sensitiveMatch = currentUrl ? matchesDomainRule(currentUrl, sensitiveDomains) : null;
     if (guard?.requireApprovalForEval || sensitiveMatch) {
       const expr = (payload.expression || "").trim();
       return {

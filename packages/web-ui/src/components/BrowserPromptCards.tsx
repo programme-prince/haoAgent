@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { ApprovalRecord, BrowserDownloadRecord } from "@haoagent/shared";
 import { api, ApiError } from "../api.js";
 import { PromptCard, PromptOption } from "./PromptCard.js";
+import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -295,11 +296,12 @@ export function BrowserDownloadGuardModal({
 }) {
   const { t } = useTranslation("chat");
   const [choice, setChoice] = useState<"allow" | "deny">("deny");
+  const dialogRef = useWorkspaceDialog<HTMLDivElement>(() => onDeny(download.id));
   const origin = safeOrigin(download.url);
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t("browserPrompts.downloadAria")}>
-      <div className="browser-guard-modal-shell">
+      <div className="browser-guard-modal-shell" ref={dialogRef} tabIndex={-1}>
         <PromptCard
           label={t("browserPrompts.downloadAria")}
           heading={t("browserPrompts.downloadManualHeading")}

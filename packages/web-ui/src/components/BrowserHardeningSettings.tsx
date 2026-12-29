@@ -36,6 +36,7 @@ export function BrowserHardeningSettings(props: {
   const downloads = prefs.downloads ?? DEFAULT_BROWSER_DOWNLOAD_PREFERENCES;
 
   const [proxyDraft, setProxyDraft] = useState<BrowserProxyRuleConfig>(proxy);
+  const [portDraft, setPortDraft] = useState(String(proxy.port ?? 1080));
   const [proxyPassword, setProxyPassword] = useState("");
   const [hasSavedSecret, setHasSavedSecret] = useState(false);
   const [testUrl, setTestUrl] = useState("https://www.bing.com/favicon.ico");
@@ -48,6 +49,7 @@ export function BrowserHardeningSettings(props: {
 
   useEffect(() => {
     setProxyDraft(proxy);
+    setPortDraft(String(proxy.port ?? 1080));
   }, [proxy]);
   useEffect(() => {
     setBlockedText((guard.blockedDomains ?? []).join("\n"));
@@ -234,12 +236,32 @@ export function BrowserHardeningSettings(props: {
                     style={{ width: 92 }}
                     min={1}
                     max={65535}
-                    value={proxyDraft.port}
-                    onChange={(e) =>
-                      setProxyDraft((d) => ({ ...d, port: Number(e.target.value) || 1080 }))
-                    }
+                    value={portDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setPortDraft(raw);
+                      const n = Math.round(Number(raw));
+                      if (Number.isInteger(n) && n >= 1 && n <= 65535) {
+                        setProxyDraft((d) => ({ ...d, port: n }));
+                      }
+                    }}
+                    onBlur={() => {
+                      const n = Math.round(Number(portDraft));
+                      const valid = Number.isInteger(n) && n >= 1 && n <= 65535 ? n : proxyDraft.port || 1080;
+                      setPortDraft(String(valid));
+                      setProxyDraft((d) => ({ ...d, port: valid }));
+                    }}
                   />
-                  <button type="button" className="btn sm primary" onClick={() => void saveProxy(proxyDraft)}>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    onClick={() => {
+                      const n = Math.round(Number(portDraft));
+                      const valid = Number.isInteger(n) && n >= 1 && n <= 65535 ? n : proxyDraft.port || 1080;
+                      setPortDraft(String(valid));
+                      void saveProxy({ ...proxyDraft, port: valid });
+                    }}
+                  >
                     {t("common.save")}
                   </button>
                 </div>
