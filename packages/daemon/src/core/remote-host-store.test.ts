@@ -77,7 +77,20 @@ describe("remote host persistence", () => {
   it("validates SSH-only inputs and rejects dangerous ProxyCommand characters", () => {
     expect(() => store.create({ ...input, authMethod: "key" })).toThrow();
     expect(() => store.create({ ...input, port: -1 })).toThrow();
+    expect(() => store.create({ ...input, port: 0 })).toThrow();
+    expect(() => store.create({ ...input, authMethod: "none" })).toThrow();
     for (const char of '"%&|<>^\r\n') expect(() => store.create({ ...input, proxyCommand: "cmd" + char })).toThrow();
+  });
+  it("upserts WSL distros idempotently and keeps them out of SSH auto-connect", () => {
+    const first = store.upsertWslDistro({ name: "Ubuntu-24.04", version: 2, isDefault: true, state: "running" });
+    expect(first.kind).toBe("wsl");
+    expect(first.wslDistro).toBe("Ubuntu-24.04");
+    expect(first.authMethod).toBe("none");
+    expect(first.id).toMatch(/^rh_[a-f0-9]{12}$/);
+    const second = store.upsertWslDistro({ name: "Ubuntu-24.04", version: 2, isDefault: true, state: "running" });
+    expect(second.id).toBe(first.id);
+    expect(store.state(first.id).state).toBe("connected");
+    expect(store.getHostLabel(first.id)).toContain("WSL: Ubuntu-24.04");
   });
 });
 

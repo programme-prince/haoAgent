@@ -76,6 +76,7 @@ export interface TerminalAgentLaunch {
 export type TerminalStart = {
   channelId?: string;
   hostId?: string;
+  wslDistro?: string;
   id: string;
   cwd: string;
   shell: TerminalShell;
@@ -109,6 +110,7 @@ export type TerminalControlOwner = "user" | "agent" | "human_takeover";
 export interface TerminalDescriptor {
   id: string;
   hostId?: string;
+  wslDistro?: string;
   channelId: string;
   cwd: string;
   title: string;
@@ -226,6 +228,7 @@ export interface DesktopTerminal {
   saveClipboardImage(dataUrl: string): Promise<string>;
   home(): Promise<string>;
   shortcutFree(key: string): Promise<boolean>;
+  resolveWslAutomountRoot?(distro: string): Promise<string | null>;
   getSystemInfo?(): Promise<TerminalSystemInfo>;
   setRuntimeConfig?(config: {
     maxTerminals?: number;

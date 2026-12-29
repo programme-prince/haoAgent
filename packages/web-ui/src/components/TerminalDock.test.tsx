@@ -16,6 +16,7 @@ const hostA: RemoteHostSummary = {
   authMethod: "agent",
   persistTerminals: true,
   rememberPassphrase: false,
+  kind: "ssh",
   systemSshConnectionReuse: true,
   source: "manual",
   createdAt: "2026-01-01T00:00:00.000Z",

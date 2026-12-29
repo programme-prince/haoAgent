@@ -173,6 +173,18 @@
     "disconnected": "远程连接已断开",
     "authCancelled": "已取消认证"
   },
+  "wsl": {
+    "unsupported": "当前系统不支持 WSL",
+    "invalidDistro": "非法的 WSL 发行版名称",
+    "distroMissing": "未找到指定的 WSL 发行版",
+    "operationTimeout": "WSL 操作超时",
+    "operationFailed": "WSL 操作失败",
+    "bridgeFailed": "WSL haoagent-hub 回环桥启动失败",
+    "invalidCwd": "非法的 WSL 工作目录路径",
+    "invalidCommand": "非法的 WSL 命令",
+    "mountExecBlocked": "拒绝在 WSL 原生模式下执行 Windows 挂载盘路径的命令",
+    "groupModelBlocked": "WSL 远端 CLI 不能使用本机 group/ 路由别名，请选择实际模型"
+  },
   "dsh": {
     "cwdMissing": "DSH 工作目录不存在：{{cwd}}",
     "launchNotFound": "无法启动 DeepSeek Harness ({{bin}})：未找到命令或可执行路径无效。请在设置中填写 dsh.cmd 或完整的 dsh 路径。",

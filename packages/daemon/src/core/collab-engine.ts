@@ -4892,8 +4892,7 @@ export class CollabEngine implements HubBackendBridge {
       if (pendingUploads.length === 0 && workspaceAttachments.length === 0) return prepared.map(item => item.attachment);
 
       try {
-        return await this.sshGateway.withSftp(remoteHost, async sftp => {
-          const remoteFs = createRemoteWorkspaceFs(sftp);
+        return await this.sshGateway.withWorkspaceFs(remoteHost, async remoteFs => {
           const home = await remoteFs.realpath(".");
           if (!validRemoteCwd(home)) {
             throw new Error("remote home path is invalid");
@@ -4976,9 +4975,7 @@ export class CollabEngine implements HubBackendBridge {
           if (!this.sshGateway) {
             throw new CodedError("collab.sshGatewayNotReady", undefined, 503);
           }
-          const st = await this.sshGateway.withSftp(hostId, (sftp) =>
-            createRemoteWorkspaceFs(sftp).stat(cwd)
-          );
+          const st = await this.sshGateway.withWorkspaceFs(hostId, (rfs) => rfs.stat(cwd));
           if (!st.isDirectory) {
             throw new CodedError("collab.remoteCwdMissing", { cwd }, 404);
           }
@@ -10499,8 +10496,7 @@ export class CollabEngine implements HubBackendBridge {
       const rel = (op.path ? stripEdgeSlashes(op.path.trim()) : "") || "";
       const dir = rel ? resolveSafeRemotePath(rootDir, rel) : rootDir;
       if (!dir) throw new CodedError("collab.remotePathOutOfBounds", undefined, 403);
-      const nodes = await this.sshGateway.withSftp(hostId, async (sftp) => {
-        const rfs = createRemoteWorkspaceFs(sftp);
+      const nodes = await this.sshGateway.withWorkspaceFs(hostId, async (rfs) => {
         if (rel) await assertRemotePathWithinRoot(rfs, rootDir, dir);
         return buildRemoteFileTree(rfs, rootDir, rel || undefined);
       });
@@ -10510,8 +10506,7 @@ export class CollabEngine implements HubBackendBridge {
     if (op.action === "read_file") {
       const target = resolveSafeRemotePath(rootDir, op.path);
       if (!target) throw new CodedError("collab.remoteFileOutOfBounds", undefined, 403);
-      const content = await this.sshGateway.withSftp(hostId, async (sftp) => {
-        const rfs = createRemoteWorkspaceFs(sftp);
+      const content = await this.sshGateway.withWorkspaceFs(hostId, async (rfs) => {
         await assertRemotePathWithinRoot(rfs, rootDir, target);
         const st = await rfs.stat(target);
         if (st.isDirectory) throw new CodedError("collab.remoteTargetIsDir", undefined, 400);
@@ -10552,8 +10547,7 @@ export class CollabEngine implements HubBackendBridge {
           bytes: Buffer.byteLength(op.content, "utf8"),
         });
       }
-      await this.sshGateway.withSftp(hostId, async (sftp) => {
-        const rfs = createRemoteWorkspaceFs(sftp);
+      await this.sshGateway.withWorkspaceFs(hostId, async (rfs) => {
         // Ensure nested parent directories inside rootDir exist.
         const parentRel = path.posix.dirname(stripEdgeSlashes(op.path));
         if (parentRel && parentRel !== ".") {
@@ -10588,8 +10582,7 @@ export class CollabEngine implements HubBackendBridge {
           targetPreview: op.target.slice(0, 200),
         });
       }
-      const replacements = await this.sshGateway.withSftp(hostId, async (sftp) => {
-        const rfs = createRemoteWorkspaceFs(sftp);
+      const replacements = await this.sshGateway.withWorkspaceFs(hostId, async (rfs) => {
         await assertRemotePathWithinRoot(rfs, rootDir, target);
         const raw = (await rfs.readFile(target)).toString("utf8");
         if (!raw.includes(op.target)) {

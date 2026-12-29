@@ -105,14 +105,64 @@ function detectWindowsAdmin(): Promise<boolean | undefined> {
   });
 }
 
+export function findWslExe(env = process.env): string | null {
+  if (process.platform !== "win32") return null;
+  const candidates: string[] = [];
+  for (const dir of (env.PATH || env.Path || "").split(";")) {
+    const trimmed = dir.trim().replace(/^"|"$/g, "");
+    if (trimmed && isAbsolute(trimmed)) candidates.push(join(trimmed, "wsl.exe"));
+  }
+  if (env.SystemRoot) candidates.push(join(env.SystemRoot, "System32", "wsl.exe"));
+  if (env.windir) candidates.push(join(env.windir, "System32", "wsl.exe"));
+  if (env.LOCALAPPDATA) candidates.push(join(env.LOCALAPPDATA, "Microsoft", "WindowsApps", "wsl.exe"));
+  const seen = new Set<string>();
+  for (const cand of candidates) {
+    const key = cand.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (statSync(cand, { throwIfNoEntry: false })?.isFile()) return cand;
+  }
+  return null;
+}
+
+function validWslDistro(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.trim() === value &&
+    value.length <= 256 &&
+    !value.startsWith("-") &&
+    !/[\\/\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value)
+  );
+}
+
+function validPosixCwd(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.startsWith("/") &&
+    value.length <= 4096 &&
+    !/[\\\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value) &&
+    !value.split("/").includes("..")
+  );
+}
+
 function detectShells(): Promise<TerminalShell[]> {
   if (process.platform !== "win32") return Promise.resolve(["shell"]);
   const available: TerminalShell[] = ["powershell", "cmd"];
   if (gitBashPath()) available.push("git-bash");
+  const wslExe = findWslExe();
+  if (!wslExe) return Promise.resolve(available);
   return new Promise(resolve => {
-    execFile(join(process.env.SystemRoot || "C:\\Windows", "System32", "wsl.exe"), ["--list", "--quiet"],
-      { encoding: "utf16le", timeout: 4000, windowsHide: true }, (error, stdout) => {
-        if (!error && stdout.trim()) available.push("wsl");
+    execFile(wslExe, ["--list", "--quiet"],
+      { encoding: "buffer", timeout: 4000, windowsHide: true, env: { ...process.env, WSL_UTF8: "1" } },
+      (error, stdout) => {
+        if (!error && stdout) {
+          const buf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
+          let nulCount = 0;
+          for (let i = 0; i < buf.length; i++) if (buf[i] === 0) nulCount++;
+          const text = (buf.length > 0 && nulCount / buf.length > 0.2) ? buf.toString("utf16le") : buf.toString("utf8");
+          if (text.replace(/^\uFEFF/, "").trim()) available.push("wsl");
+        }
         resolve(available);
       });
   });
@@ -135,6 +185,17 @@ export function projectCommandSpawn(command: string) {
 
 export function validTerminalStart(value: TerminalStart) {
   if (value?.shell === "ssh") return !!remoteTerminalStart(value);
+  const isWslDistro = value?.shell === "wsl" && value.wslDistro !== undefined;
+  if (isWslDistro) {
+    return process.platform === "win32" &&
+      typeof value.id === "string" && /^[a-f0-9-]{36}$/.test(value.id) &&
+      validSize(value) &&
+      validWslDistro(value.wslDistro) &&
+      validPosixCwd(value.cwd) &&
+      (value.hostId === undefined || /^rh_[0-9a-f]{12}$/.test(value.hostId)) &&
+      value.projectCommand === undefined &&
+      value.agentLaunch === undefined;
+  }
   return !!value && value.hostId === undefined && typeof value.id === "string" && /^[a-f0-9-]{36}$/.test(value.id) && validSize(value) &&
     (process.platform === "win32" ? ["cmd", "powershell", "wsl", "git-bash"].includes(value.shell) : value.shell === "shell") &&
     typeof value.cwd === "string" && isAbsolute(value.cwd) && !value.cwd.includes("\0") &&
@@ -410,6 +471,33 @@ export function registerTerminalBridge(
     await daemonClient.clearHistory(id).catch(() => {});
   });
   contents.ipc.handle("haoagent:terminal-home", event => trusted(event) ? homedir() : "");
+  const wslMountRoots = new Map<string, string>();
+  contents.ipc.handle("haoagent:wsl-automount-root", async (event, distro: unknown): Promise<string | null> => {
+    if (!trusted(event) || !validWslDistro(distro) || process.platform !== "win32") return null;
+    const key = distro.toLowerCase();
+    const cached = wslMountRoots.get(key);
+    if (cached) return cached;
+    const wslExe = findWslExe();
+    if (!wslExe) return null;
+    return new Promise((resolve) => {
+      execFile(
+        wslExe,
+        ["-d", distro, "--exec", "wslpath", "-u", "C:\\"],
+        { encoding: "buffer", timeout: 4000, windowsHide: true, env: { ...process.env, WSL_UTF8: "1" } },
+        (error, stdout) => {
+          if (error || !stdout) return resolve("/mnt/");
+          const buf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout);
+          let nulCount = 0;
+          for (let i = 0; i < buf.length; i++) if (buf[i] === 0) nulCount++;
+          const text = ((buf.length > 0 && nulCount / buf.length > 0.2) ? buf.toString("utf16le") : buf.toString("utf8")).trim().replace(/\/+$/, "");
+          const match = /^(.*)\/[a-zA-Z]$/.exec(text);
+          const root = match ? (match[1] ? `${match[1]}/` : "/") : "/mnt/";
+          wslMountRoots.set(key, root);
+          resolve(root);
+        }
+      );
+    });
+  });
   contents.ipc.handle("haoagent:terminal-save-clipboard-image", async (event, dataUrl: unknown) => {
     if (!trusted(event)) throw new Error(dtCurrent("terminal.clipboardForbidden"));
     return saveClipboardImage(dataUrl);
@@ -445,7 +533,8 @@ export function registerTerminalBridge(
       remote.set(start.id, host);
       return;
     }
-    if (!statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(dtCurrent("terminal.cwdMissing"));
+    const isWslDistro = options.shell === "wsl" && options.wslDistro !== undefined;
+    if (!isWslDistro && !statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(dtCurrent("terminal.cwdMissing"));
     const bash = !options.agentLaunch && options.shell === "git-bash" ? gitBashPath() : undefined;
     if (!options.agentLaunch && options.shell === "git-bash" && !bash) throw new Error(dtCurrent("terminal.gitBashMissing"));
     const pending = { cancelled: false };

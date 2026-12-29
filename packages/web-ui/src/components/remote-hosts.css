@@ -135,6 +135,20 @@
    nested .remote-hosts wrapper, so the shared adjacent-card rule does not
    reach them; restore the spacing the legacy mcp-block margins provided. */
 .remote-hosts > .settings-row-stack { margin-bottom: var(--space-xl); }
+.remote-hosts .rh-wsl-section { margin-bottom: var(--space-xl); }
+.rh-wsl-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--space-sm);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-body-sm-size);
+  color: var(--color-secondary);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+.rh-wsl-clis { gap: var(--space-xs); border-left: none; }
+.rh-wsl-clis > :last-child { border-left: none; padding-left: 0; }
 .remote-hosts .rh-import-list,
 .remote-hosts .settings-card > .rh-error { margin-top: var(--space-lg); }
 

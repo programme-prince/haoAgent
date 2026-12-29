@@ -5,7 +5,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
+import type { SFTPWrapper } from "ssh2";
 import type { SshGateway } from "./core/ssh/ssh-gateway.js";
+import { createRemoteWorkspaceFs, type WorkspaceFs } from "./core/workspace-fs.js";
 import { readRemoteLog, remoteContext, remoteMagpie } from "./core/ssh/remote-usage.js";
 
 const hostId = "rh_000000000001";
@@ -45,6 +47,8 @@ beforeEach(async () => {
   daemon.collabEngine.setSshGateway({
     probeRuntimes, execCommand,
     withSftp: async () => ({ isDirectory: true }),
+    withWorkspaceFs: async (_id: string, fn: (rfs: WorkspaceFs) => Promise<unknown>) =>
+      fn({ stat: async () => ({ isDirectory: true }) } as unknown as WorkspaceFs),
     createProcessTransport: () => ({ kind: "ssh", hostId }),
     openReverseTunnel: async () => { throw new Error("disabled"); },
   } as unknown as SshGateway);
@@ -113,8 +117,10 @@ function remoteSftpFixture(options?: { writeError?: Error }) {
 
 function installSftpMock(state: ReturnType<typeof remoteSftpFixture>) {
   const withSftp = vi.fn(async (_id: string, run: (sftp: unknown) => Promise<unknown>) => run(state.sftp));
+  const withWorkspaceFs = (id: string, run: (rfs: WorkspaceFs) => Promise<unknown>) =>
+    withSftp(id, (sftp) => run(createRemoteWorkspaceFs(sftp as SFTPWrapper)));
   daemon.collabEngine.setSshGateway({
-    probeRuntimes, execCommand, withSftp,
+    probeRuntimes, execCommand, withSftp, withWorkspaceFs,
     createProcessTransport: () => ({ kind: "ssh", hostId }),
     getHostLabel: () => "host",
     openReverseTunnel: async () => { throw new Error("disabled"); },

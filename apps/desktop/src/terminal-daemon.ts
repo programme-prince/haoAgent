@@ -2,6 +2,7 @@ import { dtCurrent } from "./desktop-locale.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { spawn, type IPty } from "node-pty";
 import type {
@@ -220,8 +221,24 @@ function scheduleIdleCheck(): void {
   }
 }
 
+function resolveDaemonWslExe(env: NodeJS.ProcessEnv): string {
+  const candidates: string[] = [];
+  for (const dir of (env.PATH || env.Path || "").split(";")) {
+    const trimmed = dir.trim().replace(/^"|"$/g, "");
+    if (trimmed && path.isAbsolute(trimmed)) candidates.push(path.join(trimmed, "wsl.exe"));
+  }
+  if (env.SystemRoot) candidates.push(path.join(env.SystemRoot, "System32", "wsl.exe"));
+  if (env.windir) candidates.push(path.join(env.windir, "System32", "wsl.exe"));
+  if (env.LOCALAPPDATA) candidates.push(path.join(env.LOCALAPPDATA, "Microsoft", "WindowsApps", "wsl.exe"));
+  for (const cand of candidates) {
+    if (fs.statSync(cand, { throwIfNoEntry: false })?.isFile()) return cand;
+  }
+  return "wsl.exe";
+}
+
 function startSession(options: DaemonStartPayload, socket: net.Socket): void {
-  if (options.shell === "ssh" || options.hostId !== undefined) throw new Error(dtCurrent("terminal.localDaemonNoRemote"));
+  const isWslDistro = options.shell === "wsl" && Boolean(options.wslDistro);
+  if (options.shell === "ssh" || (options.hostId !== undefined && !isWslDistro)) throw new Error(dtCurrent("terminal.localDaemonNoRemote"));
   if (sessions.has(options.id) && sessions.get(options.id)!.status === "running") {
     throw new Error(dtCurrent("terminal.idExists"));
   }
@@ -251,7 +268,7 @@ function startSession(options: DaemonStartPayload, socket: net.Socket): void {
   const file = options.spawnFile
     ? options.spawnFile
     : options.shell === "wsl"
-      ? path.join(system, "wsl.exe")
+      ? resolveDaemonWslExe(env)
       : options.shell === "git-bash"
         ? options.gitBash!
         : options.shell === "cmd"
@@ -264,7 +281,7 @@ function startSession(options: DaemonStartPayload, socket: net.Socket): void {
   const args = options.spawnFile
     ? (options.spawnArgs ?? [])
     : options.shell === "wsl"
-      ? ["--cd", options.cwd]
+      ? (options.wslDistro ? ["-d", options.wslDistro, "--cd", options.cwd] : ["--cd", options.cwd])
       : options.shell === "git-bash"
         ? ["--login", "-i"]
         : options.shell === "powershell"
@@ -273,8 +290,9 @@ function startSession(options: DaemonStartPayload, socket: net.Socket): void {
             ? ["/d"]
             : [];
 
+  const spawnCwd = isWslDistro && process.platform === "win32" ? (env.SystemRoot || os.homedir()) : options.cwd;
   const ptyProc = spawn(file, args, {
-    cwd: options.cwd,
+    cwd: spawnCwd,
     cols: options.cols,
     rows: options.rows,
     env,

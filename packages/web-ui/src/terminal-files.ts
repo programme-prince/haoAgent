@@ -43,11 +43,12 @@ export function clipboardImageFile(
   }
   return null;
 }
-export function quotedPath(path: string, shell: TerminalShell) {
+export function quotedPath(path: string, shell: TerminalShell, wslMountRoot = "/mnt/") {
   if (!path || /[\x00-\x1f\x7f]/.test(path)) return "";
   if (shell === "cmd") return /["%!]/.test(path) ? "" : `"${path}"`;
   if (shell === "powershell") return `'${path.replace(/['‘’‚‛]/g, "''")}'`;
-  const prefix = shell === "wsl" ? "/mnt/" : "/";
+  const normWslRoot = wslMountRoot ? (wslMountRoot.endsWith("/") ? wslMountRoot : `${wslMountRoot}/`) : "/mnt/";
+  const prefix = shell === "wsl" ? normWslRoot : "/";
   if (shell === "wsl" || shell === "git-bash") {
     path = path.replaceAll("\\", "/").replace(/^([A-Z]):\//i, (_, d) => `${prefix}${d.toLowerCase()}/`);
   }

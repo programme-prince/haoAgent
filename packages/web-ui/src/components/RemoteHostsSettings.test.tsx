@@ -5,7 +5,7 @@ import type { RemoteHostSummary } from "@haoagent/shared";
 import { RemoteHostsSettings } from "./RemoteHostsSettings.js";
 
 const host: RemoteHostSummary = {
-  id: "rh_0123456789ab", label: "实验主机", host: "2001:db8::1", port: 2222, username: "tester",
+  id: "rh_0123456789ab", kind: "ssh", label: "实验主机", host: "2001:db8::1", port: 2222, username: "tester",
   authMethod: "key", identityFile: "/home/test/.ssh/identity", state: "disconnected",
   source: "manual", systemSshConnectionReuse: true, rememberPassphrase: false,
   createdAt: "2026-12-22T00:00:00Z", updatedAt: "2026-12-22T00:00:00Z",

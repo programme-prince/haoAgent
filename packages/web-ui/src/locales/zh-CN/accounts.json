@@ -293,7 +293,8 @@
       "key": "密钥",
       "agent": "SSH Agent",
       "password": "密码",
-      "keyboard-interactive": "交互认证"
+      "keyboard-interactive": "交互认证",
+      "none": "免认证"
     },
     "states": {
       "disconnected": "未连接",
@@ -404,6 +405,21 @@
       "deleteMessage": "删除「{{label}}」会同时清除它的主机密钥记录。已打开的终端会断开。",
       "deleteTitle": "删除远程主机",
       "deleteConfirm": "删除主机"
+    },
+    "wsl": {
+      "title": "本机 WSL 发行版",
+      "subtitle": "免 sshd 自动发现本机 Linux 发行版，支持原生文件系统、Git、Worktree 与远程 Agent CLI。",
+      "refresh": "刷新",
+      "empty": "未检测到可用的 WSL 发行版。",
+      "defaultTag": "默认",
+      "version": "WSL {{version}}",
+      "running": "运行中",
+      "stopped": "已停止",
+      "unknown": "就绪",
+      "probing": "正在探测 CLI…",
+      "addProject": "创建项目",
+      "openTerminal": "打开终端",
+      "noAgents": "未探测到原生 Linux CLI"
     }
   },
   "routing": {
