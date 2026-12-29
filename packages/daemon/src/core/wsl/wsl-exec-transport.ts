@@ -66,6 +66,7 @@ export function buildWslPathFilterSnippet(mountRoot = "/mnt/"): string {
   }
   const pattern = conditions.join("|");
   return [
+    'case $- in *f*) _hao_noglob=1;; *) _hao_noglob=0; set -f;; esac',
     '_hao_clean_path=""',
     '_hao_old_ifs="$IFS"; IFS=":"',
     'for _hao_p in $PATH; do',
@@ -75,13 +76,14 @@ export function buildWslPathFilterSnippet(mountRoot = "/mnt/"): string {
     '  esac',
     'done',
     'IFS="$_hao_old_ifs"',
+    '[ "$_hao_noglob" = 0 ] && set +f',
     'PATH="$_hao_clean_path"; export PATH',
-  ].join("; ");
+  ].join("\n");
 }
 
 export function wslPathPreamble(shellEnv?: RemoteShellEnv, mountRoot = "/mnt/"): string {
   const filteredShellPath = shellEnv?.path ? filterWslWindowsPaths(shellEnv.path, mountRoot) : undefined;
-  return `${buildWslPathFilterSnippet(mountRoot)}; ${remotePathPreamble(filteredShellPath || undefined)}`;
+  return `${buildWslPathFilterSnippet(mountRoot)}\n${remotePathPreamble(filteredShellPath || undefined)}`;
 }
 
 /**
@@ -121,7 +123,7 @@ export function buildWslSpawnCommand(
 export type WslExecSpawnFn = (
   file: string,
   args: string[],
-  options: { windowsHide?: boolean; stdio: ["pipe", "pipe", "pipe"]; shell?: false }
+  options: { windowsHide?: boolean; stdio: ["pipe", "pipe", "pipe"]; shell?: false; env?: NodeJS.ProcessEnv }
 ) => ChildProcessWithoutNullStreams;
 
 class WslSpawnedProcess extends EventEmitter implements SpawnedTransportProcess {
@@ -133,6 +135,7 @@ class WslSpawnedProcess extends EventEmitter implements SpawnedTransportProcess 
   private _signalCode: NodeJS.Signals | null = null;
   private child: ChildProcessWithoutNullStreams | null = null;
   private finished = false;
+  private readonly specSignal?: AbortSignal;
   private readonly onSpecAbort?: () => void;
 
   get killed(): boolean { return this._killed; }
@@ -152,6 +155,7 @@ class WslSpawnedProcess extends EventEmitter implements SpawnedTransportProcess 
     super();
 
     if (spec.signal) {
+      this.specSignal = spec.signal;
       this.onSpecAbort = () => this.kill("SIGTERM");
       if (spec.signal.aborted) {
         this._killed = true;
@@ -182,10 +186,11 @@ class WslSpawnedProcess extends EventEmitter implements SpawnedTransportProcess 
       const spawnFn = options?.spawnFn ?? spawn;
       const child = spawnFn(
         executable,
-        ["-d", distro, "--cd", spec.cwd, "--", "sh", "-lc", command],
-        { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], shell: false }
+        ["-d", distro, "--cd", spec.cwd, "--exec", "sh", "-lc", command],
+        { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], shell: false, env: { ...process.env, WSL_UTF8: "1" } }
       );
       this.child = child;
+      child.stdin.on?.("error", () => {});
 
       this.stdin.pipe(child.stdin);
       child.stdout.pipe(this.stdout);
@@ -220,6 +225,9 @@ class WslSpawnedProcess extends EventEmitter implements SpawnedTransportProcess 
     this.finished = true;
     this._exitCode = code;
     this._signalCode = signal;
+    if (this.specSignal && this.onSpecAbort) {
+      this.specSignal.removeEventListener("abort", this.onSpecAbort);
+    }
     try {
       this.stdout.end();
       this.stderr.end();
@@ -283,13 +291,15 @@ function runWslShellRaw(
   return new Promise((resolve, reject) => {
     const spawnFn = options.spawnFn ?? spawn;
     const args = options.cwd && validRemoteCwd(options.cwd)
-      ? ["-d", distro, "--cd", options.cwd, "--", "sh", "-c", script]
-      : ["-d", distro, "--", "sh", "-c", script];
+      ? ["-d", distro, "--cd", options.cwd, "--exec", "sh", "-c", script]
+      : ["-d", distro, "--exec", "sh", "-c", script];
     const child = spawnFn(executable, args, {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
+      env: { ...process.env, WSL_UTF8: "1" },
     });
+    child.stdin.on?.("error", () => {});
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;

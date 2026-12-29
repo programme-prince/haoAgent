@@ -119,4 +119,68 @@ describe("wsl-hub-bridge", () => {
     await new Promise((r) => setTimeout(r, 10));
     bridge.close();
   });
+
+  it("handles backpressure and rejects oversized handshake headers", async () => {
+    const localEmitter = new EventEmitter();
+    const localSocket = Object.assign(localEmitter, {
+      write: vi.fn(() => false),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      end: vi.fn(),
+      destroy: vi.fn(),
+    }) as unknown as net.Socket;
+
+    const childStdin = new PassThrough();
+    const childStdout = new PassThrough();
+    const pauseSpy = vi.spyOn(childStdout, "pause");
+    const resumeSpy = vi.spyOn(childStdout, "resume");
+    const spawnFn = vi.fn(() => {
+      const proc = Object.assign(new EventEmitter(), {
+        stdin: childStdin,
+        stdout: childStdout,
+        stderr: new PassThrough(),
+        kill: vi.fn(() => true),
+      });
+      queueMicrotask(() => {
+        childStdout.write(Buffer.concat([
+          Buffer.from("HAOAGENT_WSL_BRIDGE_PORT=45679\n", "utf8"),
+          encodeBridgeFrame(1, FRAME_OPEN),
+          encodeBridgeFrame(1, FRAME_DATA, Buffer.from("large-payload")),
+        ]));
+      });
+      return proc as never;
+    });
+
+    const bridge = await openWslHubBridge("Ubuntu", 18790, {
+      resolveExecutable: () => "wsl.exe",
+      skipDirectProbe: true,
+      spawnFn,
+      connectLocal: () => localSocket,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(pauseSpy).toHaveBeenCalled();
+    localEmitter.emit("drain");
+    expect(resumeSpy).toHaveBeenCalled();
+    bridge.close();
+
+    const overflowSpawn = vi.fn(() => {
+      const proc = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn(() => true),
+      });
+      queueMicrotask(() => {
+        proc.stdout.write(Buffer.alloc(5000, 0x41));
+      });
+      return proc as never;
+    });
+    await expect(
+      openWslHubBridge("Ubuntu", 18790, {
+        resolveExecutable: () => "wsl.exe",
+        skipDirectProbe: true,
+        spawnFn: overflowSpawn,
+      })
+    ).rejects.toThrow(/size limit/);
+  });
 });

@@ -69,6 +69,11 @@ def handle(req):
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
+            try:
+                existing_mode = stat.S_IMODE(os.stat(target).st_mode)
+                os.chmod(tmp, existing_mode)
+            except FileNotFoundError:
+                pass
             os.replace(tmp, target)
         except Exception:
             try:
@@ -143,6 +148,10 @@ function handle(req) {
       const tmp = path.join(path.dirname(target), ".haoagent-tmp-" + crypto.randomBytes(6).toString("hex"));
       try {
         fs.writeFileSync(tmp, data);
+        try {
+          const st = fs.statSync(target);
+          fs.chmodSync(tmp, st.mode & 0o7777);
+        } catch {}
         fs.renameSync(tmp, target);
       } catch (err) {
         try { fs.unlinkSync(tmp); } catch {}
@@ -212,13 +221,13 @@ export interface WslSpawnProcessLike {
 export type WslSpawnFn = (
   file: string,
   args: string[],
-  options: { windowsHide?: boolean; stdio: ["pipe", "pipe", "pipe"]; shell?: false }
+  options: { windowsHide?: boolean; stdio: ["pipe", "pipe", "pipe"]; shell?: false; env?: NodeJS.ProcessEnv }
 ) => WslSpawnProcessLike;
 
 function defaultWslSpawn(
   file: string,
   args: string[],
-  options: { windowsHide?: boolean; stdio: ["pipe", "pipe", "pipe"]; shell?: false }
+  options: { windowsHide?: boolean; stdio: ["pipe", "pipe", "pipe"]; shell?: false; env?: NodeJS.ProcessEnv }
 ): ChildProcessWithoutNullStreams {
   return spawn(file, args, options);
 }
@@ -247,11 +256,13 @@ function runWslPosixCommand(
   options: { stdin?: Buffer; timeoutMs?: number; spawnFn: WslSpawnFn }
 ): Promise<{ exitCode: number; stdout: Buffer; stderr: Buffer }> {
   return new Promise((resolve, reject) => {
-    const child = options.spawnFn(executable, ["-d", distro, "--", "sh", "-c", script], {
+    const child = options.spawnFn(executable, ["-d", distro, "--exec", "sh", "-c", script], {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
+      env: { ...process.env, WSL_UTF8: "1" },
     });
+    child.stdin.on?.("error", () => {});
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
     let outBytes = 0;
@@ -356,7 +367,10 @@ function createPosixFallbackFs(
       const buf = typeof data === "string" ? Buffer.from(data, "utf8") : data;
       const q = resolveExpr(target);
       await exec(
-        `tmp=$(mktemp "$(dirname -- ${q})/.haoagent-tmp-XXXXXX") && cat > "$tmp" && mv -f -- "$tmp" ${q}`,
+        `tmp=$(mktemp "$(dirname -- ${q})/.haoagent-tmp-XXXXXX") && ` +
+        `cat > "$tmp" && ` +
+        `(if [ -e ${q} ]; then mode=$(stat -c '%a' -- ${q} 2>/dev/null || true); [ -n "$mode" ] && chmod "$mode" -- "$tmp"; fi) && ` +
+        `mv -f -- "$tmp" ${q}`,
         "writeFile",
         buf
       );
@@ -449,10 +463,11 @@ export class WslWorkspaceFsManager {
 
     const exe = this.getExecutable();
     const script = buildWslFsWorkerBootstrapScript();
-    const child = this.spawnFn(exe, ["-d", distro, "--", "sh", "-c", script], {
+    const child = this.spawnFn(exe, ["-d", distro, "--exec", "sh", "-c", script], {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
+      env: { ...process.env, WSL_UTF8: "1" },
     });
 
     const slot: WorkerSlot = {
@@ -463,6 +478,9 @@ export class WslWorkspaceFsManager {
       dead: false,
     };
     this.workers.set(distroKey, slot);
+    child.stdin.on?.("error", () => {
+      this.teardownSlot(distroKey, slot, new SshError("channel", "WSL file worker stdin error", "wsl.operationFailed"));
+    });
 
     child.stdout.on("data", (chunk: Buffer | string) => {
       if (slot.dead) return;
@@ -539,6 +557,7 @@ export class WslWorkspaceFsManager {
       } catch (err) {
         slot.pending.delete(id);
         clearTimeout(timer);
+        this.scheduleIdle(distroKey, slot);
         reject(new SshError("channel", err instanceof Error ? err.message : `WSL file IPC failed: ${op}`, "wsl.operationFailed"));
       }
     });

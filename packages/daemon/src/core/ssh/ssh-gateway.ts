@@ -81,7 +81,7 @@ export class SshGateway {
       }
       return undefined;
     } catch (err) {
-      if (err instanceof SshError && err.message.includes("WSL")) throw err;
+      if (err instanceof SshError && err.messageKey === "wsl.invalidDistro") throw err;
       return undefined;
     }
   }

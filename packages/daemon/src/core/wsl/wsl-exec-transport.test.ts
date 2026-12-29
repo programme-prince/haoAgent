@@ -58,6 +58,9 @@ describe("wsl-exec-transport", () => {
       env: {},
     });
     expect(script).toContain('"/mnt/"[a-zA-Z]');
+    expect(script).toContain("set -f");
+    expect(script).not.toContain("do; ");
+    expect(script).not.toContain('case "$_hao_p" in;');
     expect(script).toContain("/home/u/.nvm/bin");
     expect(script).not.toContain("/mnt/c/Users/u/AppData/Roaming/npm");
   });
@@ -92,9 +95,33 @@ describe("wsl-exec-transport", () => {
     expect(exitCode).toBe(0);
     expect(spawnFn).toHaveBeenCalledWith(
       "C:\\Windows\\System32\\wsl.exe",
-      expect.arrayContaining(["-d", "Ubuntu", "--cd", "/home/demo", "--", "sh", "-lc"]),
+      expect.arrayContaining(["-d", "Ubuntu", "--cd", "/home/demo", "--exec", "sh", "-lc"]),
       expect.objectContaining({ windowsHide: true, shell: false })
     );
+  });
+
+  it("removes abort signal listeners when process finishes", async () => {
+    const controller = new AbortController();
+    const removeSpy = vi.spyOn(controller.signal, "removeEventListener");
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(() => true),
+    });
+    const transport = createWslProcessTransport("Ubuntu", "rh_0123456789ab", {
+      resolveExecutable: () => "wsl.exe",
+      spawnFn: () => fakeChild as never,
+    });
+    const proc = transport.spawn({ command: "echo", args: ["ok"], cwd: "/home/demo", signal: controller.signal });
+    await new Promise<void>((resolve) => {
+      proc.once("close", () => resolve());
+      queueMicrotask(() => {
+        fakeChild.emit("exit", 0, null);
+        fakeChild.emit("close", 0, null);
+      });
+    });
+    expect(removeSpy).toHaveBeenCalledWith("abort", expect.any(Function));
   });
 
   it("parses probed WSL runtimes using shared parseRemoteProbeOutput", async () => {

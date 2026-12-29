@@ -72,12 +72,15 @@ describe("wsl-detector", () => {
       "  Debian                已停止           1",
     ].join("\n");
     const zhList = "Ubuntu-24.04 (默认)\nDebian\ndocker-desktop\n";
-
     const parsed = parseWslDistroList(quiet, zhVerbose, zhList);
     expect(parsed).toEqual([
       { name: "Ubuntu-24.04", version: 2, isDefault: true, state: "running" },
       { name: "Debian", version: 1, isDefault: false, state: "stopped" },
     ]);
+
+    const zhWin11List = "Ubuntu-24.04 (默认值)\nDebian\n";
+    const parsedZhWin11 = parseWslDistroList("Debian\nUbuntu-24.04\n", "", zhWin11List);
+    expect(parsedZhWin11[0]).toEqual({ name: "Ubuntu-24.04", version: 2, isDefault: true, state: "unknown" });
 
     const enVerbose = [
       "  NAME            STATE           VERSION",

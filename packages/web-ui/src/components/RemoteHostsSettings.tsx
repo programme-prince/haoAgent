@@ -424,6 +424,7 @@ function WslDistrosSection({ remoteHosts, onRemoteHostsChange, onOpenTerminal, o
 
   async function load(refresh = false) {
     setLoading(true);
+    if (refresh) setCliByDistro({});
     try {
       const res = await api.listWslDistros(refresh);
       setSupported(res.supported);
@@ -512,10 +513,10 @@ function WslDistrosSection({ remoteHosts, onRemoteHostsChange, onOpenTerminal, o
             </div>
             <div className="mcp-row-actions">
               {onAddProject && <button type="button" className="btn sm" disabled={busy} onClick={() => {
-                void ensureHost(distro).then(h => { if (h) onAddProject(h); });
+                void ensureHost(distro).then(h => { if (h) onAddProject(h); }).catch(() => {});
               }}><IconFolder size={13} />{t("remoteHosts.wsl.addProject")}</button>}
               {onOpenTerminal && <button type="button" className="btn sm rh-open" disabled={busy} onClick={() => {
-                void ensureHost(distro).then(h => { if (h) onOpenTerminal(h); });
+                void ensureHost(distro).then(h => { if (h) onOpenTerminal(h); }).catch(() => {});
               }}><IconTerminal />{t("remoteHosts.wsl.openTerminal")}</button>}
             </div>
           </article>;

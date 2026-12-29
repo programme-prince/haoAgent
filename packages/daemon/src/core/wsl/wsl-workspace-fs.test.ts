@@ -40,11 +40,13 @@ function createFakeWorkerProcess(
 }
 
 describe("wsl-workspace-fs", () => {
-  it("builds a bootstrap script that tries python3, node, then emits fallback sentinel", () => {
+  it("builds a bootstrap script that tries python3, node, then emits fallback sentinel and preserves mode", () => {
     const script = buildWslFsWorkerBootstrapScript();
     expect(script).toContain("command -v python3");
     expect(script).toContain("command -v node");
     expect(script).toContain("HAOAGENT_NO_WORKER_RUNTIME");
+    expect(script).toContain("os.chmod(tmp, existing_mode)");
+    expect(script).toContain("fs.chmodSync(tmp, st.mode");
   });
 
   it("parses POSIX stat output lines", () => {

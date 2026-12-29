@@ -5,7 +5,7 @@ import type { WslDiscoveryResult, WslDistroInfo } from "@haoagent/shared";
 
 const FILTERED_DISTROS = new Set(["docker-desktop", "docker-desktop-data"]);
 // Localized Windows wsl.exe markers encoded with Unicode escapes to keep non-UI parser regexes clean.
-const DEFAULT_MARKER_RE = /\(\s*(?:default|\u9ed8\u8ba4|\u9810\u8a2d|d\u00e9faut|standard|predeterminado|\u65e2\u5b9a)\s*\)$/i;
+const DEFAULT_MARKER_RE = /\(\s*(?:default|\u9ed8\u8ba4(?:\u503c)?|\u9810\u8a2d|d\u00e9faut|standard|predeterminado|\u65e2\u5b9a)\s*\)$/i;
 const RUNNING_RE = /^(?:running|\u6b63\u5728\u8fd0\u884c|\u8fd0\u884c\u4e2d|\u57f7\u884c\u4e2d|en cours|wird ausgef\u00fchrt|en ejecuci\u00f3n|\u5b9f\u884c\u4e2d)$/i;
 const STOPPED_RE = /^(?:stopped|\u5df2\u505c\u6b62|\u505c\u6b62|\u5df2\u505c\u7528|arr\u00eat\u00e9|angehalten|detenido|\u505c\u6b62\u4e2d)$/i;
 
@@ -392,7 +392,7 @@ export async function detectWslAutomountRoot(
   if (!executable) return "/mnt/";
   const execBuf = options?.execBuffer ?? defaultWslExecBuffer;
   try {
-    const res = await execBuf(executable, ["-d", distro, "--", "wslpath", "-u", "C:\\"], { timeoutMs: 4_000 });
+    const res = await execBuf(executable, ["-d", distro, "--exec", "wslpath", "-u", "C:\\"], { timeoutMs: 4_000 });
     if (res.exitCode === 0) {
       const root = parseAutomountRootFromWslpath(decodeWslOutput(res.stdout));
       automountCache.set(key, root);

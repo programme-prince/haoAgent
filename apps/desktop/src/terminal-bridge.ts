@@ -482,7 +482,7 @@ export function registerTerminalBridge(
     return new Promise((resolve) => {
       execFile(
         wslExe,
-        ["-d", distro, "--", "wslpath", "-u", "C:\\"],
+        ["-d", distro, "--exec", "wslpath", "-u", "C:\\"],
         { encoding: "buffer", timeout: 4000, windowsHide: true, env: { ...process.env, WSL_UTF8: "1" } },
         (error, stdout) => {
           if (error || !stdout) return resolve("/mnt/");

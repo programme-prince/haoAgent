@@ -12,6 +12,7 @@ export const FRAME_CLOSE = 4;
 export const FRAME_ERROR = 5;
 export const FRAME_HEADER_BYTES = 9;
 const MAX_FRAME_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const MAX_HANDSHAKE_BYTES = 4096;
 const PORT_PREFIX = "HAOAGENT_WSL_BRIDGE_PORT=";
 
 export interface BridgeFrame {
@@ -68,7 +69,7 @@ export class BridgeFrameDecoder {
  * over stdin/stdout binary frames to the Windows Daemon.
  */
 export const WSL_BRIDGE_PYTHON_SCRIPT = String.raw`
-import socket, struct, sys, threading
+import os, socket, struct, sys, threading
 
 HDR = struct.Struct(">IBI")
 F_OPEN, F_DATA, F_END, F_CLOSE = 1, 2, 3, 4
@@ -90,43 +91,57 @@ def send_frame(cid, typ, data=b""):
             pass
 
 def reader_loop():
-    while True:
-        hdr = b""
-        while len(hdr) < 9:
-            chunk = stdin.read(9 - len(hdr))
-            if not chunk:
-                return
-            hdr += chunk
-        cid, typ, length = HDR.unpack(hdr)
-        payload = b""
-        while len(payload) < length:
-            chunk = stdin.read(length - len(payload))
-            if not chunk:
-                return
-            payload += chunk
-        with conns_lock:
-            sock = conns.get(cid)
-        if not sock:
-            continue
-        try:
-            if typ == F_DATA:
-                sock.sendall(payload)
-            elif typ == F_END:
-                sock.shutdown(socket.SHUT_WR)
-            elif typ == F_CLOSE:
+    try:
+        while True:
+            hdr = b""
+            while len(hdr) < 9:
+                chunk = stdin.read(9 - len(hdr))
+                if not chunk:
+                    return
+                hdr += chunk
+            cid, typ, length = HDR.unpack(hdr)
+            payload = b""
+            while len(payload) < length:
+                chunk = stdin.read(length - len(payload))
+                if not chunk:
+                    return
+                payload += chunk
+            with conns_lock:
+                sock = conns.get(cid)
+            if not sock:
+                continue
+            try:
+                if typ == F_DATA:
+                    sock.sendall(payload)
+                elif typ == F_END:
+                    sock.shutdown(socket.SHUT_WR)
+                elif typ == F_CLOSE:
+                    with conns_lock:
+                        conns.pop(cid, None)
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
+            except Exception:
                 with conns_lock:
                     conns.pop(cid, None)
                 try:
                     sock.close()
                 except Exception:
                     pass
+    finally:
+        with conns_lock:
+            for s in list(conns.values()):
+                try:
+                    s.close()
+                except Exception:
+                    pass
+            conns.clear()
+        try:
+            srv.close()
         except Exception:
-            with conns_lock:
-                conns.pop(cid, None)
-            try:
-                sock.close()
-            except Exception:
-                pass
+            pass
+        os._exit(0)
 
 def handle_client(cid, sock):
     try:
@@ -197,7 +212,7 @@ process.stdin.on("data", (chunk) => {
     const len = inBuf.readUInt32BE(5);
     if (inBuf.length < 9 + len) break;
     const payload = inBuf.subarray(9, 9 + len);
-    inBuf = inBuf.subarray(9 + len);
+    inBuf = inBuf.length === 9 + len ? Buffer.alloc(0) : Buffer.from(inBuf.subarray(9 + len));
     const sock = conns.get(cid);
     if (!sock) continue;
     if (typ === F_DATA) sock.write(payload);
@@ -246,7 +261,7 @@ export interface WslHubBridgeOptions {
   spawnFn?: (
     file: string,
     args: string[],
-    options: { windowsHide?: boolean; stdio: ["pipe", "pipe", "pipe"]; shell?: false }
+    options: { windowsHide?: boolean; stdio: ["pipe", "pipe", "pipe"]; shell?: false; env?: NodeJS.ProcessEnv }
   ) => ChildProcessWithoutNullStreams;
   probeTimeoutMs?: number;
   startTimeoutMs?: number;
@@ -286,10 +301,11 @@ export function probeWslDirectLoopback(
 
   return new Promise((resolve) => {
     let settled = false;
-    const child = spawnFn(exe, ["-d", distro, "--", "sh", "-c", probeScript], {
+    const child = spawnFn(exe, ["-d", distro, "--exec", "sh", "-c", probeScript], {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
+      env: { ...process.env, WSL_UTF8: "1" },
     });
     let out = "";
     const finish = (ok: boolean) => {
@@ -344,22 +360,38 @@ export async function openWslHubBridge(
   const startTimeoutMs = options?.startTimeoutMs ?? 8_000;
 
   return new Promise<WslHubBridgeResult>((resolve, reject) => {
-    const child = spawnFn(exe, ["-d", distro, "--", "sh", "-c", buildWslHubBridgeScript()], {
+    const child = spawnFn(exe, ["-d", distro, "--exec", "sh", "-c", buildWslHubBridgeScript()], {
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
+      env: { ...process.env, WSL_UTF8: "1" },
     });
 
     const sockets = new Map<number, net.Socket>();
+    const backpressuredSockets = new Set<number>();
+    let stdinDraining = false;
+    let stdoutPaused = false;
     const decoder = new BridgeFrameDecoder();
     let headerBuf: Buffer = Buffer.alloc(0);
     let ready = false;
     let closed = false;
 
+    const pauseSocketsForStdin = () => {
+      if (stdinDraining) return;
+      stdinDraining = true;
+      for (const sock of sockets.values()) sock.pause();
+      child.stdin.once("drain", () => {
+        stdinDraining = false;
+        if (closed) return;
+        for (const sock of sockets.values()) sock.resume();
+      });
+    };
+
     const sendFrame = (connId: number, type: number, payload?: Buffer) => {
       if (closed) return;
       try {
-        child.stdin.write(encodeBridgeFrame(connId, type, payload));
+        const ok = child.stdin.write(encodeBridgeFrame(connId, type, payload));
+        if (!ok) pauseSocketsForStdin();
       } catch {
         // ignore broken pipe during shutdown
       }
@@ -369,16 +401,43 @@ export async function openWslHubBridge(
       if (closed) return;
       closed = true;
       clearTimeout(timer);
+      backpressuredSockets.clear();
       for (const sock of sockets.values()) sock.destroy();
       sockets.clear();
       try { child.stdin.end(); } catch { /* ignore */ }
       try { child.kill(); } catch { /* ignore */ }
     };
 
+    child.stdin.on("error", () => close());
+
+    const maybePauseStdout = (connId: number, sock: net.Socket) => {
+      if (backpressuredSockets.has(connId)) return;
+      backpressuredSockets.add(connId);
+      if (!stdoutPaused) {
+        stdoutPaused = true;
+        child.stdout.pause();
+      }
+      sock.once("drain", () => {
+        backpressuredSockets.delete(connId);
+        if (!closed && stdoutPaused && backpressuredSockets.size === 0) {
+          stdoutPaused = false;
+          child.stdout.resume();
+        }
+      });
+    };
+
+    const releaseSocketBackpressure = (connId: number) => {
+      if (backpressuredSockets.delete(connId) && !closed && stdoutPaused && backpressuredSockets.size === 0) {
+        stdoutPaused = false;
+        child.stdout.resume();
+      }
+    };
+
     const handleFrame = (frame: BridgeFrame) => {
       if (frame.type === FRAME_OPEN) {
         const sock = connectLocal(localPort);
         sockets.set(frame.connId, sock);
+        if (stdinDraining) sock.pause();
         sock.on("data", (data: Buffer | string) => {
           sendFrame(frame.connId, FRAME_DATA, Buffer.isBuffer(data) ? data : Buffer.from(data));
         });
@@ -386,10 +445,13 @@ export async function openWslHubBridge(
           sendFrame(frame.connId, FRAME_END);
         });
         sock.on("error", () => {
+          releaseSocketBackpressure(frame.connId);
           sockets.delete(frame.connId);
+          sock.destroy();
           sendFrame(frame.connId, FRAME_CLOSE);
         });
         sock.on("close", () => {
+          releaseSocketBackpressure(frame.connId);
           sockets.delete(frame.connId);
         });
         return;
@@ -397,10 +459,13 @@ export async function openWslHubBridge(
       const sock = sockets.get(frame.connId);
       if (!sock) return;
       if (frame.type === FRAME_DATA) {
-        sock.write(frame.payload);
+        if (!sock.write(frame.payload)) {
+          maybePauseStdout(frame.connId, sock);
+        }
       } else if (frame.type === FRAME_END) {
         sock.end();
       } else if (frame.type === FRAME_CLOSE || frame.type === FRAME_ERROR) {
+        releaseSocketBackpressure(frame.connId);
         sockets.delete(frame.connId);
         sock.destroy();
       }
@@ -431,7 +496,13 @@ export async function openWslHubBridge(
       }
       headerBuf = headerBuf.length > 0 ? Buffer.concat([headerBuf, buf]) : buf;
       const nl = headerBuf.indexOf(0x0a);
-      if (nl < 0) return;
+      if (nl < 0) {
+        if (headerBuf.length > MAX_HANDSHAKE_BYTES) {
+          close();
+          reject(new SshError("channel", "WSL loopback bridge handshake exceeded size limit", "wsl.bridgeFailed"));
+        }
+        return;
+      }
       const line = headerBuf.subarray(0, nl).toString("utf8").trim();
       const rest = headerBuf.subarray(nl + 1);
       headerBuf = Buffer.alloc(0);

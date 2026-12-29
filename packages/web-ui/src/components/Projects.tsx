@@ -666,6 +666,7 @@ export function WorkspaceDialog(props: {
   const [wslDistros, setWslDistros] = useState<WslDistroInfo[]>([]);
   const [selectedWslDistro, setSelectedWslDistro] = useState(initialHost?.kind === "wsl" ? (initialHost.wslDistro ?? "") : "");
   const [syncingWsl, setSyncingWsl] = useState(false);
+  const wslSyncAttemptedRef = useRef<Set<string>>(new Set());
   const [remoteAddMode, setRemoteAddMode] = useState<"browse" | "mkdir" | "clone">("browse");
   const [selectedHostId, setSelectedHostId] = useState(initialHostId);
   const [browsePath, setBrowsePath] = useState("");
@@ -772,6 +773,9 @@ export function WorkspaceDialog(props: {
       if (selectedHostId !== existingHost.id) setSelectedHostId(existingHost.id);
       return;
     }
+    const attemptKey = selectedWslDistro.toLowerCase();
+    if (wslSyncAttemptedRef.current.has(attemptKey)) return;
+    wslSyncAttemptedRef.current.add(attemptKey);
     let live = true;
     setSyncingWsl(true);
     api.syncWslHosts().then((res) => {
@@ -779,7 +783,9 @@ export function WorkspaceDialog(props: {
       setWslDistros(res.distros);
       const synced = res.distros.find(d => d.name === selectedWslDistro);
       if (synced?.registeredHostId) setSelectedHostId(synced.registeredHostId);
-    }).catch(() => {}).finally(() => { if (live) setSyncingWsl(false); });
+    }).catch((err) => {
+      if (live) setError(err instanceof Error ? err.message : String(err));
+    }).finally(() => { if (live) setSyncingWsl(false); });
     return () => { live = false; };
   }, [target.kind, addSource, selectedWslDistro, wslDistros, remoteHosts, selectedHostId]);
 
