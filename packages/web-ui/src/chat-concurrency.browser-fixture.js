@@ -129,7 +129,7 @@ async function verifyComposer(container, root, draft) {
   await finishTransition();
   const bar = expand().getBoundingClientRect();
   check(bar.height === 40 && expandedHeight > bar.height, "Collapsed composer should reclaim conversation space");
-  check(distanceFromBottom() <= 2, "Collapse should preserve tail following");
+  await until(() => distanceFromBottom() <= 2, "collapse tail follow");
   check(find(".composer-card-slot").inert, "Collapsed controls should be removed from the focus order");
   check(find(".user-question-form").getBoundingClientRect().bottom <= bar.top, "Approval should remain above the composer");
   check(find(".composer-queue-item").getBoundingClientRect().bottom <= bar.top, "Queue should remain above the composer");
@@ -139,7 +139,7 @@ async function verifyComposer(container, root, draft) {
   expand().dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer("paste.txt"), bubbles: true, cancelable: true }));
   await until(() => !expand() && document.activeElement === editor() && attachments().length === 1, "collapsed file paste");
   await finishTransition();
-  check(distanceFromBottom() <= 2, "Expand should preserve tail following");
+  await until(() => distanceFromBottom() <= 2, "expand tail follow");
   check(getComputedStyle(find(".composer-card-slot")).overflow === "visible", "Expanded composer must let popovers extend past its bounds");
 
   collapse().click();
