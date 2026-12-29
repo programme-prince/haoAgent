@@ -44,6 +44,7 @@ import type { SshGateway } from "./ssh/ssh-gateway.js";
 import { SshError } from "./ssh/ssh-errors.js";
 import type { SshReverseHttpTunnel } from "./ssh/ssh-exec-transport.js";
 import type { ProcessTransport } from "@haoagent/runtime";
+import { resolveAttachmentFilePath } from "../gateways/attachment-resolver.js";
 import type { DatabaseSync } from "node:sqlite";
 import {
   CreateAutomationInputSchema,
@@ -365,6 +366,8 @@ const STRUCTURED_ERROR_CODES = new Set([
   "CODEX_THREAD_BUSY",
   "CODEX_REQUEST_FAILED",
   "OPENCODE_QUOTA_ERROR",
+  "collab.remoteAttachmentUnavailable",
+  "collab.remoteAttachmentUploadFailed",
 ]);
 
 /** Rebuild a localized plain-text diagnostic from a persisted structured message error (recovery/callback paths). */
@@ -405,6 +408,44 @@ const RUNTIME_DISPLAY_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
 
 function remoteCliHost(channel?: ChannelRecord | null) {
   return channel?.session?.remoteExecutionMode === "remote-cli" ? channel.hostId : undefined;
+}
+
+const REMOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+
+function sanitizeRemoteAttachmentSegment(value: string, fallback: string): string {
+  const cleaned = value
+    .normalize("NFKC")
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 96);
+  return cleaned || fallback;
+}
+
+function remoteAttachmentExtension(name: string): string {
+  const ext = path.posix.extname(name).toLowerCase();
+  return /^[.][A-Za-z0-9]{1,16}$/.test(ext) ? ext : "";
+}
+
+async function ensureRemoteDirectory(fsImpl: ReturnType<typeof createRemoteWorkspaceFs>, target: string): Promise<void> {
+  const normalized = target === "/" ? "/" : target.replace(/\/+$/, "");
+  const parts = normalized.split("/").filter(Boolean);
+  let current = "";
+  for (const part of parts) {
+    current += `/${part}`;
+    const existing = await fsImpl.lstat(current).catch(() => undefined);
+    if (existing) {
+      if (existing.isSymbolicLink || !existing.isDirectory) {
+        throw new Error("remote upload directory is not a real directory");
+      }
+      continue;
+    }
+    try {
+      await fsImpl.mkdir(current);
+    } catch (error) {
+      const stat = await fsImpl.lstat(current).catch(() => undefined);
+      if (!stat || stat.isSymbolicLink || !stat.isDirectory) throw error;
+    }
+  }
 }
 
 function assertRemoteSelection(type: RuntimeType, model?: string, health?: RuntimeHealthInfo[]) {
@@ -746,6 +787,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly magpieUsage: MagpieUsageResolver;
   private readonly antigravityUsage: AntigravityTranscriptUsageResolver;
   private readonly activeTurnTimers = new Map<string, Set<ActiveTurnTimerState>>();
+  private readonly remoteAttachmentCache = new Map<string, string>();
   private sshGateway?: SshGateway;
   private desktopControl?: DesktopControlService;
 
@@ -3920,6 +3962,7 @@ export class CollabEngine implements HubBackendBridge {
     };
 
     const remoteHost = remoteCliHost(params.channel);
+    const isRemoteCli = Boolean(remoteHost);
     if (this.dataDir) {
       try {
         syncBotSkills(getBotDir(bot.id, this.dataDir));
@@ -4336,6 +4379,148 @@ export class CollabEngine implements HubBackendBridge {
     const isAgentEn = agentLocale === "en-US";
     let disallowedTools: string[] | undefined;
     let steerClosed = false;
+    const prepareRemoteAttachments = async (attachments?: AttachmentRecord[]): Promise<AttachmentRecord[] | undefined> => {
+      if (!isRemoteCli || !attachments || attachments.length === 0) return attachments;
+      if (!this.sshGateway || !remoteHost) {
+        throw new CodedError("collab.sshGatewayNotReady", undefined, 503);
+      }
+
+      const prepared: Array<{ attachment: AttachmentRecord; bytes?: Buffer; hash?: string; extension?: string }> = [];
+      const workspaceRoot = this.resolveChannelPreviewWorkspaceRoot(params.channel, bot);
+      for (const attachment of attachments) {
+        if (attachment.scope === "workspace") {
+          const remotePath = resolveSafeRemotePath(cwd, attachment.path);
+          if (!remotePath) {
+            throw new CodedError("collab.remoteAttachmentUnavailable", {
+              name: attachment.name || path.posix.basename(attachment.path),
+              detail: "invalid remote workspace path",
+            }, 400);
+          }
+          prepared.push({ attachment: { ...attachment, path: remotePath } });
+          continue;
+        }
+
+        const baseDir = params.channel.type === "group"
+          ? (() => {
+              const defaultGroupWs = this.dataDir ? getGroupWorkspaceDir(params.channel.id, this.dataDir) : process.cwd();
+              const useCustomDir = Boolean(params.channel.workspaceRoot) &&
+                path.resolve(params.channel.workspaceRoot!) !== path.resolve(defaultGroupWs);
+              return useCustomDir ? params.channel.workspaceRoot! : (this.dataDir ? getGroupDir(params.channel.id, this.dataDir) : process.cwd());
+            })()
+          : (this.dataDir ? getBotDir(bot.id, this.dataDir) : process.cwd());
+        const fallbackRoots = params.channel.type === "group" && this.dataDir
+          ? [getGroupDir(params.channel.id, this.dataDir)]
+          : [];
+        const resolved = resolveAttachmentFilePath(attachment, {
+          workspaceRoot,
+          baseRoot: baseDir,
+          fallbackRoots,
+        });
+        if (!resolved.ok) {
+          throw new CodedError("collab.remoteAttachmentUnavailable", {
+            name: attachment.name || path.posix.basename(attachment.path),
+            detail: resolved.reason,
+          }, 400);
+        }
+        if (resolved.size > REMOTE_ATTACHMENT_MAX_BYTES) {
+          throw new CodedError("collab.remoteAttachmentUnavailable", {
+            name: resolved.name,
+            detail: "file exceeds the 25 MB limit",
+          }, 413);
+        }
+        let bytes: Buffer;
+        try {
+          bytes = fs.readFileSync(resolved.filePath);
+        } catch {
+          throw new CodedError("collab.remoteAttachmentUnavailable", {
+            name: resolved.name,
+            detail: "file is unreadable",
+          }, 400);
+        }
+        if (bytes.length > REMOTE_ATTACHMENT_MAX_BYTES) {
+          throw new CodedError("collab.remoteAttachmentUnavailable", {
+            name: resolved.name,
+            detail: "file exceeds the 25 MB limit",
+          }, 413);
+        }
+        const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+        prepared.push({
+          attachment,
+          bytes,
+          hash,
+          extension: remoteAttachmentExtension(resolved.name),
+        });
+      }
+
+      const pendingUploads = prepared.filter(item => item.bytes && item.hash);
+      const workspaceAttachments = prepared.filter(item => !item.bytes && item.attachment.scope === "workspace");
+      if (pendingUploads.length === 0 && workspaceAttachments.length === 0) return prepared.map(item => item.attachment);
+
+      try {
+        return await this.sshGateway.withSftp(remoteHost, async sftp => {
+          const remoteFs = createRemoteWorkspaceFs(sftp);
+          const home = await remoteFs.realpath(".");
+          if (!validRemoteCwd(home)) {
+            throw new Error("remote home path is invalid");
+          }
+          const channelSegment = sanitizeRemoteAttachmentSegment(params.channel.id, "channel");
+          const uploadRoot = path.posix.join(home, ".haoagent", "uploads", channelSegment);
+          if (pendingUploads.length > 0) await ensureRemoteDirectory(remoteFs, uploadRoot);
+          const output: AttachmentRecord[] = [];
+          for (const item of prepared) {
+            if (!item.bytes || !item.hash) {
+              if (item.attachment.scope === "workspace") {
+                const remotePath = item.attachment.path;
+                try {
+                  await assertRemotePathWithinRoot(remoteFs, cwd, remotePath);
+                  const stat = await remoteFs.stat(remotePath);
+                  if (!stat.isFile) throw new Error("remote workspace attachment is not a regular file");
+                } catch (error) {
+                  throw new CodedError("collab.remoteAttachmentUnavailable", {
+                    name: item.attachment.name || path.posix.basename(remotePath),
+                    detail: error instanceof Error ? error.message : String(error),
+                  }, 400);
+                }
+              }
+              output.push(item.attachment);
+              continue;
+            }
+            const cacheKey = `${remoteHost}:${params.channel.id}:${item.hash}:${item.extension ?? ""}`;
+            const cached = this.remoteAttachmentCache.get(cacheKey);
+            const cachedStat = cached ? await remoteFs.stat(cached).catch(() => undefined) : undefined;
+            const remotePath = cached && cachedStat?.isFile
+              ? cached
+              : path.posix.join(uploadRoot, `${item.hash}${item.extension ?? ""}`);
+            if (!cachedStat?.isFile) {
+              const existing = await remoteFs.lstat(remotePath).catch(() => undefined);
+              if (existing?.isSymbolicLink) {
+                throw new CodedError("collab.remoteAttachmentUploadFailed", {
+                  name: item.attachment.name || item.hash,
+                  detail: "remote upload target is a symbolic link",
+                }, 502);
+              }
+              try {
+                await remoteFs.writeFile(remotePath, item.bytes);
+              } catch (error) {
+                throw new CodedError("collab.remoteAttachmentUploadFailed", {
+                  name: item.attachment.name || item.hash,
+                  detail: error instanceof Error ? error.message : String(error),
+                }, 502);
+              }
+              this.remoteAttachmentCache.set(cacheKey, remotePath);
+            }
+            output.push({ ...item.attachment, path: remotePath });
+          }
+          return output;
+        });
+      } catch (error) {
+        if (error instanceof CodedError) throw error;
+        throw new CodedError("collab.remoteAttachmentUploadFailed", {
+          name: pendingUploads[0]?.attachment.name || "attachment",
+          detail: error instanceof Error ? error.message : String(error),
+        }, 502);
+      }
+    };
     const closeSteerHandler = () => {
       steerClosed = true;
       if (this.activeTurnSteerHandlers.get(params.channel.id)?.traceId === params.traceId) {
@@ -4448,6 +4633,8 @@ export class CollabEngine implements HubBackendBridge {
         : "";
       checkpoint = await this.checkpoints.begin(params, cwd);
       signal.throwIfAborted();
+      const turnAttachments = await prepareRemoteAttachments(params.attachments);
+      signal.throwIfAborted();
       const dshCatalogBefore =
         runtimeType === "dsh"
           ? JSON.stringify(getCachedDshModels(effectiveRuntimeConfig.binary))
@@ -4497,7 +4684,7 @@ export class CollabEngine implements HubBackendBridge {
         if (!attachments || attachments.length === 0) return basePrompt;
         const attachmentLines = attachments.map((att) => {
           let resolvedAbs = att.path;
-          if (!path.isAbsolute(att.path) && this.dataDir) {
+          if (!isRemoteCli && !path.isAbsolute(att.path) && this.dataDir) {
             if (att.scope === "workspace") {
               const wsRoot = this.resolveChannelPreviewWorkspaceRoot(params.channel, bot);
               resolvedAbs = path.resolve(wsRoot, att.path);
@@ -4549,11 +4736,12 @@ export class CollabEngine implements HubBackendBridge {
                 if (steerClosed || signal.aborted || !session?.steerTurn) {
                   throw new CodedError("collab.turnEnded", undefined, 409);
                 }
+                const steeredAttachments = await prepareRemoteAttachments(steerInput.attachments);
                 const steeredPrompt = formatPromptWithAttachments(
                   steerInput.content,
-                  steerInput.attachments
+                  steeredAttachments
                 );
-                await session.steerTurn(steeredPrompt, steerInput.attachments);
+                await session.steerTurn(steeredPrompt, steeredAttachments);
                 const steeringBlock: SteeringTimelineBlock = {
                   type: "steering",
                   id: makeSortableId("str"),
@@ -4773,7 +4961,7 @@ export class CollabEngine implements HubBackendBridge {
         }
         this.markRevisionsSynced(unsyncedRevisions.map((r) => r.id));
       }
-      turnPrompt = formatPromptWithAttachments(turnPrompt, params.attachments);
+      turnPrompt = formatPromptWithAttachments(turnPrompt, turnAttachments);
 
       scheduleStallWatchdog();
       let runtimeSession = session;
@@ -4813,7 +5001,7 @@ export class CollabEngine implements HubBackendBridge {
           signal.throwIfAborted();
           let completion: Extract<RuntimeEvent, { type: "turn_complete" }> | undefined;
           const usage = new Map<string | number, { input: number; output: number }>();
-          for await (const event of runtimeSession.sendTurn(turnPrompt, params.attachments)) {
+          for await (const event of runtimeSession.sendTurn(turnPrompt, turnAttachments)) {
             if (event.type === "turn_complete") { completion = event; continue; }
             if (
               event.type === "tool_call" ||
@@ -5266,6 +5454,7 @@ export class CollabEngine implements HubBackendBridge {
       closeSteerHandler();
       finalStatus = signal.aborted ? "cancelled" : "error";
       const msg = err instanceof SshError ? err.localizedMessage(this.currentUiLocale())
+        : err instanceof CodedError ? formatMessage(err.code, this.currentUiLocale(), err.params)
         : err instanceof Error ? err.message : String(err);
       if (!signal.aborted) {
         lastTurnError = lastTurnError ? `${lastTurnError}\n${msg}` : msg;

@@ -3,6 +3,8 @@
 
 export const ZH_CN_COLLAB_ERRORS = {
   "collab.remoteCliUnsupported": "引擎 {{type}} 不支持远端 CLI，请切换引擎或使用本地代理",
+  "collab.remoteAttachmentUnavailable": "无法读取远端 CLI 附件「{{name}}」：{{detail}}",
+  "collab.remoteAttachmentUploadFailed": "无法上传远端 CLI 附件「{{name}}」：{{detail}}",
   "collab.remoteGroupAliasUnsupported": "远端 CLI 不能使用本机 group/ 路由别名，请选择远端实际模型或 CLI 默认模型",
   "collab.remoteModelNotFound": "远端引擎 {{type}} 未检测到模型「{{model}}」，请重新选择远端模型或使用 CLI 默认模型",
   "collab.historyAlreadyLinkedOtherProject": "该底层会话已关联到其他项目的 haoAgent 会话，无法重复恢复。",
@@ -119,6 +121,8 @@ export const ZH_CN_COLLAB_ERRORS = {
 
 export const EN_US_COLLAB_ERRORS: Record<keyof typeof ZH_CN_COLLAB_ERRORS, string> = {
   "collab.remoteCliUnsupported": "Engine {{type}} does not support remote CLI. Switch engines or use a local proxy.",
+  "collab.remoteAttachmentUnavailable": "Unable to read remote CLI attachment \"{{name}}\": {{detail}}",
+  "collab.remoteAttachmentUploadFailed": "Unable to upload remote CLI attachment \"{{name}}\": {{detail}}",
   "collab.remoteGroupAliasUnsupported": "Remote CLI cannot use local group/ routing aliases. Choose a remote model or CLI default.",
   "collab.remoteModelNotFound": "Remote engine {{type}} did not detect model \"{{model}}\". Choose a remote model or CLI default.",
   "collab.historyAlreadyLinkedOtherProject": "This underlying session is already linked to a haoAgent session in another project and cannot be resumed again.",
