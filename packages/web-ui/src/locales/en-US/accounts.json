@@ -939,6 +939,7 @@
       "openCodeSignedInWith": "Signed in to OpenCode official account ({{account}})",
       "openCodeSignedInWithProviders": "Signed in to OpenCode official account (credentials: {{providers}})",
       "openCodeProvidersConfigured": "Configured provider credentials: {{providers}}",
+      "piProvidersAndOneModel": "Pi configured providers: {{providers}} (1 model)",
       "piProvidersAndModels": "Pi configured providers: {{providers}} ({{modelCount}} models)",
       "openCodeNone": "No provider credentials configured yet",
       "openCodeConfigured": "Configured: {{providers}}",

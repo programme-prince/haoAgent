@@ -104,9 +104,9 @@ describe("Pi model discovery & read-only account summary", () => {
     expect(JSON.stringify(summary)).not.toContain(secretKey);
 
     const models = discoverPiModels({ env: { PI_CODING_AGENT_DIR: piDir } });
-    // Default model is hoisted first
+    // Default model is hoisted first with full provider prefix so gateway IDs never collide
     expect(models[0]).toMatchObject({
-      id: "group/fast-chat",
+      id: "magpie/group/fast-chat",
       label: "Fast Chat",
       providerId: "magpie",
       providerLabel: "Magpie Gateway",
@@ -125,6 +125,43 @@ describe("Pi model discovery & read-only account summary", () => {
     expect(ds?.reasoningEfforts).toEqual(["off", "low", "high", "max"]);
     expect(models.find((m) => m.id === "magpie/no-think")?.reasoningEfforts).toEqual([]);
     expect(models.find((m) => m.id.includes("img-gen"))).toBeUndefined();
+  });
+
+  it("keeps gateway models whose raw id matches another provider's provider/model id distinct", () => {
+    const piDir = makeTempDir("hao-pi-collide-");
+    fs.writeFileSync(
+      path.join(piDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "magpie", defaultModel: "deepseek/deepseek-flash" })
+    );
+    fs.writeFileSync(
+      path.join(piDir, "models-store.json"),
+      JSON.stringify({
+        deepseek: { models: [{ id: "deepseek-flash", name: "DeepSeek Direct" }] },
+      })
+    );
+    fs.writeFileSync(
+      path.join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          magpie: {
+            models: [
+              { id: "deepseek/deepseek-flash", name: "DeepSeek via Magpie" },
+              { id: "magpie/already-prefixed", name: "Already Prefixed" },
+            ],
+          },
+        },
+      })
+    );
+    const models = discoverPiModels({ env: { PI_CODING_AGENT_DIR: piDir } });
+    expect(models.map((m) => m.id)).toEqual([
+      "magpie/deepseek/deepseek-flash",
+      "deepseek/deepseek-flash",
+      "magpie/already-prefixed",
+    ]);
+    expect(models[0].isDefault).toBe(true);
+    expect(models[0].providerId).toBe("magpie");
+    expect(models[1].isDefault).toBeUndefined();
+    expect(models[1].providerId).toBe("deepseek");
   });
 
   it("handles missing, corrupt, and oversized files gracefully", () => {
@@ -159,16 +196,18 @@ describe("Pi MCP bridge extension & secret isolation", () => {
         transport: "stdio",
         command: "npx",
         args: ["-y", "example-mcp"],
-        env: { API_KEY: apiKey, PASSTHROUGH: "${EXISTING_VAR}" },
+        env: { API_KEY: apiKey, EMPTY_OPT: "", PASSTHROUGH: "${EXISTING_VAR}" },
       },
-    ]);
+    ], { reservedEnvKeys: new Set(["HAOAGENT_PI_MCP_SECRET_1"]) });
 
     expect(built).not.toBeNull();
     expect(built!.extensionSource).not.toContain(hubToken);
     expect(built!.extensionSource).not.toContain(apiKey);
     expect(built!.extensionSource).toContain("Bearer ${HAOAGENT_HUB_TOKEN}");
     expect(built!.extensionSource).toContain("${EXISTING_VAR}");
+    expect(built!.extensionSource).toContain('"EMPTY_OPT":""');
     expect(built!.env.HAOAGENT_HUB_TOKEN).toBe(hubToken);
+    expect(built!.env.HAOAGENT_PI_MCP_SECRET_1).toBeUndefined();
     expect(Object.values(built!.env)).toContain(apiKey);
 
     const written = writeTempPiMcpExtension(built!.extensionSource);
@@ -366,6 +405,26 @@ describe("Pi Windows shell resolution (prevent accidental WSL2 bash fallback)", 
     expect(res.mode).toBe("powershell-fallback");
     expect(res.usePowerShellFallback).toBe(true);
     expect(res.notice).toContain("PowerShell");
+  });
+
+  it("collapses case-variant Path/PATH keys, deduplicates trailing slashes, and discovers SCOOP git bash", () => {
+    const scoopGitBash = "F:\\Scoop\\apps\\git\\current\\bin\\bash.exe";
+    const fakeEnv: NodeJS.ProcessEnv = {
+      SystemRoot: "C:\\Windows",
+      SCOOP: "F:\\Scoop",
+      Path: "C:\\Windows\\System32;F:\\Scoop\\apps\\git\\current\\bin\\",
+      PATH: "C:\\Tools",
+    };
+    const res = resolveWindowsPiShellEnv(fakeEnv, {
+      platform: "win32",
+      homeDir: makeTempDir("hao-pi-scoop-"),
+      pathExists: (p) => path.win32.normalize(p).toLowerCase() === scoopGitBash.toLowerCase(),
+      locateExecutable: () => [],
+    });
+    expect(res.mode).toBe("git-bash-injected");
+    expect(res.shellPath).toBe(scoopGitBash);
+    expect(res.env.PATH).toBeUndefined();
+    expect(res.env.Path).toBe("F:\\Scoop\\apps\\git\\current\\bin;C:\\Windows\\System32;C:\\Tools");
   });
 
   it("does not override remote transport environments", () => {

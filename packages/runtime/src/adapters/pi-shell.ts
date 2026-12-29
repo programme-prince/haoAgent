@@ -38,10 +38,6 @@ function defaultPathExists(filePath: string): boolean {
   }
 }
 
-function findEnvKey(env: NodeJS.ProcessEnv, target: string): string {
-  return Object.keys(env).find((key) => key.toLowerCase() === target.toLowerCase()) ?? target;
-}
-
 function getEnvValue(env: NodeJS.ProcessEnv, target: string): string | undefined {
   const key = Object.keys(env).find((k) => k.toLowerCase() === target.toLowerCase());
   const val = key ? env[key] : undefined;
@@ -160,10 +156,12 @@ export function findNativeWindowsBash(
   const programFilesX86 = getEnvValue(env, "ProgramFiles(x86)");
   const localAppData = getEnvValue(env, "LOCALAPPDATA");
   const userProfile = getEnvValue(env, "USERPROFILE");
+  const scoopDir = getEnvValue(env, "SCOOP");
   const chocoInstall = getEnvValue(env, "ChocolateyInstall");
   if (programFiles) addCandidate(path.win32.join(programFiles, "Git", "bin", "bash.exe"));
   if (programFilesX86) addCandidate(path.win32.join(programFilesX86, "Git", "bin", "bash.exe"));
   if (localAppData) addCandidate(path.win32.join(localAppData, "Programs", "Git", "bin", "bash.exe"));
+  if (scoopDir) addCandidate(path.win32.join(scoopDir, "apps", "git", "current", "bin", "bash.exe"));
   if (userProfile) addCandidate(path.win32.join(userProfile, "scoop", "apps", "git", "current", "bin", "bash.exe"));
   if (chocoInstall) addCandidate(path.win32.join(chocoInstall, "lib", "git.install", "tools", "bin", "bash.exe"));
 
@@ -204,21 +202,42 @@ function hasNativePowerShell(
   return false;
 }
 
+function normalizeWinPathEntry(entry: string): string {
+  const cleaned = entry.trim().replace(/^"(.*)"$/, "$1");
+  if (!cleaned) return "";
+  const norm = path.win32.normalize(cleaned).toLowerCase();
+  return /^[a-z]:\\$/.test(norm) ? norm : norm.replace(/\\+$/, "");
+}
+
 function prependDirToPath(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
-  const pathKey = findEnvKey(env, "PATH");
-  const current = typeof env[pathKey] === "string" ? env[pathKey]! : "";
-  const normDir = path.win32.normalize(dir).toLowerCase();
-  const entries = current.split(";").filter(Boolean);
-  if (entries[0] && path.win32.normalize(entries[0].replace(/^"(.*)"$/, "$1")).toLowerCase() === normDir) {
+  const pathKeys = Object.keys(env).filter((key) => key.toLowerCase() === "path");
+  const pathKey = pathKeys[0] ?? "PATH";
+  const normDir = normalizeWinPathEntry(dir);
+  const rawEntries: string[] = [];
+  for (const key of pathKeys) {
+    const val = env[key];
+    if (typeof val === "string" && val) {
+      rawEntries.push(...val.split(";"));
+    }
+  }
+  const entries = rawEntries.filter((e) => e.trim().length > 0);
+  if (pathKeys.length === 1 && entries[0] && normalizeWinPathEntry(entries[0]) === normDir) {
     return env;
   }
-  const filtered = entries.filter(
-    (entry) => path.win32.normalize(entry.replace(/^"(.*)"$/, "$1")).toLowerCase() !== normDir
-  );
-  return {
-    ...env,
-    [pathKey]: [dir, ...filtered].join(";"),
-  };
+  const seen = new Set<string>([normDir]);
+  const deduped: string[] = [];
+  for (const entry of entries) {
+    const key = normalizeWinPathEntry(entry);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(entry);
+  }
+  const next: NodeJS.ProcessEnv = { ...env };
+  for (const key of pathKeys) {
+    if (key !== pathKey) delete next[key];
+  }
+  next[pathKey] = [dir, ...deduped].join(";");
+  return next;
 }
 
 /**

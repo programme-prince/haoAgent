@@ -939,6 +939,7 @@
       "openCodeSignedInWith": "已登录 OpenCode 官方账号（{{account}}）",
       "openCodeSignedInWithProviders": "已登录 OpenCode 官方账号（凭证：{{providers}}）",
       "openCodeProvidersConfigured": "已配置供应商凭证：{{providers}}",
+      "piProvidersAndOneModel": "Pi 已配置供应商：{{providers}}（1 个模型）",
       "piProvidersAndModels": "Pi 已配置供应商：{{providers}}（{{modelCount}} 个模型）",
       "openCodeNone": "尚未配置供应商凭证",
       "openCodeConfigured": "已配置：{{providers}}",

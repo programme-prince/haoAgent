@@ -52,6 +52,11 @@ function isHttpUrl(raw: string | undefined): boolean {
   }
 }
 
+export interface BuildPiMcpExtensionOptions {
+  /** Existing env keys in the target process that generated secret var names must not overwrite. */
+  reservedEnvKeys?: ReadonlySet<string>;
+}
+
 /**
  * Converts haoAgent's `McpServerConfig[]` into a Pi session extension calling
  * `pi.registerMcpServer(name, config)`.
@@ -61,22 +66,38 @@ function isHttpUrl(raw: string | undefined): boolean {
  * referenced in the extension via Pi's native `${VAR_NAME}` interpolation.
  */
 export function buildPiMcpExtension(
-  mcpServers: readonly McpServerConfig[]
+  mcpServers: readonly McpServerConfig[],
+  options: BuildPiMcpExtensionOptions = {}
 ): BuiltPiMcpExtension | null {
   if (!mcpServers || mcpServers.length === 0) return null;
 
   const env: Record<string, string> = {};
   const servers: PiMcpServerSpec[] = [];
   const usedNamespaces = new Set<string>();
+  const reserved = new Set<string>();
+  if (options.reservedEnvKeys) {
+    for (const k of options.reservedEnvKeys) reserved.add(k);
+  }
   let secretSeq = 0;
+
+  const nextSecretKey = (): string => {
+    let key: string;
+    do {
+      key = `HAOAGENT_PI_MCP_SECRET_${++secretSeq}`;
+    } while (reserved.has(key) || key in env);
+    reserved.add(key);
+    return key;
+  };
 
   const stashSecret = (value: string, preferredKey?: string): string => {
     const trimmed = value.trim();
     if (ENV_PLACEHOLDER_RE.test(trimmed)) return trimmed;
-    const key = preferredKey && /^[A-Za-z_][A-Za-z0-9_]*$/.test(preferredKey)
-      ? preferredKey
-      : `HAOAGENT_PI_MCP_SECRET_${++secretSeq}`;
+    const key =
+      preferredKey && /^[A-Za-z_][A-Za-z0-9_]*$/.test(preferredKey) && !(preferredKey in env)
+        ? preferredKey
+        : nextSecretKey();
     env[key] = value;
+    reserved.add(key);
     return `\${${key}}`;
   };
 
@@ -92,7 +113,7 @@ export function buildPiMcpExtension(
       if (srv.headers) {
         for (const [headerKey, headerVal] of Object.entries(srv.headers)) {
           if (typeof headerVal !== "string" || !headerVal) continue;
-          if (srv.name === "haoagent-hub" && /^authorization$/i.test(headerKey)) {
+          if (safeName === "haoagent-hub" && /^authorization$/i.test(headerKey)) {
             const bearer = headerVal.match(/^Bearer\s+(.+)$/i)?.[1];
             if (bearer) {
               headers[headerKey] = `Bearer ${stashSecret(bearer, "HAOAGENT_HUB_TOKEN")}`;
@@ -117,7 +138,8 @@ export function buildPiMcpExtension(
       if (srv.env) {
         for (const [envKey, envVal] of Object.entries(srv.env)) {
           if (typeof envVal !== "string") continue;
-          srvEnv[envKey] = stashSecret(envVal);
+          // Empty strings are not secrets; Pi treats empty env vars as unset and throws during ${VAR} resolution.
+          srvEnv[envKey] = envVal === "" ? "" : stashSecret(envVal);
         }
       }
       const config: Record<string, unknown> = {
@@ -157,13 +179,22 @@ export function buildPiMcpExtension(
  */
 export function writeTempPiMcpExtension(extensionSource: string): TempPiMcpExtension {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-pi-mcp-"));
-  try {
-    fs.chmodSync(dir, 0o700);
-  } catch {
-    // chmod is a no-op / best-effort on Windows
-  }
   const filePath = path.join(dir, "haoagent-mcp.mjs");
-  fs.writeFileSync(filePath, extensionSource, { encoding: "utf8", mode: 0o600 });
+  try {
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // chmod is a no-op / best-effort on Windows
+    }
+    fs.writeFileSync(filePath, extensionSource, { encoding: "utf8", mode: 0o600 });
+  } catch (err) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // best-effort cleanup on write failure
+    }
+    throw err;
+  }
   let cleaned = false;
   return {
     dir,

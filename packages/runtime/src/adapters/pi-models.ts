@@ -194,17 +194,25 @@ function extractProviderMap(
   return out;
 }
 
+function qualifyModelId(providerId: string, rawId: string): string {
+  const lowerProvider = providerId.toLowerCase();
+  return rawId.toLowerCase().startsWith(`${lowerProvider}/`) ? rawId : `${providerId}/${rawId}`;
+}
+
 function normalizeDefaultModelId(
   defaultModel: string | null,
   defaultProvider: string | null
 ): { exact: string | null; qualified: string | null } {
   if (!defaultModel) return { exact: null, qualified: null };
-  if (defaultModel.includes("/")) {
-    return { exact: defaultModel, qualified: defaultModel };
+  if (defaultProvider) {
+    return {
+      exact: defaultModel,
+      qualified: qualifyModelId(defaultProvider, defaultModel),
+    };
   }
   return {
     exact: defaultModel,
-    qualified: defaultProvider ? `${defaultProvider}/${defaultModel}` : null,
+    qualified: defaultModel.includes("/") ? defaultModel : null,
   };
 }
 
@@ -217,8 +225,10 @@ function modelOptionFromEntry(
   if (typeof raw === "string") {
     const rawId = raw.trim();
     if (!rawId) return null;
-    const fullId = rawId.includes("/") ? rawId : `${providerId}/${rawId}`;
-    const isDefault = fullId === defaultMatch.qualified || rawId === defaultMatch.exact;
+    const fullId = qualifyModelId(providerId, rawId);
+    const isDefault =
+      fullId === defaultMatch.qualified ||
+      (defaultMatch.qualified === null && (fullId === defaultMatch.exact || rawId === defaultMatch.exact));
     return {
       id: fullId,
       label: rawId,
@@ -233,7 +243,7 @@ function modelOptionFromEntry(
   const rawId = nonEmptyString(raw.id);
   if (!rawId) return null;
   const entryProvider = nonEmptyString(raw.provider) ?? providerId;
-  const fullId = rawId.includes("/") ? rawId : `${entryProvider}/${rawId}`;
+  const fullId = qualifyModelId(entryProvider, rawId);
   const label = nonEmptyString(raw.name) ?? rawId;
   const contextWindow =
     typeof raw.contextWindow === "number" && Number.isFinite(raw.contextWindow) && raw.contextWindow > 0
@@ -245,8 +255,7 @@ function modelOptionFromEntry(
     isRecord(raw.cost) && raw.cost.input === 0 && raw.cost.output === 0 ? true : undefined;
   const isDefault =
     fullId === defaultMatch.qualified ||
-    fullId === defaultMatch.exact ||
-    (defaultMatch.qualified === null && rawId === defaultMatch.exact);
+    (defaultMatch.qualified === null && (fullId === defaultMatch.exact || rawId === defaultMatch.exact));
 
   return {
     id: fullId,

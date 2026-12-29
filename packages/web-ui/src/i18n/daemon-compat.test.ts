@@ -336,6 +336,9 @@ describe("daemon compat localization", () => {
     expect(localizeAuthDetail("Pi 已配置供应商：deepseek、magpie（12 个模型）")).toBe(
       "Pi configured providers: deepseek, magpie (12 models)"
     );
+    expect(localizeAuthDetail("Pi 已配置供应商：deepseek（1 个模型）")).toBe(
+      "Pi configured providers: deepseek (1 model)"
+    );
     expect(
       localizeRuntimeNotice(
         "WSL haoagent-hub 回环桥不可用，本轮无法使用 haoagent-hub 工具。请确保 WSL 内已安装 python3 或 node。"

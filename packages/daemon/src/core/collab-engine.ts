@@ -4994,7 +4994,8 @@ export class CollabEngine implements HubBackendBridge {
             );
             signal.throwIfAborted();
             remoteTransport = await this.sshGateway.createProcessTransport(hostId);
-            const isWslRemote = this.sshGateway.isWslHost(hostId);
+            const isWslRemote =
+              remoteTransport.kind === "wsl" || Boolean(this.sshGateway.isWslHost?.(hostId));
             // Reverse-forward local daemon HTTP port so remote CLI agents can call Hub MCP over 127.0.0.1.
             try {
               const parsedHub = new URL(this.getHubMcpUrl());

@@ -60,19 +60,20 @@ class PiSession implements RuntimeSession {
     const hasExplicitToolsFlag = baseUserArgs.some(
       (arg) => arg === "--tools" || arg === "-t" || arg === "--no-tools" || arg === "-nt" || arg.startsWith("--tools=")
     );
-    const mcpExtension = isolated ? null : buildPiMcpExtension(this.options.mcpServers);
+    const baseEnvForMcp: NodeJS.ProcessEnv = isRemote
+      ? { ...(this.options.runtimeConfig.env ?? {}) }
+      : { ...process.env, ...(this.options.runtimeConfig.env ?? {}) };
+    const mcpExtension = isolated
+      ? null
+      : buildPiMcpExtension(this.options.mcpServers, {
+          reservedEnvKeys: new Set(Object.keys(baseEnvForMcp)),
+        });
     const hasHubMcp = Boolean(mcpExtension?.servers.some((s) => s.name === "haoagent-hub"));
 
-    const mergedBaseEnv: NodeJS.ProcessEnv = isRemote
-      ? {
-          ...(this.options.runtimeConfig.env ?? {}),
-          ...(mcpExtension?.env ?? {}),
-        }
-      : {
-          ...process.env,
-          ...(this.options.runtimeConfig.env ?? {}),
-          ...(mcpExtension?.env ?? {}),
-        };
+    const mergedBaseEnv: NodeJS.ProcessEnv = {
+      ...baseEnvForMcp,
+      ...(mcpExtension?.env ?? {}),
+    };
     const shellResolution = isolated
       ? { env: mergedBaseEnv, mode: "native" as const }
       : resolveWindowsPiShellEnv(mergedBaseEnv, {

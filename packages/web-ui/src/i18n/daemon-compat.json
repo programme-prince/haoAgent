@@ -55,6 +55,13 @@
       "captures": ["account"]
     },
     {
+      "pattern": "^Pi 已配置供应商：(.+?)(?: 等 (\\d+) 项)?（1 个模型）$",
+      "key": "accounts:daemon.detail.piProvidersAndOneModel",
+      "captures": ["preview", "count"],
+      "previewCapture": "preview",
+      "countCapture": "count"
+    },
+    {
       "pattern": "^Pi 已配置供应商：(.+?)(?: 等 (\\d+) 项)?（(\\d+) 个模型）$",
       "key": "accounts:daemon.detail.piProvidersAndModels",
       "captures": ["preview", "count", "modelCount"],
