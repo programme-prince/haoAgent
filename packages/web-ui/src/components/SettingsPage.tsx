@@ -22,8 +22,11 @@ import {
   cloneDefaultKeyboardShortcuts,
   cloneDefaultNotificationPreferences,
   cloneDefaultTerminalPreferences,
+  getRuntimeCapabilities,
+  normalizeRuntimeApprovalPolicy,
   NOTIFICATION_KINDS,
   RUNTIME_SHORT_LABELS,
+  supportsRuntimeApprovalPolicy,
   type ApprovalPolicy,
   type BrowserPreferencesPatch,
   type ComposerAssistPreferencesPatch,
@@ -111,6 +114,27 @@ import {
   formatBotReasoningEffortLabel,
   reconcileBotReasoningEffortOnModelChange,
 } from "./bot-reasoning-effort.js";
+
+export type BotApprovalPolicyDisabledReason =
+  | "approvalUnsupportedAskAll"
+  | "approvalUnsupportedAutoSafe"
+  | "approvalUnsupportedFullAuto";
+
+export function getBotApprovalPolicyDisabledReason(
+  runtimeType: RuntimeType,
+  policy: ApprovalPolicy
+): BotApprovalPolicyDisabledReason | undefined {
+  const capabilities = getRuntimeCapabilities(runtimeType);
+  if (!supportsRuntimeApprovalPolicy(runtimeType, policy, capabilities)) {
+    if (policy === "ask-all") return "approvalUnsupportedAskAll";
+    if (policy === "auto-safe") return "approvalUnsupportedAutoSafe";
+    return "approvalUnsupportedFullAuto";
+  }
+  if (policy === "auto-safe" && !capabilities?.nativeAutoApproval) {
+    return "approvalUnsupportedAutoSafe";
+  }
+  return undefined;
+}
 import {
   localizeCodedText,
   localizeDaemonError,
@@ -2310,6 +2334,13 @@ export function SettingsPage(props: {
               })),
             ];
 
+            const approvalUnavailable = {
+              "ask-all": getBotApprovalPolicyDisabledReason(selectedBot.runtimeType, "ask-all"),
+              "auto-safe": getBotApprovalPolicyDisabledReason(selectedBot.runtimeType, "auto-safe"),
+              "full-auto": getBotApprovalPolicyDisabledReason(selectedBot.runtimeType, "full-auto"),
+            } as const;
+            const approvalUnavailableLabel = (reason: BotApprovalPolicyDisabledReason | undefined) =>
+              reason ? ts(`bots.agent.${reason}`) : undefined;
             const approvalChoices: InspectorSelectOption[] = [
               {
                 value: "",
@@ -2322,22 +2353,38 @@ export function SettingsPage(props: {
               {
                 value: "ask-all",
                 label: getApprovalLabel("ask-all"),
-                sublabel: ts("helpers.approvalDescriptions.askAllBot"),
+                sublabel:
+                  approvalUnavailableLabel(approvalUnavailable["ask-all"]) ??
+                  ts("helpers.approvalDescriptions.askAllBot"),
                 icon: <IconShieldAsk size={14} />,
+                disabled: approvalUnavailable["ask-all"] !== undefined,
               },
               {
                 value: "auto-safe",
                 label: getApprovalLabel("auto-safe"),
-                sublabel: ts("helpers.approvalDescriptions.autoSafeBot"),
+                sublabel:
+                  approvalUnavailableLabel(approvalUnavailable["auto-safe"]) ??
+                  ts("helpers.approvalDescriptions.autoSafeBot"),
                 icon: <IconShieldSafe size={14} />,
+                disabled: approvalUnavailable["auto-safe"] !== undefined,
               },
               {
                 value: "full-auto",
                 label: getApprovalLabel("full-auto"),
-                sublabel: ts("helpers.approvalDescriptions.fullAutoBot"),
+                sublabel:
+                  approvalUnavailableLabel(approvalUnavailable["full-auto"]) ??
+                  ts("helpers.approvalDescriptions.fullAutoBot"),
                 icon: <IconShieldZap size={14} />,
+                disabled: approvalUnavailable["full-auto"] !== undefined,
               },
             ];
+
+            const selectedBotApprovalPolicy = selectedBot.sessionApprovalPolicy
+              ? normalizeRuntimeApprovalPolicy(
+                  selectedBot.sessionApprovalPolicy,
+                  selectedBot.runtimeType
+                )
+              : "";
 
             const effectiveWorkspace =
               selectedBot.workspaceRoot ||
@@ -2601,10 +2648,10 @@ export function SettingsPage(props: {
                     <InspectorSelectRow
                       icon={<IconShieldSafe size={15} />}
                       label={ts("bots.agent.approvalLabel")}
-                      value={selectedBot.sessionApprovalPolicy ?? ""}
+                      value={selectedBotApprovalPolicy}
                       displayValue={
-                        selectedBot.sessionApprovalPolicy
-                          ? getApprovalLabel(selectedBot.sessionApprovalPolicy)
+                        selectedBotApprovalPolicy
+                          ? getApprovalLabel(selectedBotApprovalPolicy)
                           : ts("bots.agent.approvalFollowGlobalDisplay", {
                               policy: getApprovalLabel(globalDefaultApprovalPolicy),
                             })
