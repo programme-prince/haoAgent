@@ -92,8 +92,8 @@ export class SshGateway {
     this.store.connectReferencedHosts();
   }
 
-  probeRuntimes(hostId: string, refresh = false): Promise<RemoteRuntimesProbeResult> {
-    return this.store.probeRuntimes(hostId, refresh);
+  probeRuntimes(hostId: string, refresh = false, includeVersions = true): Promise<RemoteRuntimesProbeResult> {
+    return this.store.probeRuntimes(hostId, refresh, includeVersions);
   }
 
   openReverseTunnel(hostId: string, localPort: number): Promise<SshReverseHttpTunnel> {

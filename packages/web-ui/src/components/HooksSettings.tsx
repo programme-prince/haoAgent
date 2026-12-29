@@ -532,7 +532,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                     <span className={`status-pill ${entry.ok ? "ok" : "error"}`}>
                       {entry.ok ? t("hooks.ok") : t("hooks.failed")}
                     </span>
-                    <span className="pill-tag hooks-event-pill">{entry.event}</span>
+                    <span className="pill-tag hooks-event-pill" title={entry.event}>{t(`hooks.events.${entry.event}`)}</span>
                     <code className="hooks-code">{entry.command}</code>
                     {entry.error && <span className="hooks-log-error">{entry.error}</span>}
                   </div>

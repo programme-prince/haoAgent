@@ -1057,7 +1057,7 @@
   },
   "hooks": {
     "title": "Lifecycle Hooks",
-    "description": "Run local scripts or commands when key lifecycle events fire.",
+    "description": "Run local commands on lifecycle events. Before-dispatch hooks must all succeed for the turn to start.",
     "securityHint": "Security: commands spawn directly with shell: false; workspace hooks only execute after the workspace is explicitly trusted.",
     "reload": "Reload",
     "globalTitle": "Global hooks",
@@ -1084,12 +1084,13 @@
     "emptyWorkspace": "No project hooks found in this workspace.",
     "trustedCount": "{{count}} trusted workspace(s) (persisted across restarts)",
     "logTitle": "Recent execution log",
-    "logDesc": "Last 50 outcomes only; stdin payloads and command output are never stored.",
+    "logDesc": "Shows the last 50 outcomes. Blocking failures can include a short command diagnostic.",
     "refreshLog": "Refresh log",
     "emptyLog": "No executions recorded yet.",
     "ok": "OK",
     "failed": "Failed",
     "events": {
+      "dispatch.before": "Before dispatch (blocking)",
       "turn.completed": "Turn completed",
       "subsession.completed": "Subsession completed",
       "worktree.created": "Worktree created",

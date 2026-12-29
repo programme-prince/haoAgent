@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { UserHookRuleSchema } from "@haoagent/shared";
 import {
   HUB_MCP_TOOLS,
   HUB_REMOTE_WORKSPACE_TOOLS,
@@ -127,6 +128,49 @@ const callerCtx: HubCallerContext = {
   hopDepth: 0,
   issuedAt: Date.now(),
 };
+
+it("advertises dispatch.before on validate_hook and returns hook rule validation", async () => {
+  const handler = new HubMcpHandler({
+    ...makeBridge(() => "en-US"),
+    validateHook: async (_ctx, rule) => {
+      const parsed = UserHookRuleSchema.safeParse(rule);
+      return parsed.success ? { ok: true, rule: parsed.data, riskLevel: "medium", warnings: [] } : { ok: false, error: "event" };
+    },
+  });
+  const list = await handler.handleJsonRpc(callerCtx, { id: 1, method: "tools/list" }) as {
+    result: { tools: typeof HUB_MCP_TOOLS };
+  };
+  expect(list.result.tools.find(tool => tool.name === "validate_hook")).toMatchObject({
+    description: expect.stringContaining("dispatch.before"),
+    inputSchema: { properties: { rule: { properties: { event: { enum: expect.arrayContaining(["dispatch.before"]) } } } } },
+  });
+  const validate = async (event: string) => {
+    const result = await handler.handleJsonRpc(callerCtx, {
+      id: 1, method: "tools/call", params: { name: "validate_hook", arguments: { rule: { event, command: "node" } } },
+    }) as { result: { content: Array<{ text: string }> } };
+    return JSON.parse(result.result.content[0].text);
+  };
+  await expect(validate("dispatch.before")).resolves.toMatchObject({ ok: true, rule: { event: "dispatch.before" } });
+  await expect(validate("dispatch.invalid")).resolves.toEqual({ ok: false, error: "event" });
+});
+
+it.each(["send_to_bot", "dispatch_subsession"] as const)("reports a dispatch hook rejection from %s as a tool error", async name => {
+  const denial = { code: "hooks.dispatchBlocked", status: "error", error: "Blocked by dispatch.before hook h1" };
+  const handler = new HubMcpHandler({
+    ...makeBridge(() => "en-US"),
+    sendToBot: async () => denial,
+    dispatchSubsession: async () => denial,
+  });
+  const argumentsForTool = name === "send_to_bot"
+    ? { target_bot_id: "bot_2", message: "test" }
+    : { title: "test", task: "test" };
+  const result = await handler.handleJsonRpc(callerCtx, {
+    id: 1, method: "tools/call", params: { name, arguments: argumentsForTool },
+  });
+  expect(result).toMatchObject({
+    result: { isError: true, content: [{ type: "text", text: JSON.stringify(denial, null, 2) }] },
+  });
+});
 
 describe("report_task_progress", () => {
   const call = (handler: HubMcpHandler, args: unknown) => handler.handleJsonRpc(callerCtx, {

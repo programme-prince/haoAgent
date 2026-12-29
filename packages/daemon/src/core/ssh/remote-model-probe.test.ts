@@ -301,6 +301,10 @@ describe("SSH remote model probe", () => {
     expect(script).toContain(`env QINGYANGWANXI_API_KEY='from-shell' OPENAI_API_KEY='from-shell' node - "$@"`);
     expect(script).toContain(`env QINGYANGWANXI_API_KEY='from-shell' OPENAI_API_KEY='from-shell' python3 -I - "$@"`);
     expect(script).not.toContain("PATH='/bad'");
+    const routingScript = buildRemoteProbeScript(shellEnv, false);
+    expect(routingScript).toContain('command -v "$bin"');
+    expect(routingScript).toContain('node - "$@"');
+    expect(routingScript).not.toContain('--version');
 
     const cmd = buildRemoteSpawnCommand({
       command: "codex", args: ["app-server"], cwd: "/srv/app",

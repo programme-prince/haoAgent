@@ -260,6 +260,12 @@ export function localizeLoginMessage(
 export function formatMessageError(error: MessageErrorInfo | null | undefined): string {
   if (!error) return "";
   const code = error.code;
+  if (code === "hooks.dispatchBlocked" && error.params) {
+    return tr("errors:hooks.dispatchBlocked", {
+      hookId: String(error.params.hookId ?? ""),
+      reason: String(error.params.reason ?? ""),
+    });
+  }
   if (code === "EMPTY_REPLY") {
     const params = error.params ?? {};
     const runtimeType = params.runtimeType ? String(params.runtimeType) : "";

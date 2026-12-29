@@ -10,6 +10,24 @@
     "untitled": "Untitled task",
     "interrupted": "The task was interrupted when the service restarted."
   },
+  "hooks": {
+    "proposalTitle": "Hook change proposal",
+    "permissionDenied": "This operation requires hook management permission.",
+    "desktopOnly": "Use the local desktop main window to approve or modify hooks.",
+    "workspaceNotRegistered": "Choose a registered workspace.",
+    "workspaceNotTrusted": "Trust this workspace before changing its hooks.",
+    "unsafePath": "Hook configuration must be inside the real workspace directory and must not use symbolic links.",
+    "invalidRule": "The hook rule, action, or revision is invalid.",
+    "dispatchBlocked": "Blocked by dispatch.before hook {{hookId}}: {{reason}}",
+    "exitCode": "Exit code {{code}}",
+    "signal": "Process terminated by signal {{signal}}",
+    "timeout": "Timed out after {{ms}} ms",
+    "processError": "Process error: {{detail}}",
+    "notFound": "The hook or audit entry could not be found.",
+    "conflict": "The hook has changed. Refresh the list or submit a new proposal.",
+    "offerExpired": "This hook proposal has expired. Submit a new proposal.",
+    "unavailable": "Hook management is temporarily unavailable."
+  },
   "imOffer": {
     "kind": {
       "create_bot": "Create Bot",
@@ -17,7 +35,8 @@
       "add_mcp_server": "Configure MCP server",
       "create_automation": "Create automation",
       "human_decision": "Decision requested",
-      "draft_issue": "Review issue draft"
+      "draft_issue": "Review issue draft",
+      "hook_change": "Change hook"
     },
     "confirm": "Confirm and run",
     "confirmDecision": "Confirm decision",

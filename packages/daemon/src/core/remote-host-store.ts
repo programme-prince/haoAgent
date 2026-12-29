@@ -469,6 +469,9 @@ export class RemoteHostStore {
   private readonly runtimeProbes = new WeakMap<AbortSignal, {
     expires: number; result: Promise<RemoteRuntimesProbeResult>;
   }>();
+  private readonly runtimeRoutingProbes = new WeakMap<AbortSignal, {
+    expires: number; result: Promise<RemoteRuntimesProbeResult>;
+  }>();
 
   // Login/interactive shell environment of the remote user, resolved alongside
   // each fresh probe. The last resolved value stays available while a refresh is
@@ -488,18 +491,23 @@ export class RemoteHostStore {
     return entry.promise;
   }
 
-  async probeRuntimes(id: string, refresh = false): Promise<RemoteRuntimesProbeResult> {
+  async probeRuntimes(id: string, refresh = false, includeVersions = true): Promise<RemoteRuntimesProbeResult> {
     const transport = await this.ensureConnected(id);
     const { client, signal } = transport;
-    const cached = this.runtimeProbes.get(signal);
-    if (!refresh && cached && cached.expires > Date.now()) return cached.result;
+    const cache = includeVersions ? this.runtimeProbes : this.runtimeRoutingProbes;
+    if (!refresh) {
+      const full = this.runtimeProbes.get(signal);
+      if (full && full.expires > Date.now()) return full.result;
+      const cached = cache.get(signal);
+      if (cached && cached.expires > Date.now()) return cached.result;
+    }
     const result = (async () => {
       const shellEnv = await this.resolveShellEnv(client, signal);
-      return probeRemoteRuntimes(client, signal, 15_000, shellEnv);
+      return probeRemoteRuntimes(client, signal, 15_000, shellEnv, includeVersions);
     })();
-    this.runtimeProbes.set(signal, { expires: Date.now() + 30_000, result });
+    cache.set(signal, { expires: Date.now() + 30_000, result });
     result.catch(() => {
-      if (this.runtimeProbes.get(signal)?.result === result) this.runtimeProbes.delete(signal);
+      if (cache.get(signal)?.result === result) cache.delete(signal);
     });
     return result;
   }

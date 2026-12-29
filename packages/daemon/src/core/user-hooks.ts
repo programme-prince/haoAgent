@@ -3,9 +3,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { OutboundSecretGuard } from "./outbound-secret-guard.js";
 import {
   HOOK_EVENTS,
   CodedError,
+  formatMessage,
   UserHookRuleSchema,
   type HookEventName,
   type HookExecutionLogEntry,
@@ -15,6 +17,9 @@ import {
   type HookAuditEntry,
   type HookRiskLevel,
   type HookScope,
+  type ObservationalHookEventName,
+  type ResolvedUiLocale,
+  type RuntimeType,
   type StoredHookRule,
   type UserHookRule,
   type UserHookRuleWithSource,
@@ -24,7 +29,39 @@ export { HOOK_EVENTS, type HookEventName, type UserHookRule, type HooksConfigFil
 
 const DEFAULT_HOOK_TIMEOUT_MS = 30_000;
 const MAX_EXECUTION_LOG = 50;
+const MAX_OUTPUT_BYTES = 8 * 1024;
 const VALID_HOOK_EVENT_SET = new Set<string>(HOOK_EVENTS);
+const outputGuard = new OutboundSecretGuard();
+
+export interface DispatchBeforePayload {
+  kind: "turn" | "send_to_bot" | "dispatch_subsession" | "revision" | "automation" | "tool_free";
+  runtimeType: RuntimeType;
+  model?: string;
+  botId: string;
+  botName?: string;
+  channelId: string;
+  channelType?: "dm" | "group";
+  projectId?: string;
+  workspaceRoot?: string;
+  cwd?: string;
+  dispatchId?: string;
+  subsessionTaskId?: string;
+}
+
+interface HookRunOptions {
+  workspaceRoot?: string;
+  signal?: AbortSignal;
+  locale?: ResolvedUiLocale;
+}
+
+function appendOutputTail(tail: Buffer, chunk: Buffer): Buffer {
+  if (chunk.length >= MAX_OUTPUT_BYTES) return Buffer.from(chunk.subarray(-MAX_OUTPUT_BYTES));
+  return Buffer.concat([tail.subarray(Math.max(0, tail.length + chunk.length - MAX_OUTPUT_BYTES)), chunk]);
+}
+
+function summarizeOutput(output: Buffer): string {
+  return outputGuard.redact(output.toString("utf8")).replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(-500);
+}
 
 type HookMutation = Partial<Pick<StoredHookRule, "event" | "command" | "args" | "timeoutMs" | "enabled">>;
 export type HookActor = string | { actor: string; offerId: string; proposedBy: string };
@@ -172,13 +209,15 @@ export function validateHookRules(rules: unknown): { ok: true; rules: UserHookRu
  * Security invariants:
  * - Untrusted project hooks are NEVER executed.
  * - Spawns commands directly with `shell: false` and strict timeout.
- * - Hook failures never block or crash the main daemon flow.
- * - Execution log never records stdin payloads, stdout, or stderr.
+ * - Only dispatch.before can block the requested operation.
+ * - Execution logs omit stdin and successful output. Dispatch failures can include
+ *   a short diagnostic from the hook process.
  */
 export class UserHooksRunner {
   private readonly globalHooksPath: string;
   private readonly trustedWorkspaces = new Map<string, string>();
   private globalAllRules: StoredHookRule[] = [];
+  private hasGlobalDispatchHooks = false;
   private readonly executionLog: HookExecutionLogEntry[] = [];
   private readonly auditPath: string;
   private readonly journalPath: string;
@@ -233,6 +272,7 @@ export class UserHooksRunner {
 
   reload(): number {
     this.globalAllRules = readStoredHooksFile(this.globalHooksPath, "global");
+    this.hasGlobalDispatchHooks = this.globalAllRules.some(rule => rule.enabled && rule.event === "dispatch.before");
     return this.globalAllRules.length;
   }
 
@@ -507,19 +547,51 @@ export class UserHooksRunner {
     }
   }
 
-  async emit(
-    event: HookEventName,
+  emit(
+    event: ObservationalHookEventName,
     payload: Record<string, unknown>,
     options?: { workspaceRoot?: string }
   ): Promise<HookExecutionResult[]> {
     const rules = this.activeHooks(event, options?.workspaceRoot);
-    if (rules.length === 0) return [];
+    return rules.length ? this.executeRules(event, rules, payload, options) : Promise.resolve([]);
+  }
+
+  /** Undefined means there is no active guard and no asynchronous work to await. */
+  checkDispatchBefore(payload: DispatchBeforePayload, options?: HookRunOptions): Promise<void> | undefined {
+    if (!this.mayCheckDispatchBefore()) return;
+    const event = "dispatch.before";
+    const rules = this.activeHooks(event, options?.workspaceRoot);
+    if (!rules.length) return;
+    return this.executeRules(event, rules, { ...payload }, options).then((results) => {
+      options?.signal?.throwIfAborted();
+      const last = results.at(-1);
+      if (last && !last.ok) {
+        throw new CodedError("hooks.dispatchBlocked", {
+          hookId: rules[results.length - 1].id,
+          reason: last.error ?? formatMessage("hooks.exitCode", options?.locale, { code: last.exitCode ?? -1 }),
+        }, 403, options?.locale);
+      }
+    });
+  }
+
+  mayCheckDispatchBefore(): boolean {
+    return this.hasGlobalDispatchHooks || this.trustedWorkspaces.size > 0;
+  }
+
+  private async executeRules(
+    event: HookEventName,
+    rules: StoredHookRule[],
+    payload: Record<string, unknown>,
+    options?: HookRunOptions
+  ): Promise<HookExecutionResult[]> {
     const serialized = JSON.stringify({ event, at: new Date().toISOString(), payload });
     const results: HookExecutionResult[] = [];
     const channelId = typeof payload.channelId === "string" ? payload.channelId : undefined;
+    const blocking = event === "dispatch.before";
     let anyFailed = false;
     for (const rule of rules) {
-      const res = await this.runSingle(rule, serialized);
+      if (options?.signal?.aborted) break;
+      const res = await this.runSingle(rule, serialized, blocking, options);
       if (!res.ok) anyFailed = true;
       this.pushLog({
         at: new Date().toISOString(),
@@ -534,6 +606,7 @@ export class UserHooksRunner {
         ...(options?.workspaceRoot ? { workspaceRoot: options.workspaceRoot } : {}),
       });
       results.push(res);
+      if (blocking && !res.ok) break;
     }
     try {
       this.onEmit?.(event, channelId, anyFailed);
@@ -543,22 +616,48 @@ export class UserHooksRunner {
     return results;
   }
 
-  private runSingle(rule: UserHookRule, stdinJson: string): Promise<HookExecutionResult> {
+  private runSingle(rule: UserHookRule, stdinJson: string, blocking: boolean, options?: HookRunOptions): Promise<HookExecutionResult> {
     const timeoutMs = Math.min(120_000, Math.max(500, rule.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS));
+    const signal = options?.signal;
+    const locale = options?.locale;
     return new Promise((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let stdout: Buffer = Buffer.alloc(0);
+      let stderr: Buffer = Buffer.alloc(0);
+      const processError = (detail: string) => blocking ? formatMessage("hooks.processError", locale, { detail }) : detail;
       const finish = (res: HookExecutionResult) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        if (blocking && !res.ok) {
+          const output = summarizeOutput(stderr) || summarizeOutput(stdout);
+          if (output) res.error = `${res.error} · ${output}`;
+        }
         resolve(res);
       };
-      let child;
+      let child: ReturnType<typeof spawn>;
+      const stop = () => {
+        try {
+          child.kill(blocking ? "SIGKILL" : undefined);
+        } catch {
+          // The process may have already exited.
+        }
+        if (blocking) {
+          child.stdin?.destroy();
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        }
+      };
+      const abort = () => {
+        stop();
+        finish({ command: rule.command, ok: false, exitCode: null, error: processError("AbortError") });
+      };
       try {
         child = spawn(rule.command, rule.args ?? [], {
           shell: false,
-          stdio: ["pipe", "ignore", "ignore"],
+          stdio: blocking ? ["pipe", "pipe", "pipe"] : ["pipe", "ignore", "ignore"],
           windowsHide: true,
         });
       } catch (err) {
@@ -566,26 +665,32 @@ export class UserHooksRunner {
           command: rule.command,
           ok: false,
           exitCode: null,
-          error: err instanceof Error ? err.message : String(err),
+          error: processError(err instanceof Error ? err.message : String(err)),
         });
         return;
       }
+      child.stdout?.on("data", (chunk: Buffer) => { stdout = appendOutputTail(stdout, chunk); });
+      child.stderr?.on("data", (chunk: Buffer) => { stderr = appendOutputTail(stderr, chunk); });
       timer = setTimeout(() => {
-        try {
-          child.kill();
-        } catch {
-          // Ignore kill error.
-        }
-        finish({ command: rule.command, ok: false, exitCode: null, error: "timeout" });
+        stop();
+        finish({ command: rule.command, ok: false, exitCode: null,
+          error: blocking ? formatMessage("hooks.timeout", locale, { ms: timeoutMs }) : "timeout" });
       }, timeoutMs);
       timer.unref?.();
 
       child.on("error", (err) => {
-        finish({ command: rule.command, ok: false, exitCode: null, error: err.message });
+        finish({ command: rule.command, ok: false, exitCode: null, error: processError(err.message) });
       });
-      child.on("close", (code) => {
-        finish({ command: rule.command, ok: code === 0, exitCode: code });
+      child.on("close", (code, terminationSignal) => {
+        const ok = code === 0 && !terminationSignal;
+        const error = blocking && !ok
+          ? terminationSignal
+            ? formatMessage("hooks.signal", locale, { signal: terminationSignal })
+            : formatMessage("hooks.exitCode", locale, { code: code ?? -1 })
+          : undefined;
+        finish({ command: rule.command, ok, exitCode: code, ...(error ? { error } : {}) });
       });
+      signal?.addEventListener("abort", abort, { once: true });
       child.stdin?.on("error", () => {
         // Ignore async EPIPE when hook exits before consuming stdin.
       });

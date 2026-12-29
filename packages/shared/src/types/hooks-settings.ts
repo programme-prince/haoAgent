@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const HOOK_EVENTS = [
+  "dispatch.before",
   "turn.completed",
   "subsession.completed",
   "worktree.created",
@@ -9,6 +10,7 @@ export const HOOK_EVENTS = [
 ] as const;
 
 export type HookEventName = (typeof HOOK_EVENTS)[number];
+export type ObservationalHookEventName = Exclude<HookEventName, "dispatch.before">;
 export const HookEventNameSchema = z.enum(HOOK_EVENTS);
 
 export const UserHookRuleSchema = z.object({

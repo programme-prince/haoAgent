@@ -10,6 +10,24 @@
     "untitled": "未命名任务",
     "interrupted": "服务重启时任务中断。"
   },
+  "hooks": {
+    "proposalTitle": "Hook 变更提议",
+    "permissionDenied": "当前操作需要 Hook 管理权限。",
+    "desktopOnly": "请通过本机桌面主窗口确认或修改 Hook。",
+    "workspaceNotRegistered": "请选择已注册的工作区。",
+    "workspaceNotTrusted": "请先信任该工作区。",
+    "unsafePath": "Hook 配置必须位于真实的工作区目录，且不能使用符号链接。",
+    "invalidRule": "Hook 规则、操作或修订号无效。",
+    "dispatchBlocked": "dispatch.before Hook {{hookId}} 已阻止本次运行：{{reason}}",
+    "exitCode": "退出码 {{code}}",
+    "signal": "进程被信号 {{signal}} 终止",
+    "timeout": "执行超时（{{ms}} 毫秒）",
+    "processError": "进程错误：{{detail}}",
+    "notFound": "找不到该 Hook 或审计记录。",
+    "conflict": "Hook 已发生变化。请刷新列表或重新提交提议。",
+    "offerExpired": "Hook 提议已过期。请重新提交提议。",
+    "unavailable": "Hook 管理暂不可用。"
+  },
   "imOffer": {
     "kind": {
       "create_bot": "创建 Bot",
@@ -17,7 +35,8 @@
       "add_mcp_server": "配置 MCP 服务器",
       "create_automation": "创建自动化",
       "human_decision": "等待决策",
-      "draft_issue": "审阅反馈草稿"
+      "draft_issue": "审阅反馈草稿",
+      "hook_change": "变更 Hook"
     },
     "confirm": "确认并执行",
     "confirmDecision": "确认决策",
