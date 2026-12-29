@@ -61,18 +61,237 @@ function fixture(usedModel = model) {
   const channel = engine.createBotSession(botId, remote);
   const ctx = { botId, channelId: channel.id, traceId: "ssh", hopDepth: 0 };
   const usage = { model: usedModel, input: 100, cached: 0, output: 20 };
+  const turn: { prompt?: string; attachments?: unknown } = {};
   const launch = vi.spyOn(daemon.runtimeManager.getAdapter("claude-sdk"), "createSession").mockResolvedValue({
     id: "session",
-    async *sendTurn() {
+    async *sendTurn(prompt: string, attachments?: unknown) {
+      turn.prompt = prompt;
+      turn.attachments = attachments;
       yield { type: "session_ready", externalSessionId: sid };
       yield { type: "usage", key: "test", usage, requests: [{ id: "req", genMs: 2000, usage }] };
       yield { type: "turn_complete", finalText: "ok", stopReason: "end_turn" };
     },
     async resolveApproval() {}, async close() {}, async cancelTurn() {},
   });
-  const run = () => engine.runBotTurn({ ...ctx, channel: engine.getChannel(channel.id)!, prompt: "hi", parentMessageId: null });
-  return { engine, channel, ctx, launch, run };
+  const run = (attachments?: any[]) => engine.runBotTurn({ ...ctx, channel: engine.getChannel(channel.id)!, prompt: "hi", parentMessageId: null, attachments });
+  return { engine, channel, ctx, launch, run, turn };
 }
+
+function remoteSftpFixture(options?: { writeError?: Error }) {
+  const dirs = new Set(["/home/dev", "/srv", "/srv/my app"]);
+  const files = new Map<string, Buffer>();
+  const callbackError = (message: string) => Object.assign(new Error(message), { code: "EEXIST" });
+  const sftp = {
+    realpath(target: string, cb: (error: Error | null, value?: string) => void) {
+      cb(null, target === "." ? "/home/dev" : target);
+    },
+    stat(target: string, cb: (error: Error | null, attrs?: { mode: number; size: number; mtime: number }) => void) {
+      if (dirs.has(target)) return cb(null, { mode: 0o40755, size: 0, mtime: 0 });
+      const file = files.get(target);
+      if (file) return cb(null, { mode: 0o100644, size: file.length, mtime: 0 });
+      cb(new Error("ENOENT"));
+    },
+    mkdir(target: string, cb: (error?: Error | null) => void) {
+      if (dirs.has(target)) return cb(callbackError("EEXIST"));
+      dirs.add(target);
+      cb(null);
+    },
+    writeFile(target: string, data: Buffer, cb: (error?: Error | null) => void) {
+      if (options?.writeError) return cb(options.writeError);
+      files.set(target, Buffer.from(data));
+      cb(null);
+    },
+  };
+  return { sftp, dirs, files };
+}
+
+function installSftpMock(state: ReturnType<typeof remoteSftpFixture>) {
+  const withSftp = vi.fn(async (_id: string, run: (sftp: unknown) => Promise<unknown>) => run(state.sftp));
+  daemon.collabEngine.setSshGateway({
+    probeRuntimes, execCommand, withSftp,
+    createProcessTransport: () => ({ kind: "ssh", hostId }),
+    getHostLabel: () => "host",
+    openReverseTunnel: async () => { throw new Error("disabled"); },
+  } as unknown as SshGateway);
+  return withSftp;
+}
+
+function putBotAttachment(name: string, bytes: Buffer): string {
+  const uploadDir = path.join(dir, "bots", botId, "workspace", "uploads");
+  fs.mkdirSync(uploadDir, { recursive: true });
+  fs.writeFileSync(path.join(uploadDir, name), bytes);
+  return `workspace/uploads/${name}`;
+}
+
+it("uploads remote-cli image and file attachments with byte-identical POSIX paths", async () => {
+  const state = remoteSftpFixture();
+  const withSftp = installSftpMock(state);
+  const image = Buffer.from([0, 1, 2, 255]);
+  const file = Buffer.from("remote attachment\n", "utf8");
+  const imagePath = putBotAttachment("screen shot.png", image);
+  const filePath = putBotAttachment("notes.txt", file);
+  const { run, launch, turn } = fixture();
+
+  await run([
+    { type: "image", path: imagePath, name: "screen shot.png", mimeType: "image/png", size: image.length },
+    { type: "file", path: filePath, name: "notes.txt", mimeType: "text/plain", size: file.length },
+  ]);
+
+  expect(launch).toHaveBeenCalledTimes(1);
+  expect(withSftp).toHaveBeenCalledTimes(2);
+  expect(state.files.size).toBe(2);
+  expect([...state.files.keys()].every(value => value.startsWith("/home/dev/.haoagent/uploads/"))).toBe(true);
+  expect([...state.files.values()]).toEqual(expect.arrayContaining([image, file]));
+  expect(turn.prompt).toContain("/home/dev/.haoagent/uploads/");
+  expect(turn.prompt).toContain("screen shot.png");
+  expect(turn.prompt).toContain("notes.txt");
+  expect(turn.prompt).not.toContain(dir);
+  expect((turn.attachments as Array<{ path: string }>).every(att => att.path.startsWith("/home/dev/"))).toBe(true);
+});
+
+it("maps workspace-scope remote-cli attachments without uploading them", async () => {
+  const state = remoteSftpFixture();
+  const withSftp = installSftpMock(state);
+  const { run, turn } = fixture();
+  const attachment = {
+    type: "file" as const,
+    path: "docs/design.md",
+    name: "design.md",
+    mimeType: "text/markdown",
+    size: 12,
+    scope: "workspace" as const,
+  };
+
+  await run([attachment]);
+
+  expect(withSftp).toHaveBeenCalledTimes(1);
+  expect(state.files.size).toBe(0);
+  expect(turn.prompt).toContain("/srv/my app/docs/design.md");
+  expect(turn.prompt).not.toContain(dir);
+});
+
+it("surfaces remote attachment upload failures before creating the remote CLI session", async () => {
+  const state = remoteSftpFixture({ writeError: new Error("SFTP offline") });
+  installSftpMock(state);
+  const bytes = Buffer.from("cannot upload", "utf8");
+  const attachmentPath = putBotAttachment("broken.txt", bytes);
+  const { run, launch } = fixture();
+
+  const result = await run([{ type: "file", path: attachmentPath, name: "broken.txt", mimeType: "text/plain", size: bytes.length }]);
+
+  expect(launch).not.toHaveBeenCalled();
+  expect(result.message.status).toBe("error");
+  expect(result.message.error).toMatchObject({ code: "collab.remoteAttachmentUploadFailed" });
+  expect(result.finalText).toContain("broken.txt");
+});
+
+it("surfaces a missing local attachment before creating the remote CLI session", async () => {
+  installSftpMock(remoteSftpFixture());
+  const { run, launch } = fixture();
+  const result = await run([{
+    type: "image",
+    path: "workspace/uploads/missing.png",
+    name: "missing.png",
+    mimeType: "image/png",
+    size: 4,
+  }]);
+
+  expect(launch).not.toHaveBeenCalled();
+  expect(result.message.status).toBe("error");
+  expect(result.message.error).toMatchObject({ code: "collab.remoteAttachmentUnavailable" });
+  expect(result.finalText).toContain("missing.png");
+});
+
+it("reuses a remote upload for the same attachment across turns", async () => {
+  const state = remoteSftpFixture();
+  installSftpMock(state);
+  const bytes = Buffer.from("dedupe", "utf8");
+  const attachmentPath = putBotAttachment("same.txt", bytes);
+  const fixtureState = fixture();
+  const attachment = { type: "file" as const, path: attachmentPath, name: "same.txt", mimeType: "text/plain", size: bytes.length };
+
+  await fixtureState.run([attachment]);
+  await fixtureState.run([attachment]);
+
+  expect(state.files.size).toBe(1);
+  expect(fixtureState.launch).toHaveBeenCalledTimes(2);
+});
+
+it("keeps local-proxy attachment handling local", async () => {
+  const state = remoteSftpFixture();
+  const withSftp = installSftpMock(state);
+  const bytes = Buffer.from("local proxy", "utf8");
+  const attachmentPath = putBotAttachment("local.txt", bytes);
+  const engine = daemon.collabEngine;
+  const channel = engine.createBotSession(botId, { ...remote, remoteExecutionMode: "local-proxy" });
+  const turn: { prompt?: string } = {};
+  const launch = vi.spyOn(daemon.runtimeManager.getAdapter("claude-sdk"), "createSession").mockResolvedValue({
+    id: "session",
+    async *sendTurn(prompt: string) {
+      turn.prompt = prompt;
+      yield { type: "turn_complete", finalText: "ok", stopReason: "end_turn" };
+    },
+    async resolveApproval() {}, async close() {}, async cancelTurn() {},
+  });
+
+  await engine.runBotTurn({ botId, channel, traceId: "proxy", hopDepth: 0, prompt: "hi", parentMessageId: null,
+    attachments: [{ type: "file", path: attachmentPath, name: "local.txt", mimeType: "text/plain", size: bytes.length }] });
+
+  expect(launch).toHaveBeenCalledTimes(1);
+  expect(withSftp).toHaveBeenCalledTimes(1);
+  expect(state.files.size).toBe(0);
+  expect(turn.prompt).toContain(path.join(dir, "bots", botId, attachmentPath));
+});
+
+it("uploads attachments supplied through remote-cli steering", async () => {
+  const state = remoteSftpFixture();
+  installSftpMock(state);
+  const bytes = Buffer.from("steer me", "utf8");
+  const attachmentPath = putBotAttachment("steer.txt", bytes);
+  const engine = daemon.collabEngine;
+  const channel = engine.createBotSession(botId, remote);
+  const ctx = { botId, channelId: channel.id, traceId: "steer", hopDepth: 0 };
+  let releaseTurn!: () => void;
+  let started!: () => void;
+  const startedPromise = new Promise<void>(resolve => { started = resolve; });
+  const turnPromise = new Promise<void>(resolve => { releaseTurn = resolve; });
+  let steerPrompt = "";
+  let steerAttachments: unknown;
+  vi.spyOn(daemon.runtimeManager.getAdapter("claude-sdk"), "createSession").mockResolvedValue({
+    id: "session",
+    async *sendTurn() {
+      started();
+      yield { type: "session_ready", externalSessionId: sid };
+      await turnPromise;
+      yield { type: "turn_complete", finalText: "ok", stopReason: "end_turn" };
+    },
+    async steerTurn(prompt: string, attachments?: unknown) {
+      steerPrompt = prompt;
+      steerAttachments = attachments;
+    },
+    async resolveApproval() {}, async close() {}, async cancelTurn() {},
+  });
+
+  const runPromise = engine.runBotTurn({
+    ...ctx,
+    channel: engine.getChannel(channel.id)!,
+    prompt: "hi",
+    parentMessageId: null,
+  });
+  await startedPromise;
+  const result = await engine.handleUserMessage(channel.id, {
+    content: "continue with this file",
+    attachments: [{ type: "file", path: attachmentPath, name: "steer.txt", mimeType: "text/plain", size: bytes.length }],
+    mode: "steer",
+    sourceGateway: "desktop",
+  });
+  expect(result.steeredInTurn).toBe(true);
+  expect(steerPrompt).toContain("/home/dev/.haoagent/uploads/");
+  expect((steerAttachments as Array<{ path: string }>)[0].path).toMatch(/^\/home\/dev\//);
+  expect([...state.files.values()]).toEqual([bytes]);
+  releaseTurn();
+  await runPromise;
+});
 
 it("uses only remote health, keeps proxy discovery local and dispatches to the same POSIX workspace", async () => {
   const { engine, channel, ctx, launch } = fixture();
