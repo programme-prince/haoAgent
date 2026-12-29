@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { telegramChatKind } from "./im-text.js";
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -59,26 +60,29 @@ interface ImChannelMappingRow {
   bot_id: string;
   channel_id: string;
   chat_kind?: "group" | "p2p";
+  provider_id?: string;
   created_at: string;
 }
 
-interface DispatchOutboxRow {
-  dedupe_key: string;
-  mapping_id: string;
-  channel_id: string;
-  dispatch_id: string;
-  body: string;
-  attempts: number;
-}
+type ImOutboxKind = "dispatch" | "reply" | "approval" | "offer" | "approval_edit" | "offer_edit"
+  | "artifact_caption" | "attachment_notice";
 
 interface ImOutboxRow {
   dedupe_key: string;
   mapping_id: string;
   channel_id: string;
-  kind: "reply" | "approval" | "offer" | "artifact_caption" | "attachment_notice";
+  kind: ImOutboxKind;
   ref_id: string;
   payload_json: string;
   attempts: number;
+}
+
+interface ImOutboxPayload {
+  text?: string;
+  card?: ImApprovalCardPayload;
+  locale?: ResolvedUiLocale;
+  dispatchId?: string;
+  messageId?: string;
 }
 
 interface SentMessage {
@@ -86,17 +90,17 @@ interface SentMessage {
   accountId?: string;
   externalId: string;
   messageId: string;
+  hookPrivate?: boolean;
   kind: string;
   refId: string;
 }
 
 interface ImOfferStore {
   getOffer(id: string): OfferRecord | null;
-  decideOffer(id: string, input: DecideOfferInput): OfferRecord;
+  decideOffer(id: string, input: DecideOfferInput, source: ImPlatform): OfferRecord;
 }
 
-const DISPATCH_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 120_000];
-const DISPATCH_SHUTDOWN_GRACE_MS = 1_000;
+const OUTBOX_SHUTDOWN_GRACE_MS = 1_000;
 const OUTBOX_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 120_000];
 
 function sentMessageKey(params: Omit<SentMessage, "messageId">, accountId: string): string {
@@ -126,12 +130,8 @@ export class ImGatewayManager {
   private readonly adapters = new Map<string, ImGatewayAdapter>();
   private readonly sentReplyIds = new Set<string>();
   private readonly dispatchSends = new Map<string, Promise<number>>();
-  private readonly offerSends = new Map<string, Promise<void>>();
-  private readonly offerEdits = new Map<string, Promise<void>>();
-  private readonly dispatchResultAbort = new AbortController();
-  private dispatchResultsPaused = true;
-  private dispatchResultTimer?: NodeJS.Timeout;
-  private dispatchResultFlush?: Promise<void>;
+  private readonly outboxAbort = new AbortController();
+  private outboxPaused = false;
   private outboxTimer?: NodeJS.Timeout;
   private outboxFlush?: Promise<void>;
 
@@ -144,6 +144,7 @@ export class ImGatewayManager {
     const key = adapterKey(adapter.platform, adapter.accountId ?? "");
     const existing = this.adapters.get(key);
     this.adapters.set(key, adapter);
+    if (adapter.providerId) this.refreshBindingIdentity(adapter);
     if (existing && existing !== adapter) {
       // A duplicate registration replaces the previous adapter; make sure the
       // superseded one cannot keep a long connection open in the background.
@@ -213,7 +214,7 @@ export class ImGatewayManager {
   }
 
   async stopAll(): Promise<void> {
-    this.pauseDispatchResults();
+    this.pauseOutbox();
     const list = Array.from(this.adapters.values());
     this.adapters.clear();
     for (const adapter of list) {
@@ -328,8 +329,8 @@ export class ImGatewayManager {
   getOutboxStatus(): { pending: number; retrying: number; failed: number; recentError?: string } {
     try {
       const row = this.db.prepare(
-        "SELECT COUNT(*) AS pending, SUM(CASE WHEN attempts > 0 THEN 1 ELSE 0 END) AS retrying, SUM(CASE WHEN attempts >= ? THEN 1 ELSE 0 END) AS failed, (SELECT last_error FROM im_outbox WHERE last_error <> '' ORDER BY created_at DESC LIMIT 1) AS recent_error FROM im_outbox"
-      ).get(OUTBOX_RETRY_DELAYS_MS.length) as { pending?: number; retrying?: number; failed?: number; recent_error?: string } | undefined;
+        "SELECT COUNT(*) AS pending, SUM(CASE WHEN attempts BETWEEN 1 AND ? THEN 1 ELSE 0 END) AS retrying, SUM(CASE WHEN attempts > ? THEN 1 ELSE 0 END) AS failed, (SELECT last_error FROM im_outbox WHERE last_error <> '' ORDER BY last_error_at_ms DESC, rowid DESC LIMIT 1) AS recent_error FROM im_outbox"
+      ).get(OUTBOX_RETRY_DELAYS_MS.length, OUTBOX_RETRY_DELAYS_MS.length) as { pending?: number; retrying?: number; failed?: number; recent_error?: string } | undefined;
       return {
         pending: Number(row?.pending ?? 0),
         retrying: Number(row?.retrying ?? 0),
@@ -346,58 +347,73 @@ export class ImGatewayManager {
     externalId: string,
     botId: string,
     channelId: string,
-    accountId?: string
+    accountId?: string,
+    configuredProviderId?: string,
   ): ImChannelMapping {
     const id = `im_${crypto.randomBytes(6).toString("hex")}`;
     const createdAt = new Date().toISOString();
     const trimmedExternalId = externalId.trim();
     const effectiveAccountId =
       platform === "feishu" ? accountId?.trim() || DEFAULT_FEISHU_ACCOUNT_ID : accountId?.trim() || "";
-    const chatKind = this.inferChatKind(platform, trimmedExternalId, effectiveAccountId);
-    try {
-      this.db
-        .prepare(
-          `INSERT INTO im_channel_mappings (id, platform, account_id, external_id, bot_id, channel_id, chat_kind, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (platform, account_id, external_id) DO UPDATE SET
-             bot_id = excluded.bot_id,
-             channel_id = excluded.channel_id,
-             chat_kind = excluded.chat_kind`
-        )
-        .run(id, platform, effectiveAccountId, trimmedExternalId, botId, channelId, chatKind, createdAt);
-    } catch (err) {
-      if (!(err instanceof Error) || !/chat_kind|no such column/i.test(err.message)) throw err;
-      this.db
-        .prepare(
-          `INSERT INTO im_channel_mappings (id, platform, account_id, external_id, bot_id, channel_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (platform, account_id, external_id) DO UPDATE SET bot_id = excluded.bot_id, channel_id = excluded.channel_id`
-        )
-        .run(id, platform, effectiveAccountId, trimmedExternalId, botId, channelId, createdAt);
-    }
+    const providerId = configuredProviderId ?? this.getAdapter(platform, effectiveAccountId)?.providerId ?? "";
+    const chatKind = platform === "telegram" ? telegramChatKind(trimmedExternalId)
+      : this.feishuChatKind(effectiveAccountId, providerId, trimmedExternalId);
+    this.db.prepare(
+      `INSERT INTO im_channel_mappings (id, platform, account_id, external_id, bot_id, channel_id, chat_kind, provider_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (platform, account_id, external_id) DO UPDATE SET
+         bot_id = excluded.bot_id, channel_id = excluded.channel_id,
+         chat_kind = CASE WHEN im_channel_mappings.provider_id = excluded.provider_id THEN excluded.chat_kind ELSE 'group' END`
+    ).run(id, platform, effectiveAccountId, trimmedExternalId, botId, channelId, chatKind, providerId, createdAt);
     return this.getMapping(platform, trimmedExternalId, effectiveAccountId)!;
   }
 
-  private inferChatKind(platform: ImPlatform, externalId: string, accountId: string): "group" | "p2p" {
-    if (platform === "telegram") {
-      const chatId = externalId.split(":", 1)[0]?.trim() ?? "";
-      return /^-\d+$/.test(chatId) ? "group" : /^\d+$/.test(chatId) ? "p2p" : "group";
-    }
-    try {
-      const row = this.db.prepare(
-        "SELECT kind FROM im_feishu_discovered_chats WHERE account_id = ? AND chat_id = ? ORDER BY last_seen_at DESC LIMIT 1"
-      ).get(accountId, externalId) as { kind?: string } | undefined;
-      return row?.kind === "p2p" ? "p2p" : "group";
-    } catch {
-      return "group";
+  private feishuChatKind(accountId: string, appId: string, externalId: string): "group" | "p2p" {
+    if (!appId) return "group";
+    const row = this.db.prepare(
+      "SELECT kind FROM im_feishu_discovered_chats WHERE account_id = ? AND app_id = ? AND chat_id = ?"
+    ).get(accountId, appId, externalId);
+    return row?.kind === "p2p" ? "p2p" : "group";
+  }
+
+  refreshBindingIdentity(adapter: ImGatewayAdapter): void {
+    const accountId = adapter.accountId ?? "";
+    for (const mapping of this.listMappingsForAccount(adapter.platform, accountId)) {
+      const providerId = adapter.providerId ?? "";
+      const identity = this.db.prepare("SELECT provider_id FROM im_channel_mappings WHERE id = ?").get(mapping.id)?.provider_id;
+      if (identity && identity !== providerId) continue;
+      const kind = adapter.platform === "telegram" ? telegramChatKind(mapping.externalId)
+        : this.feishuChatKind(accountId, providerId, mapping.externalId);
+      this.db.prepare("UPDATE im_channel_mappings SET provider_id = ?, chat_kind = ? WHERE id = ?")
+        .run(providerId, kind, mapping.id);
     }
   }
 
-  recordChatKind(platform: ImPlatform, externalId: string, accountId = "", chatKind?: "group" | "p2p"): void {
-    const kind = chatKind ?? this.inferChatKind(platform, externalId, accountId);
+  getInboundMapping(platform: ImPlatform, externalId: string, accountId = ""): ImChannelMapping | null {
+    const mapping = this.getMapping(platform, externalId, accountId);
+    if (!mapping) return null;
+    const provider = this.db.prepare("SELECT provider_id FROM im_channel_mappings WHERE id = ?").get(mapping.id)?.provider_id;
+    const adapter = this.getAdapter(platform, accountId);
+    return provider && provider !== adapter?.providerId ? null : mapping;
+  }
+
+  recordFeishuChatKind(accountId: string, appId: string, externalId: string, kind: "group" | "p2p"): void {
+    if (this.getAdapter("feishu", accountId)?.providerId !== appId) return;
     this.db.prepare(
-      "UPDATE im_channel_mappings SET chat_kind = ? WHERE platform = ? AND account_id = ? AND external_id = ?"
-    ).run(kind, platform, platform === "feishu" ? accountId || DEFAULT_FEISHU_ACCOUNT_ID : "", externalId.trim());
+      "UPDATE im_channel_mappings SET chat_kind = ? WHERE platform = 'feishu' AND account_id = ? AND provider_id = ? AND external_id = ?"
+    ).run(kind, accountId, appId, externalId);
+  }
+
+  private isCurrentProvider(mapping: ImChannelMapping, adapter: ImGatewayAdapter): boolean {
+    const provider = this.db.prepare("SELECT provider_id FROM im_channel_mappings WHERE id = ?").get(mapping.id)?.provider_id;
+    return !provider || provider === adapter.providerId;
+  }
+
+  private isPrivateBinding(mapping: ImChannelMapping): boolean {
+    if (mapping.chatKind !== "p2p") return false;
+    if (mapping.platform === "telegram") return telegramChatKind(mapping.externalId) === "p2p";
+    const providerId = this.getAdapter("feishu", mapping.accountId)?.providerId;
+    return Boolean(providerId && this.getInboundMapping(mapping.platform, mapping.externalId, mapping.accountId));
   }
 
   deleteMapping(id: string): boolean {
@@ -502,14 +518,26 @@ export class ImGatewayManager {
   private writeSentMessage(params: SentMessage): void {
     const accountId =
       params.platform === "feishu" ? params.accountId?.trim() || DEFAULT_FEISHU_ACCOUNT_ID : params.accountId?.trim() || "";
-    this.db.prepare(
-      `INSERT INTO im_sent_messages (ref_key, platform, account_id, external_id, message_id, kind, ref_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (ref_key) DO UPDATE SET message_id = excluded.message_id, created_at = excluded.created_at`
-    ).run(
-      sentMessageKey(params, accountId), params.platform, accountId, params.externalId,
-      params.messageId, params.kind, params.refId, new Date().toISOString()
-    );
+    try {
+      this.db.prepare(
+        `INSERT INTO im_sent_messages (ref_key, platform, account_id, external_id, message_id, kind, ref_id, created_at, hook_private)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (ref_key) DO UPDATE SET message_id = excluded.message_id, created_at = excluded.created_at, hook_private = excluded.hook_private`
+      ).run(
+        sentMessageKey(params, accountId), params.platform, accountId, params.externalId,
+        params.messageId, params.kind, params.refId, new Date().toISOString(), params.hookPrivate ? 1 : 0
+      );
+    } catch (err) {
+      if (!(err instanceof Error) || !/hook_private|no such column/i.test(err.message)) throw err;
+      this.db.prepare(
+        `INSERT INTO im_sent_messages (ref_key, platform, account_id, external_id, message_id, kind, ref_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (ref_key) DO UPDATE SET message_id = excluded.message_id, created_at = excluded.created_at`
+      ).run(
+        sentMessageKey(params, accountId), params.platform, accountId, params.externalId,
+        params.messageId, params.kind, params.refId, new Date().toISOString()
+      );
+    }
   }
 
   listSentMessagesForRef(kind: string, refId: string): Array<{
@@ -552,15 +580,15 @@ export class ImGatewayManager {
     const heading = formatMessage(started ? "imDispatch.started" : "imDispatch.result", locale, { title, bot, status });
     const safeDetail = this.sanitize(event.detail ?? "").trim();
     // A silent worker (NO_REPLY) has no user-facing result; never forward the internal sentinel.
-    const summary = extractMarkedGroupResultSummary(safeDetail) || safeDetail;
+    const summary = extractMarkedGroupResultSummary(safeDetail);
     const detail = event.interrupted
       ? formatMessage("imDispatch.interrupted", locale)
-      : summary === NO_REPLY_TOKEN ? "" : (extractMarkedGroupResultSummary(safeDetail) ? summary : truncate(summary, 1200));
+      : safeDetail === NO_REPLY_TOKEN ? "" : summary || truncate(safeDetail, 1200);
     return detail ? `${heading}\n\n${detail}` : heading;
   }
 
   async sendDispatchStarted(event: DispatchStartedNotification, botName: string, locale: ResolvedUiLocale): Promise<void> {
-    if (this.dispatchResultsPaused || !this.listMappingsForChannel(event.channelId).length) return;
+    if (this.outboxPaused || !this.listMappingsForChannel(event.channelId).length) return;
     const text = this.formatDispatchNotification(event, botName, locale);
     // A fast task can finish while its assignment is still being sent.
     const sending = this.sendToChannel(event.channelId, text, `dispatch:${event.id}:started`, { persistDedupe: true });
@@ -574,155 +602,55 @@ export class ImGatewayManager {
 
   /** Called synchronously inside the collaboration settlement transaction. */
   enqueueDispatchResult(event: DispatchResultNotification, botName: string, locale: ResolvedUiLocale): void {
-    if (!this.db.prepare("SELECT 1 FROM im_channel_mappings WHERE channel_id = ?").get(event.channelId)) return;
-    const inserted = this.db.prepare(
-      `INSERT INTO im_dispatch_outbox (dedupe_key, mapping_id, channel_id, dispatch_id, body, next_attempt_at_ms)
-       SELECT ?, id, channel_id, ?, ?, ? FROM im_channel_mappings WHERE channel_id = ?
-       ON CONFLICT (dedupe_key, mapping_id) DO NOTHING`
-    ).run(
-      `dispatch:${event.id}:result`, event.id, this.formatDispatchNotification(event, botName, locale),
-      Date.now(), event.channelId
-    );
-    // The timer cannot run until the synchronous transaction has committed.
-    if (inserted.changes) this.scheduleDispatchResults(0);
-  }
-
-  resumeDispatchResults(): void {
-    if (this.dispatchResultAbort.signal.aborted) return;
-    this.dispatchResultsPaused = false;
-    this.scheduleDispatchResults(0);
+    const refId = `dispatch:${event.id}:result`;
+    this.enqueueOutbox(event.channelId, "dispatch", refId, {
+      text: this.formatDispatchNotification(event, botName, locale), dispatchId: event.id,
+    });
   }
 
   pauseDispatchResults(): void {
-    this.dispatchResultsPaused = true;
-    clearTimeout(this.dispatchResultTimer);
-    this.dispatchResultTimer = undefined;
+    this.pauseOutbox();
+  }
+
+  resumeDispatchResults(wakeDeferred = false): void {
+    this.resumeOutbox(wakeDeferred);
   }
 
   async closeDispatchResults(): Promise<void> {
-    if (this.dispatchResultAbort.signal.aborted) return;
-    this.pauseDispatchResults();
-    // Give already-issued requests a short chance to persist their receipts.
+    await this.closeOutbox();
+  }
+
+  pauseOutbox(): void {
+    this.outboxPaused = true;
+    clearTimeout(this.outboxTimer);
+    this.outboxTimer = undefined;
+  }
+
+  async closeOutbox(): Promise<void> {
+    this.pauseOutbox();
     const timeout = new AbortController();
     try {
-      if (this.dispatchResultFlush) {
-        await Promise.race([this.dispatchResultFlush, delay(DISPATCH_SHUTDOWN_GRACE_MS, undefined, { signal: timeout.signal })]);
+      if (this.outboxFlush) {
+        await Promise.race([this.outboxFlush, delay(OUTBOX_SHUTDOWN_GRACE_MS, undefined, { signal: timeout.signal })]);
       }
     } finally {
-      this.dispatchResultAbort.abort();
+      this.outboxAbort.abort();
       timeout.abort();
     }
-  }
-
-  private scheduleDispatchResults(waitMs: number): void {
-    if (this.dispatchResultsPaused || this.dispatchResultFlush) return;
-    clearTimeout(this.dispatchResultTimer);
-    this.dispatchResultTimer = setTimeout(() => {
-      this.dispatchResultTimer = undefined;
-      this.dispatchResultFlush = this.flushDispatchResults()
-        .then(() => {
-          this.dispatchResultFlush = undefined;
-          if (this.dispatchResultsPaused) return;
-          const next = this.db.prepare("SELECT MIN(next_attempt_at_ms) AS due FROM im_dispatch_outbox").get()?.due;
-          if (typeof next === "number") this.scheduleDispatchResults(Math.max(0, next - Date.now()));
-        })
-        .catch(() => {
-          this.dispatchResultFlush = undefined;
-          console.warn("[ImGatewayManager] Could not process the dispatch notification outbox.");
-          this.scheduleDispatchResults(DISPATCH_RETRY_DELAYS_MS[0]);
-        });
-    }, waitMs);
-    this.dispatchResultTimer.unref();
-  }
-
-  private async flushDispatchResults(): Promise<void> {
-    const rows = this.db.prepare(
-      `SELECT * FROM im_dispatch_outbox WHERE next_attempt_at_ms <= ?
-       ORDER BY next_attempt_at_ms, rowid LIMIT 16`
-    ).all(Date.now()) as unknown as DispatchOutboxRow[];
-    // A failing adapter must not block delivery to a different binding.
-    const results = await Promise.allSettled(rows.map((row) => this.deliverDispatchResult(row)));
-    if (results.some((result) => result.status === "rejected")) throw new Error("Dispatch outbox write failed");
-  }
-
-  private async deliverDispatchResult(row: DispatchOutboxRow): Promise<void> {
-    const assignment = this.dispatchSends.get(row.dispatch_id);
-    if (assignment) await assignment.catch(() => {});
-    if (this.dispatchResultsPaused) return;
-
-    const mapping = this.db.prepare("SELECT * FROM im_channel_mappings WHERE id = ? AND channel_id = ?")
-      .get(row.mapping_id, row.channel_id) as unknown as ImChannelMappingRow | undefined;
-    const remove = () => this.db.prepare("DELETE FROM im_dispatch_outbox WHERE dedupe_key = ? AND mapping_id = ?")
-      .run(row.dedupe_key, row.mapping_id);
-    if (!mapping) {
-      remove();
-      return;
-    }
-    const accountId = mapping.account_id || (mapping.platform === "feishu" ? DEFAULT_FEISHU_ACCOUNT_ID : "");
-    const receipt = {
-      platform: mapping.platform, externalId: mapping.external_id, accountId, kind: "dispatch", refId: row.dedupe_key,
-    };
-    const alreadySent = this.db.prepare(
-      `SELECT 1 FROM im_sent_messages WHERE kind = ? AND ref_id = ? AND platform = ? AND account_id = ? AND external_id = ?`
-    ).get(receipt.kind, receipt.refId, receipt.platform, receipt.accountId, receipt.externalId);
-    if (alreadySent) {
-      remove();
-      return;
-    }
-
-    const adapter = this.resolveAdapterForRecord(mapping.platform, mapping.account_id);
-    let messageId: string | undefined;
-    try {
-      if (adapter) {
-        const text = this.sanitize(row.body);
-        const idempotencyKey = mapping.platform === "feishu"
-          ? crypto.createHash("sha256").update(sentMessageKey(receipt, accountId)).digest("base64url")
-          : undefined;
-        const sent = await adapter.sendMessage(mapping.external_id, text, {
-          signal: this.dispatchResultAbort.signal, idempotencyKey,
-        });
-        messageId = sent?.messageId;
-      }
-    } catch {
-      // The adapter tracks the provider error. Only the retry state is persisted here.
-    }
-    if (this.dispatchResultAbort.signal.aborted) return;
-    if (messageId) {
-      this.writeSentMessage({ ...receipt, messageId });
-      remove();
-      return;
-    }
-    const retryDelay = DISPATCH_RETRY_DELAYS_MS[row.attempts];
-    this.db.prepare(
-      `UPDATE im_dispatch_outbox SET attempts = attempts + 1, next_attempt_at_ms = ?, body = ?
-       WHERE dedupe_key = ? AND mapping_id = ?`
-    ).run(
-      retryDelay === undefined ? null : Date.now() + retryDelay,
-      retryDelay === undefined ? "" : row.body,
-      row.dedupe_key, row.mapping_id
-    );
   }
 
   async sendToChannel(
     channelId: string,
     text: string,
     dedupeKey?: string,
-    options?: { persistDedupe?: boolean; dedupeKind?: string }
+    options?: { persistDedupe?: boolean; dedupeKind?: "reply" | "artifact_caption" }
   ): Promise<number> {
     const persistedRef = options?.persistDedupe ? dedupeKey : undefined;
     const dedupeKind = options?.dedupeKind ?? "dispatch";
-    const durableKind = dedupeKind === "dispatch" ? undefined : dedupeKind as ImOutboxRow["kind"];
-    if (persistedRef && durableKind) {
-      try {
-        this.enqueueTextOutbox(channelId, persistedRef, durableKind, text);
-        await this.flushOutbox();
-        this.scheduleOutbox(0);
-        return this.listSentMessagesForRef(durableKind, persistedRef).filter((record) =>
-          this.listMappingsForChannel(channelId).some((mapping) => mapping.platform === record.platform && mapping.accountId === record.accountId && mapping.externalId === record.externalId)
-        ).length;
-      } catch (err) {
-        if (!(err instanceof Error) || !/im_outbox|no such table/i.test(err.message)) throw err;
-      }
+    if (persistedRef && options?.dedupeKind) {
+      this.enqueueOutbox(channelId, options.dedupeKind, persistedRef, { text: this.sanitize(text) });
+      await this.flushOutbox();
+      return this.countSentToChannel(channelId, options.dedupeKind, persistedRef);
     }
     if (!persistedRef && dedupeKey && this.sentReplyIds.has(dedupeKey)) {
       return 0;
@@ -738,7 +666,7 @@ export class ImGatewayManager {
         record.platform === m.platform && record.accountId === accountId && record.externalId === m.externalId
       )) continue;
       const adapter = this.resolveAdapterForRecord(m.platform, m.accountId);
-      if (!adapter) continue;
+      if (!adapter || !this.isCurrentProvider(m, adapter)) continue;
       try {
         const result = await adapter.sendMessage(m.externalId, safeText);
         if (persistedRef && result?.messageId) {
@@ -765,123 +693,194 @@ export class ImGatewayManager {
     return sent;
   }
 
-  private enqueueTextOutbox(channelId: string, dedupeKey: string, kind: ImOutboxRow["kind"], text: string): void {
-    const refId = dedupeKey;
-    this.db.prepare(
+  private enqueueOutbox(channelId: string, kind: ImOutboxKind, refId: string, payload: ImOutboxPayload, mappingId?: string): void {
+    const inserted = this.db.prepare(
       `INSERT INTO im_outbox (dedupe_key, mapping_id, channel_id, kind, ref_id, payload_json, next_attempt_at_ms, created_at)
-       SELECT ?, id, channel_id, ?, ?, ?, ?, ? FROM im_channel_mappings WHERE channel_id = ?
+       SELECT ?, m.id, m.channel_id, ?, ?, ?, ?, ? FROM im_channel_mappings m
+       WHERE m.channel_id = ? AND (? IS NULL OR m.id = ?)
+         AND NOT EXISTS (SELECT 1 FROM im_sent_messages s
+           WHERE s.platform = m.platform AND s.account_id = m.account_id AND s.external_id = m.external_id
+             AND s.ref_id = ? AND (s.kind = ? OR (? = 'offer' AND s.kind = 'offer_resolved')))
        ON CONFLICT (dedupe_key, mapping_id) DO NOTHING`
-    ).run(dedupeKey, kind, refId, JSON.stringify({ text }), Date.now(), new Date().toISOString(), channelId);
-  }
-
-  private enqueueApprovalOutbox(channelId: string, card: ImApprovalCardPayload): void {
-    const dedupeKey = `approval:${card.approvalId}`;
-    this.db.prepare(
-      `INSERT INTO im_outbox (dedupe_key, mapping_id, channel_id, kind, ref_id, payload_json, next_attempt_at_ms, created_at)
-       SELECT ?, id, channel_id, 'approval', ?, ?, ?, ? FROM im_channel_mappings WHERE channel_id = ?
-       ON CONFLICT (dedupe_key, mapping_id) DO NOTHING`
-    ).run(dedupeKey, card.approvalId, JSON.stringify({ card }), Date.now(), new Date().toISOString(), channelId);
-  }
-
-  private enqueueOfferOutbox(offer: OfferRecord, locale: ResolvedUiLocale): void {
-    const dedupeKey = `offer:${offer.id}`;
-    this.db.prepare(
-      `INSERT INTO im_outbox (dedupe_key, mapping_id, channel_id, kind, ref_id, payload_json, next_attempt_at_ms, created_at)
-       SELECT ?, id, channel_id, 'offer', ?, ?, ?, ? FROM im_channel_mappings WHERE channel_id = ?
-       ON CONFLICT (dedupe_key, mapping_id) DO NOTHING`
-    ).run(dedupeKey, offer.id, JSON.stringify({ offerId: offer.id, locale }), Date.now(), new Date().toISOString(), offer.channelId);
+    ).run(`${kind}:${refId}`, kind, refId, JSON.stringify(payload), Date.now(), new Date().toISOString(),
+      channelId, mappingId ?? null, mappingId ?? null, refId, kind, kind);
+    if (inserted.changes) this.scheduleOutbox(0);
   }
 
   private scheduleOutbox(waitMs: number): void {
-    if (this.outboxFlush) return;
+    if (this.outboxPaused || this.outboxAbort.signal.aborted || this.outboxFlush) return;
     clearTimeout(this.outboxTimer);
     this.outboxTimer = setTimeout(() => {
       this.outboxTimer = undefined;
-      this.outboxFlush = this.flushOutboxInternal().catch(() => {}).finally(() => {
-        this.outboxFlush = undefined;
-        try {
-          const due = this.db.prepare("SELECT MIN(next_attempt_at_ms) AS due FROM im_outbox").get()?.due;
-          if (typeof due === "number") this.scheduleOutbox(Math.max(0, due - Date.now()));
-        } catch {
-          // The daemon may close the database while a best-effort timer is unwinding.
-        }
-      });
+      void this.flushOutbox();
     }, waitMs);
     this.outboxTimer.unref();
   }
 
-  private async flushOutbox(): Promise<void> {
-    if (this.outboxFlush) {
-      await this.outboxFlush;
-      return;
-    }
-    const current = this.flushOutboxInternal();
-    this.outboxFlush = current;
-    try {
-      await current;
-    } finally {
-      if (this.outboxFlush === current) this.outboxFlush = undefined;
-    }
-  }
+  // Preserve insertion order for every destination so a terminal dispatch result
+  // cannot overtake the user-facing reply that was queued before or after it.
+  private static readonly outboxHeads = `FROM im_outbox q
+    WHERE NOT EXISTS (
+      SELECT 1 FROM im_outbox older WHERE older.mapping_id = q.mapping_id AND older.channel_id = q.channel_id
+        AND older.rowid < q.rowid
+    )`;
 
-  private async flushOutboxInternal(): Promise<void> {
-    const rows = this.db.prepare(
-      "SELECT * FROM im_outbox WHERE next_attempt_at_ms <= ? ORDER BY created_at, rowid LIMIT 32"
-    ).all(Date.now()) as unknown as ImOutboxRow[];
-    await Promise.all(rows.map((row) => this.deliverOutbox(row)));
+  private async flushOutbox(): Promise<void> {
+    if (this.outboxFlush) return this.outboxFlush;
+    if (this.outboxPaused || this.outboxAbort.signal.aborted) return;
+    let next: number | undefined;
+    const current = Promise.resolve().then(async () => {
+      const rows = this.db.prepare(
+        `SELECT q.* ${ImGatewayManager.outboxHeads} AND q.next_attempt_at_ms <= ? ORDER BY q.rowid LIMIT 32`
+      ).all(Date.now()) as unknown as ImOutboxRow[];
+      const results = await Promise.allSettled(rows.map((row) => this.deliverOutbox(row)));
+      if (results.some((result) => result.status === "rejected")) throw new Error("IM outbox database write failed");
+      if (this.outboxPaused || this.outboxAbort.signal.aborted) return;
+      const due = this.db.prepare(`SELECT MIN(q.next_attempt_at_ms) AS due ${ImGatewayManager.outboxHeads}`).get()?.due;
+      if (typeof due === "number") next = Math.max(0, due - Date.now());
+    }).catch((err: unknown) => {
+      console.warn("[ImGatewayManager] Failed to process IM outbox:", this.sanitize(String(err)));
+      next = OUTBOX_RETRY_DELAYS_MS[0];
+    }).finally(() => {
+      this.outboxFlush = undefined;
+      if (next !== undefined) this.scheduleOutbox(next);
+    });
+    this.outboxFlush = current;
+    await current;
   }
 
   private async deliverOutbox(row: ImOutboxRow): Promise<void> {
-    const mapping = this.db.prepare("SELECT * FROM im_channel_mappings WHERE id = ? AND channel_id = ?")
+    const signal = this.outboxAbort.signal;
+    if (this.outboxPaused || signal.aborted) return;
+    const payload = JSON.parse(row.payload_json) as ImOutboxPayload;
+    if (payload.dispatchId) {
+      await this.dispatchSends.get(payload.dispatchId)?.catch(() => {});
+      if (this.outboxPaused || signal.aborted) return;
+    }
+    const record = this.db.prepare("SELECT * FROM im_channel_mappings WHERE id = ? AND channel_id = ?")
       .get(row.mapping_id, row.channel_id) as unknown as ImChannelMappingRow | undefined;
     const remove = () => this.db.prepare("DELETE FROM im_outbox WHERE dedupe_key = ? AND mapping_id = ?").run(row.dedupe_key, row.mapping_id);
-    if (!mapping) { remove(); return; }
-    const accountId = mapping.account_id || (mapping.platform === "feishu" ? DEFAULT_FEISHU_ACCOUNT_ID : "");
-    if (this.hasSentMessage({ platform: mapping.platform, externalId: mapping.external_id, kind: row.kind, refId: row.ref_id }, accountId)) {
+    if (!record) { remove(); return; }
+    const mapping = rowToMapping(record);
+    const receipt = { platform: mapping.platform, accountId: mapping.accountId, externalId: mapping.externalId, kind: row.kind, refId: row.ref_id };
+    if (this.hasSentMessage(receipt, mapping.accountId) ||
+      (row.kind === "offer" && this.hasSentMessage({ ...receipt, kind: "offer_resolved" }, mapping.accountId))) {
       remove();
       return;
     }
-    const adapter = this.resolveAdapterForRecord(mapping.platform, mapping.account_id);
-    if (!adapter) return;
+
+    const offer = row.kind === "offer" || row.kind === "offer_edit" ? this.readOutboxOffer(row.ref_id) : undefined;
+    const approval = row.kind === "approval" || row.kind === "approval_edit"
+      ? this.db.prepare("SELECT status FROM approvals WHERE id = ? AND channel_id = ?").get(row.ref_id, row.channel_id)
+      : undefined;
+    if ((row.kind === "offer" && (!offer || offer.channelId !== row.channel_id || getImOfferStatus(offer) !== "pending" || readImOfferSecrets(offer) === null)) ||
+        (row.kind === "approval" && approval?.status !== "pending")) {
+      remove();
+      return;
+    }
+
+    const adapter = this.resolveAdapterForRecord(mapping.platform, mapping.accountId);
+    if (record.provider_id && adapter && record.provider_id !== adapter.providerId) {
+      this.db.prepare("UPDATE im_outbox SET attempts = MAX(attempts, ?), last_error = ?, last_error_at_ms = ?, next_attempt_at_ms = ? WHERE dedupe_key = ? AND mapping_id = ?")
+        .run(OUTBOX_RETRY_DELAYS_MS.length + 1, "IM_ACCOUNT_CHANGED", Date.now(), Date.now() + OUTBOX_RETRY_DELAYS_MS.at(-1)!, row.dedupe_key, row.mapping_id);
+      return;
+    }
+    if (!adapter) {
+      // Keep offline rows pending without running a timer loop or using a different account.
+      this.db.prepare("UPDATE im_outbox SET next_attempt_at_ms = ? WHERE dedupe_key = ? AND mapping_id = ?")
+        .run(Date.now() + OUTBOX_RETRY_DELAYS_MS.at(-1)!, row.dedupe_key, row.mapping_id);
+      return;
+    }
+    const locale = payload.locale ?? "zh-CN";
+    const idempotencyKey = mapping.platform === "feishu"
+      ? crypto.createHash("sha256").update(sentMessageKey(receipt, mapping.accountId)).digest("base64url")
+      : undefined;
+    const options = { signal, idempotencyKey };
     try {
-      const payload = JSON.parse(row.payload_json) as { text?: string; card?: ImApprovalCardPayload; offerId?: string; locale?: ResolvedUiLocale };
       let messageId = "";
+      let hookPrivate = false;
       if (row.kind === "approval" && payload.card) {
-        const sent = await adapter.sendApprovalCard(mapping.external_id, { ...payload.card, summary: this.sanitize(payload.card.summary) });
-        messageId = sent?.messageId ?? "";
-      } else if (row.kind === "offer" && payload.offerId && adapter.sendOfferCard) {
-        const offer = this.db.prepare("SELECT * FROM offers WHERE id = ?").get(payload.offerId) as Record<string, unknown> | undefined;
-        if (!offer) { remove(); return; }
-        const current: OfferRecord = {
-          id: String(offer.id), channelId: String(offer.channel_id), botId: String(offer.bot_id), kind: offer.kind as OfferRecord["kind"],
-          title: String(offer.title), summary: String(offer.summary), payload: JSON.parse(String(offer.payload_json)), status: offer.status as OfferRecord["status"],
-          decisionNote: String(offer.decision_note ?? ""), result: JSON.parse(String(offer.result_json ?? "{}")), createdAt: String(offer.created_at), decidedAt: String(offer.decided_at ?? ""),
-        };
-        if (getImOfferStatus(current) !== "pending") { remove(); return; }
-        if (readImOfferSecrets(current) === null) { remove(); return; }
-        const card = this.renderOffer(current, mapping.id, payload.locale ?? "zh-CN", mapping.chat_kind === "group" && current.kind === "hook_change");
-        const sent = await adapter.sendOfferCard(mapping.external_id, card);
-        messageId = sent.messageId;
+        messageId = (await adapter.sendApprovalCard(mapping.externalId, payload.card, options))?.messageId ?? "";
+      } else if (row.kind === "offer" && offer && adapter.sendOfferCard) {
+        const card = this.renderOffer(offer, mapping.id, locale, offer.kind === "hook_change" && !this.isPrivateBinding(mapping));
+        hookPrivate = offer.kind === "hook_change" && card.actions.length > 0;
+        messageId = (await adapter.sendOfferCard(mapping.externalId, card, options)).messageId;
+      } else if (row.kind === "offer_edit" && offer && payload.messageId && adapter.updateOfferCard) {
+        await adapter.updateOfferCard(mapping.externalId, payload.messageId, this.renderOffer(offer, "", locale));
+        messageId = payload.messageId;
+      } else if (row.kind === "approval_edit" && payload.messageId && payload.text) {
+        await adapter.editMessage(mapping.externalId, payload.messageId, payload.text);
+        messageId = payload.messageId;
       } else if (payload.text !== undefined) {
-        const sent = await adapter.sendMessage(mapping.external_id, this.sanitize(payload.text), {
-          idempotencyKey: mapping.platform === "feishu" ? crypto.createHash("sha256").update(row.dedupe_key + mapping.id).digest("base64url") : undefined,
+        const sent = await adapter.sendMessage(mapping.externalId, payload.text, {
+          ...options,
+          getSegmentReceipt: (index) => this.readSegmentReceipt(row, index),
+          saveSegmentReceipt: (index, id) => {
+            if (!signal.aborted) this.saveSegmentReceipt(row, index, id);
+          },
         });
         messageId = sent.messageId;
       }
+      if (signal.aborted) return;
       if (!messageId) throw new Error("Provider did not return a message ID");
-      this.writeSentMessage({ platform: mapping.platform, accountId, externalId: mapping.external_id, messageId, kind: row.kind, refId: row.ref_id });
+      this.writeSentMessage({ ...receipt, messageId, hookPrivate });
+      if (row.kind === "offer_edit") {
+        this.db.prepare("UPDATE im_sent_messages SET kind = 'offer_resolved' WHERE ref_key = ? AND message_id = ?")
+          .run(sentMessageKey({ ...receipt, kind: "offer" }, mapping.accountId), messageId);
+      }
       remove();
+
+      // A desktop decision can arrive while the initial card is in flight.
+      if (row.kind === "offer") {
+        const latest = this.readOutboxOffer(row.ref_id);
+        if (latest && latest.status !== "pending") this.enqueueOfferStatus(latest, locale);
+      } else if (row.kind === "approval") {
+        const latest = this.db.prepare("SELECT status FROM approvals WHERE id = ?").get(row.ref_id)?.status;
+        if (latest && latest !== "pending") this.enqueueApprovalStatus(row.ref_id, String(latest), locale);
+      }
     } catch (err) {
-      const delayMs = OUTBOX_RETRY_DELAYS_MS[row.attempts];
-      const safeError = this.sanitize(err instanceof Error ? err.message : String(err));
-      this.db.prepare("UPDATE im_outbox SET attempts = attempts + 1, next_attempt_at_ms = ?, last_error = ? WHERE dedupe_key = ? AND mapping_id = ?")
-        .run(delayMs === undefined ? Date.now() + OUTBOX_RETRY_DELAYS_MS.at(-1)! : Date.now() + delayMs, safeError, row.dedupe_key, row.mapping_id);
-      console.warn(`[ImGatewayManager] Outbox delivery failed for ${row.kind}:`, safeError);
+      if (signal.aborted) return;
+      const delayMs = OUTBOX_RETRY_DELAYS_MS[Math.min(row.attempts, OUTBOX_RETRY_DELAYS_MS.length - 1)];
+      const safeError = truncate(this.sanitize(err instanceof Error ? err.message : String(err)), 300);
+      this.db.prepare("UPDATE im_outbox SET attempts = attempts + 1, next_attempt_at_ms = ?, last_error = ?, last_error_at_ms = ? WHERE dedupe_key = ? AND mapping_id = ?")
+        .run(Date.now() + delayMs, safeError, Date.now(), row.dedupe_key, row.mapping_id);
+      if (row.attempts < OUTBOX_RETRY_DELAYS_MS.length) {
+        console.warn(`[ImGatewayManager] Outbox delivery failed for ${row.kind}:`, safeError);
+      }
     }
   }
 
-  resumeOutbox(): void {
+  private readSegmentReceipt(row: ImOutboxRow, index: number): string | undefined {
+    return this.db.prepare("SELECT message_id FROM im_outbox_segments WHERE dedupe_key = ? AND mapping_id = ? AND segment = ?")
+      .get(row.dedupe_key, row.mapping_id, index)?.message_id as string | undefined;
+  }
+
+  private saveSegmentReceipt(row: ImOutboxRow, index: number, id: string): void {
+    this.db.prepare(
+      `INSERT OR IGNORE INTO im_outbox_segments (dedupe_key, mapping_id, segment, message_id)
+       SELECT dedupe_key, mapping_id, ?, ? FROM im_outbox WHERE dedupe_key = ? AND mapping_id = ?`
+    ).run(index, id, row.dedupe_key, row.mapping_id);
+  }
+
+  resumeOutbox(wakeDeferred = false): void {
+    if (this.outboxAbort.signal.aborted) return;
+    this.outboxPaused = false;
+    if (wakeDeferred) {
+      this.db.prepare("UPDATE im_outbox SET next_attempt_at_ms = ? WHERE attempts = 0 OR last_error = 'IM_ACCOUNT_CHANGED' OR kind IN ('approval', 'offer', 'approval_edit', 'offer_edit')")
+        .run(Date.now());
+    }
     this.scheduleOutbox(0);
+  }
+
+  private readOutboxOffer(id: string): OfferRecord | undefined {
+    const offer = this.db.prepare("SELECT * FROM offers WHERE id = ?").get(id);
+    if (!offer) return;
+    return {
+      id: String(offer.id), channelId: String(offer.channel_id), botId: String(offer.bot_id), kind: offer.kind as OfferRecord["kind"],
+      title: String(offer.title), summary: String(offer.summary), payload: JSON.parse(String(offer.payload_json)),
+      status: offer.status as OfferRecord["status"], decisionNote: String(offer.decision_note ?? ""),
+      result: JSON.parse(String(offer.result_json ?? "{}")), createdAt: String(offer.created_at), decidedAt: String(offer.decided_at ?? ""),
+    };
   }
 
   /**
@@ -913,7 +912,7 @@ export class ImGatewayManager {
     for (const m of mappings) {
       const accountId = m.accountId || (m.platform === "feishu" ? DEFAULT_FEISHU_ACCOUNT_ID : "");
       const adapter = this.resolveAdapterForRecord(m.platform, m.accountId);
-      if (!adapter || typeof adapter.sendAttachment !== "function") {
+      if (!adapter || !this.isCurrentProvider(m, adapter) || typeof adapter.sendAttachment !== "function") {
         result.skipped += attachments.length;
         continue;
       }
@@ -1025,24 +1024,17 @@ export class ImGatewayManager {
           kind: "attachment_notice",
           refId: `${options.messageId}:${noticeHash}`,
         };
-        if (!this.hasSentMessage(noticeReceipt, accountId)) {
-          const items = mappingFailures.map((f) => `${f.name} (${f.reason})`).join("; ");
-          const noticeText = this.sanitize(formatMessage("imAttachment.sendFailed", locale, { items }));
+        const items = mappingFailures.map((failure) => `${failure.name} (${failure.reason})`).join("; ");
+        const text = this.sanitize(formatMessage("imAttachment.sendFailed", locale, { items }));
+        try {
+          this.enqueueOutbox(channelId, "attachment_notice", noticeReceipt.refId, { text }, m.id);
+          await this.flushOutbox();
+        } catch (err) {
+          if (!(err instanceof Error) || !/im_outbox|no such table|FOREIGN KEY constraint/i.test(err.message)) throw err;
           try {
-            const noticeSent = await adapter.sendMessage(m.externalId, noticeText, { signal: options.signal });
-            this.sentReplyIds.add(sentMessageKey(noticeReceipt, accountId));
-            if (this.sentReplyIds.size > 500) {
-              const first = this.sentReplyIds.values().next().value;
-              if (first) this.sentReplyIds.delete(first);
-            }
-            if (noticeSent?.messageId) {
-              this.recordSentMessage({ ...noticeReceipt, messageId: noticeSent.messageId });
-            }
-          } catch (err) {
-            console.warn(
-              `[ImGatewayManager] Failed to send attachment failure notice to ${m.platform}:${accountId}:${m.externalId}:`,
-              this.sanitize(err instanceof Error ? err.message : "error")
-            );
+            await adapter.sendMessage(m.externalId, text);
+          } catch {
+            // The attachment result already records the original failure.
           }
         }
       }
@@ -1051,116 +1043,59 @@ export class ImGatewayManager {
     return result;
   }
 
-  async broadcastApproval(channelId: string, card: ImApprovalCardPayload): Promise<number> {
-    try {
-      this.enqueueApprovalOutbox(channelId, card);
-      await this.flushOutbox();
-      this.scheduleOutbox(0);
-      return this.listSentMessagesForRef("approval", card.approvalId).filter((record) =>
-        this.listMappingsForChannel(channelId).some((mapping) => mapping.platform === record.platform && mapping.accountId === record.accountId && mapping.externalId === record.externalId)
-      ).length;
-    } catch (err) {
-      if (!(err instanceof Error) || !/im_outbox|no such table/i.test(err.message)) throw err;
-    }
-    const mappings = this.listMappingsForChannel(channelId);
-    const safeCard: ImApprovalCardPayload = {
-      ...card,
-      summary: this.sanitize(card.summary),
-    };
-    let sent = 0;
-    for (const m of mappings) {
-      const adapter = this.resolveAdapterForRecord(m.platform, m.accountId);
-      if (!adapter) continue;
-      try {
-        const res = await adapter.sendApprovalCard(m.externalId, safeCard);
-        if (res && typeof res.messageId === "string" && res.messageId) {
-          this.recordSentMessage({
-            platform: m.platform,
-            accountId: m.accountId,
-            externalId: m.externalId,
-            messageId: res.messageId,
-            kind: "approval",
-            refId: card.approvalId,
-          });
-        }
-        sent++;
-      } catch (err) {
-        console.warn(
-          `[ImGatewayManager] Failed to send approval card to ${m.platform}:${m.accountId}:${m.externalId}:`,
-          err instanceof Error ? err.message : "error"
-        );
-      }
-    }
-    return sent;
+  private countSentToChannel(channelId: string, kind: ImOutboxKind, refId: string): number {
+    return this.db.prepare(
+      `SELECT COUNT(*) AS count FROM im_sent_messages s JOIN im_channel_mappings m
+       ON s.platform = m.platform AND s.account_id = m.account_id AND s.external_id = m.external_id
+       WHERE m.channel_id = ? AND s.kind = ? AND s.ref_id = ?`
+    ).get(channelId, kind, refId)?.count as number;
   }
 
-  async updateApprovalStatus(approvalId: string, text: string): Promise<void> {
-    const safeText = this.sanitize(text);
-    const records = this.listSentMessagesForRef("approval", approvalId);
-    for (const rec of records) {
-      const adapter = this.resolveAdapterForRecord(rec.platform, rec.accountId);
-      if (!adapter) continue;
-      await adapter.editMessage(rec.externalId, rec.messageId, safeText).catch(() => {});
+  async broadcastApproval(channelId: string, card: ImApprovalCardPayload, locale: ResolvedUiLocale = "zh-CN"): Promise<number> {
+    this.enqueueOutbox(channelId, "approval", card.approvalId, {
+      locale, card: { ...card, summary: truncate(this.sanitize(card.summary), 240) },
+    });
+    await this.flushOutbox();
+    return this.countSentToChannel(channelId, "approval", card.approvalId);
+  }
+
+  private enqueueApprovalStatus(approvalId: string, status: string, locale: ResolvedUiLocale): void {
+    const approval = this.db.prepare("SELECT channel_id FROM approvals WHERE id = ?").get(approvalId);
+    if (!approval) return;
+    for (const { platform, accountId, externalId, messageId } of this.listSentMessagesForRef("approval", approvalId)) {
+      const mapping = this.getMapping(platform, externalId, accountId);
+      if (mapping?.channelId !== approval.channel_id) continue;
+      const text = status === "allowed" ? formatMessage("imApproval.allowed", locale)
+        : status === "denied" ? formatMessage("imApproval.denied", locale) : formatMessage("imApproval.expired", locale);
+      this.enqueueOutbox(mapping.channelId, "approval_edit", approvalId, { messageId, text }, mapping.id);
     }
   }
 
-  async broadcastOffer(offer: OfferRecord, locale: ResolvedUiLocale, store: ImOfferStore): Promise<void> {
-    if (getImOfferStatus(offer) !== "pending") return;
-    try {
-      this.enqueueOfferOutbox(offer, locale);
-      await this.flushOutbox();
-      this.scheduleOutbox(0);
-      return;
-    } catch (err) {
-      if (!(err instanceof Error) || !/im_outbox|no such table/i.test(err.message)) throw err;
-    }
-    await Promise.all(this.listMappingsForChannel(offer.channelId).map((mapping) => {
-      const key = `${offer.id}:${mapping.id}`;
-      const inFlight = this.offerSends.get(key);
-      if (inFlight) return inFlight;
-      const send = this.sendOffer(mapping, offer, locale, store).finally(() => this.offerSends.delete(key));
-      this.offerSends.set(key, send);
-      return send;
-    }));
+  async updateApprovalStatus(approvalId: string, status: string, locale: ResolvedUiLocale): Promise<void> {
+    this.enqueueApprovalStatus(approvalId, status, locale);
+    await this.flushOutbox();
   }
 
-  private async sendOffer(mapping: ImChannelMapping, offer: OfferRecord, locale: ResolvedUiLocale, store: ImOfferStore): Promise<void> {
-    const { platform, accountId, externalId } = mapping;
-    const adapter = this.resolveAdapterForRecord(platform, accountId);
-    const receipt = { platform, accountId, externalId, kind: "offer", refId: offer.id };
-    if (!adapter?.sendOfferCard || this.hasSentMessage(receipt, accountId)) return;
-    const current = store.getOffer(offer.id);
-    if (!current || getImOfferStatus(current) !== "pending") return;
-    if (readImOfferSecrets(current) === null) {
-      console.warn(`[ImGatewayManager] Skipping ${platform} proposal card with unparseable credential fields`);
-      return;
-    }
-    try {
-      const card = this.renderOffer(current, mapping.id, locale, current.kind === "hook_change" && mapping.chatKind === "group");
-      const { messageId } = await adapter.sendOfferCard(externalId, card);
-      if (!messageId) throw new Error("Provider did not return a message ID");
-      this.writeSentMessage({ ...receipt, messageId });
-      // The desktop may resolve the proposal while the provider is acknowledging the send.
-      const latest = store.getOffer(offer.id);
-      if (latest && latest.status !== "pending") await this.updateOfferStatus(latest, locale);
-    } catch {
-      console.warn(`[ImGatewayManager] Failed to send or track ${platform} proposal card`);
-    }
+  async broadcastOffer(offer: OfferRecord, locale: ResolvedUiLocale): Promise<void> {
+    if (getImOfferStatus(offer) !== "pending" || readImOfferSecrets(offer) === null) return;
+    this.enqueueOutbox(offer.channelId, "offer", offer.id, { locale });
+    await this.flushOutbox();
   }
 
   decideImOffer(event: ImOfferDecisionEvent, locale: ResolvedUiLocale, store: ImOfferStore): ImOfferDecisionResult {
     const accountId = event.accountId ?? "";
-    const mapping = this.getMapping(event.platform, event.externalId, accountId);
+    const mapping = this.getInboundMapping(event.platform, event.externalId, accountId);
     if (!event.senderId || !event.messageId || !mapping || mapping.id !== event.mappingId) return "notInChat";
 
     const sent = this.db.prepare(
-      `SELECT 1 FROM im_sent_messages WHERE kind IN ('offer', 'offer_resolved') AND ref_id = ?
+      `SELECT hook_private FROM im_sent_messages WHERE kind IN ('offer', 'offer_resolved') AND ref_id = ?
        AND platform = ? AND account_id = ? AND external_id = ? AND message_id = ?`
     ).get(event.offerId, event.platform, accountId, mapping.externalId, event.messageId);
     if (!sent) return "notInChat";
     const offer = store.getOffer(event.offerId);
     if (!offer || offer.channelId !== mapping.channelId) return "notInChat";
-    if (offer.kind === "hook_change" && mapping.chatKind !== "p2p") return "notInChat";
+    if (offer.kind === "hook_change" && (!this.isPrivateBinding(mapping) || sent.hook_private !== 1 ||
+      (event.platform === "telegram" && event.senderId !== mapping.externalId))) return "notInChat";
     if (offer.status !== "pending") {
       // Retry a card edit that may have failed when the proposal was settled.
       void this.updateOfferStatus(offer, locale).catch(() => {});
@@ -1178,56 +1113,57 @@ export class ImGatewayManager {
       return "invalidChoice";
     }
     // Keeping the pending-state check and decision synchronous prevents concurrent callbacks from running the action twice.
-    const resolved = store.decideOffer(offer.id, { decision: event.decision, note: "", selectedOption });
+    const resolved = store.decideOffer(offer.id, { decision: event.decision, note: "", selectedOption }, event.platform);
     return resolved.status === "accepted" ? "accepted" : "rejected";
   }
 
-  async updateOfferStatus(offer: OfferRecord, locale: ResolvedUiLocale): Promise<void> {
+  private enqueueOfferStatus(offer: OfferRecord, locale: ResolvedUiLocale): void {
     if (offer.status === "pending") return;
-    await Promise.all(this.listSentMessagesForRef("offer", offer.id).map(async (record) => {
-      const { platform, accountId, externalId, messageId } = record;
+    for (const { platform, accountId, externalId, messageId } of this.listSentMessagesForRef("offer", offer.id)) {
       const mapping = this.getMapping(platform, externalId, accountId);
-      if (mapping?.channelId !== offer.channelId) return;
-      const adapter = this.resolveAdapterForRecord(platform, accountId);
-      if (!adapter?.updateOfferCard) return;
-      const card = this.renderOffer(offer, "", locale, offer.kind === "hook_change" && mapping.chatKind === "group");
-      const receiptKey = sentMessageKey({ ...record, kind: "offer", refId: offer.id }, accountId);
-      const inFlight = this.offerEdits.get(receiptKey);
-      if (inFlight) return inFlight;
-      const edit = adapter.updateOfferCard(externalId, messageId, card).then(() => {
-        this.db.prepare("UPDATE im_sent_messages SET kind = 'offer_resolved' WHERE ref_key = ? AND message_id = ?")
-          .run(receiptKey, messageId);
-      }).catch(() => {
-        console.warn(`[ImGatewayManager] Failed to update ${platform} proposal card`);
-      }).finally(() => this.offerEdits.delete(receiptKey));
-      this.offerEdits.set(receiptKey, edit);
-      return edit;
-    }));
-  }
-
-  async resyncOfferStatuses(locale: ResolvedUiLocale, store: ImOfferStore): Promise<void> {
-    const rows = this.db.prepare(
-      `SELECT DISTINCT offers.id FROM im_sent_messages JOIN offers ON im_sent_messages.ref_id = offers.id
-       WHERE im_sent_messages.kind = 'offer' AND offers.status <> 'pending'`
-    ).all() as Array<{ id: string }>;
-    for (const { id } of rows) {
-      const offer = store.getOffer(id);
-      if (offer) await this.updateOfferStatus(offer, locale);
+      if (mapping?.channelId !== offer.channelId) continue;
+      this.enqueueOutbox(mapping.channelId, "offer_edit", offer.id, { locale, messageId }, mapping.id);
     }
   }
 
-  async resyncPendingOffers(locale: ResolvedUiLocale, store: ImOfferStore): Promise<void> {
-    const rows = this.db.prepare("SELECT id FROM offers WHERE status = 'pending' ORDER BY created_at ASC").all() as Array<{ id: string }>;
-    for (const row of rows) {
-      const offer = store.getOffer(row.id);
-      if (offer) await this.broadcastOffer(offer, locale, store);
-    }
+  async updateOfferStatus(offer: OfferRecord, locale: ResolvedUiLocale): Promise<void> {
+    this.enqueueOfferStatus(offer, locale);
+    await this.flushOutbox();
   }
 
-  async resyncPendingApprovals(cards: ReadonlyArray<{ channelId: string; card: ImApprovalCardPayload }>): Promise<void> {
-    for (const entry of cards) {
-      await this.broadcastApproval(entry.channelId, entry.card);
+  async resyncPending(locale: ResolvedUiLocale, approvals: ReadonlyArray<{ channelId: string; card: ImApprovalCardPayload }>, channelId?: string): Promise<void> {
+    const channel = channelId ?? null;
+    const pending = this.db.prepare(
+      "SELECT id, channel_id FROM offers WHERE status = 'pending' AND (? IS NULL OR channel_id = ?) ORDER BY created_at"
+    ).all(channel, channel);
+    for (const row of pending) {
+      this.enqueueOutbox(String(row.channel_id), "offer", String(row.id), { locale });
     }
+    for (const entry of approvals) {
+      if (channelId && entry.channelId !== channelId) continue;
+      const card = { ...entry.card, summary: truncate(this.sanitize(entry.card.summary), 240) };
+      this.enqueueOutbox(entry.channelId, "approval", card.approvalId, { locale, card });
+      for (const receipt of this.listSentMessagesForRef("approval", card.approvalId)) {
+        const { platform, accountId, externalId, messageId } = receipt;
+        if (this.getInboundMapping(platform, externalId, accountId)?.channelId === entry.channelId) {
+          this.getAdapter(platform, accountId)?.restoreApprovalCard?.(externalId, messageId, card);
+        }
+      }
+    }
+    const resolved = this.db.prepare(
+      `SELECT DISTINCT o.id FROM im_sent_messages s JOIN offers o ON s.ref_id = o.id
+       WHERE s.kind = 'offer' AND o.status <> 'pending' AND (? IS NULL OR o.channel_id = ?)`
+    ).all(channel, channel);
+    for (const row of resolved) {
+      const offer = this.readOutboxOffer(String(row.id));
+      if (offer) this.enqueueOfferStatus(offer, locale);
+    }
+    const resolvedApprovals = this.db.prepare(
+      `SELECT DISTINCT a.id, a.status FROM im_sent_messages s JOIN approvals a ON s.ref_id = a.id
+       WHERE s.kind = 'approval' AND a.status <> 'pending' AND (? IS NULL OR a.channel_id = ?)`
+    ).all(channel, channel);
+    for (const row of resolvedApprovals) this.enqueueApprovalStatus(String(row.id), String(row.status), locale);
+    await this.flushOutbox();
   }
 
   private renderOffer(offer: OfferRecord, mappingId: string, locale: ResolvedUiLocale, readOnly = false) {

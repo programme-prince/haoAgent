@@ -75,6 +75,18 @@ export function readImOfferSecrets(offer: OfferRecord): string[] | null {
     } catch {
       return null;
     }
+  } else if (offer.kind === "hook_change") {
+    const rule = offer.payload.rule as { args?: unknown } | undefined;
+    if (Array.isArray(rule?.args)) {
+      let sensitiveNext = false;
+      for (const arg of rule.args) {
+        if (typeof arg !== "string") continue;
+        if (sensitiveNext) secrets.add(arg);
+        const assignment = /^(?:--)?[\w-]*(?:token|secret|password|api[_-]?key|authorization)[\w-]*=(.+)$/i.exec(arg);
+        if (assignment) secrets.add(assignment[1]);
+        sensitiveNext = /^--[\w-]*(?:token|secret|password|api[_-]?key|authorization)$/i.test(arg);
+      }
+    }
   } else if (offer.kind === "create_bot") {
     if (Array.isArray(offer.payload.extraMcpServers)) {
       const parsed = McpServerConfigSchema.array().safeParse(offer.payload.extraMcpServers);
@@ -138,24 +150,38 @@ export function renderImOfferCard(
   const status = getImOfferStatus(offer);
   const hook = offer.kind === "hook_change" ? offer.payload : undefined;
   const hookRule = hook && typeof hook.rule === "object" && hook.rule ? hook.rule as Record<string, unknown> : undefined;
+  const detail = (field: "action" | "hook" | "event" | "matcher" | "command" | "scope" | "workspace" | "risk" | "revision" | "changes" | "timeout", value: unknown) => {
+    if (typeof value !== "string" && typeof value !== "number") return "";
+    const safe = redact(String(value)).replace(/[\u202a-\u202e\u2066-\u2069]/g, "").replace(/\r?\n|\r/g, "\\n");
+    return formatMessage(`imOffer.hookDetails.${field}`, locale, { value: safe });
+  };
+  // Render review-critical fields before the long command and the free-form summary.
   const hookDetails = hook ? [
-    `Action: ${String(hook.action ?? "")}`,
-    `Hook: ${String(hook.id ?? hookRule?.name ?? offer.title ?? "")}`,
-    `Event: ${String(hookRule?.event ?? "")}`,
-    `Matcher: ${String(hookRule?.matcher ?? hookRule?.condition ?? "")}`,
-    `Command: ${String(hookRule?.command ?? "")}${Array.isArray(hookRule?.args) ? ` ${(hookRule.args as unknown[]).map(String).join(" ")}` : ""}`,
-    `Scope: ${String(hook.scope ?? "")}`,
-    `Workspace: ${String(hook.workspaceRoot ?? "")}`,
-    `Risk: ${String(hook.riskLevel ?? "")}`,
-    `Revision: ${String(hook.expectedRevision ?? "new")}`,
-    hook.base ? `Change: ${String(hook.patch ? JSON.stringify(hook.patch) : "create from proposed rule")}` : "",
-  ].filter((line) => line.endsWith(": ") === false && !line.endsWith(": undefined")).join("\n") : "";
-  const summary = hookDetails ? `${redact(offer.summary)}\n\n${redact(limitText(hookDetails, HOOK_CARD_MAX_DETAIL))}` : redact(offer.summary);
+    detail("action", hook.action),
+    detail("hook", hook.id ?? hookRule?.name ?? offer.title),
+    detail("event", hookRule?.event),
+    detail("scope", hook.scope),
+    detail("workspace", hook.workspaceRoot),
+    detail("risk", hook.riskLevel),
+    detail("revision", hook.expectedRevision ?? formatMessage("imOffer.hookDetails.new", locale)),
+    typeof hookRule?.enabled === "boolean"
+      ? formatMessage(hookRule.enabled ? "imOffer.hookDetails.enabled" : "imOffer.hookDetails.disabled", locale) : "",
+    detail("timeout", hookRule?.timeoutMs),
+    detail("matcher", hookRule?.matcher ?? hookRule?.condition),
+    detail("changes", Array.isArray(hook.changedFields) && hook.changedFields.length
+      ? hook.changedFields.join(", ") : undefined),
+    detail("command", typeof hookRule?.command === "string"
+      ? [hookRule.command, ...(Array.isArray(hookRule.args) ? hookRule.args.map((arg) => JSON.stringify(redact(String(arg)))) : [])].join(" ")
+      : undefined),
+  ].filter(Boolean).join("\n") : "";
+  const summary = [hookDetails, redact(offer.summary)].filter(Boolean).join("\n\n");
+  const truncated = Boolean(hook && summary.length > HOOK_CARD_MAX_DETAIL);
+  const truncationNote = truncated ? formatMessage("imOffer.hookDetails.truncated", locale) : "";
   const card: ImOfferCardPayload = {
     status,
     heading: `haoAgent · ${formatMessage(`imOffer.kind.${offer.kind}`, locale)}`,
     title: limitText(redact(offer.title), 200),
-    summary: limitText(summary, 2200),
+    summary: limitText(summary, HOOK_CARD_MAX_DETAIL),
     footer: "",
     actions: [],
   };
@@ -165,7 +191,7 @@ export function renderImOfferCard(
   }
 
   if (renderOptions?.readOnly) {
-    card.footer = formatMessage("imOffer.hookReadOnly", locale);
+    card.footer = [formatMessage("imOffer.hookReadOnly", locale), truncationNote].filter(Boolean).join("\n");
     return card;
   }
   const prefix = `${IM_OFFER_ACTION_PREFIX}${offer.id}:${mappingId}:`;
@@ -181,7 +207,7 @@ export function renderImOfferCard(
       : offer.kind === "human_decision" ? "imOffer.confirmDecision" : "imOffer.confirm";
     card.actions.push({ label: formatMessage(confirm, locale), style: "primary", data: `${prefix}a` });
   }
-  card.footer = formatMessage("imOffer.expires", locale, { days: IM_OFFER_VALID_DAYS });
+  card.footer = [formatMessage("imOffer.expires", locale, { days: IM_OFFER_VALID_DAYS }), truncationNote].filter(Boolean).join("\n");
   if (offerOptions.length && card.actions.length < offerOptions.length) {
     card.footer += `\n${formatMessage("imOffer.moreOptions", locale)}`;
   }

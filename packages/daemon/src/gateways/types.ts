@@ -34,7 +34,6 @@ export interface ImInboundMessageEvent {
   text: string;
   attachments?: ImInboundAttachment[];
   senderName?: string;
-  chatKind?: "group" | "p2p";
 }
 
 export interface ImApprovalDecisionEvent {
@@ -52,6 +51,8 @@ export interface ImApprovalDecisionEvent {
 export interface ImSendMessageOptions {
   signal?: AbortSignal;
   idempotencyKey?: string;
+  getSegmentReceipt?: (index: number) => string | undefined;
+  saveSegmentReceipt?: (index: number, messageId: string) => void;
 }
 
 export interface ImOutboundAttachment {
@@ -77,6 +78,7 @@ export interface ImSendAttachmentResult {
 export interface ImGatewayAdapter {
   readonly platform: ImPlatform;
   readonly accountId?: string;
+  readonly providerId?: string;
   readonly mode: ImGatewayPlatformStatus["mode"];
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -89,7 +91,8 @@ export interface ImGatewayAdapter {
     options?: ImSendMessageOptions
   ): Promise<ImSendAttachmentResult>;
   editMessage(externalId: string, messageId: string, text: string): Promise<void>;
-  sendApprovalCard(externalId: string, card: ImApprovalCardPayload): Promise<{ messageId?: string } | void>;
-  sendOfferCard?(externalId: string, card: ImOfferCardPayload): Promise<{ messageId: string }>;
+  sendApprovalCard(externalId: string, card: ImApprovalCardPayload, options?: ImSendMessageOptions): Promise<{ messageId?: string } | void>;
+  restoreApprovalCard?(externalId: string, messageId: string, card: ImApprovalCardPayload): void;
+  sendOfferCard?(externalId: string, card: ImOfferCardPayload, options?: ImSendMessageOptions): Promise<{ messageId: string }>;
   updateOfferCard?(externalId: string, messageId: string, card: ImOfferCardPayload): Promise<void>;
 }

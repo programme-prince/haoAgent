@@ -211,6 +211,7 @@ import { ImGatewayManager } from "./gateways/gateway-manager.js";
 import { FeishuDiscoveredChatStore } from "./gateways/feishu-discovered-chats.js";
 import type { AttachmentRootCandidates } from "./gateways/attachment-resolver.js";
 import { TelegramGatewayAdapter } from "./gateways/telegram-adapter.js";
+import { telegramProviderId } from "./gateways/im-text.js";
 import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
 import { SwarmStallSentinel, evaluateBudgetBreaker } from "./core/swarm-guard.js";
 import { runToolFree } from "./core/tool-free.js";
@@ -409,6 +410,7 @@ export interface DaemonInstance {
   readonly botRegistry: BotRegistry;
   readonly memoryStore: BotMemoryStore;
   readonly collabEngine: CollabEngine;
+  readonly eventBus: DaemonEventBus;
   readonly approvalHub: ApprovalHub;
   readonly needsYouHub: NeedsYouHub;
   readonly prCiWatcher: PrCiWatcher;
@@ -1507,11 +1509,31 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const getImLocale = () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
   const imOfferStore = {
     getOffer: (id: string) => offerHub.getOffer(id),
-    decideOffer: (id: string, input: DecideOfferInput) => collabEngine.decideOffer(id, input),
+    decideOffer: (id: string, input: DecideOfferInput, source: "feishu" | "telegram") => collabEngine.decideOffer(id, input, source),
   };
   const decideImOffer = (gen: number, event: ImOfferDecisionEvent): ImOfferDecisionResult => {
     if (imGatewaysClosing || gen !== imConfigGeneration) return "unavailable";
     return imGatewayManager.decideImOffer(event, getImLocale(), imOfferStore);
+  };
+  const syncPendingIm = (channelId?: string) => imGatewayManager.resyncPending(
+    getImLocale(),
+    approvalHub.listPending().map((approval) => ({
+      channelId: approval.channelId,
+      card: {
+        approvalId: approval.id,
+        summary: approval.summary,
+        danger: approval.actionType === "command",
+        ...(approval.detail?.toolName === "AskUserQuestion" ? { questions: readUserQuestions(approval.detail.input) } : {}),
+      },
+    })),
+    channelId,
+  ).catch((err) => {
+    console.warn("[ImGatewayManager] Failed to reconcile IM cards:", outboundSecretGuard.redact(String(err)));
+  });
+  const recoverImConnection = (gen: number) => {
+    if (imGatewaysClosing || gen !== imConfigGeneration) return;
+    imGatewayManager.resumeOutbox(true);
+    void syncPendingIm();
   };
   const reconfigureImGateways = async (): Promise<void> => {
     if (imGatewaysClosing) return;
@@ -1527,17 +1549,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       await imGatewayManager.stopAll().catch(() => {});
       if (gen !== imConfigGeneration) return;
     if (prefs?.telegram.enabled && prefs.telegram.botToken) {
+      const tokenBotId = telegramProviderId(prefs.telegram.botToken);
+      const offsetKey = tokenBotId ? `telegram_offset:${tokenBotId}` : "telegram_offset";
       imGatewayManager.registerAdapter(
         new TelegramGatewayAdapter({
           botToken: prefs.telegram.botToken,
           getLocale: getImLocale,
           onOfferDecision: (ev) => decideImOffer(gen, ev),
-          loadOffset: () => Number(imGatewayManager.getKvState("telegram_offset") ?? "0") || 0,
-          saveOffset: (offset) => imGatewayManager.setKvState("telegram_offset", String(offset)),
+          onReconnected: () => recoverImConnection(gen),
+          loadOffset: () => Number(imGatewayManager.getKvState(offsetKey) ?? "0") || 0,
+          saveOffset: (offset) => imGatewayManager.setKvState(offsetKey, String(offset)),
           onInboundMessage: async (ev) => {
-            const mapping = imGatewayManager.getMapping("telegram", ev.externalId);
+            if (gen !== imConfigGeneration) return;
+            const mapping = imGatewayManager.getInboundMapping("telegram", ev.externalId);
             if (!mapping) return;
-            imGatewayManager.recordChatKind("telegram", ev.externalId, "", ev.chatKind);
             await collabEngine.handleUserMessage(mapping.channelId, {
               content: ev.text,
               mode: "normal",
@@ -1546,7 +1571,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           },
           onApprovalDecision: async (ev) => {
-            const mapping = imGatewayManager.getMapping("telegram", ev.externalId);
+            if (gen !== imConfigGeneration) return { ok: false, message: "Unavailable" };
+            const mapping = imGatewayManager.getInboundMapping("telegram", ev.externalId);
             if (!mapping) return { ok: false, message: "Unmapped chat" };
             const pending = approvalHub.listPending().find((a) => a.id === ev.approvalId);
             if (!pending || pending.channelId !== mapping.channelId) {
@@ -1570,18 +1596,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           discoveredChats: {
             load: () => feishuDiscoveredChatStore.list(app.id, appId),
             save: (chat) => {
-              if (gen === imConfigGeneration) feishuDiscoveredChatStore.save(app.id, appId, chat);
+              if (gen !== imConfigGeneration) return;
+              feishuDiscoveredChatStore.save(app.id, appId, chat);
+              imGatewayManager.recordFeishuChatKind(app.id, appId, chat.chatId, chat.kind);
             },
           },
-          acceptsInboundAttachment: (chatId) => gen === imConfigGeneration && Boolean(imGatewayManager.getMapping("feishu", chatId, app.id)),
+          acceptsInboundAttachment: (chatId) => gen === imConfigGeneration && Boolean(imGatewayManager.getInboundMapping("feishu", chatId, app.id)),
           getLocale: getImLocale,
           onOfferDecision: (ev) => decideImOffer(gen, ev),
+          onReconnected: () => recoverImConnection(gen),
           redactQuestionText: (text) => outboundSecretGuard.redact(text),
           onInboundMessage: async (ev) => {
             if (gen !== imConfigGeneration) return;
-            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
+            const mapping = imGatewayManager.getInboundMapping("feishu", ev.externalId, app.id);
             if (!mapping) return;
-            imGatewayManager.recordChatKind("feishu", ev.externalId, app.id, ev.chatKind);
             const attachments: AttachmentRecord[] = [];
             if (ev.attachments?.length) {
               const channel = collabEngine.getChannel(mapping.channelId);
@@ -1600,7 +1628,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           },
           onDesktopControlCommand: async (ev) => {
             if (gen !== imConfigGeneration) return { handled: false };
-            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
+            const mapping = imGatewayManager.getInboundMapping("feishu", ev.externalId, app.id);
             if (!mapping) return { handled: false };
             const locale = resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
             if (ev.action === "status") {
@@ -1635,7 +1663,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             };
           },
           onApprovalDecision: async (ev) => {
-            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
+            const mapping = imGatewayManager.getInboundMapping("feishu", ev.externalId, app.id);
             if (!mapping) return { ok: false, message: "Unmapped chat" };
             const pending = approvalHub.listPending().find((a) => a.id === ev.approvalId);
             if (!pending || pending.channelId !== mapping.channelId) {
@@ -1657,27 +1685,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     if (gen === imConfigGeneration) {
       await imGatewayManager.startAll().catch(() => {});
       if (gen === imConfigGeneration) {
-        imGatewayManager.resumeDispatchResults();
-        imGatewayManager.resumeOutbox();
-        void imGatewayManager.resyncOfferStatuses(getImLocale(), imOfferStore).catch(() => {
-          console.warn("[ImGatewayManager] Failed to reconcile proposal cards");
-        });
-        if (gen === 1) {
-          void imGatewayManager.resyncPendingOffers(getImLocale(), imOfferStore).catch(() => {
-            console.warn("[ImGatewayManager] Failed to replay pending proposal cards");
-          });
-          void imGatewayManager.resyncPendingApprovals(approvalHub.listPending().map((apr) => ({
-            channelId: apr.channelId,
-            card: {
-              approvalId: apr.id,
-              summary: apr.summary.slice(0, 240),
-              danger: apr.actionType === "command",
-              ...(apr.detail?.toolName === "AskUserQuestion" ? { questions: readUserQuestions(apr.detail.input) } : {}),
-            },
-          }))).catch(() => {
-            console.warn("[ImGatewayManager] Failed to replay pending approval cards");
-          });
-        }
+        recoverImConnection(gen);
       }
     }
     } finally {
@@ -5853,6 +5861,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         getDaemonBaseUrl: () => `http://${formattedHost}:${actualPort}`,
         getChromeRelayWsUrl: () => `ws://${formattedHost}:${actualPort}/ws/chrome-relay`,
         reconfigureImGateways,
+        syncPendingIm,
         rotateChromeRelayToken: () => {
           const next = chromeRelayHub.rotateToken();
           settingsStore.setChromeRelayToken(next);
@@ -5978,10 +5987,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       void imGatewayManager
         .broadcastApproval(envelope.channelId, {
           approvalId: apr.id,
-          summary: apr.summary.slice(0, 240),
+          summary: apr.summary,
           danger: apr.actionType === "command",
           ...(questions.length > 0 && { questions }),
-        })
+        }, getImLocale())
         .catch(() => {});
     } else if (envelope.event.type === "approval.resolved") {
       const stillPending = approvalHub
@@ -5989,13 +5998,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         .some((a) => a.channelId === envelope.channelId);
       if (!stillPending) boardEngine.setNeedsYou(envelope.channelId, false);
       void imGatewayManager
-        .updateApprovalStatus(
-          envelope.event.approvalId,
-          `[Approval ${envelope.event.status}]`
-        )
+        .updateApprovalStatus(envelope.event.approvalId, envelope.event.status, getImLocale())
         .catch(() => {});
     } else if (envelope.event.type === "offer.created") {
-      void imGatewayManager.broadcastOffer(envelope.event.offer, getImLocale(), imOfferStore).catch(() => {
+      void imGatewayManager.broadcastOffer(envelope.event.offer, getImLocale()).catch(() => {
         console.warn("[ImGatewayManager] Failed to broadcast proposal card");
       });
     } else if (envelope.event.type === "offer.resolved") {
@@ -6044,17 +6050,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       (envelope.event.status === "done" || envelope.event.status === "error" || envelope.event.status === "cancelled") &&
       !envelope.event.dispatchId
     ) {
-      const trimmedText = envelope.event.finalContent?.trim() ?? "";
+      const finalContent = envelope.event.finalContent ?? "";
+      const trimmedText = finalContent.trim();
       const attachments = readMessageAttachments(envelope.event.messageId);
-      if ((trimmedText && trimmedText !== NO_REPLY_TOKEN) || attachments.length > 0) {
-        const settings = settingsStore.getSettings();
-        const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+      const settings = settingsStore.getSettings();
+      const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+      const fallbackText = envelope.event.status === "error"
+        ? envelope.event.error?.detail?.trim() || formatMessage("imReply.error", locale)
+        : envelope.event.status === "cancelled"
+          ? formatMessage("imReply.cancelled", locale)
+          : "";
+      const replyText = trimmedText ? finalContent : fallbackText;
+      if (trimmedText !== NO_REPLY_TOKEN && (replyText || attachments.length > 0)) {
         const messageId = envelope.event.messageId;
         void (async () => {
-          if (trimmedText && trimmedText !== NO_REPLY_TOKEN) {
+          if (replyText) {
             await imGatewayManager.sendToChannel(
               envelope.channelId,
-              trimmedText,
+              replyText,
               `reply:${messageId}`,
               { persistDedupe: true, dedupeKind: "reply" },
             )
@@ -6220,7 +6233,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         void triggerPendingRestartNotifications();
       });
   } else {
-    imGatewayManager.resumeDispatchResults();
+    imGatewayManager.resumeOutbox();
     void triggerPendingRestartNotifications();
   }
   collabEngine.recoverCollaboration();
@@ -6341,6 +6354,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     botRegistry,
     memoryStore,
     collabEngine,
+    eventBus,
     windowOccupancy,
     desktopControl,
     restartMarkerStore,
@@ -6376,7 +6390,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       imGatewaysClosing = true;
       clearTimeout(remoteConnectTimer);
       imConfigGeneration++;
-      imGatewayManager.pauseDispatchResults();
+      imGatewayManager.pauseOutbox();
       clearInterval(checkpointCleanup);
       clearInterval(swarmStallTimer);
       clearTimeout(autoArchiveInitialTimer);
@@ -6411,7 +6425,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         server.closeAllConnections?.();
       });
       await agentHistory.close();
-      await imGatewayManager.closeDispatchResults();
+      await imGatewayManager.closeOutbox();
       if (dbPath !== ":memory:") {
         try {
           db.exec("PRAGMA wal_checkpoint(TRUNCATE)");

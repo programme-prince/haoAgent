@@ -1,3 +1,4 @@
+import { splitImText, telegramProviderId } from "./im-text.js";
 import {
   formatMessage,
   type ImOfferCardPayload,
@@ -23,6 +24,7 @@ export interface TelegramAdapterOptions {
   onInboundMessage?: (event: ImInboundMessageEvent) => Promise<void> | void;
   onApprovalDecision?: (event: ImApprovalDecisionEvent) => Promise<{ ok: boolean; message?: string }>;
   getLocale?: () => ResolvedUiLocale;
+  onReconnected?: () => void;
   onOfferDecision?: (event: ImOfferDecisionEvent) => ImOfferDecisionResult;
 }
 
@@ -52,16 +54,15 @@ function parseTargetChatId(externalId: string): { chatId: string; threadId?: num
   };
 }
 
-function telegramChatKind(externalId: string): "group" | "p2p" {
-  const chatId = parseTargetChatId(externalId).chatId;
-  return /^-\d+$/.test(chatId) ? "group" : /^\d+$/.test(chatId) ? "p2p" : "group";
-}
-
 /**
  * Bidirectional Telegram Bot adapter using long polling (`getUpdates`),
  * requiring no public domain or inbound webhook port.
  */
 export class TelegramGatewayAdapter implements ImGatewayAdapter {
+  get providerId(): string | undefined {
+    return telegramProviderId(this.options.botToken);
+  }
+
   readonly platform = "telegram" as const;
   readonly mode = "bidirectional" as const;
   private readonly apiBase: string;
@@ -146,6 +147,7 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
         if (data.ok === false) {
           throw new Error(`Telegram getUpdates error: ${data.description || "request failed"}`);
         }
+        if (backoffMs > 1000) this.options.onReconnected?.();
         backoffMs = 1000;
         this.lastError = undefined;
         for (const update of data.result ?? []) {
@@ -204,7 +206,6 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
         externalId,
         externalMessageId: String(update.message.message_id),
         text: text.slice(0, 8000),
-        chatKind: telegramChatKind(externalId),
         ...(senderName ? { senderName } : {}),
       });
       advanceOffset();
@@ -323,16 +324,24 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
 
   async sendMessage(externalId: string, text: string, options?: ImSendMessageOptions): Promise<{ messageId: string }> {
     const { chatId, threadId } = parseTargetChatId(externalId);
-    const data = await this.postJson<{ result?: { message_id?: number } }>("sendMessage", {
-      chat_id: chatId,
-      ...(threadId ? { message_thread_id: threadId } : {}),
-      text,
-    }, options?.signal);
-    return { messageId: String(data.result?.message_id ?? "") };
+    let messageId = "";
+    for (const [index, chunk] of splitImText(text, 4096, (part) => part.length).entries()) {
+      const confirmed = options?.getSegmentReceipt?.(index);
+      if (confirmed) { messageId = confirmed; continue; }
+      const data = await this.postJson<{ result?: { message_id?: number } }>("sendMessage", {
+        chat_id: chatId,
+        ...(threadId ? { message_thread_id: threadId } : {}),
+        text: chunk,
+      }, options?.signal);
+      messageId = String(data.result?.message_id ?? "");
+      if (!messageId) throw new Error("Telegram did not return a message ID");
+      options?.saveSegmentReceipt?.(index, messageId);
+    }
+    return { messageId };
   }
 
   async editMessage(externalId: string, messageId: string, text: string): Promise<void> {
-    await this.editText(externalId, messageId, text);
+    await this.editText(externalId, messageId, text, true);
   }
 
   private async editText(externalId: string, messageId: string, text: string, clearKeyboard = false): Promise<void> {
@@ -351,14 +360,14 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
     return [card.heading, card.title, card.summary === card.title ? "" : card.summary, card.footer].filter(Boolean).join("\n\n");
   }
 
-  async sendOfferCard(externalId: string, card: ImOfferCardPayload): Promise<{ messageId: string }> {
+  async sendOfferCard(externalId: string, card: ImOfferCardPayload, options?: ImSendMessageOptions): Promise<{ messageId: string }> {
     const { chatId, threadId } = parseTargetChatId(externalId);
     const data = await this.postJson<{ result?: { message_id?: number } }>("sendMessage", {
       chat_id: chatId,
       ...(threadId ? { message_thread_id: threadId } : {}),
       text: this.formatOfferText(card),
       reply_markup: { inline_keyboard: card.actions.map(({ label, data }) => [{ text: label, callback_data: data }]) },
-    });
+    }, options?.signal);
     return { messageId: String(data.result?.message_id ?? "") };
   }
 
@@ -366,7 +375,7 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
     await this.editText(externalId, messageId, this.formatOfferText(card), true);
   }
 
-  async sendApprovalCard(externalId: string, card: ImApprovalCardPayload): Promise<{ messageId: string }> {
+  async sendApprovalCard(externalId: string, card: ImApprovalCardPayload, options?: ImSendMessageOptions): Promise<{ messageId: string }> {
     const { chatId, threadId } = parseTargetChatId(externalId);
     const allowData = `apr:allow:${card.approvalId}`;
     const denyData = `apr:deny:${card.approvalId}`;
@@ -385,7 +394,7 @@ export class TelegramGatewayAdapter implements ImGatewayAdapter {
           ],
         ],
       },
-    });
+    }, options?.signal);
     return { messageId: String(data.result?.message_id ?? "") };
   }
 }

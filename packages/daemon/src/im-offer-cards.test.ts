@@ -347,6 +347,77 @@ describe("IM proposal cards through the daemon", () => {
     expect(telegramSends).toHaveLength(0);
   });
 
+  it("backfills a pending hook on binding, accepts its private card and rejects group actions", async () => {
+    daemon.botRegistry.updateBot("offer_owner", { isMaster: true });
+    const privateChat = "oc_private_hooks";
+    const feishu = daemon.imGatewayManager.getAdapter("feishu", ACCOUNT) as FeishuGatewayAdapter;
+    await feishu.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: { chat_id: privateChat, chat_type: "p2p", message_id: "om_known_private", message_type: "unsupported" },
+    });
+    const hook = offer("hook_change", {
+      action: "create", scope: "global", riskLevel: "medium",
+      rule: { event: "turn.completed", command: "node", args: ["notify.js", "--api-key", "private-test-value"] },
+    });
+    await waitForCopies(hook.id);
+    expect(feishuButtons()).toEqual([]);
+    expect(telegramButtons()).toEqual([]);
+    const group = daemon.imGatewayManager.getMapping("feishu", FEISHU_CHAT, ACCOUNT)!;
+    const groupAction = `ofr:${hook.id}:${group.id}:a`;
+    expect((await clickFeishu(groupAction)).toast?.content).toBe("This proposal card is not available in this chat.");
+    expect(daemon.userHooksRunner.listStoredHooks()).toHaveLength(0);
+    expect(JSON.stringify(feishuSends[0].card)).not.toContain("private-test-value");
+
+    const bind = () => fetch(`${daemon.baseUrl}/api/v1/im-gateways/mappings`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${daemon.sshDesktop.control}` },
+      body: JSON.stringify({ platform: "feishu", accountId: ACCOUNT, externalId: privateChat, botId: "offer_owner", channelId }),
+    });
+    expect((await bind()).status).toBe(201);
+    await waitForCopies(hook.id, 3);
+    const sentToPrivate = feishuSends.findIndex(({ chat }) => chat === privateChat);
+    const actions = feishuButtons(sentToPrivate);
+    expect(actions).toHaveLength(2);
+    expect((await bind()).status).toBe(201);
+    expect((await clickFeishu(actions[0].value.offerAction, feishuSends[sentToPrivate].id, privateChat)).toast?.type).toBe("success");
+    expect(daemon.offerHub.getOffer(hook.id)?.status).toBe("accepted");
+    expect(daemon.userHooksRunner.listStoredHooks()).toHaveLength(1);
+    expect(daemon.userHooksRunner.getAudit()[0]).toMatchObject({ actor: "user:feishu", offerId: hook.id });
+    await vi.waitFor(() => {
+      expect(feishuEdits).toHaveLength(2);
+      expect(telegramEdits).toHaveLength(1);
+    });
+    expect(feishuSends.filter(({ chat }) => chat === privateChat)).toHaveLength(1);
+    expect(feishuEdits.every(({ card }) => card.elements.every(({ actions }) => !actions?.length))).toBe(true);
+  });
+
+  it("restores a pending Feishu question on gateway reconfiguration without sending it again", async () => {
+    const applied = vi.fn(async () => {});
+    const pending = daemon.approvalHub.requestApproval({
+      traceId: "question", channelId, botId: "offer_owner", actionType: "human_input", summary: "Choose",
+      detail: { toolName: "AskUserQuestion", input: { questions: [{ question: "Which?", options: [{ label: "One" }] }] } },
+      applyDecision: applied,
+    });
+    try {
+      await vi.waitFor(() => expect(daemon.imGatewayManager.listSentMessagesForRef("approval", pending.record.id)).toHaveLength(2));
+      await configure({ notifyOnApproval: false });
+      await setImmediate();
+      const adapter = daemon.imGatewayManager.getAdapter("feishu", ACCOUNT) as FeishuGatewayAdapter;
+      const card = feishuSends[0];
+      const action = card.card.elements.find(({ actions }) => actions?.length)?.actions?.[0].value;
+      expect(action).toBeDefined();
+      const response = await adapter.processCardActionEvent({
+        context: { open_chat_id: FEISHU_CHAT, open_message_id: card.id }, action: { value: action },
+      });
+      expect(response.toast?.type).toBe("success");
+      expect(await pending.promise).toMatchObject({ status: "allowed", answers: { "Which?": "One" } });
+      expect(applied).toHaveBeenCalledTimes(1);
+      expect(feishuSends).toHaveLength(1);
+    } finally {
+      await daemon.approvalHub.decide(pending.record.id, "deny", "test", "");
+    }
+  });
+
   it("reconciles a late send with a desktop decision and retries a failed edit after gateway reconfiguration", async () => {
     let release!: () => void;
     beforeFeishuSend = () => new Promise<void>((resolve) => { release = resolve; });
