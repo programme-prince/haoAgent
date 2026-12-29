@@ -183,4 +183,27 @@ describe("wsl-hub-bridge", () => {
       })
     ).rejects.toThrow(/size limit/);
   });
+
+  it("surfaces a diagnostic error when neither python3 nor node is available inside WSL", async () => {
+    const missingRuntimeSpawn = vi.fn(() => {
+      const proc = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn(() => true),
+      });
+      queueMicrotask(() => {
+        proc.stderr.write("HAOAGENT_NO_BRIDGE_RUNTIME\n");
+        proc.emit("close", 127);
+      });
+      return proc as never;
+    });
+    await expect(
+      openWslHubBridge("Ubuntu", 18790, {
+        resolveExecutable: () => "wsl.exe",
+        skipDirectProbe: true,
+        spawnFn: missingRuntimeSpawn,
+      })
+    ).rejects.toThrow(/python3 nor node/);
+  });
 });

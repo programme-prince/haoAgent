@@ -7,6 +7,7 @@ import type { AiAccountWatchFile } from "./ai-account-watcher.js";
 import { getMagpieConfigDir } from "./magpie-usage.js";
 import {
   AI_ACCOUNT_PROVIDERS,
+  resolveAgentHome,
   type AiAccountConnection,
   type AiAccountAuthState,
   type AiAccountProvider,
@@ -38,7 +39,9 @@ import {
   parseCodexProviderSettings,
   readOpenCodeDataDirAuth,
   readOpenCodeLocalAuthEntries,
+  readPiLocalAccountSummary,
   type OpenCodeLocalAuthSnapshot,
+  type PiLocalAccountSummary,
 } from "@haoagent/runtime";
 import {
   fetchAntigravityQuota,
@@ -265,6 +268,11 @@ const PROVIDER_META: Record<
   dsh: {
     displayName: "DeepSeek Harness",
     subtitle: "只读展示本机当前登录的 DeepSeek Harness 账户与余额",
+    isolationMode: "env-home",
+  },
+  pi: {
+    displayName: "Pi",
+    subtitle: "只读展示本机 PI_CODING_AGENT_DIR / ~/.pi/agent 当前配置的供应商凭证与模型摘要",
     isolationMode: "env-home",
   },
 };
@@ -748,6 +756,14 @@ export class AiAccountStore {
     return override || path.join(this.homeDir, ".dsh");
   }
 
+  private getSystemPiDir(): string {
+    return resolveAgentHome("pi", { env: this.env, home: this.homeDir });
+  }
+
+  private readSystemPiSummary(): PiLocalAccountSummary {
+    return readPiLocalAccountSummary({ homeDir: this.homeDir, env: this.env });
+  }
+
   private getCcSwitchDbPath(): string {
     const dir = this.env.CC_SWITCH_CONFIG_DIR?.trim() || path.join(this.homeDir, ".cc-switch");
     return path.join(dir, "cc-switch.db");
@@ -785,6 +801,7 @@ export class AiAccountStore {
   getExternalWatchFiles(): AiAccountWatchFile[] {
     const codex = this.getSystemCodexHome();
     const claude = this.getSystemClaudeConfigDir();
+    const piDir = this.getSystemPiDir();
     const magpie = getMagpieConfigDir(this.homeDir, this.env);
     const ccSwitchDb = this.getCcSwitchDbPath();
     return [
@@ -796,6 +813,10 @@ export class AiAccountStore {
         path.join(claude, ".claude.json"),
         path.join(this.homeDir, ".claude.json"),
         path.join(this.getSystemDshHome(), ".credentials.yaml"),
+        path.join(piDir, "auth.json"),
+        path.join(piDir, "models-store.json"),
+        path.join(piDir, "models.json"),
+        path.join(piDir, "settings.json"),
         path.join(magpie, "gateway.json"),
         path.join(magpie, "providers.json"),
       ].map((file) => ({ file })),
@@ -863,6 +884,54 @@ export class AiAccountStore {
         authMethod: parsed.authMethod,
         detail: parsed.authDetail,
         quota: this.state.systemDefaultQuotas["dsh"] ?? null,
+      };
+    }
+    if (provider === "pi") {
+      const summary = this.readSystemPiSummary();
+      const authCount = summary.authProviders.length;
+      const envCount = summary.envApiKeys.length;
+      const modelCount = summary.modelCount;
+      const allProviders = [...new Set([...summary.authProviders, ...summary.catalogProviders])];
+      const preview = allProviders.slice(0, 3).join("、");
+      const hasMore = allProviders.length > 3;
+      const moreSuffix = hasMore ? ` 等 ${allProviders.length} 项` : "";
+
+      if (authCount > 0) {
+        const detail = modelCount > 0
+          ? `Pi 已配置供应商：${preview}${moreSuffix}（${modelCount} 个模型）`
+          : `已配置供应商凭证：${preview}${moreSuffix}`;
+        return {
+          authState: "configured",
+          email: null,
+          planLabel: `${authCount} 项凭证`,
+          authMethod: "provider-keys",
+          detail,
+        };
+      }
+      if (envCount > 0) {
+        return {
+          authState: "configured",
+          email: null,
+          planLabel: "API Key",
+          authMethod: "env-api-key",
+          detail: "已检测到环境变量 API Key",
+        };
+      }
+      if (modelCount > 0) {
+        return {
+          authState: "configured",
+          email: null,
+          planLabel: `${modelCount} 个模型`,
+          authMethod: "local-config",
+          detail: `Pi 已配置供应商：${preview}${moreSuffix}（${modelCount} 个模型）`,
+        };
+      }
+      return {
+        authState: "unauthenticated",
+        email: null,
+        planLabel: null,
+        authMethod: null,
+        detail: "尚未配置供应商凭证",
       };
     }
     return undefined;
@@ -1034,6 +1103,21 @@ export class AiAccountStore {
             parsed.email ?? "",
           ])
         ),
+      };
+    }
+
+    if (provider === "pi") {
+      const summary = this.readSystemPiSummary();
+      const defaultModel = summary.models.find((m) => m.isDefault)?.id ?? summary.defaultModel;
+      return {
+        provider,
+        activeAccountId: null,
+        accountKind: "system-default",
+        isCustomApi: false,
+        defaultModel,
+        knownModelIds: summary.models.map((m) => m.id),
+        quickModels: summary.models,
+        fingerprint: hashFingerprintPart(summary.fingerprint),
       };
     }
 

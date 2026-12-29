@@ -298,7 +298,7 @@ describe("formatAgentQuotaToolOutput", () => {
     ]);
     const all = formatAgentQuotaToolOutput({ snapshot });
     expect(all).toContain("尚未检测到已配置的 AI 账户");
-    expect(all).toContain('provider="<codex-app|claude-sdk|antigravity|opencode|dsh>"');
+    expect(all).toContain('provider="<codex-app|claude-sdk|antigravity|opencode|dsh|pi>"');
 
     const filtered = formatAgentQuotaToolOutput({ snapshot, providerFilter: "opencode" });
     expect(filtered).toContain("`opencode` (OpenCode)");

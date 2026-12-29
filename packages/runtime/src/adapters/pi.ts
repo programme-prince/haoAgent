@@ -2,6 +2,7 @@ import { tokenUsage } from "../usage.js";
 import { RequestClock, requestUsage } from "../request-timing.js";
 import { probePiAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
+import os from "node:os";
 import { spawn, type ChildProcess } from "node:child_process";
 import { killProcessTree as killChild, probeCliBinary, resolveDirectCli } from "../shared/process.js";
 import { truncateToolPreview } from "../preview.js";
@@ -19,6 +20,14 @@ import {
   type StartSessionOptions,
 } from "../interface.js";
 import type { SpawnedTransportProcess } from "../transport.js";
+import {
+  buildPiMcpExtension,
+  buildRemotePiMcpWrapper,
+  writeTempPiMcpExtension,
+  type TempPiMcpExtension,
+} from "./pi-mcp.js";
+import { discoverPiModels } from "./pi-models.js";
+import { resolveWindowsPiShellEnv } from "./pi-shell.js";
 
 class PiSession implements RuntimeSession {
   readonly id = `pi_${crypto.randomBytes(6).toString("hex")}`;
@@ -40,17 +49,63 @@ class PiSession implements RuntimeSession {
 
   private async run(prompt: string, queue: AsyncEventQueue<RuntimeEvent>): Promise<void> {
     const binary = this.options.runtimeConfig.binary || "pi";
+    const baseUserArgs = this.options.runtimeConfig.args ?? [];
     const args: string[] = [
-      ...(this.options.runtimeConfig.args ?? []),
+      ...baseUserArgs,
       "--mode",
       "json",
     ];
     const isolated = this.options.reviewOnly;
+    const isRemote = Boolean(this.options.transport);
+    const hasExplicitToolsFlag = baseUserArgs.some(
+      (arg) => arg === "--tools" || arg === "-t" || arg === "--no-tools" || arg === "-nt" || arg.startsWith("--tools=")
+    );
+    const baseEnvForMcp: NodeJS.ProcessEnv = isRemote
+      ? { ...(this.options.runtimeConfig.env ?? {}) }
+      : { ...process.env, ...(this.options.runtimeConfig.env ?? {}) };
+    const mcpExtension = isolated
+      ? null
+      : buildPiMcpExtension(this.options.mcpServers, {
+          reservedEnvKeys: new Set(Object.keys(baseEnvForMcp)),
+        });
+    const hasHubMcp = Boolean(mcpExtension?.servers.some((s) => s.name === "haoagent-hub"));
+
+    const mergedBaseEnv: NodeJS.ProcessEnv = {
+      ...baseEnvForMcp,
+      ...(mcpExtension?.env ?? {}),
+    };
+    const shellResolution = isolated
+      ? { env: mergedBaseEnv, mode: "native" as const }
+      : resolveWindowsPiShellEnv(mergedBaseEnv, {
+          hasExplicitToolsFlag,
+          isRemoteTransport: isRemote,
+        });
+    const processEnv = shellResolution.env;
+
+    if (shellResolution.notice) {
+      queue.push({
+        type: "runtime_notice",
+        message: shellResolution.notice,
+      });
+    }
+
     if (isolated) {
       args.push("--no-tools", "--no-mcp", "--no-session", "--no-extensions", "--no-skills",
         "--no-prompt-templates", "--no-context-files", "--system-prompt", "AnswerOnly");
-    } else if (this.options.systemPrompt) {
-      args.push("--append-system-prompt", this.options.systemPrompt);
+    } else {
+      const systemAdditions: string[] = [];
+      if (this.options.systemPrompt) systemAdditions.push(this.options.systemPrompt);
+      if (hasHubMcp) {
+        systemAdditions.push(
+          "Pi MCP tool naming: tools from `haoagent-hub` are mounted with the `mcp__haoagent_hub__<tool>` prefix (for example `mcp__haoagent_hub__create_item`, `mcp__haoagent_hub__search_memories`, `mcp__haoagent_hub__send_to_bot`)."
+        );
+      }
+      if (systemAdditions.length > 0) {
+        args.push("--append-system-prompt", systemAdditions.join("\n\n"));
+      }
+      if (shellResolution.usePowerShellFallback) {
+        args.push("--tools", "read,powershell,edit,write");
+      }
     }
     if (this.options.runtimeConfig.model) {
       args.push("--model", this.options.runtimeConfig.model);
@@ -61,6 +116,13 @@ class PiSession implements RuntimeSession {
     if (this.externalSessionId) {
       args.push("--session", this.externalSessionId);
     }
+
+    let tempMcpExt: TempPiMcpExtension | null = null;
+    if (mcpExtension && !isRemote) {
+      tempMcpExt = writeTempPiMcpExtension(mcpExtension.extensionSource);
+      args.push("-e", tempMcpExt.filePath);
+    }
+
     args.push("-p");
     if (!isolated) args.push(prompt);
 
@@ -76,17 +138,23 @@ class PiSession implements RuntimeSession {
       const child = this.options.transport
         ? (() => {
             this.usingRemoteTransport = true;
+            const remoteEnv = Object.fromEntries(
+              Object.entries(processEnv).filter((entry): entry is [string, string] => typeof entry[1] === "string")
+            );
+            const remoteCmd = mcpExtension
+              ? buildRemotePiMcpWrapper(binary, args, mcpExtension.extensionSource)
+              : { command: binary, args };
             return this.options.transport.spawn({
-              command: binary,
-              args,
+              command: remoteCmd.command,
+              args: remoteCmd.args,
               cwd: this.options.cwd,
-              env: this.options.runtimeConfig.env,
+              env: remoteEnv,
             });
           })()
         : (() => {
             this.usingRemoteTransport = false;
             const cwd = this.options.cwd || process.cwd();
-            const cli = resolveDirectCli(binary, { ...process.env, ...this.options.runtimeConfig.env }, cwd);
+            const cli = resolveDirectCli(binary, processEnv, cwd);
             return spawn(cli.file, [...cli.args, ...args], {
               cwd,
               env: cli.env,
@@ -230,6 +298,7 @@ class PiSession implements RuntimeSession {
         finalText,
       });
     } finally {
+      tempMcpExt?.cleanup();
       this.activeChild = null;
       queue.end();
     }
@@ -262,6 +331,7 @@ export class PiAdapter implements AgentRuntimeAdapter {
 
   async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "pi";
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
     const meta = {
       type: "pi" as const,
       displayName: "Pi",
@@ -276,10 +346,17 @@ export class PiAdapter implements AgentRuntimeAdapter {
 
     try {
       const { version, binaryPath: resolvedPath } = await probeCliBinary(bin, {
-        env: { ...process.env, ...env }, directOnly: true,
+        env: mergedEnv, directOnly: true,
       });
-      const auth = probePiAuthStatus();
-      return { ...meta, available: true, version, binaryPath: resolvedPath, ...auth };
+      const auth = probePiAuthStatus(os.homedir(), mergedEnv);
+      const models = discoverPiModels({ env: mergedEnv });
+      const hintFields = models.length === 0
+        ? {
+            hint: "已检测到 Pi CLI，但未在 models-store.json / models.json 中探测到可用模型。请先运行 pi 登录或配置模型。",
+            hintCode: "runtime.hint.piNoModels",
+          }
+        : {};
+      return { ...meta, available: true, version, binaryPath: resolvedPath, models, ...auth, ...hintFields };
     } catch {
       return {
         ...meta,

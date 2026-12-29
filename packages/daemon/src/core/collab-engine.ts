@@ -4994,6 +4994,8 @@ export class CollabEngine implements HubBackendBridge {
             );
             signal.throwIfAborted();
             remoteTransport = await this.sshGateway.createProcessTransport(hostId);
+            const isWslRemote =
+              remoteTransport.kind === "wsl" || Boolean(this.sshGateway.isWslHost?.(hostId));
             // Reverse-forward local daemon HTTP port so remote CLI agents can call Hub MCP over 127.0.0.1.
             try {
               const parsedHub = new URL(this.getHubMcpUrl());
@@ -5002,24 +5004,38 @@ export class CollabEngine implements HubBackendBridge {
                 remoteTunnel = await this.sshGateway.openReverseTunnel(hostId, localPort);
               }
             } catch {
-              setRuntimeNotice("远端 SSH 反向转发不可用，本轮无法使用 haoagent-hub 工具。请检查 sshd 的 AllowTcpForwarding 设置。");
+              setRuntimeNotice(
+                isWslRemote
+                  ? "WSL haoagent-hub 回环桥不可用，本轮无法使用 haoagent-hub 工具。请确保 WSL 内已安装 python3 或 node。"
+                  : "远端 SSH 反向转发不可用，本轮无法使用 haoagent-hub 工具。请检查 sshd 的 AllowTcpForwarding 设置。"
+              );
             }
             effectiveMcpServers = mcpServers
               .filter((srv) => srv.transport === "http")
               .flatMap((srv) => {
                 if (srv.name !== hubMcpServer.name) return [srv];
                 if (!remoteTunnel) {
-                  // Reverse forwarding unavailable (e.g. sshd AllowTcpForwarding off):
+                  // Reverse forwarding / WSL bridge unavailable:
                   // surface it instead of silently dropping Hub tools.
-                  extraRemoteSystemPrompt = isAgentEn
-                    ? `\n\n## Remote Session Diagnostic (Important)\n` +
-                      `- Failed to establish a reverse tunnel from the remote host to the local Daemon (remote sshd may disable reverse TCP forwarding).\n` +
-                      `- Therefore **\`haoagent-hub\` MCP is unavailable** for this turn: you have no Hub tools (including remote_* workspace tools).\n` +
-                      `- Inform the user honestly about this limitation; do not attempt to call unavailable tools.`
-                    : `\n\n## 远程会话诊断（重要）\n` +
-                      `- 无法建立从远程主机到本机 Daemon 的反向隧道（远程 sshd 可能禁用了反向 TCP 转发）。\n` +
-                      `- 因此本轮 **\`haoagent-hub\` MCP 不可用**：你没有任何 Hub 工具（包括 remote_* 远程工作区工具）。\n` +
-                      `- 请如实告知用户该限制，不要尝试调用不存在的工具。`;
+                  extraRemoteSystemPrompt = isWslRemote
+                    ? isAgentEn
+                      ? `\n\n## WSL Session Diagnostic (Important)\n` +
+                        `- Failed to establish the \`haoagent-hub\` loopback bridge between WSL and the Windows Daemon (ensure \`python3\` or \`node\` is installed inside WSL).\n` +
+                        `- Therefore **\`haoagent-hub\` MCP is unavailable** for this turn: you have no Hub tools (including remote_* workspace tools).\n` +
+                        `- Inform the user honestly about this limitation; do not attempt to call unavailable tools.`
+                      : `\n\n## WSL 会话诊断（重要）\n` +
+                        `- 无法建立 WSL 到 Windows Daemon 的 \`haoagent-hub\` 回环桥（请确保 WSL 内已安装 \`python3\` 或 \`node\`）。\n` +
+                        `- 因此本轮 **\`haoagent-hub\` MCP 不可用**：你没有任何 Hub 工具（包括 remote_* 远程工作区工具）。\n` +
+                        `- 请如实告知用户该限制，不要尝试调用不存在的工具。`
+                    : isAgentEn
+                      ? `\n\n## Remote Session Diagnostic (Important)\n` +
+                        `- Failed to establish a reverse tunnel from the remote host to the local Daemon (remote sshd may disable reverse TCP forwarding).\n` +
+                        `- Therefore **\`haoagent-hub\` MCP is unavailable** for this turn: you have no Hub tools (including remote_* workspace tools).\n` +
+                        `- Inform the user honestly about this limitation; do not attempt to call unavailable tools.`
+                      : `\n\n## 远程会话诊断（重要）\n` +
+                        `- 无法建立从远程主机到本机 Daemon 的反向隧道（远程 sshd 可能禁用了反向 TCP 转发）。\n` +
+                        `- 因此本轮 **\`haoagent-hub\` MCP 不可用**：你没有任何 Hub 工具（包括 remote_* 远程工作区工具）。\n` +
+                        `- 请如实告知用户该限制，不要尝试调用不存在的工具。`;
                   return [];
                 }
                 return [{ ...srv, url: `http://127.0.0.1:${remoteTunnel.remotePort}/mcp` }];

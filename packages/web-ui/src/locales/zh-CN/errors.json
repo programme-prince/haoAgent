@@ -677,6 +677,7 @@
       "openCodeNotFound": "未检测到 OpenCode CLI ({{bin}})，可按需点击安装或配置自定义路径",
       "openCodeProbeTimeout": "检测到 OpenCode CLI ({{bin}})，但本次探测超时或暂时无响应，请稍后刷新重试",
       "piNotFound": "未检测到 Pi CLI ({{bin}})，可按需点击安装或配置自定义路径",
+      "piNoModels": "已检测到 Pi CLI，但未在 models-store.json / models.json 中探测到可用模型。请先运行 pi 登录或配置模型。",
       "ptyDesktopRequired": "PTY 兜底会话需通过桌面端交互终端桥接运行（普通无头 HTTP 模式不直接暴露本地 Shell）"
     },
     "modelDesc": {

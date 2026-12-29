@@ -896,7 +896,8 @@
       "claude-sdk": "只读展示本机 ~/.claude（CLAUDE_CONFIG_DIR）、cc-switch 或 magpie 当前生效的 Claude Code 账户与额度",
       "antigravity": "只读展示本机 agy CLI 当前登录的 Google 账户与额度",
       "dsh": "只读展示本机 ~/.dsh（DSH_HOME）当前登录的 DeepSeek Harness 账户与余额",
-      "opencode": "只读展示本机当前配置的 OpenCode 供应商凭证状态"
+      "opencode": "只读展示本机当前配置的 OpenCode 供应商凭证状态",
+      "pi": "只读展示本机 PI_CODING_AGENT_DIR / ~/.pi/agent 当前配置的供应商凭证与模型摘要（无官方额度接口）"
     },
     "plan": {
       "customApi": "自定义接口",
@@ -904,7 +905,10 @@
       "credentials": "已配置凭证",
       "credentialCount": "{{count}} 项凭证",
       "credentialCount_one": "{{count}} 项凭证",
-      "credentialCount_other": "{{count}} 项凭证"
+      "credentialCount_other": "{{count}} 项凭证",
+      "modelCount": "{{count}} 个模型",
+      "modelCount_one": "{{count}} 个模型",
+      "modelCount_other": "{{count}} 个模型"
     },
     "detail": {
       "signedInWith": "已登录（{{account}}）",
@@ -935,6 +939,8 @@
       "openCodeSignedInWith": "已登录 OpenCode 官方账号（{{account}}）",
       "openCodeSignedInWithProviders": "已登录 OpenCode 官方账号（凭证：{{providers}}）",
       "openCodeProvidersConfigured": "已配置供应商凭证：{{providers}}",
+      "piProvidersAndOneModel": "Pi 已配置供应商：{{providers}}（1 个模型）",
+      "piProvidersAndModels": "Pi 已配置供应商：{{providers}}（{{modelCount}} 个模型）",
       "openCodeNone": "尚未配置供应商凭证",
       "openCodeConfigured": "已配置：{{providers}}",
       "customApiNotFound": "未找到第三方 API 配置",
