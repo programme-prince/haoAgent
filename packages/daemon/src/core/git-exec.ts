@@ -72,15 +72,32 @@ export function killProcessTreeBestEffort(child: ChildProcess): void {
         stdio: "ignore",
         windowsHide: true,
       });
-      const killChild = () => {
+      let fallbackDone = false;
+      const killChild = (timedOut = false) => {
+        if (fallbackDone) return;
+        fallbackDone = true;
+        clearTimeout(fallbackTimer);
+        if (timedOut) {
+          try {
+            killer.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
         try {
           child.kill("SIGKILL");
         } catch {
           // ignore
         }
       };
-      killer.once("error", killChild);
-      killer.once("exit", code => { if (code !== 0) killChild(); });
+      // Guard against a stalled taskkill so both the helper and direct child are terminated.
+      const fallbackTimer = setTimeout(() => killChild(true), 2000);
+      fallbackTimer.unref?.();
+      killer.once("error", () => killChild(false));
+      killer.once("exit", (code) => {
+        clearTimeout(fallbackTimer);
+        if (code !== 0) killChild(false);
+      });
       killer.unref();
     } else {
       try {

@@ -46,7 +46,7 @@ describe("UserHooksRunner", () => {
       expect(res2).toHaveLength(2);
       expect(fs.existsSync(markerProj)).toBe(true);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
   });
 });
@@ -71,7 +71,7 @@ describe("dispatch.before", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
   });
 
   it("short-circuits with no active blocking hooks and leaves the observer untouched", () => {

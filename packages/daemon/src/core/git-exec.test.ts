@@ -4,19 +4,63 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { runGitCommand, runWithHardTimeout } from "./git-exec.js";
 
+function isInsideDir(target: string, parent: string): boolean {
+  const norm = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const rel = path.relative(norm(parent), norm(target));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 async function expectPidGone(pid: number) {
   await vi.waitFor(
     () => {
       let alive = true;
       try {
         process.kill(pid, 0);
-      } catch {
-        alive = false;
+      } catch (err) {
+        alive = (err as NodeJS.ErrnoException)?.code === "EPERM";
       }
       expect(alive).toBe(false);
     },
-    { timeout: 3000, interval: 50 }
+    { timeout: 5000, interval: 50 }
   );
+}
+
+async function cleanupProcessAndTemp(temp: string, pidFile: string, failedInTry: boolean) {
+  let pidConfirmedGone = true;
+  if (fs.existsSync(pidFile)) {
+    const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    if (Number.isInteger(pid) && pid > 0) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+      try {
+        await expectPidGone(pid);
+      } catch {
+        pidConfirmedGone = false;
+      }
+    }
+  }
+  const retryable = new Set(["EBUSY", "EPERM", "ENOTEMPTY", "EMFILE", "ENFILE"]);
+  const deadline = Date.now() + 4000;
+  let lastError: unknown;
+  while (true) {
+    try {
+      fs.rmSync(temp, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      lastError = err;
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (!code || !retryable.has(code) || Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  // Never mask an earlier assertion error, and on Windows allow transient AV/kernel handle locks
+  // inside run-tests.mjs's managed temp root once the child PID is confirmed dead.
+  const ownedTmp = process.env.HAOAGENT_TEST_TMP_DIR?.trim();
+  const inManagedTmp = Boolean(ownedTmp && isInsideDir(temp, ownedTmp));
+  if (failedInTry || (process.platform === "win32" && pidConfirmedGone && inManagedTmp)) {
+    console.warn(`[git-exec.test] deferred temp cleanup for ${temp}:`, lastError);
+    return;
+  }
+  throw lastError;
 }
 
 describe("git-exec", () => {
@@ -34,6 +78,7 @@ describe("git-exec", () => {
   it("hard-times out hanging processes and terminates the process tree", async () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-git-exec-"));
     const pidFile = path.join(temp, "hang.pid");
+    let failedInTry = false;
     try {
       const started = Date.now();
       const res = await runGitCommand({
@@ -43,24 +88,24 @@ describe("git-exec", () => {
           "-e",
           `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`,
         ],
-        timeoutMs: 250,
+        timeoutMs: 400,
       });
       expect(res).toEqual({ ok: false, reason: "timeout" });
-      expect(Date.now() - started).toBeLessThan(1500);
+      expect(Date.now() - started).toBeLessThan(3000);
       const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
       await expectPidGone(pid);
+    } catch (err) {
+      failedInTry = true;
+      throw err;
     } finally {
-      if (fs.existsSync(pidFile)) {
-        const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-        try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-      }
-      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      await cleanupProcessAndTemp(temp, pidFile, failedInTry);
     }
   }, 15_000);
 
   it("does not wait forever on inherited open stdout pipes from detached grandchildren", async () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-git-pipe-"));
     const grandPidFile = path.join(temp, "grand.pid");
+    let failedInTry = false;
     try {
       const started = Date.now();
       const res = await runGitCommand({
@@ -72,23 +117,22 @@ describe("git-exec", () => {
             `const g = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { cwd: ${JSON.stringify(os.tmpdir())}, stdio: ["ignore", 1, "ignore"], detached: true, windowsHide: true }); ` +
             `fs.writeFileSync(${JSON.stringify(grandPidFile)}, String(g.pid)); g.unref(); process.stdout.write("ok\\n");`,
         ],
-        timeoutMs: 250,
+        timeoutMs: 400,
       });
       expect(res).toEqual({ ok: false, reason: "timeout" });
-      expect(Date.now() - started).toBeLessThan(1500);
+      expect(Date.now() - started).toBeLessThan(3000);
+    } catch (err) {
+      failedInTry = true;
+      throw err;
     } finally {
-      if (fs.existsSync(grandPidFile)) {
-        const gpid = Number(fs.readFileSync(grandPidFile, "utf8").trim());
-        try { process.kill(gpid, "SIGKILL"); } catch { /* already gone */ }
-        await expectPidGone(gpid).catch(() => {});
-      }
-      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      await cleanupProcessAndTemp(temp, grandPidFile, failedInTry);
     }
   }, 15_000);
 
   it("terminates processes that exceed maxStdoutBytes", async () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-git-limit-"));
     const pidFile = path.join(temp, "limit.pid");
+    let failedInTry = false;
     try {
       const started = Date.now();
       const res = await runGitCommand({
@@ -103,15 +147,14 @@ describe("git-exec", () => {
         maxStdoutBytes: 128,
       });
       expect(res).toEqual({ ok: false, reason: "output_limit" });
-      expect(Date.now() - started).toBeLessThan(1500);
+      expect(Date.now() - started).toBeLessThan(3000);
       const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
       await expectPidGone(pid);
+    } catch (err) {
+      failedInTry = true;
+      throw err;
     } finally {
-      if (fs.existsSync(pidFile)) {
-        const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-        try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-      }
-      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      await cleanupProcessAndTemp(temp, pidFile, failedInTry);
     }
   }, 15_000);
 
@@ -119,10 +162,9 @@ describe("git-exec", () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-git-abort-"));
     const pidFile = path.join(temp, "abort.pid");
     const controller = new AbortController();
+    let failedInTry = false;
     try {
-      const started = Date.now();
-      const timer = setTimeout(() => controller.abort(), 150);
-      const res = await runGitCommand({
+      const pending = runGitCommand({
         cwd: temp,
         command: process.execPath,
         args: [
@@ -132,17 +174,21 @@ describe("git-exec", () => {
         timeoutMs: 10_000,
         signal: controller.signal,
       });
-      clearTimeout(timer);
+      // Wait for the child to actually start and write its PID before aborting so
+      // slow CI process startups never race ahead of the abort signal.
+      await vi.waitFor(() => expect(fs.existsSync(pidFile)).toBe(true), { timeout: 5000, interval: 25 });
+      const abortAt = Date.now();
+      controller.abort();
+      const res = await pending;
       expect(res).toEqual({ ok: false, reason: "aborted" });
-      expect(Date.now() - started).toBeLessThan(1500);
+      expect(Date.now() - abortAt).toBeLessThan(2000);
       const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
       await expectPidGone(pid);
+    } catch (err) {
+      failedInTry = true;
+      throw err;
     } finally {
-      if (fs.existsSync(pidFile)) {
-        const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-        try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-      }
-      fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      await cleanupProcessAndTemp(temp, pidFile, failedInTry);
     }
   }, 15_000);
 

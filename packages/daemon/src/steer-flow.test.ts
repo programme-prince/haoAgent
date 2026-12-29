@@ -6,13 +6,63 @@ import { RUNTIME_METADATA, type RuntimeEvent, type RuntimeHealthInfo } from "@ha
 import type { AgentRuntimeAdapter, RuntimeSession, StartSessionOptions } from "@haoagent/runtime";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
-async function waitUntil(predicate: () => boolean, timeoutMs = 5_000, intervalMs = 15): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+async function waitUntil(
+  predicate: () => boolean,
+  timeoutMs = 12_000,
+  intervalMs = 15,
+  describe?: () => string
+): Promise<void> {
+  const started = Date.now();
+  const deadline = started + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
-  throw new Error("Timed out waiting for condition");
+  const detail = describe ? ` (${describe()})` : "";
+  throw new Error(`Timed out waiting for condition after ${Date.now() - started}ms${detail}`);
+}
+
+async function waitForMessageDone(
+  daemon: DaemonInstance,
+  channelId: string,
+  messageId: string,
+  timeoutMs = 12_000
+): Promise<void> {
+  const engine = daemon.collabEngine;
+  const isDone = () => engine.listMessages(channelId).find((m) => m.id === messageId)?.status === "done";
+  if (isDone()) return;
+  const eventBus = (engine as unknown as { eventBus: import("./core/event-bus.js").DaemonEventBus }).eventBus;
+  await new Promise<void>((resolve, reject) => {
+    const started = Date.now();
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      if (err) reject(err);
+      else resolve();
+    };
+    const unsubscribe = eventBus.subscribe((env) => {
+      if (env.channelId !== channelId) return;
+      const ev = env.event as { type: string; messageId?: string };
+      if (ev.type === "message.done" && ev.messageId === messageId) {
+        finish();
+      } else if (isDone()) {
+        finish();
+      }
+    });
+    const timer = setTimeout(() => {
+      const msg = engine.listMessages(channelId).find((m) => m.id === messageId);
+      finish(
+        new Error(
+          `Timed out waiting for message ${messageId} to reach done after ${Date.now() - started}ms (status=${msg?.status ?? "missing"}, contentLen=${msg?.content.length ?? 0}, blocks=${msg?.blocks?.length ?? 0})`
+        )
+      );
+    }, timeoutMs);
+    timer.unref?.();
+    if (isDone()) finish();
+  });
 }
 
 describe("Mid-turn steer flow (native and fallback)", () => {
@@ -27,12 +77,14 @@ describe("Mid-turn steer flow (native and fallback)", () => {
       dbPath: path.join(tmpDir, "haoagent.db"),
       seedDefaults: false,
       watchMemoryFiles: false,
+      startAutomationScheduler: false,
+      warmupRuntimes: false,
     });
   });
 
   afterEach(async () => {
     await daemon.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
   });
 
   it("injects direct steer into an active native-steerable turn without cancelling it", async () => {
@@ -79,11 +131,7 @@ describe("Mid-turn steer flow (native and fallback)", () => {
     });
     expect(steerRes.botMessageId).toBeTruthy();
 
-    await waitUntil(() => {
-      const msgs = engine.listMessages(channelId);
-      const botMsg = msgs.find((m) => m.id === steerRes.botMessageId);
-      return botMsg?.status === "done";
-    });
+    await waitForMessageDone(daemon, channelId, steerRes.botMessageId!);
 
     const finalMessages = engine.listMessages(channelId);
     const botMessages = finalMessages.filter((m) => m.senderType === "bot");
@@ -98,13 +146,56 @@ describe("Mid-turn steer flow (native and fallback)", () => {
   });
 
   it("steers a queued message in place and removes it from queue only after steer succeeds", async () => {
+    const turnStarted = Promise.withResolvers<void>();
+    const releaseTurn = Promise.withResolvers<void>();
+    const pendingSteers: string[] = [];
+
+    class ControlledSteerableSession implements RuntimeSession {
+      readonly id = "queue_steerable";
+      readonly externalSessionId = "ext_queue_steerable";
+
+      async *sendTurn(): AsyncIterable<RuntimeEvent> {
+        yield { type: "session_ready", externalSessionId: this.externalSessionId };
+        yield { type: "text_delta", text: "第一段分析进行中..." };
+        turnStarted.resolve();
+        await releaseTurn.promise;
+        for (const steered of pendingSteers.splice(0)) {
+          yield { type: "text_delta", text: `\n\n【插话响应】已按新指示继续：「${steered}」。` };
+        }
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "完成" };
+      }
+
+      async steerTurn(prompt: string): Promise<void> {
+        pendingSteers.push(prompt);
+      }
+      async resolveApproval(): Promise<void> {}
+      async cancelTurn(): Promise<void> {
+        releaseTurn.resolve();
+      }
+      async close(): Promise<void> {
+        releaseTurn.resolve();
+      }
+    }
+
+    const adapter: AgentRuntimeAdapter = {
+      type: "pi",
+      capabilities: RUNTIME_METADATA.pi.capabilities,
+      async checkHealth(): Promise<RuntimeHealthInfo> {
+        return { type: "pi", displayName: "Pi Queue Steer Test", available: true };
+      },
+      async createSession(): Promise<RuntimeSession> {
+        return new ControlledSteerableSession();
+      },
+    };
+    daemon.runtimeManager.register(adapter);
+
     const bot = daemon.botRegistry.createBot({
       id: "steer-queue",
       name: "SteerQueue",
       role: "",
       persona: "",
       avatar: "",
-      runtimeType: "mock",
+      runtimeType: "pi",
       runtimeConfig: {},
       workspaceRoot: tmpDir,
       isMaster: false,
@@ -115,17 +206,13 @@ describe("Mid-turn steer flow (native and fallback)", () => {
     const engine = daemon.collabEngine;
 
     await engine.handleUserMessage(channelId, {
-      content: "[SLOW_TURN] 开始长任务分析",
+      content: "开始长任务分析",
       attachments: [],
       sourceGateway: "desktop",
       mode: "normal",
     });
 
-    await waitUntil(() =>
-      engine
-        .listMessages(channelId)
-        .some((m) => m.senderType === "bot" && m.status === "streaming" && (m.content.length > 0 || m.thought.length > 0))
-    );
+    await turnStarted.promise;
 
     const queuedRes = await engine.handleUserMessage(channelId, {
       content: "补充一下边界条件",
@@ -141,13 +228,13 @@ describe("Mid-turn steer flow (native and fallback)", () => {
     expect(steerRes.steeredInTurn).toBe(true);
     expect(engine.listChannelQueue(channelId)).toHaveLength(0);
 
-    await waitUntil(() => {
-      const botMsg = engine.listMessages(channelId).find((m) => m.id === steerRes.botMessageId);
-      return botMsg?.status === "done";
-    });
+    releaseTurn.resolve();
+    await waitForMessageDone(daemon, channelId, steerRes.botMessageId!);
 
     const botMsg = engine.listMessages(channelId).find((m) => m.id === steerRes.botMessageId)!;
     expect(botMsg.status).toBe("done");
+    expect(botMsg.content).toContain("【插话响应】");
+    expect(botMsg.content).toContain("补充一下边界条件");
     expect(botMsg.blocks?.some((b) => b.type === "steering" && b.content === "补充一下边界条件")).toBe(true);
   });
 
