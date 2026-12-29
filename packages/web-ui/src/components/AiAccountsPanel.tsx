@@ -158,28 +158,6 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     [runtimes]
   );
 
-  const loadSnapshot = useCallback(
-    async (silent = false, externalRefresh = false) => {
-      if (!silent) setRefreshing(true);
-      try {
-        const data = await api.getAiAccounts({ externalRefresh });
-        setSnapshot(data);
-      } catch (err) {
-        if (!silent) {
-          onToast(
-            t("panel.toasts.loadFailed", {
-              error: err instanceof Error ? err.message : String(err),
-            })
-          );
-        }
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
-    [onToast, setSnapshot, t]
-  );
-
   const applyQuotaSnapshot = useCallback(
     (data: AiAccountsSnapshot) => {
       setSnapshot(data);
@@ -215,11 +193,27 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
   );
 
   useEffect(() => {
-    void loadSnapshot(true).then(() => {
-      void api
-        .refreshAllAiAccountsQuota(false)
-        .then((data) => applyQuotaSnapshot(data))
-        .catch(() => {});
+    // Publishing quota updates rerenders the parent. Keep background reads
+    // independent of its toast callback so they cannot restart hydration.
+    let active = true;
+    const loadSnapshot = async (externalRefresh = false) => {
+      try {
+        const data = await api.getAiAccounts({ externalRefresh });
+        if (active) setSnapshot(data);
+      } catch {
+        // Keep the previous snapshot until the next poll or manual refresh.
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void loadSnapshot().then(async () => {
+      if (!active) return;
+      try {
+        const data = await api.refreshAllAiAccountsQuota(false);
+        if (active) applyQuotaSnapshot(data);
+      } catch {
+        // A background refresh should not interrupt the cached view.
+      }
     });
     const onExternalUpdate = (event: Event) => {
       const detail = (
@@ -229,22 +223,23 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         setSnapshot(detail.snapshot);
         return;
       }
-      void loadSnapshot(true, detail?.reason === "external" || detail?.reason === "system-write");
+      void loadSnapshot(detail?.reason === "external" || detail?.reason === "system-write");
     };
     const refreshIfVisible = () => {
-      if (document.visibilityState === "visible") void loadSnapshot(true);
+      if (document.visibilityState === "visible") void loadSnapshot();
     };
     const refreshTimer = window.setInterval(refreshIfVisible, 45_000);
     window.addEventListener("haoagent:accounts-updated", onExternalUpdate);
     window.addEventListener("focus", refreshIfVisible);
     document.addEventListener("visibilitychange", refreshIfVisible);
     return () => {
+      active = false;
       window.removeEventListener("haoagent:accounts-updated", onExternalUpdate);
       window.removeEventListener("focus", refreshIfVisible);
       document.removeEventListener("visibilitychange", refreshIfVisible);
       window.clearInterval(refreshTimer);
     };
-  }, [applyQuotaSnapshot, loadSnapshot, setSnapshot]);
+  }, [applyQuotaSnapshot, setSnapshot]);
 
   const filteredProviders = useMemo(() => {
     if (!snapshot) return [];

@@ -121,6 +121,7 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           };
           fixtureProvider.accounts = [];
           let reads = 0;
+          let quotaRequests = 0;
           let poll;
           let visibility = "visible";
           Object.defineProperty(document, "visibilityState", { get: () => visibility });
@@ -132,7 +133,8 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           window.fetch = async (url) => {
             const endpoint = new URL(String(url), location.href).pathname;
             if (endpoint === "/api/v1/ai-accounts") reads++;
-            else if (endpoint !== "/api/v1/ai-accounts/quota/refresh") {
+            else if (endpoint === "/api/v1/ai-accounts/quota/refresh") quotaRequests++;
+            else {
               throw new Error("Unexpected write endpoint called: " + endpoint);
             }
             return new Response(JSON.stringify(snapshot), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -140,9 +142,22 @@ it("shows remaining quota in the accounts panel header and detail", async contex
 
           const h = React.createElement;
           const container = document.querySelector("#app");
+          // Like App's status bar, accepting the panel's snapshot rerenders the
+          // parent with a fresh toast callback. Bound the loop on buggy builds.
+          function AccountSettings() {
+            const [, setStatus] = React.useState(null);
+            React.useEffect(() => {
+              const update = ({ detail }) => {
+                if (detail?.snapshot && quotaRequests <= 4) setStatus(detail.snapshot);
+              };
+              window.addEventListener("haoagent:accounts-updated", update);
+              return () => window.removeEventListener("haoagent:accounts-updated", update);
+            }, []);
+            return h(AiAccountsPanel, { runtimes: [], onRefreshRuntimes: async () => {}, onToast: () => {} });
+          }
           flushSync(() => createRoot(container).render(
             h(React.Fragment, null,
-              h(AiAccountsPanel, { runtimes: [], onRefreshRuntimes: async () => {}, onToast: () => {} }),
+              h(AccountSettings),
               h(AppDialogHost)
             )
           ));
@@ -226,7 +241,7 @@ it("shows remaining quota in the accounts panel header and detail", async contex
             .filter(txt => /^(Switch|Import from cc-switch|Write to system default|Add account|Connect third-party API|Device code sign-in|Sign in in terminal|Edit|Remove|Test|Re-authenticate)$/i.test(txt));
 
           document.querySelector("body > pre").textContent = JSON.stringify({
-            headerRows, headerTitle, detail, resetLabels,
+            headerRows, headerTitle, detail, resetLabels, quotaRequests,
             mentionsUsed: /已用\s*\d/.test(panelText),
             refreshes, zhDescription, enDescription, zhRoute, enRoute,
             zhForbidden, enForbidden, toggleCount,
@@ -286,6 +301,7 @@ it("shows remaining quota in the accounts panel header and detail", async contex
       process.stderr.write(`\n[accounts-quota] no result. stdout tail: ${stdout.slice(-600)}\n`);
     }
     expect(result).toBeTruthy();
+    expect(result.quotaRequests).toBe(1);
 
     // Collapsed header: the two Gemini windows, as remaining.
     expect(result.headerRows.map((r: { label: string }) => r.label)).toEqual(["Gemini 5h", "Gemini 周"]);
