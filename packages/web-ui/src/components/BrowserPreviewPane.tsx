@@ -4,8 +4,10 @@ import type {
   BrowserAutofillMatch,
   BrowserControlOwner,
   BrowserCursorEvent,
+  BrowserDownloadRecord,
   BrowserHistoryEntry,
   BrowserProfileId,
+  BrowserSecurityBlockEvent,
   DesktopBrowserBridge,
 } from "@haoagent/shared";
 import { IconBot, IconCheck, IconChevronDown, IconChevronUp, IconClose, IconGitFork, IconImport, IconKey, IconPause, IconPlay, IconRefresh, IconSearch } from "../icons.js";
@@ -32,6 +34,7 @@ import {
   type GrabbedElementInfo,
   type ViewportPreset,
 } from "./browser-utils.js";
+import { BrowserDownloadsPopover } from "./BrowserDownloadsPopover.js";
 import { BrowserNewTabPage } from "./BrowserNewTabPage.js";
 import { PreviewRecorder } from "./PreviewRecorder.js";
 import { ScreenshotAnnotator } from "./ScreenshotAnnotator.js";
@@ -148,6 +151,19 @@ export const BrowserPreviewPane = forwardRef<
     recordingChannelId?: string;
     onSendToChat?: (payload: BrowserChatCapturePayload) => void;
     onToast: (msg: string) => void;
+    // Module B/D/E hardening UI props
+    proxyBadgeLabel?: string;
+    onOpenProxySettings?: () => void;
+    downloads?: BrowserDownloadRecord[];
+    onPauseDownload?: (id: string) => void;
+    onResumeDownload?: (id: string) => void;
+    onCancelDownload?: (id: string) => void;
+    onShowDownloadInFolder?: (id: string) => void;
+    onOpenDownloadedFile?: (id: string) => void;
+    onClearCompletedDownloads?: () => void;
+    securityBlocks?: BrowserSecurityBlockEvent[];
+    onAllowSecurityOrigin?: (partition: string, origin: string) => void;
+    onRequestLanApproval?: (origin: string, rule: string, reason: string) => void;
   }
 >(function BrowserPreviewPane(props, ref) {
   const { t } = useTranslation("browser");
@@ -211,6 +227,8 @@ export const BrowserPreviewPane = forwardRef<
   const [findQuery, setFindQuery] = useState("");
   const [findMatchInfo, setFindMatchInfo] = useState<{ active: number; total: number }>({ active: 0, total: 0 });
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
 
   // Phase 2: Grab & Annotate
   const [grabActive, setGrabActive] = useState(false);
@@ -1023,13 +1041,75 @@ export const BrowserPreviewPane = forwardRef<
             navigateTo(addressInput);
           }}
         >
-          <span className="browser-address-icon" aria-hidden="true">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="9" />
-              <line x1="3" y1="12" x2="21" y2="12" />
-              <path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z" />
-            </svg>
-          </span>
+          <button
+            type="button"
+            className={`browser-address-icon browser-security-btn ${(props.securityBlocks?.length ?? 0) > 0 ? "is-alert" : currentUrl.startsWith("https://") ? "is-secure" : ""}`}
+            aria-label={t("security.badgeAria")}
+            title={
+              (props.securityBlocks?.length ?? 0) > 0
+                ? t("security.badgeBlockedTitle", { count: props.securityBlocks?.length ?? 0 })
+                : currentUrl.startsWith("https://")
+                  ? t("security.badgeSecure")
+                  : t("security.badgeLocalOrHttp")
+            }
+            onClick={() => setSecurityOpen((v) => !v)}
+          >
+            {(props.securityBlocks?.length ?? 0) > 0 ? (
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            ) : currentUrl.startsWith("https://") ? (
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            ) : (
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z" />
+              </svg>
+            )}
+          </button>
+          {securityOpen && (
+            <div className="browser-security-popover" role="region" aria-label={t("security.popoverAria")}>
+              <div className="browser-downloads-head">
+                <strong>{t("security.popoverTitle")}</strong>
+                <button type="button" className="icon-btn" aria-label={t("downloads.close")} onClick={() => setSecurityOpen(false)}>
+                  <IconClose size={12} />
+                </button>
+              </div>
+              {!(props.securityBlocks && props.securityBlocks.length > 0) ? (
+                <div className="browser-downloads-empty">{t("security.noBlocks")}</div>
+              ) : (
+                <ul className="browser-security-block-list">
+                  {props.securityBlocks.slice(0, 8).map((ev) => (
+                    <li key={ev.id} className="browser-security-block-item">
+                      <div className="browser-download-name mono" title={ev.url}>{ev.url}</div>
+                      <div className="browser-download-meta">
+                        <span>{ev.rule}</span>
+                        <span>{ev.reason}</span>
+                      </div>
+                      {ev.canRequestAllow && ev.origin && props.onRequestLanApproval && (
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          onClick={() => {
+                            setSecurityOpen(false);
+                            props.onRequestLanApproval?.(ev.origin!, ev.rule, ev.reason);
+                          }}
+                        >
+                          {t("security.requestAllow")}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           <input
             ref={addressInputRef}
             type="text"
@@ -1061,6 +1141,16 @@ export const BrowserPreviewPane = forwardRef<
               }
             }}
           />
+          {props.proxyBadgeLabel && (
+            <button
+              type="button"
+              className="settings-mini-pill browser-proxy-pill"
+              title={t("toolbar.proxyBadgeTitle", { label: props.proxyBadgeLabel })}
+              onClick={props.onOpenProxySettings}
+            >
+              {props.proxyBadgeLabel}
+            </button>
+          )}
           {props.showLocalhostWorktreeBadge !== false &&
             props.worktreeBranch &&
             isLocalhostUrl(currentUrl) && (
@@ -1220,6 +1310,42 @@ export const BrowserPreviewPane = forwardRef<
                   <rect x="11" y="11" width="7" height="6" rx="1" fill="currentColor" fillOpacity="0.22" />
                 </svg>
               </button>
+            </div>
+          )}
+
+          {isBrowserMode && desktopBridge?.listDownloads && (
+            <div className="browser-downloads-anchor">
+              <button
+                type="button"
+                className={`icon-btn browser-downloads-btn ${(props.downloads ?? []).some((d) => d.state === "progressing") ? "is-active" : ""}`}
+                title={t("downloads.title")}
+                aria-label={t("downloads.ariaLabel")}
+                aria-expanded={downloadsOpen}
+                onClick={() => setDownloadsOpen((v) => !v)}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                {(props.downloads ?? []).filter((d) => d.state === "progressing" || d.state === "pending_approval").length > 0 && (
+                  <span className="browser-downloads-badge">
+                    {(props.downloads ?? []).filter((d) => d.state === "progressing" || d.state === "pending_approval").length}
+                  </span>
+                )}
+              </button>
+              {downloadsOpen && (
+                <BrowserDownloadsPopover
+                  downloads={props.downloads ?? []}
+                  onPause={(id) => props.onPauseDownload?.(id)}
+                  onResume={(id) => props.onResumeDownload?.(id)}
+                  onCancel={(id) => props.onCancelDownload?.(id)}
+                  onShowInFolder={(id) => props.onShowDownloadInFolder?.(id)}
+                  onOpenFile={(id) => props.onOpenDownloadedFile?.(id)}
+                  onClearCompleted={() => props.onClearCompletedDownloads?.()}
+                  onClose={() => setDownloadsOpen(false)}
+                />
+              )}
             </div>
           )}
 

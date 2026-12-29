@@ -1053,6 +1053,64 @@
       "loadFailed": "Failed to load extension",
       "loadedToast": "Loaded extension: {{name}}",
       "empty": "No extensions loaded for this profile."
+    },
+    "proxy": {
+      "title": "Network & Proxy",
+      "description": "Configure system proxy, direct connection, custom HTTP / HTTPS / SOCKS4 / SOCKS5 proxy, PAC script, or SSH remote workspace tunneling for the built-in browser.",
+      "modeLabel": "Global proxy mode",
+      "modes": {
+        "inherit": "Inherit global",
+        "system": "System proxy",
+        "direct": "Direct",
+        "custom": "Custom proxy",
+        "pac": "PAC script",
+        "remote-workspace": "Remote SSH host"
+      },
+      "endpointLabel": "Proxy endpoint",
+      "protocolLabel": "Proxy protocol",
+      "authLabel": "Authentication",
+      "usernamePlaceholder": "Username",
+      "passwordPlaceholder": "Password (encrypted with safeStorage)",
+      "passwordSavedPlaceholder": "Saved securely · enter to replace",
+      "savePassword": "Save securely",
+      "clearPassword": "Clear secret",
+      "secretSavedToast": "Proxy password encrypted and saved via OS safeStorage",
+      "secretClearedToast": "Saved proxy password cleared",
+      "bypassLabel": "Bypass rules",
+      "remoteDnsLabel": "SOCKS5 remote DNS resolution",
+      "pacUrlLabel": "PAC URL",
+      "testLabel": "Connectivity check",
+      "testButton": "Test proxy",
+      "testing": "Testing…",
+      "testOk": "Connected · {{ms}}ms ({{rule}})",
+      "testFailed": "Proxy test failed",
+      "profileOverridesLabel": "Per-profile overrides",
+      "authFailedToast": "Proxy authentication failed ({{host}}:{{port}}). Check username and password."
+    },
+    "securityGuard": {
+      "title": "Security Access Guard",
+      "description": "Hard-blocks internal daemon/relay ports and cloud metadata endpoints, enforces Private Network Access protection, and gates sensitive agent actions.",
+      "networkPolicyLabel": "Network policy",
+      "policies": {
+        "strict": "Strict",
+        "balanced": "Balanced",
+        "permissive": "Permissive"
+      },
+      "evalApprovalLabel": "Require approval for browser_eval",
+      "uploadGuardLabel": "Restrict uploads to workspace root",
+      "blockedDomainsLabel": "Blocked domains (one per line)",
+      "sensitiveDomainsLabel": "Sensitive domains (eval approval)"
+    },
+    "downloads": {
+      "title": "Downloads",
+      "description": "Control default download directory, silent Bot download storage, and dangerous-file approval threshold.",
+      "dirLabel": "Default directory",
+      "defaultDirHint": "System Downloads/haoAgent",
+      "chooseDir": "Choose folder",
+      "resetDir": "Reset default",
+      "botAppDataLabel": "Save Bot downloads in app data folder",
+      "askManualLabel": "Ask where to save manual downloads",
+      "maxSizeLabel": "Size approval threshold"
     }
   },
   "hooks": {
@@ -1300,8 +1358,8 @@
     "backendLabel": "Browser backend",
     "backendEmbedded": "Embedded browser",
     "backendSystemChrome": "Real Chrome (Extension relay)",
-    "backendSystemChromeReserved": "Automatic backend switching is not wired into the browser toolchain yet; relay status and token remain available.",
-    "reservedBadge": "Reserved",
+    "backendSystemChromeOfflineFallback": "Chrome extension is currently offline; tool calls will automatically fall back to the embedded browser.",
+    "offlineBadge": "Auto-fallback",
     "wsUrlLabel": "WebSocket URL",
     "tokenLabel": "Relay token",
     "show": "Show",

@@ -1376,6 +1376,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   );
   let persistedRelayToken = initialSettings.browser?.chromeRelayToken?.trim();
   const chromeRelayHub = new ChromeRelayHub({ token: persistedRelayToken });
+  collabEngine.setChromeRelayHub(chromeRelayHub);
   if (!persistedRelayToken) {
     persistedRelayToken = chromeRelayHub.getToken();
     settingsStore.setChromeRelayToken(persistedRelayToken);
@@ -5707,7 +5708,81 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           body.updatedBy || "user"
         );
         if (!updated) return sendError(res, req, 404, "server.browserTabNotFound", undefined, resolveRequestLocale(req));
+        // Module C: Bidirectional sync — returning control via toolbar pill also resolves active takeover PromptCard
+        if (body.controlOwner === "agent") {
+          const takeoverApprovalId = collabEngine.getBrowserControlStore().getTakeoverApproval(tabId);
+          if (takeoverApprovalId) {
+            collabEngine.getBrowserControlStore().setTakeoverApproval(tabId, null);
+            void approvalHub.decide(takeoverApprovalId, "allow", body.updatedBy || "user").catch(() => {});
+          }
+        }
         return sendJson(res, 200, { tab: updated });
+      }
+      if (pathname === "/api/v1/browser/downloads/sync" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as { downloads?: import("@haoagent/shared").BrowserDownloadRecord[] };
+        if (Array.isArray(body?.downloads)) {
+          collabEngine.getBrowserControlStore().syncDownloads(body.downloads);
+        }
+        return sendJson(res, 200, { ok: true });
+      }
+      if (pathname === "/api/v1/browser/downloads/guard" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as {
+          channelId?: string;
+          botId?: string;
+          download?: import("@haoagent/shared").BrowserDownloadRecord;
+        };
+        if (!body?.channelId || !body?.download?.id) {
+          return sendJson(res, 400, { error: "channelId and download are required" });
+        }
+        const dl = body.download;
+        const { promise } = approvalHub.requestApproval({
+          traceId: `bdl_${dl.id}`,
+          channelId: body.channelId,
+          botId: body.botId || "browser",
+          actionType: "browser_download_guard",
+          summary: dl.dangerReason || `下载文件需要确认：${dl.filename}`,
+          detail: {
+            downloadId: dl.id,
+            filename: dl.filename,
+            url: dl.url,
+            totalBytes: dl.totalBytes,
+            mimeType: dl.mimeType,
+            dangerReason: dl.dangerReason,
+            triggeredBy: dl.triggeredBy,
+          },
+          timeoutSec: 300,
+        });
+        const resolution = await promise;
+        return sendJson(res, 200, { allowed: resolution.status === "allowed", status: resolution.status });
+      }
+      if (pathname === "/api/v1/browser/security/approval" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as {
+          channelId?: string;
+          botId?: string;
+          origin?: string;
+          rule?: string;
+          reason?: string;
+          tabId?: string;
+        };
+        if (!body?.channelId || !body?.origin) {
+          return sendJson(res, 400, { error: "channelId and origin are required" });
+        }
+        const { promise } = approvalHub.requestApproval({
+          traceId: `bsec_${Date.now()}`,
+          channelId: body.channelId,
+          botId: body.botId || "browser",
+          actionType: "browser_security_guard",
+          summary: body.reason || `请求放行私网/局域网访问：${body.origin}`,
+          detail: {
+            guardKind: "lan_origin",
+            origin: body.origin,
+            rule: body.rule || "lan_approval_required",
+            tabId: body.tabId,
+          },
+          timeoutSec: 300,
+        });
+        const resolution = await promise;
+        return sendJson(res, 200, { allowed: resolution.status === "allowed", status: resolution.status });
       }
       const browserOpResultMatch = pathname.match(/^\/api\/v1\/browser\/ops\/([^/]+)\/result$/);
       if (browserOpResultMatch && req.method === "POST") {

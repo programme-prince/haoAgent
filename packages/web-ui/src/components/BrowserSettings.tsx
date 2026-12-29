@@ -18,6 +18,7 @@ import {
 import { IconFolder, IconPlus, IconRefresh, IconTrash } from "../icons.js";
 import { InspectorCompactSelect } from "./InspectorSelect.js";
 import { ChromeRelaySection } from "./ChromeRelaySection.js";
+import { BrowserHardeningSettings } from "./BrowserHardeningSettings.js";
 
 const ZOOM_PRESETS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2] as const;
 
@@ -980,6 +981,12 @@ export function BrowserSettings(props: {
           </div>
         </div>
       )}
+
+      <BrowserHardeningSettings
+        preferences={prefs}
+        onSave={save}
+        onToast={props.onToast}
+      />
 
       <ChromeRelaySection
         browserBackend={prefs.browserBackend ?? "embedded"}

@@ -27,6 +27,8 @@ import {
 } from "./desktop-control.js";
 import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
+import { disposeAllHeadlessGuests } from "./browser/headless-guest-pool.js";
+import { updateSecurityGuardConfig } from "./browser/security-guard.js";
 import { registerWorkspaceFileIpc } from "./workspace-ipc.js";
 import { registerDownloadFileIpc } from "./download-ipc.js";
 import { registerNotificationBridge } from "./notifications.js";
@@ -978,6 +980,7 @@ async function createMainWindow(
       })
     : undefined;
   terminals = sessionWindows?.terminals;
+  updateSecurityGuardConfig({ daemonPort: DAEMON_PORT });
   registerBrowserBridge(win, entryUrl.href);
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
   if (parallelBoot) {
@@ -1075,6 +1078,7 @@ app.on("before-quit", event => {
 });
 
 app.on("will-quit", () => {
+  disposeAllHeadlessGuests();
   if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null && !daemonProc.killed) {
     forceKillDaemon(daemonProc);
   }

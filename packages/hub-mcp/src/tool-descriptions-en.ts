@@ -598,4 +598,33 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
   browser_dialog: {
     description: "Respond to a blocking JS alert/confirm/prompt dialog.",
   },
+  browser_upload: {
+    description:
+      "Upload local files into a page <input type=\"file\"> element (@eN ref or CSS selector; enforced by workspace security path guard).",
+    properties: {
+      target: "Element reference (@eN) or CSS selector for the file input (defaults to input[type=\"file\"])",
+      file_paths: "List of absolute or workspace-relative file paths to upload",
+    },
+  },
+  browser_viewport: {
+    description: "Resize the embedded browser viewport and mobile emulation settings for responsive layout checks.",
+    properties: {
+      width: "Viewport width in pixels (min 320)",
+      height: "Viewport height in pixels (min 240)",
+    },
+  },
+  browser_export: {
+    description:
+      "Export the current page as Markdown text or a saved PDF file on disk (returns saved file path and byte count instead of Base64).",
+  },
+  browser_request_takeover: {
+    description:
+      "Request user human takeover when encountering login walls, CAPTCHAs, 2FA/QR codes, or payment checkouts. Suspends until the user finishes and returns control, then resumes with a fresh page snapshot. Never attempt to bypass CAPTCHAs.",
+    properties: {
+      reason: "Explanation and guidance displayed to the user in the takeover prompt card",
+    },
+  },
+  browser_downloads: {
+    description: "List, wait for, or cancel file downloads triggered in the current session's embedded browser.",
+  },
 };

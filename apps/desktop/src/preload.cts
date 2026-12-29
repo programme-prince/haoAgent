@@ -145,6 +145,79 @@ contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
     ipcRenderer.invoke("haoagent:browser-extensions-load-unpacked", partition),
   removeExtension: (extensionId: string, partition?: string) =>
     ipcRenderer.invoke("haoagent:browser-extensions-remove", { extensionId, partition }),
+  // Module B: Native Proxy Manager
+  syncProxyConfig: (config: {
+    global: import("@haoagent/shared").BrowserProxyRuleConfig;
+    overrides: Record<string, import("@haoagent/shared").BrowserProxyRuleConfig>;
+    remoteSocksPorts?: Record<string, number>;
+  }) => ipcRenderer.invoke("haoagent:browser-proxy-sync", config),
+  setProxyPassword: (partition: string, password: string) =>
+    ipcRenderer.invoke("haoagent:browser-proxy-set-password", { partition, password }),
+  clearProxyPassword: (partition: string) =>
+    ipcRenderer.invoke("haoagent:browser-proxy-clear-password", partition),
+  getProxySecretStatus: (partitions: string[]) =>
+    ipcRenderer.invoke("haoagent:browser-proxy-secret-status", partitions),
+  testProxy: (payload: {
+    config: import("@haoagent/shared").BrowserProxyRuleConfig;
+    partition?: string;
+    passwordOverride?: string;
+    testUrl?: string;
+  }) => ipcRenderer.invoke("haoagent:browser-proxy-test", payload),
+  onProxyAuthFailed: (cb: (event: import("@haoagent/shared").BrowserProxyAuthFailedEvent) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, data: import("@haoagent/shared").BrowserProxyAuthFailedEvent) => cb(data);
+    ipcRenderer.on("haoagent:browser-proxy-auth-failed", handler);
+    return () => {
+      ipcRenderer.removeListener("haoagent:browser-proxy-auth-failed", handler);
+    };
+  },
+  // Module E: Security Access Guard
+  syncSecurityConfig: (config: {
+    guard: import("@haoagent/shared").BrowserSecurityGuardConfig;
+    protectedPorts?: number[];
+    daemonPort?: number;
+    relayPort?: number;
+  }) => ipcRenderer.invoke("haoagent:browser-security-sync", config),
+  listSecurityBlocks: (partition?: string) =>
+    ipcRenderer.invoke("haoagent:browser-security-blocks-list", partition),
+  clearSecurityBlocks: (partition?: string) =>
+    ipcRenderer.invoke("haoagent:browser-security-blocks-clear", partition),
+  allowSessionOrigin: (partition: string, origin: string) =>
+    ipcRenderer.invoke("haoagent:browser-security-allow-origin", { partition, origin }),
+  onSecurityBlock: (cb: (event: import("@haoagent/shared").BrowserSecurityBlockEvent) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, data: import("@haoagent/shared").BrowserSecurityBlockEvent) => cb(data);
+    ipcRenderer.on("haoagent:browser-security-block", handler);
+    return () => {
+      ipcRenderer.removeListener("haoagent:browser-security-block", handler);
+    };
+  },
+  // Module D: Native Download Manager
+  syncDownloadPrefs: (prefs: import("@haoagent/shared").BrowserDownloadPreferences) =>
+    ipcRenderer.invoke("haoagent:browser-downloads-sync-prefs", prefs),
+  registerGuestChannel: (guestId: number, channelId: string, partition?: string) =>
+    ipcRenderer.invoke("haoagent:browser-register-guest-channel", { guestId, channelId, partition }),
+  listDownloads: () => ipcRenderer.invoke("haoagent:browser-downloads-list"),
+  pauseDownload: (id: string) => ipcRenderer.invoke("haoagent:browser-downloads-pause", id),
+  resumeDownload: (id: string) => ipcRenderer.invoke("haoagent:browser-downloads-resume", id),
+  cancelDownload: (id: string) => ipcRenderer.invoke("haoagent:browser-downloads-cancel", id),
+  approveDownload: (id: string) => ipcRenderer.invoke("haoagent:browser-downloads-approve", id),
+  denyDownload: (id: string) => ipcRenderer.invoke("haoagent:browser-downloads-deny", id),
+  clearCompletedDownloads: () => ipcRenderer.invoke("haoagent:browser-downloads-clear"),
+  showDownloadInFolder: (id: string) => ipcRenderer.invoke("haoagent:browser-downloads-reveal", id),
+  openDownloadedFile: (id: string) => ipcRenderer.invoke("haoagent:browser-downloads-open", id),
+  chooseDownloadDir: () => ipcRenderer.invoke("haoagent:browser-downloads-choose-dir"),
+  onDownloadUpdated: (cb: (record: import("@haoagent/shared").BrowserDownloadRecord) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, data: import("@haoagent/shared").BrowserDownloadRecord) => cb(data);
+    ipcRenderer.on("haoagent:browser-download-updated", handler);
+    return () => {
+      ipcRenderer.removeListener("haoagent:browser-download-updated", handler);
+    };
+  },
+  // Module A: Headless guest fallback
+  execHeadlessOp: (payload: {
+    channelId: string;
+    partition?: string;
+    op: import("@haoagent/shared").BrowserAgentOpPayload;
+  }) => ipcRenderer.invoke("haoagent:browser-headless-op", payload),
 });
 
 contextBridge.exposeInMainWorld(

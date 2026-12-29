@@ -4,6 +4,7 @@ import type {
   BrowserAgentOpRequest,
   BrowserAgentOpResult,
   BrowserControlOwner,
+  BrowserDownloadRecord,
   BrowserTabDescriptor,
 } from "@haoagent/shared";
 import type { DaemonEventBus } from "./event-bus.js";
@@ -25,6 +26,9 @@ interface PendingBrowserOp {
 export class BrowserControlStore {
   private readonly tabsById = new Map<string, BrowserTabDescriptor>();
   private readonly pendingOps = new Map<string, PendingBrowserOp>();
+  private readonly downloadsById = new Map<string, BrowserDownloadRecord>();
+  private readonly downloadWaiters = new Map<string, Array<(rec: BrowserDownloadRecord) => void>>();
+  private readonly takeoverApprovalByTab = new Map<string, string>();
 
   constructor(private readonly bus: DaemonEventBus) {}
 
@@ -223,6 +227,77 @@ export class BrowserControlStore {
     return true;
   }
 
+  setTakeoverApproval(tabId: string, approvalId: string | null): void {
+    if (approvalId) {
+      this.takeoverApprovalByTab.set(tabId, approvalId);
+    } else {
+      this.takeoverApprovalByTab.delete(tabId);
+    }
+  }
+
+  getTakeoverApproval(tabId: string): string | undefined {
+    return this.takeoverApprovalByTab.get(tabId);
+  }
+
+  syncDownloads(records: BrowserDownloadRecord[]): void {
+    for (const rec of records) {
+      if (!rec?.id) continue;
+      this.downloadsById.set(rec.id, rec);
+      if (
+        rec.state === "completed" ||
+        rec.state === "cancelled" ||
+        rec.state === "interrupted" ||
+        rec.state === "blocked"
+      ) {
+        const waiters = this.downloadWaiters.get(rec.id);
+        if (waiters && waiters.length > 0) {
+          this.downloadWaiters.delete(rec.id);
+          for (const w of waiters) w(rec);
+        }
+      }
+    }
+  }
+
+  listDownloads(channelId?: string): BrowserDownloadRecord[] {
+    const all = Array.from(this.downloadsById.values());
+    const filtered = channelId ? all.filter((d) => !d.channelId || d.channelId === channelId) : all;
+    return filtered.sort((a, b) => b.startedAt - a.startedAt);
+  }
+
+  waitForDownload(downloadId: string, timeoutMs = 30_000): Promise<BrowserDownloadRecord | null> {
+    const existing = this.downloadsById.get(downloadId);
+    if (
+      existing &&
+      (existing.state === "completed" ||
+        existing.state === "cancelled" ||
+        existing.state === "interrupted" ||
+        existing.state === "blocked")
+    ) {
+      return Promise.resolve(existing);
+    }
+    const clamped = Math.max(500, Math.min(120_000, timeoutMs));
+    return new Promise<BrowserDownloadRecord | null>((resolve) => {
+      let settled = false;
+      const done = (rec: BrowserDownloadRecord | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const list = this.downloadWaiters.get(downloadId);
+        if (list) {
+          const next = list.filter((fn) => fn !== waiter);
+          if (next.length > 0) this.downloadWaiters.set(downloadId, next);
+          else this.downloadWaiters.delete(downloadId);
+        }
+        resolve(rec);
+      };
+      const waiter = (rec: BrowserDownloadRecord) => done(rec);
+      const timer = setTimeout(() => done(this.downloadsById.get(downloadId) ?? null), clamped);
+      const list = this.downloadWaiters.get(downloadId) ?? [];
+      list.push(waiter);
+      this.downloadWaiters.set(downloadId, list);
+    });
+  }
+
   clear(): void {
     for (const pending of this.pendingOps.values()) {
       clearTimeout(pending.timer);
@@ -230,5 +305,26 @@ export class BrowserControlStore {
     }
     this.pendingOps.clear();
     this.tabsById.clear();
+    this.downloadsById.clear();
+    for (const waiters of this.downloadWaiters.values()) {
+      for (const w of waiters) {
+        w({
+          id: "",
+          partition: "",
+          url: "",
+          filename: "",
+          savePath: "",
+          mimeType: "",
+          totalBytes: 0,
+          receivedBytes: 0,
+          speedBytesPerSec: 0,
+          state: "cancelled",
+          triggeredBy: "agent",
+          startedAt: Date.now(),
+        });
+      }
+    }
+    this.downloadWaiters.clear();
+    this.takeoverApprovalByTab.clear();
   }
 }

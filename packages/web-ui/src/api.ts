@@ -1302,6 +1302,32 @@ export const api = {
       method: "POST",
       body: JSON.stringify(result),
     }),
+  syncBrowserDownloads: (downloads: import("@haoagent/shared").BrowserDownloadRecord[]) =>
+    request<{ ok: boolean }>("/api/v1/browser/downloads/sync", {
+      method: "POST",
+      body: JSON.stringify({ downloads }),
+    }),
+  requestBrowserDownloadGuard: (params: {
+    channelId: string;
+    botId?: string;
+    download: import("@haoagent/shared").BrowserDownloadRecord;
+  }) =>
+    request<{ allowed: boolean; status: string }>("/api/v1/browser/downloads/guard", {
+      method: "POST",
+      body: JSON.stringify(params),
+    }),
+  requestBrowserSecurityApproval: (params: {
+    channelId: string;
+    botId?: string;
+    origin: string;
+    rule?: string;
+    reason?: string;
+    tabId?: string;
+  }) =>
+    request<{ allowed: boolean; status: string }>("/api/v1/browser/security/approval", {
+      method: "POST",
+      body: JSON.stringify(params),
+    }),
   removeQueuedMessage: (channelId: string, queueId: string) =>
     request<{ removed: boolean; queue: QueuedMessageRecord[] }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/queue/${encodeURIComponent(queueId)}`,

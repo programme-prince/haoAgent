@@ -10,6 +10,11 @@ import { PrivateMemoryApprovalCard } from "./PrivateMemoryApprovalCard.js";
 import { PromptCard } from "./PromptCard.js";
 import { ToolApprovalPrompt } from "./ToolApprovalPrompt.js";
 import { UserQuestionForm } from "./UserQuestionForm.js";
+import {
+  BrowserDownloadPromptCard,
+  BrowserSecurityPromptCard,
+  BrowserTakeoverPromptCard,
+} from "./BrowserPromptCards.js";
 
 function isSafeHttpUrl(raw?: string): boolean {
   if (!raw) return false;
@@ -68,7 +73,7 @@ interface PromptEntry {
 
 export function ConversationPrompts({
   channelId, approvals, offers, botMap, mcpNames, refreshSignal, selectedId, onSelect,
-  onApprovalResolved, onOfferResolved, onOpenFullEditor, onOpenSession,
+  onApprovalResolved, onOfferResolved, onOpenFullEditor, onOpenSession, onFocusBrowserTab, onOpenBrowserImport,
 }: {
   channelId: string;
   approvals: ApprovalRecord[];
@@ -82,6 +87,8 @@ export function ConversationPrompts({
   onOfferResolved: (id: string, notice?: string, refresh?: boolean) => void;
   onOpenFullEditor: (draft: FeedbackDraft) => void;
   onOpenSession: (channelId: string, promptId: string) => void;
+  onFocusBrowserTab?: (tabId: string) => void;
+  onOpenBrowserImport?: () => void;
 }) {
   const { t } = useTranslation("chat");
   const [related, setRelated] = useState<{ channelId: string; asks: PendingAsk[] }>();
@@ -114,6 +121,24 @@ export function ConversationPrompts({
     } else if (request.actionType === "private_memory") {
       privateMemory.push({ id, channelId, unmountWhenHidden: true, card: (
         <PrivateMemoryApprovalCard approval={request} botName={botName} onResolved={onApprovalResolved} />
+      ) });
+    } else if (request.actionType === "browser_human_takeover") {
+      tools.push({ id, channelId, card: (
+        <BrowserTakeoverPromptCard
+          approval={request}
+          botName={botName}
+          onResolved={onApprovalResolved}
+          onFocusTab={onFocusBrowserTab}
+          onOpenImport={onOpenBrowserImport}
+        />
+      ) });
+    } else if (request.actionType === "browser_security_guard") {
+      tools.push({ id, channelId, card: (
+        <BrowserSecurityPromptCard approval={request} botName={botName} onResolved={onApprovalResolved} />
+      ) });
+    } else if (request.actionType === "browser_download_guard") {
+      tools.push({ id, channelId, card: (
+        <BrowserDownloadPromptCard approval={request} botName={botName} onResolved={onApprovalResolved} />
       ) });
     } else {
       tools.push({ id, channelId, card: <ToolApprovalPrompt approval={request} botName={botName} onResolved={onApprovalResolved} /> });

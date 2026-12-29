@@ -82,6 +82,7 @@
     "reloadTitle": "刷新 (Shift+点击硬刷新)",
     "reloadAriaLabel": "刷新",
     "addressAriaLabel": "浏览器地址栏",
+    "proxyBadgeTitle": "当前代理模式：{{label}}（点击打开代理设置）",
     "worktreeBadgeTitle": "当前本地服务关联 Worktree 分支：{{branch}}",
     "addressPlaceholder": "输入网址或搜索关键词…",
     "suggestionsAriaLabel": "历史记录建议",
@@ -314,5 +315,39 @@
     "copyPath": "复制路径",
     "copied": "已复制到剪贴板",
     "copyFailed": "复制失败"
+  },
+  "downloads": {
+    "ariaLabel": "浏览器下载管理",
+    "title": "下载",
+    "empty": "暂无下载记录",
+    "clear": "清空已完成",
+    "close": "关闭",
+    "pause": "暂停",
+    "resume": "继续",
+    "cancel": "取消",
+    "open": "打开",
+    "showInFolder": "在文件夹中显示",
+    "state": {
+      "pending_approval": "待确认",
+      "progressing": "下载中",
+      "paused": "已暂停",
+      "completed": "已完成",
+      "cancelled": "已取消",
+      "interrupted": "已中断",
+      "blocked": "已拦截"
+    }
+  },
+  "security": {
+    "badgeAria": "站点安全状态",
+    "badgeSecure": "HTTPS 安全连接",
+    "badgeLocalOrHttp": "HTTP / 本地地址",
+    "badgeBlockedTitle": "安全守卫已拦截 {{count}} 条请求",
+    "badgeBlockedTitle_one": "安全守卫已拦截 {{count}} 条请求",
+    "badgeBlockedTitle_other": "安全守卫已拦截 {{count}} 条请求",
+    "popoverAria": "安全访问守卫拦截记录",
+    "popoverTitle": "安全访问守卫",
+    "noBlocks": "当前配置分区暂无拦截记录",
+    "requestAllow": "申请在本会话放行",
+    "allowedForSession": "已在本会话放行：{{origin}}"
   }
 }

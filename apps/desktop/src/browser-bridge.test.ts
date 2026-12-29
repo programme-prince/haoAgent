@@ -7,6 +7,7 @@ import {
   matchWebviewShortcut,
   resolveExternalTarget,
   sanitizeWebviewPartition,
+  stripElectronFromClientHints,
 } from "./browser-bridge.js";
 
 describe("browser-bridge security helpers", () => {
@@ -72,6 +73,14 @@ describe("browser-bridge security helpers", () => {
     );
     expect(clean).not.toContain("Electron");
     expect(clean).not.toContain("haoAgent");
+  });
+
+  it("strips Electron brand from Sec-CH-UA client hint headers while keeping Chromium", () => {
+    const raw = '"Not?A_Brand";v="8", "Chromium";v="138", "Electron";v="42"';
+    const cleaned = stripElectronFromClientHints(raw);
+    expect(cleaned).toBe('"Not?A_Brand";v="8", "Chromium";v="138"');
+    expect(cleaned).not.toContain("Electron");
+    expect(stripElectronFromClientHints('"Electron";v="42"')).toBe("");
   });
 
   it("routes allowed guest window-open requests to in-app tabs while always denying native popups", () => {

@@ -151,6 +151,10 @@ export const DESKTOP_STRINGS = {
     "browser.loginRequired": "当前页面需要登录，请在内置浏览器标签中手动登录，或点击导入浏览器 Cookie。",
     "browser.redirectedToLogin": "当前页面已跳转至登录页，请在内置浏览器中完成登录后重试。",
     "browser.loginPrompted": "页面提示需要登录才能继续操作，请手动登录或导入浏览器 Cookie。",
+    "browser.takeoverCaptcha": "检测到人机验证（CAPTCHA），请切换到内置浏览器标签手动完成验证后再交还控制权。",
+    "browser.takeoverTwoFactor": "检测到双因素认证或扫码登录，请在内置浏览器中亲自完成验证。",
+    "browser.takeoverPayment": "检测到支付或结账页面，请用户亲自核对并完成操作。",
+    "browser.downloadDangerousOpenBlocked": "出于安全考虑，已阻止直接打开可执行/脚本文件（{{ext}}），请使用「在文件夹中显示」自行核查。",
 
     // Terminal & PTY
     "terminal.remoteStartTimeout": "远程终端启动超时",
@@ -328,6 +332,10 @@ export const DESKTOP_STRINGS = {
     "browser.loginRequired": "This page requires sign-in. Sign in manually in the built-in browser tab or import browser cookies.",
     "browser.redirectedToLogin": "Redirected to a sign-in page. Sign in inside the built-in browser and retry.",
     "browser.loginPrompted": "The page asks you to sign in to continue. Sign in manually or import browser cookies.",
+    "browser.takeoverCaptcha": "CAPTCHA verification detected. Complete it manually in the built-in browser tab, then hand control back.",
+    "browser.takeoverTwoFactor": "Two-factor authentication or QR sign-in detected. Please complete verification in the built-in browser.",
+    "browser.takeoverPayment": "Payment or checkout page detected. Please review and complete it manually.",
+    "browser.downloadDangerousOpenBlocked": "For safety, opening executable or script files directly ({{ext}}) is blocked. Use \"Show in folder\" to inspect it manually.",
 
     // Terminal & PTY
     "terminal.remoteStartTimeout": "Remote terminal startup timed out",

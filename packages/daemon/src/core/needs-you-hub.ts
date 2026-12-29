@@ -46,6 +46,8 @@ function isDangerApproval(approval: ApprovalRecord): boolean {
   if (approval.actionType === "command") return true;
   if (approval.actionType === "terminal_access") return true;
   if (approval.actionType === "private_memory") return true;
+  if (approval.actionType === "browser_security_guard") return true;
+  if (approval.actionType === "browser_download_guard") return true;
   return false;
 }
 

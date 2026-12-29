@@ -82,6 +82,7 @@
     "reloadTitle": "Reload (Shift+click for hard reload)",
     "reloadAriaLabel": "Reload",
     "addressAriaLabel": "Browser address bar",
+    "proxyBadgeTitle": "Active proxy mode: {{label}} (click to open proxy settings)",
     "worktreeBadgeTitle": "Associated Worktree branch for local server: {{branch}}",
     "addressPlaceholder": "Enter URL or search…",
     "suggestionsAriaLabel": "History suggestions",
@@ -314,5 +315,39 @@
     "copyPath": "Copy Path",
     "copied": "Copied to clipboard",
     "copyFailed": "Failed to copy"
+  },
+  "downloads": {
+    "ariaLabel": "Browser downloads",
+    "title": "Downloads",
+    "empty": "No downloads yet",
+    "clear": "Clear completed",
+    "close": "Close",
+    "pause": "Pause",
+    "resume": "Resume",
+    "cancel": "Cancel",
+    "open": "Open",
+    "showInFolder": "Show in folder",
+    "state": {
+      "pending_approval": "Pending approval",
+      "progressing": "Downloading",
+      "paused": "Paused",
+      "completed": "Completed",
+      "cancelled": "Cancelled",
+      "interrupted": "Interrupted",
+      "blocked": "Blocked"
+    }
+  },
+  "security": {
+    "badgeAria": "Site security status",
+    "badgeSecure": "Secure HTTPS connection",
+    "badgeLocalOrHttp": "HTTP / Local address",
+    "badgeBlockedTitle": "Security guard blocked {{count}} request(s)",
+    "badgeBlockedTitle_one": "Security guard blocked {{count}} request",
+    "badgeBlockedTitle_other": "Security guard blocked {{count}} requests",
+    "popoverAria": "Security guard blocked requests",
+    "popoverTitle": "Security Access Guard",
+    "noBlocks": "No blocked requests in this profile",
+    "requestAllow": "Request session allow",
+    "allowedForSession": "Allowed for this session: {{origin}}"
   }
 }

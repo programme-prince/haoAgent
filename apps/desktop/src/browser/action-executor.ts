@@ -7,9 +7,19 @@ import type { WebContents } from "electron";
 import type { BrowserAgentOpPayload, BrowserAgentOpResult, BrowserEffects } from "@haoagent/shared";
 import { BrowserDialogOpenedError, getOrCreateCdpSession, type CdpGuestSession } from "./cdp-session.js";
 import {
+  cancelDownload,
+  getRecentDownloadsForGuest,
+  listDownloads,
+  markGuestAgentActive,
+  resolveControlledDownloadDir,
+} from "./download-manager.js";
+import { getManagedProxyPartition } from "./proxy-manager.js";
+import { checkHostDnsRebinding, evaluateUrlSecurity, listSecurityBlockEvents } from "./security-guard.js";
+import {
   DOM_CLICKABLE_FALLBACK_SCRIPT,
   buildAxSnapshot,
   detectAuthNotice,
+  detectTakeoverSignal,
   type RawAxNode,
 } from "./snapshot-engine.js";
 
@@ -43,7 +53,8 @@ function sleep(ms: number): Promise<void> {
 function isSafeNavigateUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "file:";
+    // Module E L1: Bot navigation must NEVER allow file:// or non-http(s) protocols.
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
   } catch {
     return false;
   }
@@ -248,16 +259,19 @@ async function captureSnapshot(
 async function settleAndCollectEffects(
   session: CdpGuestSession,
   prevUrl: string,
-  prevTitle: string
+  prevTitle: string,
+  opStartedAt = Date.now() - 100
 ): Promise<BrowserEffects> {
   const guest = session.webContents;
   await sleep(50);
+  const fileChooserOpened = session.consumeFileChooser();
   if (session.getActiveDialog()) {
     return {
       url: guest.isDestroyed() ? prevUrl : guest.getURL(),
       title: guest.isDestroyed() ? prevTitle : guest.getTitle(),
       loading: false,
       dialog: session.getActiveDialog(),
+      ...(fileChooserOpened ? { fileChooserOpened } : {}),
     };
   }
   await waitForLoadComplete(guest, 5000);
@@ -271,13 +285,21 @@ async function settleAndCollectEffects(
   const title = guest.getTitle();
   let snapshotDelta = "unchanged";
   let authNotice: string | null = null;
+  let takeoverSignal: BrowserEffects["takeoverSignal"] = null;
   try {
     const snap = await captureSnapshot(session, { interactiveOnly: true, maxChars: 8000, delta: true });
     snapshotDelta = snap.deltaText;
-    authNotice = detectAuthNotice(url, title, snap.text, snap.hasPasswordField);
+    takeoverSignal = detectTakeoverSignal(url, title, snap.text, snap.hasPasswordField);
+    authNotice = takeoverSignal?.message ?? detectAuthNotice(url, title, snap.text, snap.hasPasswordField);
   } catch {
     // ignore transient snapshot error during navigation
   }
+
+  const downloads = getRecentDownloadsForGuest(session.guestId, opStartedAt);
+  const securityBlocks = listSecurityBlockEvents().filter(
+    (b) => b.guestId === session.guestId && b.at >= opStartedAt
+  );
+  const finalFileChooser = fileChooserOpened ?? session.consumeFileChooser();
 
   return {
     url,
@@ -288,6 +310,10 @@ async function settleAndCollectEffects(
     httpStatus: session.getLastHttpStatus(),
     dialog: session.getActiveDialog(),
     authNotice,
+    ...(takeoverSignal ? { takeoverSignal } : {}),
+    ...(finalFileChooser ? { fileChooserOpened: finalFileChooser } : {}),
+    ...(downloads.length > 0 ? { downloads } : {}),
+    ...(securityBlocks.length > 0 ? { securityBlocks } : {}),
     snapshotDelta,
   };
 }
@@ -470,6 +496,8 @@ export async function executeBrowserAgentOp(
     return { ok: false, code: "tab_closed", error: dtCurrent("browser.viewClosed") };
   }
   const session = getOrCreateCdpSession(guest);
+  const opStartedAt = Date.now();
+  markGuestAgentActive(guest.id);
   const prevUrl = guest.getURL();
   const prevTitle = guest.getTitle();
 
@@ -480,7 +508,29 @@ export async function executeBrowserAgentOp(
         if (navAction === "goto") {
           const rawUrl = (op.url ?? "").trim();
           if (!rawUrl || !isSafeNavigateUrl(rawUrl)) {
-            return { ok: false, error: dtCurrent("browser.invalidUrl", { url: rawUrl }) };
+            return { ok: false, code: "security_blocked", error: dtCurrent("browser.invalidUrl", { url: rawUrl }) };
+          }
+          const partition = (guest.session && getManagedProxyPartition(guest.session)) || "persist:haoagent-browser-default";
+          const guardDecision = evaluateUrlSecurity({
+            url: rawUrl,
+            partition,
+            isTopLevel: true,
+            caller: op.approvedByUser ? "user" : "agent",
+          });
+          if (!guardDecision.allowed) {
+            return {
+              ok: false,
+              code: guardDecision.rule === "lan_approval_required" ? "lan_approval_required" : "security_blocked",
+              error: guardDecision.reason || dtCurrent("browser.invalidUrl", { url: rawUrl }),
+            };
+          }
+          const dnsDecision = await checkHostDnsRebinding(rawUrl);
+          if (!dnsDecision.allowed) {
+            return {
+              ok: false,
+              code: "security_blocked",
+              error: dnsDecision.reason || dtCurrent("browser.invalidUrl", { url: rawUrl }),
+            };
           }
           await guest.loadURL(rawUrl).catch(() => {});
           await waitForLoadComplete(guest, 15_000);
@@ -492,7 +542,7 @@ export async function executeBrowserAgentOp(
           guest.reload();
           await waitForLoadComplete(guest, 15_000);
         }
-        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
+        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle, opStartedAt);
         return { ok: true, data: { url: effects.url, title: effects.title }, effects };
       }
 
@@ -506,7 +556,8 @@ export async function executeBrowserAgentOp(
         });
         const url = guest.getURL();
         const title = guest.getTitle();
-        const authNotice = detectAuthNotice(url, title, snap.text, snap.hasPasswordField);
+        const takeoverSignal = detectTakeoverSignal(url, title, snap.text, snap.hasPasswordField);
+        const authNotice = takeoverSignal?.message ?? detectAuthNotice(url, title, snap.text, snap.hasPasswordField);
         return {
           ok: true,
           data: {
@@ -516,6 +567,7 @@ export async function executeBrowserAgentOp(
             refCount: snap.refCount,
             truncated: snap.truncated,
             authNotice,
+            ...(takeoverSignal ? { takeoverSignal } : {}),
           },
           effects: {
             url,
@@ -523,6 +575,7 @@ export async function executeBrowserAgentOp(
             loading: guest.isLoadingMainFrame(),
             dialog: session.getActiveDialog(),
             authNotice,
+            ...(takeoverSignal ? { takeoverSignal } : {}),
           },
         };
       }
@@ -791,20 +844,53 @@ export async function executeBrowserAgentOp(
       }
 
       case "upload_files": {
-        const selector = op.selector || "input[type=\"file\"]";
+        const primaryRoot = Array.isArray(op.workspaceRoots) ? op.workspaceRoots.find(Boolean) : undefined;
         const files = Array.isArray(op.filePaths)
-          ? op.filePaths.filter((p) => typeof p === "string" && p.trim() && !p.includes("\0"))
+          ? op.filePaths
+              .filter((p) => typeof p === "string" && p.trim() && !p.includes("\0"))
+              .map((p) => {
+                const trimmed = p.trim();
+                return !path.isAbsolute(trimmed) && primaryRoot ? path.resolve(primaryRoot, trimmed) : trimmed;
+              })
           : [];
         if (files.length === 0) {
           return { ok: false, error: "filePaths is required for upload_files" };
         }
-        const doc = (await session.send("DOM.getDocument", { depth: 1 })) as { root?: { nodeId?: number } };
-        const rootId = doc?.root?.nodeId;
-        if (!rootId) return { ok: false, error: "Unable to inspect document root" };
-        const queried = (await session.send("DOM.querySelector", { nodeId: rootId, selector })) as { nodeId?: number };
-        if (!queried?.nodeId) return { ok: false, error: `File input not found: ${selector}` };
-        await session.send("DOM.setFileInputFiles", { nodeId: queried.nodeId, files });
-        return { ok: true, data: { selector, count: files.length } };
+        const rawTarget = (op.target || op.selector || "").trim();
+        let backendNodeId: number | undefined;
+        let nodeId: number | undefined;
+        if (rawTarget.startsWith("@e")) {
+          const ref = session.getRefs().get(rawTarget);
+          if (!ref) return { ok: false, error: dtCurrent("browser.refNotFound", { ref: rawTarget }) };
+          if (ref.backendDOMNodeId) {
+            backendNodeId = ref.backendDOMNodeId;
+          } else if (ref.selector) {
+            const doc = (await session.send("DOM.getDocument", { depth: 1 })) as { root?: { nodeId?: number } };
+            if (doc?.root?.nodeId) {
+              const queried = (await session.send("DOM.querySelector", {
+                nodeId: doc.root.nodeId,
+                selector: ref.selector,
+              })) as { nodeId?: number };
+              nodeId = queried?.nodeId;
+            }
+          }
+        } else {
+          const selector = rawTarget || 'input[type="file"]';
+          const doc = (await session.send("DOM.getDocument", { depth: 1 })) as { root?: { nodeId?: number } };
+          const rootId = doc?.root?.nodeId;
+          if (!rootId) return { ok: false, error: "Unable to inspect document root" };
+          const queried = (await session.send("DOM.querySelector", { nodeId: rootId, selector })) as { nodeId?: number };
+          nodeId = queried?.nodeId;
+          if (!nodeId) return { ok: false, error: `File input not found: ${selector}` };
+        }
+        if (backendNodeId) {
+          await session.send("DOM.setFileInputFiles", { backendNodeId, files });
+        } else if (nodeId) {
+          await session.send("DOM.setFileInputFiles", { nodeId, files });
+        } else {
+          return { ok: false, error: `File input not found: ${rawTarget || 'input[type="file"]'}` };
+        }
+        return { ok: true, data: { target: rawTarget || 'input[type="file"]', count: files.length } };
       }
 
       case "set_viewport": {
@@ -825,12 +911,20 @@ export async function executeBrowserAgentOp(
         const format = op.exportFormat ?? "markdown";
         if (format === "pdf") {
           const pdf = (await session.send("Page.printToPDF", { printBackground: true })) as { data?: string };
-          const maxBase64 = 20 * 1024 * 1024;
-          const base64Length = pdf?.data?.length ?? 0;
-          if (base64Length > maxBase64) {
-            return { ok: false, error: `Exported PDF exceeds ${Math.round(maxBase64 / (1024 * 1024))}MB limit` };
+          const base64 = pdf?.data ?? "";
+          if (!base64) {
+            return { ok: false, error: "Failed to generate PDF data" };
           }
-          return { ok: true, data: { format: "pdf", base64Length, data: pdf?.data } };
+          const buf = Buffer.from(base64, "base64");
+          const outDir = resolveControlledDownloadDir({
+            triggeredBy: "agent",
+            channelId: op.channelId,
+          });
+          fs.mkdirSync(outDir, { recursive: true });
+          const rawTitle = (guest.getTitle() || "page").replace(/[\0-\x1f<>:"/\\|?*]/g, "_").trim().slice(0, 80) || "page";
+          const filePath = path.join(outDir, `${rawTitle}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}.pdf`);
+          fs.writeFileSync(filePath, buf);
+          return { ok: true, data: { format: "pdf", path: filePath, bytes: buf.length } };
         }
         const md = (await session.send("Runtime.evaluate", {
           expression: `(() => ({ title: document.title, url: location.href, text: (document.body?.innerText || "").slice(0, 120000) }))()`,
@@ -870,6 +964,21 @@ export async function executeBrowserAgentOp(
           returnByValue: true,
         })) as { result?: { value?: unknown } };
         return { ok: true, data: { results: evaluated?.result?.value ?? [] } };
+      }
+
+      case "downloads": {
+        const sub = op.downloadAction ?? "list";
+        if (sub === "cancel") {
+          if (!op.downloadId) {
+            return { ok: false, error: "downloadId is required for cancel" };
+          }
+          const ok = cancelDownload(op.downloadId);
+          return ok
+            ? { ok: true, data: { id: op.downloadId, cancelled: true } }
+            : { ok: false, code: "not_found", error: `Download cannot be cancelled or not found: ${op.downloadId}` };
+        }
+        const items = listDownloads().filter((d) => !op.channelId || !d.channelId || d.channelId === op.channelId);
+        return { ok: true, data: { downloads: items } };
       }
 
       default:
