@@ -1451,4 +1451,50 @@ describe("DSH context window inference and usage calibration", () => {
     ]);
     await session.close();
   });
+
+  it("sends staticSystemPrompt only on initial turn and keeps resumed/subsequent ACP turns clean", async () => {
+    const prompts: string[] = [];
+    installRpcMock((method, params) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") return { sessionId: "acp-fresh" };
+      if (method === "session/resume") return { sessionId: String(params.sessionId) };
+      if (method === "session/prompt") {
+        const list = params.prompt as Array<{ text?: string }>;
+        prompts.push(String(list?.[0]?.text ?? ""));
+        return { stopReason: "end_turn" };
+      }
+      return {};
+    });
+
+    const adapter = new DshAdapter();
+    const fresh = (await adapter.createSession(
+      startOptions({
+        systemPrompt: "STATIC\n\nDYN1",
+        staticSystemPrompt: "STATIC",
+        dynamicSystemPrompt: "DYN1",
+      })
+    )) as AcpRuntimeSession;
+    await collectEvents(fresh, "turn one");
+    await collectEvents(fresh, "turn two");
+    await fresh.close();
+
+    const resumed = (await adapter.createSession(
+      startOptions({
+        resumeExternalSessionId: "acp-fresh",
+        systemPrompt: "STATIC",
+        staticSystemPrompt: "STATIC",
+        dynamicSystemPrompt: "",
+      })
+    )) as AcpRuntimeSession;
+    await collectEvents(resumed, "turn three");
+    await resumed.close();
+
+    expect(prompts).toEqual([
+      "STATIC\n\nDYN1\n\n---\n\nturn one",
+      "DYN1\n\n---\n\nturn two",
+      "turn three",
+    ]);
+  });
 });

@@ -341,7 +341,11 @@
     "dividerContinued": "以上为恢复前的 {{agent}} 历史记录 · 以下为 haoAgent 中的继续对话",
     "unavailable": "无法载入原 {{agent}} 历史记录：{{reason}}",
     "empty": "原 {{agent}} 会话中暂无可展示的消息，发送消息即可继续。",
-    "toolGroup": "工具活动（{{count}} 项）"
+    "toolGroup": "工具活动（{{count}} 项）",
+    "injectedContext": "已折叠系统注入上下文（{{count}} 节）",
+    "injectedContext_one": "已折叠系统注入上下文（{{count}} 节）",
+    "injectedContext_other": "已折叠系统注入上下文（{{count}} 节）",
+    "injectedContextSimple": "已折叠系统注入上下文"
   },
   "references": {
     "loading": "正在解析引用…",

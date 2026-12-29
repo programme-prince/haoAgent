@@ -242,6 +242,40 @@
       "retry": "Retry",
       "resuming": "Resuming…",
       "resumeTask": "Resume task"
+    },
+    "contextInjection": {
+      "initialTitle": "Initial context injected",
+      "deltaTitle": "Turn context injected",
+      "tokenEstimate": "~{{tokens}} tokens",
+      "deliveryLabel": "Channel: {{channel}}",
+      "delivery": {
+        "native_system": "Native system instructions",
+        "prompt_prefix": "Prompt prefix",
+        "mixed": "Native system + turn dynamic context"
+      },
+      "layer": {
+        "static": "Session",
+        "dynamic": "Turn"
+      },
+      "truncatedNotice": "Content is long; showing leading preview only",
+      "copyAll": "Copy all",
+      "sections": {
+        "base_rules": "Core rules",
+        "task_progress": "Task progress guide",
+        "browser_rules": "Browser guard rules",
+        "persona": "Identity & Persona (SOUL.md)",
+        "workspace": "Working directory",
+        "session_role": "Session role",
+        "mcp_config": "MCP self-service",
+        "remote_env": "Remote environment",
+        "hot_reload": "Hot-reload notice",
+        "memory": "Long-term memory",
+        "work_items": "Open work items",
+        "other_channels": "Other active channels",
+        "history_context": "Conversation history",
+        "references": "Reference cards",
+        "revisions": "Message revision sync"
+      }
     }
   },
   "timeline": {

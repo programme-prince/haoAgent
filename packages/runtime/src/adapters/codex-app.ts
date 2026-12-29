@@ -527,6 +527,8 @@ class CodexAppSession implements RuntimeSession {
   private hasUnmeasuredTool = false;
   private requestIndex = 0;
   private awaitingRequest = true;
+  private fallbackStaticToUserPrompt = false;
+  private hasSentStaticPrompt = false;
   private readonly commandOutputs = new Map<string, StreamedCommandOutputState>();
   private readonly pendingApprovals = new Map<
     string,
@@ -764,24 +766,45 @@ class CodexAppSession implements RuntimeSession {
     const approvalPolicy = full || isolated ? "never" : "on-request";
     const approvalsReviewer = automatic ? "auto_review" : "user";
     const sandbox = isolated ? "read-only" : full ? "danger-full-access" : "workspace-write";
+    const staticPrompt = (this.options.staticSystemPrompt ?? this.options.systemPrompt).trim();
+    const method = this.externalSessionId ? "thread/resume" : "thread/start";
+    const baseThreadParams = {
+      ...(this.externalSessionId ? { threadId: this.externalSessionId } : { ephemeral: !!isolated }),
+      ...(isolated && {
+        isolatedDynamicTools: true, dynamicTools: [], environments: [],
+        baseInstructions: this.options.systemPrompt, developerInstructions: "仅回答问题，禁止使用工具。",
+      }),
+      model: this.options.runtimeConfig.model,
+      cwd: this.options.cwd,
+      approvalPolicy, approvalsReviewer, sandbox,
+      config: this.mcpConfig,
+    };
+    const sendDeveloperInstructions = !isolated && Boolean(staticPrompt);
     let res: {
       isolatedDynamicTools?: boolean;
       thread?: { id?: string }; model?: string; approvalPolicy?: string; approvalsReviewer?: string; sandbox?: { type?: string };
     };
     try {
-      res = await this.rpc.request<typeof res>(this.externalSessionId ? "thread/resume" : "thread/start", {
-        ...(this.externalSessionId ? { threadId: this.externalSessionId } : { ephemeral: !!isolated }),
-        ...(isolated && {
-          isolatedDynamicTools: true, dynamicTools: [], environments: [],
-          baseInstructions: this.options.systemPrompt, developerInstructions: "仅回答问题，禁止使用工具。",
-        }),
-        model: this.options.runtimeConfig.model,
-        cwd: this.options.cwd,
-        approvalPolicy, approvalsReviewer, sandbox,
-        config: this.mcpConfig,
+      res = await this.rpc.request<typeof res>(method, {
+        ...baseThreadParams,
+        ...(sendDeveloperInstructions ? { developerInstructions: staticPrompt } : {}),
       });
     } catch (err) {
-      throw toFriendlyCodexError(err, this.externalSessionId);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        sendDeveloperInstructions &&
+        (/-32602|developerInstructions|unknown field|invalid params/i.test(msg))
+      ) {
+        this.fallbackStaticToUserPrompt = true;
+        this.hasSentStaticPrompt = Boolean(this.externalSessionId && !this.options.forceInitialStaticPrompt);
+        try {
+          res = await this.rpc.request<typeof res>(method, baseThreadParams);
+        } catch (retryErr) {
+          throw toFriendlyCodexError(retryErr, this.externalSessionId);
+        }
+      } else {
+        throw toFriendlyCodexError(err, this.externalSessionId);
+      }
     }
     if (isolated && res.isolatedDynamicTools !== true) {
       throw new Error("Codex 未确认无工具隔离，请更新 Codex CLI 后重试");
@@ -815,7 +838,17 @@ class CodexAppSession implements RuntimeSession {
       queue.push({ type: "session_ready", externalSessionId: this.externalSessionId });
     }
 
-    const fullText = this.options.reviewOnly ? prompt : `${this.options.systemPrompt}\n\n---\n\n${prompt}`;
+    const staticPrompt = (this.options.staticSystemPrompt ?? this.options.systemPrompt).trim();
+    const dynamicPrompt = (this.options.dynamicSystemPrompt ?? "").trim();
+    const includeStaticFallback =
+      !this.options.reviewOnly &&
+      this.fallbackStaticToUserPrompt &&
+      !this.hasSentStaticPrompt &&
+      Boolean(staticPrompt);
+    const prefix = this.options.reviewOnly
+      ? ""
+      : [includeStaticFallback ? staticPrompt : "", dynamicPrompt].filter(Boolean).join("\n\n");
+    const fullText = prefix ? `${prefix}\n\n---\n\n${prompt}` : prompt;
 
     const codexEffort = normalizeEffort(this.options.runtimeConfig.reasoningEffort);
 
@@ -827,6 +860,7 @@ class CodexAppSession implements RuntimeSession {
         input: [{ type: "text", text: fullText }],
       })
       .then((res) => {
+        if (includeStaticFallback) this.hasSentStaticPrompt = true;
         this.activeTurnId = res.turn?.id ?? null;
         if (this.cancelled) void this.interrupt();
       })

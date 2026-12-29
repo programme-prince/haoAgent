@@ -914,3 +914,114 @@ it("emits plan_update for Codex turn/plan/updated with thread/turn filtering and
   ]);
   await session.close();
 });
+
+it("passes staticSystemPrompt via native developerInstructions and only prepends dynamicSystemPrompt in turn/start", async () => {
+  let notify!: (method: string, params: Record<string, unknown>) => void;
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+  vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation((cb) => {
+    notify = cb;
+  });
+  const request = vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method) => {
+    if (method === "thread/start" || method === "thread/resume") {
+      return { thread: { id: "thr_dev" }, approvalPolicy: "on-request", sandbox: { type: "workspaceWrite" } };
+    }
+    return {};
+  });
+
+  // First turn: static goes to developerInstructions, dynamic goes before user prompt.
+  const s1 = await new CodexAppServerAdapter().createSession({
+    botId: "bot",
+    botName: "bot",
+    channelId: "ch",
+    cwd: process.cwd(),
+    systemPrompt: "STATIC RULES\n\nDYNAMIC MEM",
+    staticSystemPrompt: "STATIC RULES",
+    dynamicSystemPrompt: "DYNAMIC MEM",
+    runtimeConfig: {},
+    approvalPolicy: "ask-all",
+    mcpServers: [],
+  });
+  const t1 = s1.sendTurn("hello");
+  notify("turn/completed", { turn: { status: "completed" } });
+  for await (const _e of t1) { /* drain */ }
+  await s1.close();
+
+  expect(request).toHaveBeenCalledWith("thread/start", expect.objectContaining({
+    developerInstructions: "STATIC RULES",
+  }));
+  expect(request).toHaveBeenCalledWith("turn/start", expect.objectContaining({
+    input: [{ type: "text", text: "DYNAMIC MEM\n\n---\n\nhello" }],
+  }));
+
+  // Resumed turn with no dynamic context: static goes via thread/resume developerInstructions, user input is pure prompt.
+  request.mockClear();
+  const s2 = await new CodexAppServerAdapter().createSession({
+    botId: "bot",
+    botName: "bot",
+    channelId: "ch",
+    cwd: process.cwd(),
+    systemPrompt: "STATIC RULES",
+    staticSystemPrompt: "STATIC RULES",
+    dynamicSystemPrompt: "",
+    resumeExternalSessionId: "thr_dev",
+    runtimeConfig: {},
+    approvalPolicy: "ask-all",
+    mcpServers: [],
+  });
+  const t2 = s2.sendTurn("follow up");
+  notify("turn/completed", { turn: { status: "completed" } });
+  for await (const _e of t2) { /* drain */ }
+  await s2.close();
+
+  expect(request).toHaveBeenCalledWith("thread/resume", expect.objectContaining({
+    threadId: "thr_dev",
+    developerInstructions: "STATIC RULES",
+  }));
+  expect(request).toHaveBeenCalledWith("turn/start", expect.objectContaining({
+    input: [{ type: "text", text: "follow up" }],
+  }));
+});
+
+it("falls back to first-turn user prompt prefix when an older Codex CLI rejects developerInstructions", async () => {
+  let notify!: (method: string, params: Record<string, unknown>) => void;
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+  vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation((cb) => {
+    notify = cb;
+  });
+  const request = vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method, params) => {
+    if (method === "thread/start" && params && "developerInstructions" in params) {
+      throw new Error("RPC error -32602: unknown field `developerInstructions`");
+    }
+    if (method === "thread/start") {
+      return { thread: { id: "thr_legacy" }, approvalPolicy: "on-request", sandbox: { type: "workspaceWrite" } };
+    }
+    return {};
+  });
+
+  const session = await new CodexAppServerAdapter().createSession({
+    botId: "bot",
+    botName: "bot",
+    channelId: "ch",
+    cwd: process.cwd(),
+    systemPrompt: "STATIC RULES",
+    staticSystemPrompt: "STATIC RULES",
+    dynamicSystemPrompt: "",
+    runtimeConfig: {},
+    approvalPolicy: "ask-all",
+    mcpServers: [],
+  });
+  const t1 = session.sendTurn("first");
+  notify("turn/completed", { turn: { status: "completed" } });
+  for await (const _e of t1) { /* drain */ }
+
+  const t2 = session.sendTurn("second");
+  notify("turn/completed", { turn: { status: "completed" } });
+  for await (const _e of t2) { /* drain */ }
+  await session.close();
+
+  const turnCalls = request.mock.calls.filter(([m]) => m === "turn/start");
+  expect(turnCalls[0]?.[1]).toMatchObject({ input: [{ type: "text", text: "STATIC RULES\n\n---\n\nfirst" }] });
+  expect(turnCalls[1]?.[1]).toMatchObject({ input: [{ type: "text", text: "second" }] });
+});

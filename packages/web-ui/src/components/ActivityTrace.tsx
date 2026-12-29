@@ -7,6 +7,8 @@ import {
   isInteractiveRuntimeType,
   type ChannelRecord,
   type CompactionBlock,
+  type ContextInjectionSection,
+  type ContextInjectionTimelineBlock,
   type MessageErrorInfo,
   type MessageRecord,
   type MessageRevisionRecord,
@@ -31,6 +33,7 @@ import {
   IconDeliverFile,
   IconEdit,
   IconFile,
+  IconLayers,
   IconSearch,
   IconTerminal,
   IconThoughtNode,
@@ -117,7 +120,142 @@ function renderSteering({ key, block }: SteeringItem, mentionTokens?: string[]) 
   );
 }
 
+type ContextInjectionItem = { kind: "context_injection"; key: string; block: ContextInjectionTimelineBlock };
+
+function formatApproxTokens(tokens: number): string {
+  if (tokens >= 1000) return `${Number((tokens / 1000).toFixed(1))}k`;
+  return String(tokens);
+}
+
+function formatContextInjectionSectionLabel(
+  section: ContextInjectionSection,
+  t: ReturnType<typeof useTranslation<"activity">>["t"]
+): string {
+  const base = t(`trace.contextInjection.sections.${section.kind}`, {
+    defaultValue: section.title || section.kind,
+  });
+  if (section.count && section.count > 0) {
+    return `${base} (${section.count})`;
+  }
+  return base;
+}
+
+function ContextInjectionTrace({ block }: { block: ContextInjectionTimelineBlock }) {
+  const { t } = useTranslation("activity");
+  const [open, setOpen] = useState(false);
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
+  const sections = block.sections ?? [];
+  const allCombinedText = useMemo(
+    () => sections.map((s) => s.content).filter(Boolean).join("\n\n"),
+    [sections]
+  );
+
+  if (sections.length === 0) return null;
+
+  const title =
+    block.mode === "initial"
+      ? t("trace.contextInjection.initialTitle")
+      : t("trace.contextInjection.deltaTitle");
+
+  const summaryLabels = sections.map((section) => formatContextInjectionSectionLabel(section, t));
+  const previewText = summaryLabels.join(" · ");
+  const tokenText = t("trace.contextInjection.tokenEstimate", {
+    tokens: formatApproxTokens(block.totalTokens),
+  });
+  const deliveryText = t("trace.contextInjection.deliveryLabel", {
+    channel: t(`trace.contextInjection.delivery.${block.delivery}`),
+  });
+
+  const toggleSection = (key: string) => {
+    setExpandedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  return (
+    <div className={`context-injection-trace ${open ? "open" : ""}`} data-injection-mode={block.mode}>
+      <button
+        type="button"
+        className="activity-summary-btn context-injection-btn"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="activity-chevron">
+          {open ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
+        </span>
+        <span className="context-injection-icon" aria-hidden="true">
+          <IconLayers size={13} />
+        </span>
+        <span className="context-injection-title">{title}</span>
+        {previewText && (
+          <>
+            <span className="trace-row-sep" aria-hidden="true">·</span>
+            <span className="activity-summary-text context-injection-preview">{previewText}</span>
+          </>
+        )}
+        <span className="context-injection-tokens">{tokenText}</span>
+      </button>
+
+      {open && (
+        <div className="context-injection-panel">
+          <div className="context-injection-panel-head">
+            <span className="context-injection-meta">{deliveryText}</span>
+            <span className="context-injection-meta">{tokenText}</span>
+            <CopyActionButton text={allCombinedText} label={t("trace.contextInjection.copyAll")} />
+          </div>
+          <div className="context-injection-sections">
+            {sections.map((section, idx) => {
+              const secKey = `${section.kind}-${idx}`;
+              const secOpen = Boolean(expandedSections[secKey]);
+              const label = formatContextInjectionSectionLabel(section, t);
+              const layerLabel = t(`trace.contextInjection.layer.${section.layer}`);
+              return (
+                <div key={secKey} className={`context-injection-section ${secOpen ? "open" : ""}`}>
+                  <button
+                    type="button"
+                    className="context-injection-section-head"
+                    aria-expanded={secOpen}
+                    onClick={() => toggleSection(secKey)}
+                  >
+                    <span className="activity-chevron">
+                      {secOpen ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
+                    </span>
+                    <span className="context-injection-section-title">{label}</span>
+                    {section.title && section.kind === "workspace" && (
+                      <span className="context-injection-section-sub" title={section.title}>
+                        {section.title}
+                      </span>
+                    )}
+                    <span className={`context-injection-layer-badge ${section.layer}`}>
+                      {layerLabel}
+                    </span>
+                    <span className="context-injection-section-tokens">
+                      ~{formatApproxTokens(section.estimatedTokens)}
+                    </span>
+                  </button>
+                  {secOpen && (
+                    <div className="context-injection-section-body">
+                      <div className="context-injection-section-actions">
+                        {section.truncated && (
+                          <span className="context-injection-truncated">
+                            {t("trace.contextInjection.truncatedNotice")}
+                          </span>
+                        )}
+                        <CopyActionButton text={section.content} />
+                      </div>
+                      <pre className="trace-detail-pre context-injection-pre">{section.content}</pre>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 type TimelineItem =
+  | ContextInjectionItem
   | CompactionItem
   | SteeringItem
   | { kind: "thought"; key: string; text: string }
@@ -132,6 +270,7 @@ type ProcessEntry =
   | { kind: "tool"; key: string; step: ResolvedToolStep };
 
 type TimelineSegment =
+  | ContextInjectionItem
   | CompactionItem
   | SteeringItem
   | { kind: "process"; key: string; entries: ProcessEntry[] }
@@ -701,7 +840,7 @@ function renderCategoryIcon(category: ToolCategory) {
   }
 }
 
-function CopyActionButton({ text }: { text: string }) {
+function CopyActionButton({ text, label }: { text: string; label?: string }) {
   const { t } = useTranslation("activity");
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -732,9 +871,9 @@ function CopyActionButton({ text }: { text: string }) {
       type="button"
       className={`trace-copy-btn ${copied ? "copied" : ""}`}
       onClick={handleCopy}
-      title={copied ? t("trace.copy.copied") : t("trace.copy.copyTitle")}
+      title={copied ? t("trace.copy.copied") : label ?? t("trace.copy.copyTitle")}
     >
-      {copied ? t("trace.copy.copied") : t("trace.copy.copy")}
+      {copied ? t("trace.copy.copied") : label ?? t("trace.copy.copy")}
     </button>
   );
 }
@@ -1347,7 +1486,11 @@ export function MessageTimeline(props: {
       const emittedCalls = new Set<string>();
       const hasExplicitSubsession = props.blocks.some((b) => b.type === "subsession");
       props.blocks.forEach((block, idx) => {
-        if (block.type === "compaction") {
+        if (block.type === "context_injection") {
+          if (block.sections && block.sections.length > 0) {
+            result.push({ kind: "context_injection", key: `ctx-${idx}`, block });
+          }
+        } else if (block.type === "compaction") {
           result.push({ kind: "compaction", key: `compact-${idx}`, block });
         } else if (block.type === "steering") {
           if (block.content.trim() || (block.attachments && block.attachments.length > 0)) {
@@ -1931,6 +2074,7 @@ export function MessageTimeline(props: {
     }
 
     const lastSeg = segments[segments.length - 1];
+    const hasStreamingBody = segments.some((s) => s.kind !== "context_injection");
     const embedActiveInLastGroup = Boolean(
       isActivePhase && lastSeg?.kind === "process" && (groupOpenOverrides[lastSeg.key] ?? true)
     );
@@ -1938,6 +2082,9 @@ export function MessageTimeline(props: {
     return (
       <div className="msg-timeline msg-timeline-live">
         {segments.map((seg, segIdx) => {
+          if (seg.kind === "context_injection") {
+            return <ContextInjectionTrace key={seg.key} block={seg.block} />;
+          }
           if (seg.kind === "compaction") return renderCompaction(seg);
           if (seg.kind === "steering") return renderSteering(seg, props.mentionTokens);
           if (seg.kind === "process") {
@@ -2054,6 +2201,11 @@ export function MessageTimeline(props: {
           );
         })}
         {!embedActiveInLastGroup && renderActivePhaseRow()}
+        {!hasStreamingBody && !isActivePhase && !isReconnecting && !isDisconnected && !props.runtimeNotice && (
+          <div className="msg-bot-text">
+            <span className="activity-spinner" aria-hidden="true" /> {t("trace.streaming.waitingAgent")}
+          </div>
+        )}
         {renderConnectionNotice()}
       </div>
     );
@@ -2088,6 +2240,7 @@ export function MessageTimeline(props: {
   })();
   type CompletedProcessItem = Exclude<
     TimelineItem,
+    | ContextInjectionItem
     | CompactionItem
     | SteeringItem
     | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
@@ -2095,6 +2248,7 @@ export function MessageTimeline(props: {
     | { kind: "group_milestone"; key: string; block: GroupMilestoneTimelineBlock }
   >;
   type CompletedSegment =
+    | ContextInjectionItem
     | CompactionItem
     | SteeringItem
     | { kind: "process"; key: string; items: CompletedProcessItem[] };
@@ -2113,7 +2267,7 @@ export function MessageTimeline(props: {
   };
   for (const item of rawProcessItems) {
     if (item.kind === "subsession" || item.kind === "bot_dispatch" || item.kind === "group_milestone") continue;
-    if (item.kind === "compaction" || item.kind === "steering") {
+    if (item.kind === "context_injection" || item.kind === "compaction" || item.kind === "steering") {
       flushCompletedChunk();
       completedSegments.push(item);
     } else {
@@ -2132,8 +2286,10 @@ export function MessageTimeline(props: {
   const hasCompletedProcess = lastCompletedProcessIdx >= 0;
 
   const finalItems = lastProcessIdx >= 0 ? items.slice(lastProcessIdx + 1) : items;
-  // Compaction notices and mid-turn steering bubbles are dividers/inputs, not bot replies.
-  const replyItems = finalItems.filter((item) => item.kind !== "compaction" && item.kind !== "steering");
+  // Context injection metadata, compaction notices, and mid-turn steering bubbles are not bot replies.
+  const replyItems = finalItems.filter(
+    (item) => item.kind !== "context_injection" && item.kind !== "compaction" && item.kind !== "steering"
+  );
 
   const errorText = formatMessageError(props.error);
   const hasResult =
@@ -2154,6 +2310,9 @@ export function MessageTimeline(props: {
   return (
     <div className="msg-timeline">
       {completedSegments.map((seg, segIdx) => {
+        if (seg.kind === "context_injection") {
+          return <ContextInjectionTrace key={seg.key} block={seg.block} />;
+        }
         if (seg.kind === "compaction") return renderCompaction(seg);
         if (seg.kind === "steering") return renderSteering(seg, props.mentionTokens);
         const segHasIntermediateText = seg.items.some((i) => i.kind === "text");
@@ -2262,6 +2421,9 @@ export function MessageTimeline(props: {
       {finalItems.length > 0 && (
         <>
           {finalItems.map((item) => {
+            if (item.kind === "context_injection") {
+              return <ContextInjectionTrace key={item.key} block={item.block} />;
+            }
             if (item.kind === "compaction") return renderCompaction(item);
             if (item.kind === "steering") return renderSteering(item, props.mentionTokens);
             if (item.kind === "text") {

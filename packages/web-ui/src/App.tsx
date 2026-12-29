@@ -461,6 +461,14 @@ function appendCustomMessageBlock(
   } else if (block.type === "steering") {
     const exists = next.some((b) => b.type === "steering" && b.id === block.id);
     if (exists) return next;
+  } else if (block.type === "context_injection") {
+    const existingIdx = next.findIndex((b) => b.type === "context_injection");
+    if (existingIdx >= 0) {
+      next[existingIdx] = block;
+      return next;
+    }
+    next.unshift(block);
+    return next;
   }
   next.push(block);
   return next;
@@ -471,6 +479,7 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
   let score = 0;
   for (const b of blocks) {
     if (b.type === "tool") score += 20;
+    else if (b.type === "context_injection") score += 20;
     else if (b.type === "subsession") score += 25;
     else if (b.type === "bot_dispatch") score += 25;
     else if (b.type === "group_milestone") score += 25;

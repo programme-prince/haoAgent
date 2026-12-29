@@ -668,7 +668,63 @@ export interface SteeringTimelineBlock {
   createdAt: string;
 }
 
+export type ContextInjectionSectionKind =
+  | "base_rules"
+  | "task_progress"
+  | "browser_rules"
+  | "persona"
+  | "workspace"
+  | "session_role"
+  | "mcp_config"
+  | "remote_env"
+  | "hot_reload"
+  | "memory"
+  | "work_items"
+  | "other_channels"
+  | "history_context"
+  | "references"
+  | "revisions";
+
+export type ContextInjectionDelivery =
+  | "native_system"
+  | "prompt_prefix"
+  | "mixed";
+
+export interface ContextInjectionSection {
+  /** Machine-readable category for localization and icons. */
+  kind: ContextInjectionSectionKind;
+  /** Optional subtitle or context detail (e.g. bot name, channel name). */
+  title?: string;
+  /** Whether this section belongs to the stable session prefix or turn-specific dynamic context. */
+  layer: "static" | "dynamic";
+  /** Optional item count (e.g. recalled memory units, open work items, other channels). */
+  count?: number;
+  /** Full character count of the injected text before any UI storage truncation. */
+  chars: number;
+  /** Estimated token count for this section. */
+  estimatedTokens: number;
+  /** Injected text content shown when the user expands this section. */
+  content: string;
+  /** True when `content` was bounded for persistence/UI payload safety. */
+  truncated?: boolean;
+}
+
+export interface ContextInjectionTimelineBlock {
+  type: "context_injection";
+  /** "initial" when establishing a fresh/reset session context; "delta" for turn-specific dynamic injections on resumed sessions. */
+  mode: "initial" | "delta";
+  /** How the prompt context was delivered to the runtime adapter. */
+  delivery: ContextInjectionDelivery;
+  /** Total estimated tokens across all sections in this block. */
+  totalTokens: number;
+  /** Total character count across all sections in this block. */
+  totalChars: number;
+  /** Ordered list of injected sections for this turn. */
+  sections: ContextInjectionSection[];
+}
+
 export type MessageTimelineBlock =
+  | ContextInjectionTimelineBlock
   | CompactionBlock
   | { type: "plan"; steps: Array<{ title: string; status: string }> }
   | { type: "thought"; text: string }

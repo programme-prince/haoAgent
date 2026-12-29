@@ -1,4 +1,5 @@
 export * from "./constants.js";
+export * from "./context-injection.js";
 export * from "./context-window.js";
 export * from "./antigravity-orchestrator.js";
 export * from "./inline-answer.js";

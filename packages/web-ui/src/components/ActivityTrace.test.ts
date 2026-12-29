@@ -563,4 +563,69 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(html).toContain("trace-row clickable");
     expect(html).toContain('aria-expanded="false"');
   });
+
+  it("renders collapsed context_injection block at the top of both completed and streaming timelines without treating it as a reply", () => {
+    const initialBlock = {
+      type: "context_injection" as const,
+      mode: "initial" as const,
+      delivery: "mixed" as const,
+      totalTokens: 2450,
+      totalChars: 6100,
+      sections: [
+        { kind: "base_rules" as const, layer: "static" as const, chars: 3500, estimatedTokens: 1600, content: "## 指令优先级与安全边界" },
+        { kind: "persona" as const, layer: "static" as const, title: "Codex", chars: 800, estimatedTokens: 350, content: "## 当前身份与人设" },
+        { kind: "memory" as const, layer: "dynamic" as const, count: 3, chars: 1800, estimatedTokens: 500, content: "<long_term_memory />" },
+      ],
+    };
+
+    const doneHtml = renderTimeline({
+      status: "done",
+      content: "处理完成。",
+      thought: "分析问题",
+      toolCalls: [],
+      blocks: [
+        initialBlock,
+        { type: "thought", text: "分析问题" },
+        { type: "text", text: "处理完成。" },
+      ],
+    });
+    expect(doneHtml).toContain("已注入初始上下文");
+    expect(doneHtml).toContain("基础规范 · 身份与人设 (SOUL.md) · 长期记忆 (3)");
+    expect(doneHtml).toContain("约 2.5k tokens");
+    expect(doneHtml).toContain('data-injection-mode="initial"');
+    expect(doneHtml).toContain('aria-expanded="false"');
+    expect(doneHtml).not.toContain("context-injection-panel");
+    expect(doneHtml.indexOf("已注入初始上下文")).toBeLessThan(doneHtml.indexOf("执行 1 次思考"));
+    expect(doneHtml).toContain("处理完成。");
+
+    // A streaming turn that only has context_injection so far must still show the waiting indicator.
+    const liveWaitingHtml = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      toolCalls: [],
+      blocks: [initialBlock],
+    });
+    expect(liveWaitingHtml).toContain("已注入初始上下文");
+    expect(liveWaitingHtml).toContain("activity-spinner");
+
+    // A completed turn with ONLY context_injection and no reply still reports empty reply outcome.
+    const emptyDoneHtml = renderTimeline({
+      status: "done",
+      content: "",
+      thought: "",
+      toolCalls: [],
+      blocks: [
+        {
+          ...initialBlock,
+          mode: "delta",
+          sections: [initialBlock.sections[2]],
+          totalTokens: 500,
+          totalChars: 1800,
+        },
+      ],
+    });
+    expect(emptyDoneHtml).toContain("已注入本轮上下文");
+    expect(emptyDoneHtml).toContain("未生成回复");
+  });
 });
