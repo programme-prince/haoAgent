@@ -144,6 +144,13 @@ describe("antigravity protobuf helpers", () => {
 
     // Truncated protobuf throws cleanly
     expect(() => parseProtobufFields(Buffer.from([0x12, 0x10, 0x01]))).toThrow();
+
+    // Oversized (>32-bit) protobuf field tag throws cleanly instead of truncating via >>> 3
+    expect(() => parseProtobufFields(Buffer.concat([varint(0x1_0000_0008n), fieldVarint(1, 1)]))).toThrow();
+
+    // Large packed varint step indices (>2^28) stay non-negative
+    const largePacked = fieldBytes(2, Buffer.concat([varint(1), varint(0x2000_0000)]));
+    expect(decodeAntigravityGeneration(largePacked, 4).stepIndices).toEqual([1, 0x2000_0000]);
   });
 
   it("parses file://, vscode-remote://, Windows, and fallback workspace URIs", () => {
@@ -349,6 +356,96 @@ describe("parseAntigravityConversationDb", () => {
     expect(result.records.filter((r) => r.eventKey === "cp-dup-by-id")).toHaveLength(1);
   });
 
+  it("deduplicates duplicate requestIds within gen_metadata while letting non-zero rows follow zero-token retries", () => {
+    const tmp = makeTmpDir("hao-agy-dup-gen-");
+    const dbPath = path.join(tmp, "dup-gen.db");
+    const baseSec = Math.floor(Date.parse("2026-12-11T10:00:00Z") / 1000);
+
+    createConversationDb(dbPath, (db) => {
+      db.exec(`
+        CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      `);
+      const makeGen = (reqId: string, input: number, output: number, execId: string, stepIdx: number) =>
+        Buffer.concat([
+          fieldBytes(
+            1,
+            Buffer.concat([
+              fieldBytes(4, Buffer.concat([fieldVarint(2, input), fieldVarint(3, output)])),
+              fieldBytes(20, Buffer.concat([fieldBytes(1, "request_id"), fieldBytes(2, reqId)])),
+              fieldBytes(21, "Gemini 4 Neon (High)"),
+            ])
+          ),
+          fieldVarint(2, stepIdx),
+          fieldBytes(4, execId),
+        ]);
+
+      // Zero-token record sharing reqId MUST NOT suppress subsequent valid record
+      db.prepare("INSERT INTO gen_metadata(idx, data) VALUES (0, ?)").run(
+        makeGen("shared-gen-req", 0, 0, "exec-0", 1)
+      );
+      db.prepare("INSERT INTO gen_metadata(idx, data) VALUES (1, ?)").run(
+        makeGen("shared-gen-req", 1000, 100, "exec-1", 2)
+      );
+      // Duplicate non-zero record sharing reqId MUST be deduplicated at parse level
+      db.prepare("INSERT INTO gen_metadata(idx, data) VALUES (2, ?)").run(
+        makeGen("shared-gen-req", 1000, 100, "exec-2", 3)
+      );
+      db.prepare("INSERT INTO steps(idx, step_type, status, metadata) VALUES (1, 15, 3, ?)").run(
+        fieldBytes(1, buildTimestamp(baseSec))
+      );
+      db.prepare("INSERT INTO steps(idx, step_type, status, metadata) VALUES (2, 15, 3, ?)").run(
+        fieldBytes(1, buildTimestamp(baseSec + 1))
+      );
+      db.prepare("INSERT INTO steps(idx, step_type, status, metadata) VALUES (3, 15, 3, ?)").run(
+        fieldBytes(1, buildTimestamp(baseSec + 2))
+      );
+    });
+
+    const parsed = parseAntigravityConversationDb(dbPath, { sourceKind: "app" });
+    expect(parsed.records).toHaveLength(1);
+    expect(parsed.records[0]).toMatchObject({
+      eventKey: "shared-gen-req",
+      input: 1000,
+      output: 100,
+    });
+  });
+
+  it("handles active rollback journal and stage budget limits safely without throwing unhandled errors", () => {
+    const tmp = makeTmpDir("hao-agy-budget-");
+    const dbPath = path.join(tmp, "budget-wal.db");
+    const baseSec = Math.floor(Date.parse("2026-12-11T12:00:00Z") / 1000);
+
+    createConversationDb(dbPath, (db) => {
+      db.exec(`
+        CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      `);
+      const chat = Buffer.concat([
+        fieldBytes(4, Buffer.concat([fieldVarint(2, 500), fieldVarint(3, 50)])),
+        fieldBytes(21, "Gemini 4 Neon (High)"),
+      ]);
+      db.prepare("INSERT INTO gen_metadata(idx, data) VALUES (0, ?)").run(
+        Buffer.concat([fieldBytes(1, chat), fieldVarint(2, 1), fieldBytes(4, "exec-b")])
+      );
+      db.prepare("INSERT INTO steps(idx, step_type, status, metadata) VALUES (1, 15, 3, ?)").run(
+        fieldBytes(1, buildTimestamp(baseSec))
+      );
+    });
+
+    // Non-zero rollback journal blocks immutable open and exhausts retries cleanly
+    const journalPath = `${dbPath}-journal`;
+    fs.writeFileSync(journalPath, Buffer.alloc(32, 0xaa));
+    expect(() => parseAntigravityConversationDb(dbPath)).toThrow(/rollback journal/i);
+    fs.rmSync(journalPath);
+
+    // Non-empty WAL with tiny stageBudget fails with STAGE_BUDGET_EXCEEDED without copying
+    fs.writeFileSync(`${dbPath}-wal`, Buffer.alloc(4096, 0x01));
+    expect(() =>
+      parseAntigravityConversationDb(dbPath, { maxStageBytes: 128 })
+    ).toThrow(/budget exceeded/i);
+  });
+
   it("handles WAL databases via read-only snapshot without losing uncommitted WAL rows", () => {
     const tmp = makeTmpDir("hao-agy-wal-");
     const dbPath = path.join(tmp, "wal-conv.db");
@@ -483,5 +580,44 @@ describe("scanAntigravityUsage", () => {
       reused: 0,
       failed: 0,
     });
+  });
+
+  it("stops cooperatively on shouldAbort without overwriting an existing disk cache", async () => {
+    const tmp = makeTmpDir("hao-agy-abort-");
+    const appDir = path.join(tmp, "antigravity");
+    const cacheDir = path.join(tmp, "cache");
+    const cachePath = path.join(cacheDir, "antigravity.json");
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const sentinel = JSON.stringify({
+      version: 1,
+      computedAt: 1,
+      files: { sentinel: { size: 1, mtimeMs: 1, records: [] } },
+    });
+    fs.writeFileSync(cachePath, sentinel, "utf8");
+
+    createConversationDb(path.join(appDir, "conversations", "a.db"), (db) => {
+      db.exec(`
+        CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      `);
+      const chat = Buffer.concat([
+        fieldBytes(4, Buffer.concat([fieldVarint(2, 100), fieldVarint(3, 10)])),
+        fieldBytes(21, "Gemini 4 Neon (High)"),
+      ]);
+      db.prepare("INSERT INTO gen_metadata(idx, data) VALUES (0, ?)").run(
+        Buffer.concat([fieldBytes(1, chat), fieldVarint(2, 1), fieldBytes(4, "exec-a")])
+      );
+      db.prepare("INSERT INTO steps(idx, step_type, status, metadata) VALUES (1, 15, 3, ?)").run(
+        fieldBytes(1, buildTimestamp(Math.floor(Date.parse("2026-12-12T00:00:00Z") / 1000)))
+      );
+    });
+
+    const res = await scanAntigravityUsage({
+      appDirs: [appDir],
+      cacheDir,
+      shouldAbort: () => true,
+    });
+    expect(res.records).toEqual([]);
+    expect(fs.readFileSync(cachePath, "utf8")).toBe(sentinel);
   });
 });

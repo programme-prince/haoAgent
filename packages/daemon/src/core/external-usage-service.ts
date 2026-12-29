@@ -586,6 +586,7 @@ export class ExternalUsageService {
           scanAntigravityUsage({
             ...optsFor("antigravity"),
             ...this.antigravityOptions,
+            shouldAbort: () => this.closed,
           }),
       },
     ];

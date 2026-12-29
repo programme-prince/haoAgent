@@ -1,4 +1,4 @@
-import { closeSync, lstatSync, mkdtempSync, openSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdtempSync, openSync, readSync, rmSync, writeSync } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -101,10 +101,13 @@ export function parseProtobufFields(bytes: Uint8Array | Buffer | null | undefine
 
   while (offset < data.length) {
     const keyBig = readVarint();
+    if (keyBig <= 0n || keyBig > 0xffffffffn) {
+      throw new Error("Invalid protobuf field tag");
+    }
     const key = Number(keyBig);
     const fieldNumber = key >>> 3;
     const wireType = key & 7;
-    if (!Number.isSafeInteger(key) || fieldNumber === 0) {
+    if (fieldNumber === 0) {
       throw new Error("Invalid protobuf field tag");
     }
 
@@ -182,17 +185,19 @@ function decodePackedVarints(map: ProtoFieldMap, fieldNumber: number): number[] 
       if (Number.isSafeInteger(val) && val >= 0) out.push(val);
       continue;
     }
-    let idx = 0;
-    let shift = 0;
+    let idx = 0n;
+    let shift = 0n;
     for (const byte of val) {
-      idx |= (byte & 0x7f) << shift;
+      idx |= BigInt(byte & 0x7f) << shift;
       if ((byte & 0x80) !== 0) {
-        shift += 7;
-        if (shift > 35) break;
+        shift += 7n;
+        if (shift >= 63n) break;
       } else {
-        out.push(idx);
-        idx = 0;
-        shift = 0;
+        if (idx >= 0n && idx <= BigInt(Number.MAX_SAFE_INTEGER)) {
+          out.push(Number(idx));
+        }
+        idx = 0n;
+        shift = 0n;
       }
     }
   }
@@ -376,8 +381,8 @@ interface StageBudget {
 
 function sourceFileState(filePath: string): FileState | "missing" | null {
   try {
-    const s = statSync(filePath);
-    if (!s.isFile()) return null;
+    const s = lstatSync(filePath);
+    if (!s.isFile() || s.isSymbolicLink()) return null;
     return {
       sig: `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`,
       size: s.size,
@@ -435,7 +440,7 @@ function copyFileBounded(src: string, dest: string, maxBytes: number): number {
   let copied = 0;
   const buf = Buffer.allocUnsafe(Math.min(STAGE_COPY_CHUNK_BYTES, Math.max(1024, Math.floor(maxBytes) + 1)));
   try {
-    inFd = openSync(src, "r");
+    inFd = openSync(src, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     outFd = openSync(dest, "w", 0o600);
     for (;;) {
       const toRead = Math.min(buf.length, Math.max(1, maxBytes - copied + 1));
@@ -617,10 +622,8 @@ function parseOpenConversationDb(db: SqliteDatabase): AntigravityParsedConversat
   const coveredRequestIds = new Set<string>();
 
   if (hasGenTable) {
-    const genRows = db
-      .prepare("SELECT idx, data FROM gen_metadata ORDER BY idx")
-      .all() as Array<{ idx: number; data: Uint8Array | Buffer | null }>;
-    for (const row of genRows) {
+    const genStmt = db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx");
+    for (const row of genStmt.iterate() as Iterable<{ idx: number; data: Uint8Array | Buffer | null }>) {
       if (!row.data) continue;
       try {
         const g = decodeAntigravityGeneration(row.data, Number(row.idx) || 0);
@@ -690,12 +693,12 @@ function parseOpenConversationDb(db: SqliteDatabase): AntigravityParsedConversat
       const sql = hasStepType
         ? "SELECT idx, step_type, metadata FROM steps ORDER BY idx"
         : "SELECT idx, metadata FROM steps ORDER BY idx";
-      const stepRows = db.prepare(sql).all() as Array<{
+      const stepStmt = db.prepare(sql);
+      for (const row of stepStmt.iterate() as Iterable<{
         idx: number;
         step_type?: number;
         metadata: Uint8Array | Buffer | null;
-      }>;
-      for (const row of stepRows) {
+      }>) {
         if (!row.metadata) continue;
         const stepIdx = Number(row.idx) || 0;
         let metaFields: ProtoFieldMap;
@@ -790,6 +793,18 @@ export interface ParseAntigravityDbResult {
   records: AntigravityCachedRecord[];
 }
 
+function isRetryableSnapshotError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as NodeJS.ErrnoException).code;
+  if (code === "STAGE_BUDGET_EXCEEDED") return false;
+  const msg = err.message;
+  return (
+    msg.includes("SQLite rollback journal") ||
+    msg.includes("Unstable SQLite source") ||
+    msg.includes("SQLite source changed")
+  );
+}
+
 export function parseAntigravityConversationDb(
   dbPath: string,
   options: {
@@ -814,12 +829,16 @@ export function parseAntigravityConversationDb(
       snapshot = openReadOnlySnapshot(dbPath, budget, options.maxStageBytes);
       const value = parseOpenConversationDb(snapshot.db);
       if (snapshot.verifyConsistent && !snapshot.verifyConsistent()) {
+        lastError = new Error("SQLite source changed during read");
         continue;
       }
       parsed = value;
       break;
     } catch (err) {
       lastError = err;
+      if (attempt + 1 < maxAttempts && isRetryableSnapshotError(err)) {
+        continue;
+      }
       break;
     } finally {
       try {
@@ -846,12 +865,14 @@ export function parseAntigravityConversationDb(
   const projectKey = normalizeProjectKey(parsed.cwd);
   const records: AntigravityCachedRecord[] = [];
   const emittedEventKeys = new Set<string>();
+  const emittedRequestIds = new Set<string>();
 
   for (const g of parsed.generations) {
     // haoAgent stores total prompt input (uncached + cache read) in `input`.
     const totalInput = g.inputTokens + g.cacheReadTokens;
     const output = g.outputTokens > 0 ? g.outputTokens : g.thinkingTokens + g.responseTokens;
     if (totalInput + output <= 0) continue;
+    if (g.requestId && emittedRequestIds.has(g.requestId)) continue;
 
     let timestampMs: number | null = null;
     for (const stepIdx of g.stepIndices) {
@@ -876,6 +897,7 @@ export function parseAntigravityConversationDb(
       eventKey = `${baseEventKey}:${g.index}`;
     }
     emittedEventKeys.add(eventKey);
+    if (g.requestId) emittedRequestIds.add(g.requestId);
 
     records.push({
       source: "antigravity",
@@ -900,6 +922,7 @@ export function parseAntigravityConversationDb(
     const totalInput = cp.inputTokens + cp.cacheReadTokens;
     const output = cp.outputTokens > 0 ? cp.outputTokens : cp.thinkingTokens + cp.responseTokens;
     if (totalInput + output <= 0) continue;
+    if (cp.requestId && emittedRequestIds.has(cp.requestId)) continue;
 
     const at = validIsoFromMs(cp.timestampMs ?? resolvedFallbackMs);
     if (!at) continue;
@@ -912,6 +935,7 @@ export function parseAntigravityConversationDb(
       eventKey = `${baseEventKey}:${cp.stepIndex}`;
     }
     emittedEventKeys.add(eventKey);
+    if (cp.requestId) emittedRequestIds.add(cp.requestId);
 
     records.push({
       source: "antigravity",
@@ -944,6 +968,8 @@ export interface AntigravityScannerOptions extends ExternalScannerOptions {
   cliDirs?: string[];
   /** Explicit cache file path (defaults to `<cacheDir>/antigravity.json`). */
   cachePath?: string;
+  /** Cooperative cancellation hook (e.g. when the Daemon is shutting down). */
+  shouldAbort?: () => boolean;
 }
 
 interface DiscoveredDb {
@@ -967,7 +993,9 @@ async function safeFileInfo(filePath: string) {
     return info;
   } catch (err) {
     const code = errorCode(err);
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") return null;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EPERM") {
+      return null;
+    }
     throw err;
   }
 }
@@ -989,15 +1017,25 @@ async function discoverAntigravityDbs(
       entries = await readdir(convDir, { withFileTypes: true });
     } catch (err) {
       const code = errorCode(err);
-      if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") continue;
+      if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EPERM") {
+        continue;
+      }
       continue;
     }
 
+    entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const dirEntry of entries) {
       if (!dirEntry.isFile() || !DB_FILE_NAME_RE.test(dirEntry.name)) continue;
       const dbPath = path.join(convDir, dirEntry.name);
-      const info = await safeFileInfo(dbPath);
-      if (!info) continue;
+      let info;
+      let walInfo;
+      try {
+        info = await safeFileInfo(dbPath);
+        if (!info) continue;
+        walInfo = await safeFileInfo(`${dbPath}-wal`);
+      } catch {
+        continue;
+      }
       let realKey: string;
       try {
         realKey = pathDedupeKey(await realpath(dbPath), platform);
@@ -1007,7 +1045,6 @@ async function discoverAntigravityDbs(
       if (seenKeys.has(realKey)) continue;
       seenKeys.add(realKey);
 
-      const walInfo = await safeFileInfo(`${dbPath}-wal`);
       found.push({
         dbPath,
         realKey,
@@ -1025,13 +1062,14 @@ async function discoverAntigravityDbs(
 
 function buildTargetDataDirs(options: AntigravityScannerOptions): AntigravityDataDir[] {
   const platform = options.platform ?? process.platform;
+  const resolvePath = platform === "win32" ? path.win32.resolve : path.posix.resolve;
   if (options.appDirs !== undefined || options.cliDirs !== undefined) {
     const out: AntigravityDataDir[] = [];
     const seen = new Set<string>();
     const add = (kind: "app" | "cli", dir: string) => {
       const trimmed = dir.trim();
       if (!trimmed) return;
-      const resolved = path.resolve(trimmed);
+      const resolved = resolvePath(trimmed);
       const key = pathDedupeKey(resolved, platform);
       if (seen.has(key)) return;
       seen.add(key);
@@ -1086,8 +1124,14 @@ export async function scanAntigravityUsage(
   let failed = 0;
   let firstError: string | undefined;
   let dirty = false;
+  let aborted = false;
+  const shouldAbort = options.shouldAbort;
 
   await runPool(dbs, options.concurrency ?? 4, async (db) => {
+    if (shouldAbort?.()) {
+      aborted = true;
+      return;
+    }
     const held = cache[db.realKey];
     if (isCacheEntryReusable(held, db)) {
       nextCache[db.realKey] = held!;
@@ -1118,10 +1162,15 @@ export async function scanAntigravityUsage(
         nextCache[db.realKey] = held;
       }
     }
+    // Yield between synchronous SQLite snapshot reads so Daemon HTTP/SSE stays responsive.
+    await new Promise<void>((resolve) => setImmediate(resolve));
   });
 
-  if (Object.keys(cache).length !== Object.keys(nextCache).length) dirty = true;
-  if (dirty) {
+  if (aborted || shouldAbort?.()) {
+    aborted = true;
+  }
+  if (!aborted && Object.keys(cache).length !== Object.keys(nextCache).length) dirty = true;
+  if (!aborted && dirty) {
     try {
       await writeDiskCache(cachePath, nextCache);
     } catch {
