@@ -1,4 +1,4 @@
-import type React from "react";
+import { useId, type Ref } from "react";
 import { IconChat, IconChevronUp, IconPaperclip } from "../icons.js";
 import { summarizeComposerDraft } from "../composer-collapse.js";
 
@@ -9,11 +9,9 @@ interface ComposerCollapsedBarProps {
   pendingAriaLabel: string;
   expandAriaLabel: string;
   expandTitle: string;
+  editorId: string;
+  buttonRef: Ref<HTMLButtonElement>;
   onExpand: () => void;
-  onDragEnter?: React.DragEventHandler<HTMLElement>;
-  onDragOver?: React.DragEventHandler<HTMLElement>;
-  onDragLeave?: React.DragEventHandler<HTMLElement>;
-  onDrop?: React.DragEventHandler<HTMLElement>;
 }
 
 export function ComposerCollapsedBar({
@@ -23,43 +21,36 @@ export function ComposerCollapsedBar({
   pendingAriaLabel,
   expandAriaLabel,
   expandTitle,
+  editorId,
+  buttonRef,
   onExpand,
-  onDragEnter,
-  onDragOver,
-  onDragLeave,
-  onDrop,
 }: ComposerCollapsedBarProps) {
-  const hasPending = Boolean(draft.trim()) || attachmentCount > 0;
+  const descriptionId = useId();
+  const summary = summarizeComposerDraft(draft);
+  const hasPending = Boolean(summary) || attachmentCount > 0;
   return (
     <button
+      ref={buttonRef}
       type="button"
       className="composer-collapsed-bar"
+      aria-controls={editorId}
       aria-expanded={false}
       aria-label={expandAriaLabel}
+      aria-describedby={hasPending ? descriptionId : undefined}
       title={expandTitle}
       onClick={onExpand}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onExpand();
-        }
-      }}
-      onDragEnter={onDragEnter}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
     >
       <IconChat size={16} />
       <span className="composer-collapsed-copy">
-        {draft.trim() ? summarizeComposerDraft(draft) : placeholder}
+        {summary || placeholder}
       </span>
       {hasPending && (
-        <span className="composer-collapsed-pending" aria-label={pendingAriaLabel}>
+        <span className="composer-collapsed-pending" aria-hidden="true">
           {attachmentCount > 0 && <IconPaperclip size={12} />}
-          <span className="composer-collapsed-dot" aria-hidden="true" />
+          <span className="composer-collapsed-dot" />
         </span>
       )}
-      <span className="composer-collapsed-spacer" />
+      {hasPending && <span id={descriptionId} hidden>{pendingAriaLabel}{summary && ` ${summary}`}</span>}
       <IconChevronUp size={16} />
     </button>
   );

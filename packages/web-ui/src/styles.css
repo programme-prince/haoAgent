@@ -5155,19 +5155,33 @@ body,
 }
 
 .composer-card-shell {
-  max-height: 1800px;
-  overflow: hidden;
-  opacity: 1;
-  transition: max-height 180ms ease, opacity 180ms ease;
+  position: relative;
+  display: grid;
+  grid-template-rows: 1fr;
+  min-height: 40px;
+  transition: grid-template-rows var(--motion-control-toggle-duration) var(--motion-control-toggle-easing);
 }
 
 .composer-card-shell.is-collapsed {
-  max-height: 0;
+  grid-template-rows: 0fr;
+}
+
+.composer-card-slot {
+  min-height: 0;
+  transition: opacity var(--motion-control-toggle-duration) var(--motion-control-toggle-easing),
+    overflow 0s var(--motion-control-toggle-duration) allow-discrete;
+}
+
+.composer-card-shell.is-collapsed .composer-card-slot {
+  overflow: clip;
   opacity: 0;
   pointer-events: none;
+  transition-delay: 0s;
 }
 
 .composer-collapsed-bar {
+  position: absolute;
+  inset: auto 0 0;
   width: 100%;
   min-height: 40px;
   display: flex;
@@ -5181,7 +5195,9 @@ body,
   box-shadow: var(--shadow-card);
   cursor: pointer;
   text-align: left;
-  transition: border-color 180ms ease, background 180ms ease, color 180ms ease;
+  transition: border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
+    background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing);
 }
 
 .composer-collapsed-bar:hover,
@@ -5204,7 +5220,8 @@ body,
   font-size: var(--font-body-sm-size);
 }
 
-.composer-collapsed-spacer { flex: 1; }
+.composer-collapsed-bar > svg { flex: none; }
+.composer-collapsed-bar > svg:last-child { margin-inline-start: auto; }
 
 .composer-collapsed-pending {
   display: inline-flex;
@@ -5221,12 +5238,21 @@ body,
   background: currentColor;
 }
 
-.composer-collapse-btn {
+.icon-btn.composer-collapse-btn {
+  width: 36px;
+  height: 36px;
+  margin-block: -3px;
   flex: none;
+}
+
+.composer-collapse-btn:focus-visible {
+  outline: 2px solid var(--color-accent-ring);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .composer-card-shell,
+  .composer-card-slot,
   .composer-collapsed-bar {
     transition: none;
   }
@@ -5234,7 +5260,6 @@ body,
 
 @media (max-width: 520px) {
   .composer-collapsed-bar {
-    min-height: 40px;
     padding-inline: var(--space-sm);
   }
 }
