@@ -1608,7 +1608,7 @@ export const HUB_MCP_TOOLS = [
       },
     },
   },
-  // ── Embedded Browser Control Tools (11 cohesive tools) ──
+  // ── Embedded Browser Control Tools (16 cohesive tools) ──
   {
     name: "browser_tabs",
     description: "列出当前会话的内置浏览器标签页，或新建 / 切换 / 关闭标签页。",
@@ -1752,6 +1752,76 @@ export const HUB_MCP_TOOLS = [
         tab_id: { type: "string" },
         action: { type: "string", enum: ["accept", "dismiss"] },
         prompt_text: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "browser_upload",
+    description: "向页面文件输入框（<input type=\"file\">）上传本地文件（支持 @eN 引用或 CSS 选择器，受工作区安全路径边界校验）。",
+    inputSchema: {
+      type: "object",
+      required: ["file_paths"],
+      properties: {
+        tab_id: { type: "string" },
+        target: { type: "string", description: "文件输入框元素引用（@eN）或 CSS 选择器，默认 input[type=\"file\"]" },
+        file_paths: {
+          type: "array",
+          items: { type: "string" },
+          description: "待上传的本地文件绝对或工作区相对路径列表",
+        },
+      },
+    },
+  },
+  {
+    name: "browser_viewport",
+    description: "设置内置浏览器视口尺寸与移动端模拟参数，用于响应式布局验证。",
+    inputSchema: {
+      type: "object",
+      required: ["width", "height"],
+      properties: {
+        tab_id: { type: "string" },
+        width: { type: "integer", description: "视口宽度（像素，最小 320）" },
+        height: { type: "integer", description: "视口高度（像素，最小 240）" },
+        mobile: { type: "boolean", default: false },
+        device_scale_factor: { type: "number", default: 1 },
+      },
+    },
+  },
+  {
+    name: "browser_export",
+    description: "将当前页面导出为 Markdown 文本或落盘 PDF 文件（PDF 返回保存路径与字节数，避免 Base64 撑爆上下文）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tab_id: { type: "string" },
+        format: { type: "string", enum: ["markdown", "pdf"], default: "markdown" },
+      },
+    },
+  },
+  {
+    name: "browser_request_takeover",
+    description: "遇到登录墙、人机验证码（CAPTCHA）、双因素认证（2FA/扫码）或支付确认时，主动请求用户人工接管并挂起等待；用户点击交还控制权后自动采集最新页面快照并续跑。严禁尝试绕过验证码。",
+    inputSchema: {
+      type: "object",
+      required: ["kind", "reason"],
+      properties: {
+        tab_id: { type: "string" },
+        kind: { type: "string", enum: ["login", "captcha", "two_factor", "payment", "manual_confirm"] },
+        reason: { type: "string", description: "向用户展示的接管原因与操作指引" },
+      },
+    },
+  },
+  {
+    name: "browser_downloads",
+    description: "查询、等待或取消当前会话内置浏览器中的文件下载任务。",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["list", "wait", "cancel"] },
+        tab_id: { type: "string" },
+        download_id: { type: "string" },
+        timeout_ms: { type: "integer", default: 30000 },
       },
     },
   },
@@ -3232,6 +3302,87 @@ export class HubMcpHandler {
             action: "dialog",
             dialogAction,
             promptText: typeof args.prompt_text === "string" ? args.prompt_text : undefined,
+          },
+        });
+      }
+      case "browser_upload": {
+        if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
+        const filePaths = Array.isArray(args.file_paths)
+          ? args.file_paths.filter((p): p is string => typeof p === "string" && Boolean(p.trim()))
+          : [];
+        if (filePaths.length === 0) throw new Error("file_paths is required");
+        const target = typeof args.target === "string" && args.target.trim() ? args.target.trim() : undefined;
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "upload_files",
+            target,
+            selector: target,
+            filePaths,
+          },
+        });
+      }
+      case "browser_viewport": {
+        if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
+        const width = typeof args.width === "number" ? args.width : Number(args.width);
+        const height = typeof args.height === "number" ? args.height : Number(args.height);
+        if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error("width and height are required");
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "set_viewport",
+            viewport: {
+              width,
+              height,
+              mobile: Boolean(args.mobile),
+              deviceScaleFactor: typeof args.device_scale_factor === "number" ? args.device_scale_factor : 1,
+            },
+          },
+        });
+      }
+      case "browser_export": {
+        if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
+        const exportFormat = args.format === "pdf" ? "pdf" : "markdown";
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "export_page",
+            exportFormat,
+          },
+        });
+      }
+      case "browser_request_takeover": {
+        if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
+        const kind =
+          args.kind === "login" ||
+          args.kind === "captcha" ||
+          args.kind === "two_factor" ||
+          args.kind === "payment" ||
+          args.kind === "manual_confirm"
+            ? args.kind
+            : "manual_confirm";
+        const reason = String(args.reason || "").trim();
+        if (!reason) throw new Error("reason is required");
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "request_takeover",
+            takeoverKind: kind,
+            takeoverReason: reason,
+          },
+        });
+      }
+      case "browser_downloads": {
+        if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
+        const downloadAction =
+          args.action === "wait" || args.action === "cancel" ? args.action : "list";
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "downloads",
+            downloadAction,
+            downloadId: typeof args.download_id === "string" && args.download_id.trim() ? args.download_id.trim() : undefined,
+            timeoutMs: typeof args.timeout_ms === "number" ? args.timeout_ms : 30000,
           },
         });
       }

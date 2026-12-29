@@ -194,6 +194,7 @@ import { runWithHardTimeout } from "./git-exec.js";
 import { ProjectRuns } from "./project-runs.js";
 import { TerminalAuthStore } from "./terminal-auth-store.js";
 import { BrowserControlStore } from "./browser-control-store.js";
+import { buildDefaultBrowserPromptHint, evaluateDaemonBrowserOp } from "./browser-op-guard.js";
 import { syncBotSkills } from "./skills-sync.js";
 import {
   applyRevisionPatches,
@@ -820,6 +821,7 @@ export class CollabEngine implements HubBackendBridge {
   readonly conversationSearch: ConversationSearchIndex;
   private readonly terminalAuthStore: TerminalAuthStore;
   private readonly browserControlStore: BrowserControlStore;
+  private chromeRelayHub?: { isConnected: () => boolean; sendCommand: (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown> };
   private readonly pricingService: ModelPricingService;
   private readonly magpieUsage: MagpieUsageResolver;
   private readonly antigravityUsage: AntigravityTranscriptUsageResolver;
@@ -983,6 +985,10 @@ export class CollabEngine implements HubBackendBridge {
 
   getBrowserControlStore(): BrowserControlStore {
     return this.browserControlStore;
+  }
+
+  setChromeRelayHub(hub: { isConnected: () => boolean; sendCommand: (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown> }): void {
+    this.chromeRelayHub = hub;
   }
 
   private readonly activeRearviewRunIds = new Map<string, string>();
@@ -10786,12 +10792,163 @@ export class CollabEngine implements HubBackendBridge {
       payload: import("@haoagent/shared").BrowserAgentOpPayload;
     }
   ): Promise<Record<string, unknown>> {
+    const settings = this.settingsStore?.getSettings();
+    const browserPrefs = settings?.browser;
+    const channel = this.getChannel(ctx.channelId);
+    const workspaceRoots = [
+      channel?.workspaceRoot,
+      this.dataDir ? path.join(this.dataDir, "browser-downloads", ctx.channelId) : undefined,
+    ].filter((r): r is string => Boolean(r));
+    const tab = params.tabId
+      ? this.browserControlStore.getTab(params.tabId)
+      : this.browserControlStore.listTabs(ctx.channelId)[0];
+
+    // Module C: Human takeover request — suspend until user clicks "Done, resume AI"
+    if (params.payload.action === "request_takeover") {
+      const targetTab = tab ?? this.browserControlStore.listTabs(ctx.channelId)[0];
+      const tabId = params.tabId || targetTab?.tabId;
+      const kind = params.payload.takeoverKind ?? "manual_confirm";
+      const reason = (params.payload.takeoverReason || "").trim() || "需要您在内置浏览器中完成操作后交还控制权";
+      if (tabId) {
+        this.browserControlStore.setControlOwner(tabId, "human_takeover", ctx.botId);
+      }
+      const { record, promise } = this.approvalHub.requestApproval({
+        traceId: ctx.traceId || `takeover_${Date.now()}`,
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        actionType: "browser_human_takeover",
+        summary: reason,
+        detail: {
+          tabId,
+          kind,
+          reason,
+          url: targetTab?.url || "",
+          title: targetTab?.title || "",
+        },
+        timeoutSec: 600,
+      });
+      if (tabId) {
+        this.browserControlStore.setTakeoverApproval(tabId, record.id);
+      }
+      const resolution = await promise;
+      if (tabId && this.browserControlStore.getTakeoverApproval(tabId) === record.id) {
+        this.browserControlStore.setTakeoverApproval(tabId, null);
+      }
+      if (resolution.status !== "allowed") {
+        return {
+          ok: false,
+          code: "human_takeover",
+          resumed: false,
+          error:
+            resolution.status === "expired"
+              ? "人工接管等待已超时，请确认用户已完成操作后再重试。"
+              : "用户选择保持人工接管，已暂停本轮 AI 浏览器操作。",
+        };
+      }
+      if (tabId) {
+        this.browserControlStore.setControlOwner(tabId, "agent", resolution.decidedBy || "user");
+      }
+      const snapRes = await this.browserControlStore.dispatchOperation({
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        traceId: ctx.traceId,
+        tabId,
+        payload: { action: "snapshot", interactiveOnly: true, maxChars: 12000 },
+      });
+      const snapData = (snapRes.data && typeof snapRes.data === "object" ? snapRes.data : {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        resumed: true,
+        tabId,
+        url: snapData.url ?? snapRes.effects?.url ?? "",
+        title: snapData.title ?? snapRes.effects?.title ?? "",
+        snapshot: snapData.snapshot ?? "",
+        ...(snapRes.effects ? { effects: snapRes.effects } : {}),
+      };
+    }
+
+    // Module D: Download list / wait / cancel
+    if (params.payload.action === "downloads") {
+      const sub = params.payload.downloadAction ?? "list";
+      if (sub === "list") {
+        return { ok: true, downloads: this.browserControlStore.listDownloads(ctx.channelId) };
+      }
+      if (sub === "wait") {
+        const id = params.payload.downloadId;
+        if (!id) return { ok: false, error: "download_id is required for wait" };
+        const rec = await this.browserControlStore.waitForDownload(id, params.payload.timeoutMs ?? 30_000);
+        if (!rec) return { ok: false, code: "not_found", error: "Download not found or wait timed out" };
+        return { ok: true, download: rec };
+      }
+      const cancelRes = await this.browserControlStore.dispatchOperation({
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        traceId: ctx.traceId,
+        tabId: params.tabId,
+        payload: { ...params.payload, channelId: ctx.channelId },
+      });
+      return { ...cancelRes } as Record<string, unknown>;
+    }
+
+    // Module E: Daemon-side L4 security guard (file://, blockedDomains, upload bounds, eval gate)
+    let approvedByUser = false;
+    const guardEval = evaluateDaemonBrowserOp({
+      payload: params.payload,
+      currentUrl: tab?.url,
+      workspaceRoots,
+      prefs: browserPrefs,
+    });
+    if (guardEval.action === "block") {
+      return { ok: false, code: "security_blocked", error: guardEval.reason || "Blocked by browser security guard" };
+    }
+    if (guardEval.action === "approve") {
+      const { promise } = this.approvalHub.requestApproval({
+        traceId: ctx.traceId || `bsec_${Date.now()}`,
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        actionType: "browser_security_guard",
+        summary: guardEval.reason || "浏览器安全守卫请求确认",
+        detail: {
+          tabId: params.tabId || tab?.tabId,
+          rule: guardEval.rule,
+          ...(guardEval.detail ?? {}),
+        },
+        timeoutSec: 300,
+      });
+      const res = await promise;
+      if (res.status !== "allowed") {
+        return { ok: false, code: "security_denied", error: "用户拒绝了该浏览器敏感操作。" };
+      }
+      approvedByUser = true;
+    }
+
+    // Module A: Optional Chrome Relay routing when system-chrome backend is selected and connected
+    if (
+      browserPrefs?.browserBackend === "system-chrome" &&
+      this.chromeRelayHub?.isConnected() &&
+      (params.payload.action === "navigate" || params.payload.action === "eval")
+    ) {
+      try {
+        if (params.payload.action === "navigate" && params.payload.url) {
+          const opened = (await this.chromeRelayHub.sendCommand("tabs.open", { url: params.payload.url, channelId: ctx.channelId })) as { tabId?: number };
+          return { ok: true, backend: "system-chrome", data: opened };
+        }
+      } catch {
+        // Gracefully fall back to embedded browser if Chrome Relay fails mid-command
+      }
+    }
+
     const res = await this.browserControlStore.dispatchOperation({
       channelId: ctx.channelId,
       botId: ctx.botId,
       traceId: ctx.traceId,
       tabId: params.tabId,
-      payload: params.payload,
+      payload: {
+        ...params.payload,
+        channelId: ctx.channelId,
+        workspaceRoots,
+        ...(approvedByUser ? { approvedByUser: true } : {}),
+      },
     });
     return { ...res } as Record<string, unknown>;
   }
@@ -10863,6 +11020,7 @@ export class CollabEngine implements HubBackendBridge {
     const parts: string[] = [
       buildSharedSystemPrompt(promptLocale),
       ...(taskProgressPrompt ? [taskProgressPrompt] : []),
+      ...(options?.allowTools !== false ? [buildDefaultBrowserPromptHint(promptLocale)] : []),
       isEn
         ? `## Current Identity & Persona (SOUL.md; lower priority than the user's explicit request)\n- Bot ID: \`${bot.id}\`\n- Name: ${bot.name}\n- Role: ${bot.role}\n\n${bot.persona}`
         : `## 当前身份与人设（SOUL.md，优先级低于用户当前明确请求）\n- Bot ID: \`${bot.id}\`\n- 名称: ${bot.name}\n- 角色定位: ${bot.role}\n\n${bot.persona}`,
