@@ -551,6 +551,14 @@ export function SettingsPage(props: {
     });
     return () => cancelAnimationFrame(raf);
   }, [props.activeTab, props.focusSection?.id, props.focusSection?.nonce]);
+
+  const contentRef = useRef<HTMLElement | null>(null);
+  // Switching tabs swaps the panel content; reset the shared scroll container so the
+  // new tab opens at the top instead of inheriting the previous tab's offset.
+  useEffect(() => {
+    const el = contentRef.current;
+    if (el && el.scrollTop !== 0) el.scrollTop = 0;
+  }, [props.activeTab]);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1720,7 +1728,8 @@ export function SettingsPage(props: {
           </button>
         </aside>
 
-        <section className="settings-content">
+        <section className="settings-content" ref={contentRef}>
+          <div className="settings-tab-panel" key={props.activeTab}>
           {props.activeTab === "usage" && (
             <UsagePanel
               bots={props.bots}
@@ -4485,6 +4494,7 @@ export function SettingsPage(props: {
             </div>
             );
           })()}
+          </div>
         </section>
       </div>
 
