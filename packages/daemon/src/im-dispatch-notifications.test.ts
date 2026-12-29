@@ -92,6 +92,245 @@ describe("IM dispatch notifications", () => {
     });
   }
 
+  function denyDispatch(condition = "true") {
+    return daemon.userHooksRunner.createHook({
+      scope: "global", actor: "test",
+      rule: { event: "dispatch.before", command: process.execPath, args: ["-e",
+        `const input = JSON.parse(require('node:fs').readFileSync(0));
+         if (${condition}) { console.error('probe offline'); process.exitCode = 17; }`] },
+    });
+  }
+
+  it("blocks Antigravity before session creation and lets the script allow a different runtime", async () => {
+    const bot = seedBot("guarded", "Guarded", true);
+    const agy = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "antigravity", model: "agy-fixture" });
+    const codex = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const hook = denyDispatch('input.payload.runtimeType === "antigravity" && input.payload.model === "agy-fixture"');
+    const createSession = mockRuntime(async function* () {
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "ok" };
+    });
+    const turn = (channel: typeof agy) => daemon.collabEngine.runBotTurn({
+      botId: bot.id, channel, traceId: channel.id, hopDepth: 0, prompt: "private prompt", parentMessageId: null,
+    });
+    const denied = await turn(agy);
+    expect(denied.message).toMatchObject({ status: "error", error: { code: "hooks.dispatchBlocked", params: { hookId: hook.id } } });
+    expect(denied.finalText).toContain("probe offline");
+    expect(createSession).not.toHaveBeenCalled();
+    expect(daemon.collabEngine.listMessages(agy.id)).toEqual([denied.message]);
+    await expect(turn(codex)).resolves.toMatchObject({ message: { status: "done" }, finalText: "ok" });
+    expect(createSession).toHaveBeenCalledExactlyOnceWith("codex-app", expect.objectContaining({ channelId: codex.id }));
+    expect(daemon.userHooksRunner.getLog()).toMatchObject([{ ok: true, exitCode: 0 }, { ok: false, exitCode: 17 }]);
+  });
+
+  it.each([false, true])("returns and settles a denied send_to_bot (waitReply=%s)", async (waitReply) => {
+    const { group, ctx, task, master } = seedGroup();
+    const send = bind("telegram", master.id, group.id);
+    denyDispatch('input.payload.kind === "send_to_bot" && !!input.payload.dispatchId');
+    const createSession = mockRuntime(async function* () {
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "unexpected" };
+    });
+    const result = await daemon.collabEngine.sendToBot(ctx, { ...task, waitReply, notifyOnComplete: !waitReply });
+    expect(result).toMatchObject({ status: "error", error: expect.stringContaining("probe offline") });
+    const db = openDaemonDatabase(dbPath);
+    try {
+      const row = db.prepare("SELECT terminal_json, callback_status FROM bot_dispatches WHERE id = ?")
+        .get(String(result.dispatch_id));
+      expect(row).toMatchObject({ callback_status: "off" });
+      expect(JSON.parse(String(row?.terminal_json))).toMatchObject({ kind: "failed", status: "error" });
+    } finally {
+      db.close();
+    }
+    expect(daemon.collabEngine.listMessages(group.id).map(m => m.status)).toEqual(["error"]);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(send.mock.calls[0][1]).toContain("任务失败");
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("records a rejected project dispatch in the project session and the originating group", async () => {
+    const repo = path.join(temp, "guarded-project");
+    fs.mkdirSync(repo);
+    const response = await fetch(`${daemon.baseUrl}/api/v1/projects`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ root: repo }),
+    });
+    expect(response.ok).toBe(true);
+    const { project } = await response.json() as { project: ProjectRecord };
+    const { group, ctx, task } = seedGroup(project.id);
+    denyDispatch(`input.payload.projectId === ${JSON.stringify(project.id)} && input.payload.channelType === "dm"`);
+    const createSession = vi.spyOn(daemon.runtimeManager, "createSession");
+    const result = await daemon.collabEngine.sendToBot(ctx, { ...task });
+    expect(result).toMatchObject({ status: "error", target_channel_id: expect.any(String), error: expect.stringContaining("probe offline") });
+    expect(daemon.collabEngine.listMessages(String(result.target_channel_id))).toMatchObject([{ status: "error" }]);
+    expect(daemon.collabEngine.listMessages(group.id)).toMatchObject([{
+      status: "error", blocks: [{ type: "bot_dispatch", kind: "failed", status: "error" }],
+    }]);
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("settles a denied callback without retrying the parent turn", async () => {
+    const { group, ctx, task } = seedGroup();
+    denyDispatch('input.payload.kind === "turn"');
+    const createSession = mockRuntime(async function* () {
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "worker result" };
+    });
+    const { dispatch_id } = await daemon.collabEngine.sendToBot(ctx, { ...task, notifyOnComplete: true });
+    const db = openDaemonDatabase(dbPath);
+    try {
+      const callback = () => db.prepare("SELECT callback_status, callback_attempts FROM bot_dispatches WHERE id = ?")
+        .get(String(dispatch_id));
+      await vi.waitFor(() => expect(callback()).toMatchObject({ callback_status: "off", callback_attempts: 1 }), { timeout: 5000 });
+      expect(daemon.collabEngine.listMessages(group.id)).toContainEqual(
+        expect.objectContaining({ error: expect.objectContaining({ code: "hooks.dispatchBlocked" }) }),
+      );
+      expect(daemon.userHooksRunner.getLog().map(entry => entry.ok)).toEqual([false, true]);
+      expect(createSession).toHaveBeenCalledOnce();
+
+      await stop();
+      daemon = await start();
+      expect(callback()).toMatchObject({ callback_status: "off", callback_attempts: 1 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("cancels an inline dispatch while its hook is still running", async () => {
+    const { group, ctx, task, master } = seedGroup();
+    const send = bind("telegram", master.id, group.id);
+    const engine = daemon.collabEngine;
+    const marker = path.join(temp, "hook-running");
+    daemon.userHooksRunner.createHook({
+      scope: "global", actor: "test",
+      rule: { event: "dispatch.before", command: process.execPath, args: ["-e",
+        "require('node:fs').writeFileSync(process.argv[1], 'started'); setInterval(() => {}, 1000);", marker] },
+    });
+    const createSession = vi.spyOn(daemon.runtimeManager, "createSession");
+    const dispatch = engine.sendToBot(ctx, { ...task, notifyOnComplete: true });
+    const db = openDaemonDatabase(dbPath);
+    try {
+      await vi.waitFor(() => expect(fs.existsSync(marker)).toBe(true), { timeout: 5000 });
+      const row = db.prepare("SELECT id FROM bot_dispatches WHERE channel_id = ?").get(group.id);
+      expect(await engine.cancelGroupDispatch(group.id, String(row?.id))).toEqual({ cancelled: true });
+      await expect(dispatch).resolves.toMatchObject({ status: "cancelled" });
+      expect(db.prepare("SELECT callback_status FROM bot_dispatches WHERE id = ?").get(row?.id as string))
+        .toMatchObject({ callback_status: "off" });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      expect(send.mock.calls[0][1]).toContain("任务已取消");
+      expect(createSession).not.toHaveBeenCalled();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("settles a denied subsession report without queuing another parent turn", async () => {
+    const bot = seedBot("coordinator", "Coordinator", true);
+    const primary = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    denyDispatch('input.payload.kind === "turn"');
+    const createSession = mockRuntime(async function* () {
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "child result" };
+    });
+    const { task_id } = await daemon.collabEngine.dispatchSubsession({
+      botId: bot.id, channelId: primary.id, traceId: "tr_report", hopDepth: 0,
+    }, {
+      title: "Report after finish", task: "Proceed", runtimeType: "codex-app",
+      waitResult: false, notifyOnComplete: true, timeoutSec: 30,
+    });
+    const db = openDaemonDatabase(dbPath);
+    try {
+      const delivery = () => db.prepare("SELECT state, delivery FROM subsession_tasks WHERE id = ?").get(String(task_id));
+      await vi.waitFor(() => expect(delivery()).toMatchObject({ state: "done", delivery: "failed" }), { timeout: 5000 });
+      expect(daemon.userHooksRunner.getLog().map(entry => entry.ok)).toEqual([false, true]);
+      expect(createSession).toHaveBeenCalledOnce();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("blocks async subsessions at the HTTP entry point and preserves a reused session's configuration", async () => {
+    const bot = seedBot("coordinator", "Coordinator", true);
+    const primary = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const child = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app", parentSessionId: primary.id, model: "original" });
+    const send = bind("telegram", bot.id, primary.id);
+    denyDispatch('input.payload.kind === "dispatch_subsession" && !!input.payload.subsessionTaskId && input.payload.runtimeType === "antigravity"');
+    const createSession = vi.spyOn(daemon.runtimeManager, "createSession");
+    const checkHealth = vi.spyOn(daemon.runtimeManager, "checkHealth");
+    const token = daemon.tokenRegistry.issue({ botId: bot.id, channelId: primary.id, traceId: "tr_denied", hopDepth: 0 });
+    const response = await fetch(`${daemon.baseUrl}/api/v1/channels/${primary.id}/dispatch-subsession`, {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ title: "Blocked task", task: "Private instructions", runtimeType: "antigravity", sessionId: child.id }),
+    });
+    expect(response.status).toBe(403);
+    const result = await response.json();
+    expect(result).toMatchObject({ status: "error", session_id: child.id, error: expect.stringContaining("probe offline") });
+    expect(daemon.collabEngine.getChannel(child.id)?.session).toMatchObject({ runtimeType: "codex-app", model: "original" });
+    const db = openDaemonDatabase(dbPath);
+    try {
+      expect(db.prepare("SELECT state, delivery FROM subsession_tasks WHERE id = ?").get(result.task_id))
+        .toMatchObject({ state: "error", delivery: "off" });
+    } finally {
+      db.close();
+    }
+    expect(daemon.collabEngine.listMessages(child.id).map(m => m.status)).toEqual(["error"]);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(send.mock.calls[0][1]).toContain("任务失败");
+    expect(createSession).not.toHaveBeenCalled();
+    expect(checkHealth).not.toHaveBeenCalled();
+    daemon.userHooksRunner.saveGlobalRules([]);
+    const allowed = mockRuntime(async function* () {
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "after allow" };
+    });
+    await expect(daemon.collabEngine.dispatchSubsession({
+      botId: bot.id, channelId: primary.id, traceId: "tr_allowed", hopDepth: 0,
+    }, {
+      title: "Allowed task", task: "Proceed", runtimeType: "antigravity", sessionId: child.id,
+      waitResult: true, notifyOnComplete: false, timeoutSec: 30,
+    })).resolves.toMatchObject({ status: "completed", reply_text: "after allow" });
+    expect(allowed).toHaveBeenCalledExactlyOnceWith("antigravity", expect.objectContaining({ channelId: child.id }));
+    expect(daemon.collabEngine.getChannel(child.id)?.session?.runtimeType).toBe("antigravity");
+  });
+
+  it("guards inline revisions and automation turns and releases the channel when denied", async () => {
+    const bot = seedBot("guarded", "Guarded", true);
+    const channel = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "antigravity" });
+    const createSession = mockRuntime(async function* () {
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "Original answer" };
+    });
+    const original = await daemon.collabEngine.runBotTurn({
+      botId: bot.id, channel, traceId: "tr_original", hopDepth: 0, prompt: "Original question", parentMessageId: null,
+    });
+    createSession.mockClear();
+    denyDispatch('["revision", "automation"].includes(input.payload.kind)');
+    await expect(daemon.collabEngine.reviseMessage(channel.id, original.message.id, {
+      selectedText: "Original", instruction: "Explain", prefixContext: "", suffixContext: " answer",
+    })).rejects.toThrow("probe offline");
+    const automation = daemon.automationEngine.createAutomation({
+      name: "Guarded auto", botId: bot.id, channelId: channel.id, prompt: "Run scheduled task",
+      triggerType: "interval", intervalSec: 3600, sessionStrategy: "reuse_channel",
+    });
+    await expect(daemon.collabEngine.runAutomation(automation))
+      .resolves.toMatchObject({ status: "error", summary: expect.stringContaining("probe offline") });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(daemon.collabEngine.getChannel(channel.id)?.session?.busy).toBe(false);
+  });
+
+  it("shows a denied side-chat turn and preserves the user's question", async () => {
+    const bot = seedBot("side", "Side chat", true);
+    const engine = daemon.collabEngine;
+    const channel = engine.createBotSession(bot.id, { runtimeType: "claude-sdk" }, { workspaceRoot: temp });
+    const createSession = mockRuntime(async function* () {
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "Source answer" };
+    });
+    const source = await engine.runBotTurn({
+      botId: bot.id, channel, traceId: "tr_source", hopDepth: 0, prompt: "Source question", parentMessageId: null,
+    });
+    createSession.mockClear();
+    const hook = denyDispatch(`input.payload.kind === "tool_free" && input.payload.channelId === ${JSON.stringify(channel.id)}`);
+    const chat = engine.openSideChat(channel.id, temp, source.message.id);
+    engine.sideChats.ask(channel.id, chat.id, "Follow-up question", chat.revision, id => engine.sideChatRuntime(channel, id));
+    const blocked = await engine.sideChats.wait(channel.id, chat.id);
+    expect(blocked).toMatchObject({ draft: "Follow-up question", turns: [{ status: "error", error: expect.stringContaining(hook.id) }] });
+    expect(blocked.turns[0].error).toContain("probe offline");
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
   it("sends a project worker's marked result to both origin bindings even when the coordinator replies NO_REPLY", async () => {
     const repo = path.join(temp, "project");
     fs.mkdirSync(repo);
@@ -121,9 +360,9 @@ describe("IM dispatch notifications", () => {
     expect(feishu.mock.calls[0]).toEqual(["feishu-chat", "已派发给 Reviewer · Review changes"]);
     const [heading, detail] = feishu.mock.calls[1][1].split("\n\n");
     expect(heading).toBe("任务完成 · Reviewer · Review changes");
-    expect(Array.from(detail)).toHaveLength(1200);
+    expect(Array.from(detail).length).toBeGreaterThan(1200);
     expect(detail).toMatch(/^检查通过/);
-    expect(detail).toMatch(/…$/);
+    expect(detail).not.toMatch(/…$/);
     expect(detail).not.toContain("ghp_");
     expect(telegram.mock.calls[1].slice(0, 2)).toEqual(["telegram-chat", feishu.mock.calls[1][1]]);
   });
@@ -153,8 +392,10 @@ describe("IM dispatch notifications", () => {
     await daemon.collabEngine.runBotTurn({
       botId: master.id, channel: group, traceId: "tr_chat", hopDepth: 0, prompt: "Hello", parentMessageId: null,
     });
-    expect(send.mock.calls.map(([, text]) => text)).toHaveLength(3);
-    expect(send.mock.calls[2][1]).toBe("Ordinary reply");
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(4));
+    expect(send.mock.calls.slice(2).map(([, body]) => body)).toEqual(expect.arrayContaining([
+      expect.stringContaining("Task completed"), "Ordinary reply",
+    ]));
   });
 
   it("never forwards the internal NO_REPLY sentinel and stays independent from notifyOnBotReply", async () => {
@@ -171,6 +412,27 @@ describe("IM dispatch notifications", () => {
       "已派发给 Reviewer · Review changes",
       "任务完成 · Reviewer · Review changes",
     ]);
+  });
+
+  it("mirrors terminal errors and cancellations while dropping silent and delegated turns", async () => {
+    const { master, group } = seedGroup();
+    daemon.settingsStore.updateSettings({ uiLocale: "en-US", imGateways: { notifyOnBotReply: false } });
+    const send = bind("telegram", master.id, group.id);
+    daemon.collabEngine["eventBus"].emit(group.id, "tr_err", {
+      type: "message.done", messageId: "msg_failed", status: "error", finalContent: "  partial reply\n",
+    });
+    daemon.collabEngine["eventBus"].emit(group.id, "tr_cancel", {
+      type: "message.done", messageId: "msg_cancelled", status: "cancelled",
+    });
+    daemon.collabEngine["eventBus"].emit(group.id, "tr_silent", {
+      type: "message.done", messageId: "msg_silent", status: "error", finalContent: "  NO_REPLY  ",
+    });
+    daemon.collabEngine["eventBus"].emit(group.id, "tr_worker", {
+      type: "message.done", messageId: "msg_worker", status: "cancelled", dispatchId: "dsp_worker", finalContent: "worker copy",
+    });
+    await vi.waitFor(() => expect(send.mock.calls.map(([, body]) => body)).toEqual([
+      "  partial reply\n", "The reply was cancelled.",
+    ]));
   });
 
   it("skips an unbound origin even if another channel is bound", async () => {
@@ -299,7 +561,7 @@ describe("IM dispatch notifications", () => {
     await vi.waitFor(() => {
       const db = openDaemonDatabase(dbPath);
       try {
-        expect(db.prepare("SELECT COUNT(*) AS count FROM im_dispatch_outbox").get()?.count).toBe(0);
+        expect(db.prepare("SELECT COUNT(*) AS count FROM im_outbox WHERE kind = 'dispatch'").get()?.count).toBe(0);
       } finally {
         db.close();
       }
@@ -343,7 +605,7 @@ describe("IM dispatch notifications", () => {
     expect(feishu).toHaveBeenCalledTimes(1);
     const db = openDaemonDatabase(dbPath);
     try {
-      const rows = db.prepare("SELECT body, attempts FROM im_dispatch_outbox WHERE dispatch_id = ?").all(String(dispatch_id));
+      const rows = db.prepare("SELECT json_extract(payload_json, '$.text') AS body, attempts FROM im_outbox WHERE ref_id = ?").all(`dispatch:${dispatch_id}:result`);
       expect(rows).toHaveLength(2);
       expect(rows.every(({ body, attempts }) => String(body).includes("Result during shutdown") && attempts === 0)).toBe(true);
       expect(db.prepare("SELECT terminal_json FROM bot_dispatches WHERE id = ?").get(String(dispatch_id))?.terminal_json)

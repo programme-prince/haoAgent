@@ -1246,6 +1246,88 @@ describe("DSH context window inference and usage calibration", () => {
     expect(byId.get('["deepseek-official","custom-declared"]')).toBe(512_000);
   });
 
+  it("reconciles generic 200K ACP catalog and usage_update windows for DeepSeek V4/Flash", async () => {
+    const parsed = parseAcpConfigOptions(
+      [
+        {
+          id: "model",
+          category: "model",
+          currentValue: "deepseekv4.1flash",
+          options: [
+            { value: "deepseekv4.1flash", name: "DeepSeek V4.1 Flash", contextWindow: 200_000 },
+            { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", contextWindow: 200_000 },
+          ],
+        },
+      ],
+      "dsh"
+    );
+    const byId = new Map(parsed.models.map((m) => [m.id, m.contextWindow]));
+    expect(byId.get("deepseekv4.1flash")).toBe(1_000_000);
+    expect(byId.get("claude-sonnet-4-6")).toBe(200_000);
+
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-cal-200k", configOptions: sampleConfigOptions(FLASH_OFFICIAL) };
+      }
+      if (method === "session/prompt") {
+        rpc.getNotification()?.("session/update", {
+          sessionId: "sid-cal-200k",
+          update: { sessionUpdate: "usage_update", used: 12_345, size: 200_000 },
+        });
+        return { stopReason: "end_turn" };
+      }
+      return {};
+    });
+
+    const adapter = new DshAdapter();
+    const session = await adapter.createSession(startOptions());
+    await collectEvents(session as AcpRuntimeSession, "ping");
+    expect(await adapter.readContextUsage({ externalSessionId: "sid-cal-200k", cwd: startOptions().cwd })).toEqual({
+      tokens: 12_345,
+      window: 1_000_000,
+      lastCompaction: null,
+    });
+    expect(getCachedDshModels().find((m) => m.id === FLASH_OFFICIAL)?.contextWindow).toBe(1_000_000);
+
+    // Explicit non-default catalog window (512K) beats a stale generic 200K usage_update.
+    const rpc2 = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") {
+        return {
+          sessionId: "sid-cal-512k",
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              currentValue: FLASH_OFFICIAL,
+              options: [{ value: FLASH_OFFICIAL, name: "DeepSeek-V4.1-Flash", contextWindow: 512_000 }],
+            },
+          ],
+        };
+      }
+      if (method === "session/prompt") {
+        rpc2.getNotification()?.("session/update", {
+          sessionId: "sid-cal-512k",
+          update: { sessionUpdate: "usage_update", used: 10_000, size: 200_000 },
+        });
+        return { stopReason: "end_turn" };
+      }
+      return {};
+    });
+    const session2 = await adapter.createSession(startOptions());
+    await collectEvents(session2 as AcpRuntimeSession, "ping");
+    expect(await adapter.readContextUsage({ externalSessionId: "sid-cal-512k", cwd: startOptions().cwd })).toEqual({
+      tokens: 10_000,
+      window: 512_000,
+      lastCompaction: null,
+    });
+  });
+
   it("calibrates cached DSH model contextWindow when usage_update reports a live window", async () => {
     const rpc = installRpcMock((method) => {
       if (method === "initialize") {
@@ -1269,5 +1351,104 @@ describe("DSH context window inference and usage calibration", () => {
     await collectEvents(session as AcpRuntimeSession, "ping");
     const cached = getCachedDshModels().find((m) => m.id === FLASH_OFFICIAL);
     expect(cached?.contextWindow).toBe(2_000_000);
+  });
+
+  it("extracts deduplicated plan_update from ACP plan entries and todo_write tool calls", async () => {
+    let turn = 0;
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-plan", configOptions: sampleConfigOptions() };
+      }
+      if (method === "session/prompt") {
+        turn++;
+        const notify = (update: Record<string, unknown>) =>
+          rpc.getNotification()?.("session/update", { sessionId: "sid-plan", update });
+        if (turn === 1) {
+          notify({
+            sessionUpdate: "tool_call",
+            toolCallId: "todo-1",
+            name: "todo_write",
+            title: "Updating task list",
+            status: "running",
+            rawInput: {
+              todos: [
+                { content: "  Inspect repo ", status: "completed" },
+                { content: "Run checks", status: "in_progress" },
+              ],
+            },
+          });
+          // Duplicate completion snapshot should not emit a second plan_update.
+          notify({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "todo-1",
+            status: "completed",
+          });
+          // Malformed non-empty plan entries must not clear the active plan.
+          notify({
+            sessionUpdate: "plan",
+            entries: [null, { content: "   ", status: "pending" }],
+          });
+          // Native ACP plan update replaces steps.
+          notify({
+            sessionUpdate: "plan",
+            entries: [
+              { content: "Inspect repo", status: "completed" },
+              { content: "Run checks", status: "completed" },
+            ],
+          });
+          // Failed empty clear must not wipe the plan; successful clear does.
+          notify({
+            sessionUpdate: "tool_call",
+            toolCallId: "todo-clear-fail",
+            name: "todo_write",
+            status: "failed",
+            rawInput: { todos: [] },
+          });
+          notify({
+            sessionUpdate: "tool_call",
+            toolCallId: "todo-clear-ok",
+            name: "todo_write",
+            status: "running",
+            rawInput: { todos: [] },
+          });
+          notify({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "todo-clear-ok",
+            status: "completed",
+          });
+        } else {
+          // Dedup state resets across turns so an identical plan still surfaces.
+          notify({
+            sessionUpdate: "plan",
+            entries: [{ content: "Follow-up step", status: "in_progress" }],
+          });
+        }
+        return { stopReason: "end_turn" };
+      }
+      return {};
+    });
+
+    const adapter = new DshAdapter();
+    const session = (await adapter.createSession(startOptions())) as AcpRuntimeSession;
+    const firstTurn = await collectEvents(session, "plan");
+    expect(firstTurn.filter((e) => e.type === "plan_update").map((e) => e.steps)).toEqual([
+      [
+        { title: "Inspect repo", status: "completed" },
+        { title: "Run checks", status: "in_progress" },
+      ],
+      [
+        { title: "Inspect repo", status: "completed" },
+        { title: "Run checks", status: "completed" },
+      ],
+      [],
+    ]);
+    const secondTurn = await collectEvents(session, "next");
+    expect(secondTurn.filter((e) => e.type === "plan_update").map((e) => e.steps)).toEqual([
+      [{ title: "Follow-up step", status: "in_progress" }],
+    ]);
+    await session.close();
   });
 });

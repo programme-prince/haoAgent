@@ -48,6 +48,7 @@ export const DESKTOP_STRINGS = {
     "dialog.chooseProjectFailed": "无法选择项目目录",
     "dialog.addProjectTitle": "添加项目",
     "dialog.pickSshKeyTitle": "选择 SSH 私钥文件",
+    "dialog.saveRemoteFileTitle": "保存远程文件到本地",
 
     // Remote desktop control
     "control.windowUnavailable": "桌面主窗口当前不可用，无法刷新界面。",
@@ -224,6 +225,7 @@ export const DESKTOP_STRINGS = {
     "dialog.chooseProjectFailed": "Unable to choose project directory",
     "dialog.addProjectTitle": "Add project",
     "dialog.pickSshKeyTitle": "Select SSH private key file",
+    "dialog.saveRemoteFileTitle": "Save Remote File",
 
     // Remote desktop control
     "control.windowUnavailable": "Desktop main window is currently unavailable and cannot be reloaded.",

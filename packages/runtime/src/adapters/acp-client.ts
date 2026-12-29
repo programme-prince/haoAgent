@@ -1,9 +1,13 @@
 import crypto from "node:crypto";
 import { count, tokenUsage } from "../usage.js";
 import { classifyApprovalActionType } from "../shared/approval.js";
+import { extractTodoPlanSteps, type PlanStep } from "../shared/plan-extract.js";
 import { truncateToolPreview } from "../preview.js";
 import {
+  inferModelContextWindow,
   normalizeReasoningEffort,
+  reconcileContextWindow,
+  resolveContextWindow,
   type AcpHistorySessionSummary,
   type ReasoningEffort,
   type RuntimeContextUsage,
@@ -61,25 +65,7 @@ export function parsePositiveContextWindow(raw: Record<string, unknown>): number
 }
 
 export function inferDshModelContextWindow(rawModelId: string, label?: string): number | undefined {
-  const unwrapped = dshUsageModel(rawModelId) ?? rawModelId;
-  const combined = `${unwrapped} ${label ?? ""}`.toLowerCase();
-  if (combined.includes("[1m]") || /\b1m\b/.test(combined)) return 1_000_000;
-  const explicitK = combined.match(/\[(\d+)k\]/i) ?? combined.match(/\b(\d{2,4})k\b/i);
-  if (explicitK) {
-    const parsed = Number(explicitK[1]) * 1_000;
-    if (Number.isFinite(parsed) && parsed >= 16_000) return parsed;
-  }
-  if (
-    /^deepseek-(?:v4(?:\.\d+)?(?:-[a-z0-9-]+)?|flash)$/i.test(unwrapped.trim()) ||
-    /\bdeepseek[-_\s]?v4(?:\.\d+)?/i.test(combined) ||
-    /\bdeepseek-flash\b/i.test(combined)
-  ) {
-    return 1_000_000;
-  }
-  if (/\bdeepseek-(?:v2(?:\.\d+)?|v3(?:\.\d+)?|r1|chat|reasoner)\b/i.test(combined)) {
-    return 128_000;
-  }
-  return undefined;
+  return inferModelContextWindow(rawModelId, label) ?? undefined;
 }
 
 export interface AcpConfigOption {
@@ -192,8 +178,11 @@ export function parseAcpConfigOptions(input: unknown, runtimeType?: string): Acp
     if (modelSeen.has(item.value)) continue;
     modelSeen.add(item.value);
     const contextWindow =
-      item.contextWindow ??
-      (runtimeType === "dsh" ? inferDshModelContextWindow(item.value, item.name) : undefined);
+      item.contextWindow !== undefined
+        ? (reconcileContextWindow(item.contextWindow, item.value, item.name) ?? undefined)
+        : runtimeType === "dsh"
+          ? inferDshModelContextWindow(item.value, item.name)
+          : undefined;
     models.push({
       id: item.value,
       label: item.name?.trim() || item.value,
@@ -596,6 +585,8 @@ export class AcpRuntimeSession implements RuntimeSession {
     string,
     (decision: { decision: "allow" | "deny"; reason?: string }) => void
   >();
+  private readonly toolCalls = new Map<string, { toolName: string; candidateNames: string[]; args: Record<string, unknown> }>();
+  private lastPlanJson = "";
 
   constructor(
     private readonly options: StartSessionOptions,
@@ -644,24 +635,55 @@ export class AcpRuntimeSession implements RuntimeSession {
               : rawStatus === "pending"
                 ? "pending"
                 : "running";
+        const callId = String(update.toolCallId || update.id || crypto.randomBytes(4).toString("hex"));
+        const prev = this.toolCalls.get(callId);
+        const toolName = String(update.title || update.name || prev?.toolName || "tool");
+        const candidateNames = Array.from(
+          new Set(
+            [
+              typeof update.name === "string" ? update.name.trim() : "",
+              typeof update.title === "string" ? update.title.trim() : "",
+              ...(prev?.candidateNames ?? []),
+            ].filter(Boolean)
+          )
+        );
+        const rawInput =
+          update.rawInput && typeof update.rawInput === "object" && !Array.isArray(update.rawInput)
+            ? (update.rawInput as Record<string, unknown>)
+            : undefined;
+        const args = rawInput && Object.keys(rawInput).length > 0 ? rawInput : prev?.args ?? {};
+        this.toolCalls.set(callId, { toolName, candidateNames, args });
         this.activeQueue.push({
           type: "tool_call",
           toolCall: {
-            callId: String(update.toolCallId || update.id || crypto.randomBytes(4).toString("hex")),
-            toolName: String(update.title || update.name || "tool"),
-            args: (update.rawInput as Record<string, unknown>) ?? {},
+            callId,
+            toolName,
+            args: rawInput ?? {},
             status,
             resultPreview: summarizeToolResult(update),
           },
         });
+        if (status !== "error") {
+          for (const candidate of candidateNames) {
+            const steps = extractTodoPlanSteps(candidate, args);
+            if (steps) {
+              if (status === "completed" || steps.length > 0) {
+                this.emitPlanUpdate(steps);
+              }
+              break;
+            }
+          }
+        }
       } else if (kind === "plan" && Array.isArray(update.entries)) {
-        this.activeQueue.push({
-          type: "plan_update",
-          steps: (update.entries as Array<Record<string, unknown>>).map((e) => ({
-            title: String(e.content || e.title || ""),
-            status: String(e.status || "pending"),
-          })),
+        const steps = (update.entries as unknown[]).flatMap((raw) => {
+          if (!raw || typeof raw !== "object") return [];
+          const e = raw as Record<string, unknown>;
+          const title = String(e.content || e.title || "").trim();
+          return title ? [{ title, status: String(e.status || "pending") }] : [];
         });
+        if (update.entries.length === 0 || steps.length > 0) {
+          this.emitPlanUpdate(steps);
+        }
       } else if (kind === "usage_update" || kind === "context_usage") {
         // ACP reports occupied context and capacity here. Billing comes from prompt usage.
         const tokens = count(update.used);
@@ -675,7 +697,22 @@ export class AcpRuntimeSession implements RuntimeSession {
               : sessionId;
         if (sessionId && eventSessionId === sessionId && tokens !== undefined && window) {
           const activeModelId = this.configState?.currentModel ?? this.options.runtimeConfig.model;
-          this.policy.onContextUsage?.(sessionId, { tokens, window, lastCompaction: null }, activeModelId);
+          const activeModel = activeModelId
+            ? this.configState?.models.find((m) => m.id === activeModelId)
+            : undefined;
+          const reconciledWindow =
+            resolveContextWindow({
+              modelId: activeModelId,
+              modelLabel: activeModel?.label,
+              runtimeType: this.policy.runtimeType,
+              reportedWindow: window,
+              catalogWindow: activeModel?.contextWindow,
+            }) ?? window;
+          this.policy.onContextUsage?.(
+            sessionId,
+            { tokens, window: reconciledWindow, lastCompaction: null },
+            activeModelId
+          );
         }
         if (process.env.HAOAGENT_DEBUG_ACP_USAGE === "1") {
           console.debug(`[${this.policy.runtimeType}] context usage update`, update);
@@ -804,10 +841,20 @@ export class AcpRuntimeSession implements RuntimeSession {
     }
   }
 
+  private emitPlanUpdate(steps: PlanStep[]): void {
+    if (!this.activeQueue) return;
+    const planJson = JSON.stringify(steps);
+    if (planJson === this.lastPlanJson) return;
+    this.lastPlanJson = planJson;
+    this.activeQueue.push({ type: "plan_update", steps });
+  }
+
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
     const queue = new AsyncEventQueue<RuntimeEvent>();
     this.activeQueue = queue;
     this.accumulatedText = "";
+    this.toolCalls.clear();
+    this.lastPlanJson = "";
 
     if (this.externalSessionId) {
       queue.push({ type: "session_ready", externalSessionId: this.externalSessionId });

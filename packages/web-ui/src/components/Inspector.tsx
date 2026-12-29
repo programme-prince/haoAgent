@@ -16,7 +16,7 @@ import {
   type SystemInfoResponse,
   type WorkItemRecord,
 } from "@haoagent/shared";
-import { api, ApiError, type FileTreeAction, type FileTreeBatchAction, type FileTreeBatchResult, type FileTreeMoveConflictStrategy, type FileTreeScope } from "../api.js";
+import { api, ApiError, downloadRemoteFileBridge, getChannelFileDownloadUrl, type FileTreeAction, type FileTreeBatchAction, type FileTreeBatchResult, type FileTreeMoveConflictStrategy, type FileTreeScope } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
 import {
   FILE_TREE_DRAG_MIME,
@@ -854,6 +854,28 @@ export function Inspector(props: {
     return fileDirPath.replace(/[\\/]+$/, "") + separator + relativePath.replaceAll("/", separator);
   };
   const revealFile = (window as Window & { __HAOAGENT_REVEAL_FILE__?: (file: string) => Promise<void> }).__HAOAGENT_REVEAL_FILE__;
+  // Remote-tree only: the desktop main process streams the file behind its own
+  // capability token, so a plain browser window has no bridge and no menu item.
+  const isRemoteTree = Boolean(currentFiles &&
+    (("remote" in currentFiles && currentFiles.remote) || ("hostId" in currentFiles && currentFiles.hostId)));
+  const downloadBridge = isRemoteTree ? downloadRemoteFileBridge() : undefined;
+  const downloadRemoteFile = downloadBridge && props.activeChannel ? async (node: BotFileNode) => {
+    try {
+      const result = await downloadBridge({
+        url: getChannelFileDownloadUrl(props.activeChannel!.id, node.path),
+        defaultName: node.name,
+      });
+      if (!result.saved) {
+        if (!result.canceled) props.onToast(t("inspector.downloadFailed"));
+        return;
+      }
+      props.onToast(t("inspector.downloadedTo", { name: node.name }));
+    } catch (error) {
+      props.onToast(error instanceof Error && error.message
+        ? t("inspector.downloadFailedWithReason", { reason: error.message })
+        : t("inspector.downloadFailed"));
+    }
+  } : undefined;
   const fileActionScope = (): FileTreeScope => projectView
     ? { kind: "channels", id: props.activeChannel!.id, workspace: true }
     : groupFileChannel
@@ -1873,11 +1895,33 @@ export function Inspector(props: {
                 onToast={props.onToast}
               />
 
-              <GroupDigestPanel
-                channelId={props.activeChannel.id}
-                onToast={props.onToast}
-                onJumpToMessage={props.onJumpToMessage}
-              />
+              {(() => {
+                const masterBot = botMap.get(
+                  props.activeChannel.masterBotId ?? props.activeChannel.memberBotIds[0] ?? ""
+                );
+                const masterRuntimeType = masterBot?.runtimeType;
+                const sessionMatchesRuntime =
+                  !props.activeChannel.session?.runtimeType ||
+                  !masterRuntimeType ||
+                  props.activeChannel.session.runtimeType === masterRuntimeType;
+                const masterModelId =
+                  (sessionMatchesRuntime
+                    ? props.activeChannel.session?.effectiveModel || props.activeChannel.session?.model
+                    : undefined) || masterBot?.runtimeConfig.model;
+                const masterRuntime = masterRuntimeType
+                  ? (props.sessionRuntimes ?? props.runtimes).find((item) => item.type === masterRuntimeType)
+                  : undefined;
+                return (
+                  <GroupDigestPanel
+                    channelId={props.activeChannel.id}
+                    masterModelId={masterModelId}
+                    masterRuntimeType={masterRuntimeType}
+                    masterRuntime={masterRuntime}
+                    onToast={props.onToast}
+                    onJumpToMessage={props.onJumpToMessage}
+                  />
+                );
+              })()}
 
               {/* Group Drill-Down Footer */}
               <div className="ins-home-footer">
@@ -2475,6 +2519,9 @@ export function Inspector(props: {
           onReveal={revealFile ? () => {
             void revealFile(fileMenuAbsolutePath(fileMenu.node?.path)).catch(() => props.onToast(t("inspector.revealFailed")));
           } : undefined}
+          onDownload={downloadRemoteFile && fileMenu.node?.type === "file"
+            ? () => { const node = fileMenu.node!; void downloadRemoteFile(node); }
+            : undefined}
         />
       )}
       {fileAction && (

@@ -21,6 +21,8 @@ import {
 } from "./subsession-routing.js";
 import crypto from "node:crypto";
 import { taskProject } from "./project-root.js";
+import { isRegisteredHookWorkspace, normalizeWorkspaceKey, storedHookFingerprint, type DispatchBeforePayload, type UserHooksRunner } from "./user-hooks.js";
+import type { ToolFreeDispatchCheck } from "./tool-free.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,6 +45,7 @@ import type { SshGateway } from "./ssh/ssh-gateway.js";
 import { SshError } from "./ssh/ssh-errors.js";
 import type { SshReverseHttpTunnel } from "./ssh/ssh-exec-transport.js";
 import type { ProcessTransport } from "@haoagent/runtime";
+import { resolveAttachmentFilePath } from "../gateways/attachment-resolver.js";
 import type { DatabaseSync } from "node:sqlite";
 import {
   CreateAutomationInputSchema,
@@ -65,18 +68,21 @@ import {
   normalizeMcpServerPayload,
   normalizeRuntimeApprovalPolicy,
   expandHomePath,
+  resolveContextWindow,
   resolveReasoningEffortForModel,
   RUNTIME_SHORT_LABELS,
   sideChatEngine,
   supportsRuntimeApprovalPolicy,
   supportsRuntimeNativeContext,
   buildSharedSystemPrompt,
+  buildTaskProgressPrompt,
   resolveAgentLanguage,
   resolveUiLocale,
   USER_MEMORY_SCOPE,
   botMemoryScope,
   validRemoteCwd,
   type AnswerWorkItemInput,
+  type AiAccountProvider,
   type ApprovalPolicy,
   type CreateBotSessionInput,
   type CreateCandidateInput,
@@ -116,6 +122,12 @@ import {
   type GroupDigestMilestone,
   type GroupEpochArchive,
   type GroupMilestoneTimelineBlock,
+  type HookAuditEntry,
+  type HookChangePreview,
+  type HookScope,
+  type StoredHookRule,
+  HOOK_OFFER_VALID_MS,
+  HookChangeRequestSchema,
   type GroupReplyInput,
   type InteractiveRuntimeType,
   type McpServerConfig,
@@ -133,6 +145,7 @@ import {
   type RuntimeNoticeMeta,
   type RuntimeEvent,
   type RuntimeHealthInfo,
+  type RuntimeModelOption,
   type RuntimeType,
   type SendMessageInput,
   type SteeringTimelineBlock,
@@ -156,13 +169,13 @@ import type {
   HubBackendBridge,
   HubCallerContext,
   HubTokenRegistry,
+  TaskProgressStep,
 } from "@haoagent/hub-mcp";
 import { detectSensitiveMemory, inferPrivacyLabel, redactSensitiveText, type BotMemoryStore } from "@haoagent/memory";
 import { ConversationSearchIndex, type ConversationSearchOptions } from "./conversation-search.js";
-import { detectRateLimitError, getCachedDshModels, type RuntimeManager, type RuntimeSession } from "@haoagent/runtime";
-import { isAiAccountProvider, type AiAccountStore, type FailoverResult } from "./ai-account-store.js";
+import { getCachedDshModels, type RuntimeManager, type RuntimeSession } from "@haoagent/runtime";
+import { isAiAccountProvider, type AiAccountStore } from "./ai-account-store.js";
 import { formatAgentQuotaToolOutput } from "./ai-account-quota-tool.js";
-import type { AiAccountProvider } from "@haoagent/shared";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
 import type { BotRegistry } from "./bot-registry.js";
@@ -335,9 +348,24 @@ interface BotTurnParams {
   workspaceRoot?: string;
   sourceGateway?: GatewaySource;
   reservedReply?: MessageRecord;
+  dispatchKind?: DispatchBeforePayload["kind"];
+  sessionConfigPatch?: UpdateSessionConfigInput;
+  /** Publishes launch-side effects after admission and returns the task's parent message, if newly created. */
+  onDispatchAllowed?: () => string | null;
   /** 本轮提示词允许用 NO_REPLY 静默收口（wake/自动化/工作项回填等），可剥离正文尾缀的 NO_REPLY。 */
   silentReply?: boolean;
 }
+
+interface PendingOfferDecision {
+  offer: OfferRecord;
+  channelId: string;
+  botId: string;
+  prompt: string;
+  traceId: string;
+  source: "desktop" | "feishu" | "telegram";
+}
+
+const MAX_DELIVERED_OFFER_DECISIONS = 2000;
 
 function isSilentReplyTurn(params: BotTurnParams): boolean {
   return Boolean(params.silentReply) ||
@@ -348,12 +376,31 @@ function isSilentReplyTurn(params: BotTurnParams): boolean {
 
 type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean; emptyReply?: boolean };
 
+function createDispatchAdmission() {
+  let allowed = false;
+  let resolveAdmission: (() => void) | undefined;
+  return {
+    allow() {
+      allowed = true;
+      resolveAdmission?.();
+    },
+    wait(turn: Promise<BotTurnResult>) {
+      if (allowed) return undefined;
+      const ready = new Promise<void>(resolve => { resolveAdmission = resolve; });
+      return Promise.race([ready, turn]);
+    },
+    get allowed() { return allowed; },
+  };
+}
+
 /** Structured error codes that adapters may attach to thrown errors (as opposed to `code: "error"` events). */
 const STRUCTURED_ERROR_CODES = new Set([
   "ACCOUNT_SWITCH_RETRY_FAILED",
   "CODEX_THREAD_BUSY",
   "CODEX_REQUEST_FAILED",
   "OPENCODE_QUOTA_ERROR",
+  "collab.remoteAttachmentUnavailable",
+  "collab.remoteAttachmentUploadFailed",
 ]);
 
 /** Rebuild a localized plain-text diagnostic from a persisted structured message error (recovery/callback paths). */
@@ -394,6 +441,44 @@ const RUNTIME_DISPLAY_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
 
 function remoteCliHost(channel?: ChannelRecord | null) {
   return channel?.session?.remoteExecutionMode === "remote-cli" ? channel.hostId : undefined;
+}
+
+const REMOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+
+function sanitizeRemoteAttachmentSegment(value: string, fallback: string): string {
+  const cleaned = value
+    .normalize("NFKC")
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 96);
+  return cleaned || fallback;
+}
+
+function remoteAttachmentExtension(name: string): string {
+  const ext = path.posix.extname(name).toLowerCase();
+  return /^[.][A-Za-z0-9]{1,16}$/.test(ext) ? ext : "";
+}
+
+async function ensureRemoteDirectory(fsImpl: ReturnType<typeof createRemoteWorkspaceFs>, target: string): Promise<void> {
+  const normalized = target === "/" ? "/" : target.replace(/\/+$/, "");
+  const parts = normalized.split("/").filter(Boolean);
+  let current = "";
+  for (const part of parts) {
+    current += `/${part}`;
+    const existing = await fsImpl.lstat(current).catch(() => undefined);
+    if (existing) {
+      if (existing.isSymbolicLink || !existing.isDirectory) {
+        throw new Error("remote upload directory is not a real directory");
+      }
+      continue;
+    }
+    try {
+      await fsImpl.mkdir(current);
+    } catch (error) {
+      const stat = await fsImpl.lstat(current).catch(() => undefined);
+      if (!stat || stat.isSymbolicLink || !stat.isDirectory) throw error;
+    }
+  }
 }
 
 function assertRemoteSelection(type: RuntimeType, model?: string, health?: RuntimeHealthInfo[]) {
@@ -505,6 +590,7 @@ interface TurnBlockAppender {
   traceId: string;
   messageId(): string | undefined;
   append(block: CollaborationBlock): void;
+  reportProgress(steps: TaskProgressStep[]): boolean;
 }
 
 interface DispatchRow {
@@ -596,6 +682,97 @@ export class CollabEngine implements HubBackendBridge {
     { reason: string; kind: "network" | "region"; failedAtMs: number; untilMs: number }
   >();
   private readonly runtimeLastSuccessAtMs = new Map<InteractiveRuntimeType, number>();
+
+  /**
+   * Fast, synchronous, read-only model resolution against the current external
+   * account (cc-switch / magpie / system default).
+   * - Never scans or bulk-updates historical sessions (`dm_session_settings`).
+   * - Never blocks on network calls or subprocess probes.
+   * - If the resolved model is absent from the active external account's known
+   *   models, falls back to the external account default for this turn and
+   *   performs at most a single lightweight correction on the affected Bot.
+   */
+  private resolveModelForExternalAccount(input: {
+    bot: BotConfig;
+    channel: ChannelRecord;
+    runtimeType: RuntimeType;
+    sessionModel?: string;
+    botModel?: string;
+    effectiveModel?: string;
+    remoteHost?: boolean;
+    agentLocale: "zh-CN" | "en-US";
+  }): {
+    effectiveModel?: string;
+    notice?: string;
+    fallbackEffort?: ReasoningEffort;
+    healBot?: () => void;
+  } {
+    const { bot, channel, runtimeType, sessionModel, botModel, remoteHost, agentLocale } = input;
+    const effectiveModel = input.effectiveModel?.trim() || undefined;
+    if (remoteHost || !effectiveModel || !isAiAccountProvider(runtimeType) || !this.aiAccountStore) {
+      return { effectiveModel };
+    }
+    const isEn = agentLocale === "en-US";
+    const hint = this.aiAccountStore.getActiveAccountModelHint(runtimeType);
+    const cachedModels = this.runtimeManager.getCachedHealth([runtimeType])[0]?.models ?? [];
+    // If external config points to a custom provider/model that is not yet in
+    // the cached health probe (e.g. cc-switch just rewrote config.toml before
+    // the watcher debounce fired), prefer the fresh synchronous quickModels.
+    const cachedIsStale = Boolean(
+      hint.defaultModel &&
+        cachedModels.length > 0 &&
+        !cachedModels.some((m) => m.id === hint.defaultModel)
+    );
+    const catalogModels: readonly RuntimeModelOption[] =
+      cachedModels.length > 0 && !cachedIsStale ? cachedModels : hint.quickModels;
+
+    if (catalogModels.length === 0) {
+      return { effectiveModel };
+    }
+    const knownSet = new Set(catalogModels.map((m) => m.id));
+    if (knownSet.has(effectiveModel)) {
+      return { effectiveModel };
+    }
+
+    const defaultOpt = catalogModels.find((m) => m.isDefault) ?? catalogModels[0];
+    const fallbackLabel = hint.defaultModel || defaultOpt?.id;
+    let healBot: (() => void) | undefined;
+
+    // Only do a single lightweight correction on the affected Bot when its
+    // configured model no longer exists on the active external account.
+    // Never mutate old sessions (dm_session_settings).
+    if (!remoteHost && bot.runtimeType === runtimeType && botModel?.trim() && !knownSet.has(botModel.trim())) {
+      const { model: _dropModel, reasoningEffort: prevEffort, ...restConfig } = bot.runtimeConfig;
+      const nextEffort = prevEffort
+        ? resolveReasoningEffortForModel(defaultOpt, runtimeType, prevEffort)
+        : undefined;
+      healBot = () => {
+        // A hook may have waited while someone edited the bot. Keep the newer config.
+        const current = this.botRegistry.getBot(bot.id);
+        if (current?.runtimeType !== runtimeType || JSON.stringify(current.runtimeConfig) !== JSON.stringify(bot.runtimeConfig)) return;
+        const updatedBot = this.botRegistry.updateBot(bot.id, {
+          runtimeConfig: { ...restConfig, ...(nextEffort ? { reasoningEffort: nextEffort } : {}) },
+        });
+        if (updatedBot) this.eventBus.emit("*", "bot-update", { type: "bot.updated", bot: updatedBot });
+      };
+    }
+
+    const fallbackEffort =
+      sessionModel?.trim() && !knownSet.has(sessionModel.trim())
+        ? channel.session?.orchestrator
+          ? undefined
+          : resolveReasoningEffortForModel(defaultOpt, runtimeType, channel.session?.reasoningEffort)
+        : undefined;
+
+    const notice = fallbackLabel
+      ? isEn
+        ? `Model "${effectiveModel}" is not available on the active external account; using account default "${fallbackLabel}" for this turn.`
+        : `模型「${effectiveModel}」在当前外部账户不可用，本轮已改用账户默认模型「${fallbackLabel}」。`
+      : isEn
+        ? `Model "${effectiveModel}" is not available on the active external account; using the account default for this turn.`
+        : `模型「${effectiveModel}」在当前外部账户不可用，本轮已改用账户默认模型。`;
+    return { effectiveModel: undefined, notice, fallbackEffort, healBot };
+  }
   private readonly liveStreamingMessages = new Map<
     string,
     {
@@ -608,6 +785,11 @@ export class CollabEngine implements HubBackendBridge {
     }
   >();
   private readonly channelQueues = new Map<string, QueuedMessageRecord[]>();
+  private readonly pendingOfferDecisions = new Map<string, PendingOfferDecision[]>();
+  private readonly activeOfferDecisionIds = new Set<string>();
+  private readonly deliveredOfferDecisionIds = new Set<string>();
+  private readonly inFlightOfferDrainChannels = new Set<string>();
+  private readonly pendingDrainAfterCancel = new Set<string>();
   private readonly steeringQueueChannels = new Map<string, number>();
   private readonly channelIdleWaiters = new Map<string, Set<() => void>>();
   private readonly activeTurnSteerHandlers = new Map<
@@ -642,6 +824,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly magpieUsage: MagpieUsageResolver;
   private readonly antigravityUsage: AntigravityTranscriptUsageResolver;
   private readonly activeTurnTimers = new Map<string, Set<ActiveTurnTimerState>>();
+  private readonly remoteAttachmentCache = new Map<string, string>();
   private sshGateway?: SshGateway;
   private desktopControl?: DesktopControlService;
 
@@ -831,11 +1014,17 @@ export class CollabEngine implements HubBackendBridge {
       discardRun?: (runId: string) => void;
     };
     userHooksRunner?: {
-      emit: (
-        event: "turn.completed" | "subsession.completed" | "worktree.created" | "approval.requested" | "board.card_moved",
-        payload: Record<string, unknown>,
-        options?: { workspaceRoot?: string }
-      ) => Promise<unknown>;
+      emit: (...args: Parameters<UserHooksRunner["emit"]>) => Promise<unknown>;
+      checkDispatchBefore?: UserHooksRunner["checkDispatchBefore"];
+      mayCheckDispatchBefore?: UserHooksRunner["mayCheckDispatchBefore"];
+      listStoredHooks?: UserHooksRunner["listStoredHooks"];
+      validateHook?: UserHooksRunner["validateHook"];
+      createHook?: UserHooksRunner["createHook"];
+      updateHook?: UserHooksRunner["updateHook"];
+      deleteHook?: UserHooksRunner["deleteHook"];
+      setHookEnabled?: UserHooksRunner["setHookEnabled"];
+      getAudit?: UserHooksRunner["getAudit"];
+      assertWorkspaceAvailable?: UserHooksRunner["assertWorkspaceAvailable"];
     };
     mcpOAuthManager?: {
       ensureFreshToken: (
@@ -861,6 +1050,41 @@ export class CollabEngine implements HubBackendBridge {
     } catch {
       return false;
     }
+  }
+
+  private checkDispatchBefore(
+    params: Pick<DispatchBeforePayload, "kind" | "runtimeType" | "model" | "cwd" | "dispatchId" | "subsessionTaskId">,
+    bot: { id: string; name?: string },
+    channel: ChannelRecord,
+    signal: AbortSignal
+  ): Promise<void> | undefined {
+    const workspaceRoot = channel.hostId ? undefined : (params.kind === "tool_free" ? channel.workspaceRoot : params.cwd || channel.workspaceRoot);
+    const runner = this.almaExtensions.userHooksRunner;
+    if (runner?.mayCheckDispatchBefore?.(workspaceRoot ?? null) === false) return;
+    return runner?.checkDispatchBefore?.({
+      ...params,
+      botId: bot.id,
+      botName: bot.name,
+      channelId: channel.id,
+      ...(channel.type === "dm" || channel.type === "group" ? { channelType: channel.type } : {}),
+      projectId: channel.projectId,
+      workspaceRoot: channel.workspaceRoot || params.cwd,
+    }, {
+      workspaceRoot,
+      signal,
+      locale: this.currentUiLocale(),
+    });
+  }
+
+  private mayCheckDispatchBefore(): boolean {
+    const runner = this.almaExtensions.userHooksRunner;
+    return runner?.mayCheckDispatchBefore?.() ?? !!runner?.checkDispatchBefore;
+  }
+
+  toolFreeDispatchCheck(channel: ChannelRecord, bot?: BotConfig): ToolFreeDispatchCheck {
+    const selectedBot = bot ?? this.botRegistry.getBot(channel.masterBotId || channel.memberBotIds[0]);
+    return (runtimeType, model, cwd, signal) =>
+      this.checkDispatchBefore({ kind: "tool_free", runtimeType, model, cwd }, selectedBot ?? { id: "readonly" }, channel, signal);
   }
 
   getPendingDeliveryCount(channelId: string): number {
@@ -1189,7 +1413,11 @@ export class CollabEngine implements HubBackendBridge {
     const reasoningEffort = this.resolveRuntimeEffortForModel(runtimeType, model,
       session?.reasoningEffort ?? base.reasoningEffort);
     const binary = base.binary || this.settingsStore?.getSettings().runtimeBinaryOverrides?.[runtimeType];
-    return { runtimeType, config: { binary, model, reasoningEffort, orchestrator: session?.orchestrator, env: base.env } };
+    return {
+      runtimeType,
+      config: { binary, model, reasoningEffort, orchestrator: session?.orchestrator, env: base.env },
+      checkDispatchBefore: this.toolFreeDispatchCheck(channel, bot),
+    };
   }
 
   openSideChat(channelId: string, workspaceRoot: string, messageId: string, selection?: string) {
@@ -1353,10 +1581,20 @@ export class CollabEngine implements HubBackendBridge {
     channelId: string,
     patch: UpdateSessionConfigInput
   ): Promise<ChannelRecord> {
+    return this.applySessionConfig(channelId, patch);
+  }
+
+  private async applySessionConfig(
+    channelId: string,
+    patch: UpdateSessionConfigInput,
+    admissionSignal?: AbortSignal
+  ): Promise<ChannelRecord> {
     let channel = this.getChannel(channelId);
     if (!channel?.session) throw new CodedError("collab.dmOnlySessionConfig", undefined, 400);
+    const turn = this.activeTurns.get(JSON.stringify([channelId, channel.memberBotIds[0]]));
+    const ownsTurn = admissionSignal !== undefined && turn?.controller.signal === admissionSignal;
     const nextRuntime = patch.runtimeType ?? channel.session.runtimeType;
-    if (nextRuntime !== channel.session.runtimeType && channel.session.busy) {
+    if (nextRuntime !== channel.session.runtimeType && channel.session.busy && !ownsTurn) {
       throw new CodedError("collab.runningCannotSwitchRuntime", undefined, 409);
     }
 
@@ -1366,6 +1604,7 @@ export class CollabEngine implements HubBackendBridge {
         (bot?.runtimeType === nextRuntime ? bot.runtimeConfig.binary : undefined) ||
         this.settingsStore?.getSettings().runtimeBinaryOverrides?.[nextRuntime];
       const supported = await this.runtimeManager.checkHealth(nextRuntime, override);
+      admissionSignal?.throwIfAborted();
       if (!supported.automaticApproval?.available) {
         throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
       }
@@ -1388,7 +1627,7 @@ export class CollabEngine implements HubBackendBridge {
     const modeChanged = !!channel.hostId && patch.remoteExecutionMode !== undefined &&
       (patch.remoteExecutionMode ?? "local-proxy") !== channel.session.remoteExecutionMode;
     const runtimeChanged = nextRuntime !== channel.session.runtimeType || modeChanged;
-    if (runtimeChanged && channel.session.busy) {
+    if (runtimeChanged && channel.session.busy && !ownsTurn) {
       throw new CodedError("collab.runningCannotSwitchRuntime", undefined, 409);
     }
     const existingRow = this.db
@@ -1792,12 +2031,25 @@ export class CollabEngine implements HubBackendBridge {
     return Number(result.changes) > 0;
   }
 
+  private clearPendingOfferDecisions(channelId: string, reason: string): void {
+    const queue = this.pendingOfferDecisions.get(channelId);
+    if (!queue || queue.length === 0) return;
+    for (const item of queue) this.activeOfferDecisionIds.delete(item.offer.id);
+    this.pendingOfferDecisions.delete(channelId);
+    console.warn(`[offer] dropping queued offer decisions (${reason})`, {
+      channelId,
+      count: queue.length,
+    });
+  }
+
   deleteChannel(channelId: string): boolean {
     if (this.projectRuns.protectsChannel(channelId)) throw new CodedError("collab.finishProjectActionFirst", undefined, 409);
     if (this.isSessionBusy(channelId)) void this.cancelChannel(channelId, { drainQueue: false });
     const children = this.db.prepare("SELECT id FROM channels WHERE parent_session_id = ?").all(channelId) as { id: string }[];
     const deleted = this.db.prepare("DELETE FROM channels WHERE id = ? RETURNING parent_session_id").get(channelId);
     if (!deleted) return false;
+    this.pendingDrainAfterCancel.delete(channelId);
+    this.clearPendingOfferDecisions(channelId, "channel deleted");
     this.conversationSearch.removeChannel(channelId);
     if (typeof deleted.parent_session_id === "string") {
       this.publishTaskChannels(deleted.parent_session_id);
@@ -2100,6 +2352,30 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
+  private resolveChannelContextWindow(
+    channel: ChannelRecord,
+    bot: BotConfig | null | undefined,
+    rt: RuntimeType,
+    reportedWindow: number | null | undefined
+  ): number | null {
+    const sessionMatchesRuntime =
+      !channel.session?.runtimeType || channel.session.runtimeType === rt;
+    const effectiveModel =
+      (sessionMatchesRuntime ? channel.session?.effectiveModel || channel.session?.model : undefined) ||
+      (bot?.runtimeType === rt ? bot.runtimeConfig.model : undefined);
+    const catalogModel = this.runtimeManager
+      .getCachedHealth([rt])[0]
+      ?.models?.find((m) => (effectiveModel ? m.id === effectiveModel : m.isDefault));
+    const modelForInference = effectiveModel ?? (rt === "dsh" ? catalogModel?.id : undefined);
+    return resolveContextWindow({
+      modelId: modelForInference,
+      modelLabel: catalogModel?.label,
+      runtimeType: rt,
+      reportedWindow,
+      catalogWindow: catalogModel?.contextWindow,
+    });
+  }
+
   async getGroupMasterContextUsage(groupChannelId: string) {
     const channel = this.getChannel(groupChannelId);
     if (!channel || channel.type !== "group") return null;
@@ -2120,13 +2396,16 @@ export class CollabEngine implements HubBackendBridge {
       | { external_session_id: string; cwd: string; created_at: string; last_active_at: string }
       | undefined;
     if (!row) return null;
-    return this.runtimeManager.readContextUsage(rt, {
+    const usage = await this.runtimeManager.readContextUsage(rt, {
       externalSessionId: row.external_session_id,
       cwd: row.cwd,
       createdAt: row.created_at,
       lastActiveAt: row.last_active_at,
       env: bot?.runtimeConfig.env,
     });
+    if (!usage) return null;
+    const resolvedWindow = this.resolveChannelContextWindow(channel, bot, rt, usage.window);
+    return resolvedWindow !== null ? { ...usage, window: resolvedWindow } : usage;
   }
 
   async getGroupDigestInfo(groupId: string): Promise<{
@@ -2295,17 +2574,22 @@ export class CollabEngine implements HubBackendBridge {
     if (!row) return null;
     const bot = this.botRegistry.getBot(botId);
     const host = remoteCliHost(channel);
-    if (host) return this.sshGateway
-      ? remoteContext(this.sshGateway, host, rt, row.external_session_id, row.cwd)
-      : null;
-    const env = bot?.runtimeType === rt ? bot.runtimeConfig.env : undefined;
-    return this.runtimeManager.readContextUsage(rt, {
-      externalSessionId: row.external_session_id,
-      cwd: row.cwd,
-      createdAt: row.created_at,
-      lastActiveAt: row.last_active_at,
-      env,
-    });
+    const usage = host
+      ? this.sshGateway
+        ? await remoteContext(this.sshGateway, host, rt, row.external_session_id, row.cwd)
+        : null
+      : await this.runtimeManager.readContextUsage(rt, {
+          externalSessionId: row.external_session_id,
+          cwd: row.cwd,
+          createdAt: row.created_at,
+          lastActiveAt: row.last_active_at,
+          env: bot?.runtimeType === rt ? bot.runtimeConfig.env : undefined,
+        });
+    if (!usage || usage.window == null) return usage;
+    const resolvedWindow = this.resolveChannelContextWindow(channel, bot, rt, usage.window);
+    return resolvedWindow !== null && resolvedWindow !== usage.window
+      ? { ...usage, window: resolvedWindow }
+      : usage;
   }
 
   /** @deprecated Use `getChannelContextUsage` instead. */
@@ -2431,14 +2715,14 @@ export class CollabEngine implements HubBackendBridge {
 
       const appSettings = this.settingsStore?.getSettings();
       let cwd: string;
+      let createCwd = false;
       if (channel.type === "group") {
-        this.ensureGroupScaffold(channel.id);
         const defaultGroupWs = this.dataDir
           ? getGroupWorkspaceDir(channel.id, this.dataDir)
           : process.cwd();
         cwd = channel.workspaceRoot || defaultGroupWs;
         this.assertWorkspaceAvailable(cwd);
-        fs.mkdirSync(cwd, { recursive: true });
+        createCwd = true;
       } else {
         const fallbackWorkspace = this.dataDir
           ? getBotWorkspaceDir(bot.id, this.dataDir)
@@ -2450,35 +2734,66 @@ export class CollabEngine implements HubBackendBridge {
             ? getBotDir(bot.id, this.dataDir)
             : bot.workspaceRoot || expandHomePath(appSettings?.defaultWorkspaceRoot || "") || fallbackWorkspace);
         this.assertWorkspaceAvailable(cwd);
-        if (cwd === fallbackWorkspace && this.dataDir) {
-          fs.mkdirSync(cwd, { recursive: true });
-        }
+        createCwd = cwd === fallbackWorkspace && !!this.dataDir;
       }
       const activeTurn = this.activeTurns.get(key);
       if (activeTurn) activeTurn.cwd = cwd;
 
       const baseRuntimeConfig = bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
       const binaryOverride = appSettings?.runtimeBinaryOverrides?.[runtimeType];
+      const agentLocale = this.currentAgentLanguage();
+      const isAgentEn = agentLocale === "en-US";
       const sessionModel = channel.session?.model;
-      const effectiveModel = resolveEffectiveModel({
+      const rawEffectiveModel = resolveEffectiveModel({
         sessionModel,
         botModel: baseRuntimeConfig.model,
         runtimeType,
         botRuntimeType: bot.runtimeType,
       });
-      const rawEffort = channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
+      const validatedModel = this.resolveModelForExternalAccount({
+        bot,
+        channel,
+        runtimeType,
+        sessionModel,
+        botModel: baseRuntimeConfig.model,
+        effectiveModel: rawEffectiveModel,
+        agentLocale,
+      });
+      const effectiveModel = validatedModel.effectiveModel;
+      const dispatchCheck = this.checkDispatchBefore({
+        kind: "revision", runtimeType, model: effectiveModel, cwd,
+      }, bot, channel, controller.signal);
+      if (dispatchCheck) await dispatchCheck;
+      controller.signal.throwIfAborted();
+      if (channel.type === "group") this.ensureGroupScaffold(channel.id);
+      if (createCwd) fs.mkdirSync(cwd, { recursive: true });
+      validatedModel.healBot?.();
+      const rawEffort = validatedModel.notice
+        ? validatedModel.fallbackEffort ?? baseRuntimeConfig.reasoningEffort
+        : channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
       const effectiveEffort = this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
       const effectiveRuntimeConfig = {
         ...baseRuntimeConfig,
-        ...(sessionModel ? { model: sessionModel } : {}),
         reasoningEffort: effectiveEffort,
-        orchestrator: channel.session?.orchestrator,
+        orchestrator: validatedModel.notice ? undefined : channel.session?.orchestrator,
         binary: baseRuntimeConfig.binary || binaryOverride,
       };
-
-      const agentLocale = this.currentAgentLanguage();
-      const isAgentEn = agentLocale === "en-US";
-      const systemPrompt = await this.assembleSystemPrompt(bot, channel, input.instruction, 0, undefined, undefined, agentLocale);
+      if (effectiveModel) {
+        effectiveRuntimeConfig.model = effectiveModel;
+      } else {
+        delete effectiveRuntimeConfig.model;
+      }
+      const systemPrompt = await this.assembleSystemPrompt(
+        bot,
+        channel,
+        input.instruction,
+        0,
+        undefined,
+        undefined,
+        agentLocale,
+        runtimeType,
+        { allowTools: false }
+      );
       const revisionSystemPrompt = isAgentEn
         ? `${systemPrompt}\n\n[Inline Revision Mode] This turn is a text-only inline revision or follow-up question. Do not call any tools, run commands, or modify files. Output only the requested JSON object.`
         : `${systemPrompt}\n\n[原位修订模式] 本轮为纯文本原位修订/局部追问，禁止调用任何工具、命令或修改文件，只输出约定的 JSON 结构。`;
@@ -2739,7 +3054,11 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   releaseInitialization(cwd: string) {
-    for (const id of this.channelQueues.keys()) {
+    const candidateIds = new Set([
+      ...this.channelQueues.keys(),
+      ...this.pendingOfferDecisions.keys(),
+    ]);
+    for (const id of candidateIds) {
       const channel = this.getChannel(id);
       if (!channel || path.relative(cwd, channel.workspaceRoot)) continue;
       this.db.prepare("DELETE FROM initialization_queues WHERE channel_id=?").run(id);
@@ -2832,6 +3151,7 @@ export class CollabEngine implements HubBackendBridge {
       this.waitingForInitialization(channelId) ||
       (this.steeringQueueChannels.get(channelId) ?? 0) > 0
     ) return;
+    if (this.drainPendingOfferDecisions(channelId)) return;
     const queue = this.channelQueues.get(channelId);
     if (!queue || queue.length === 0) return;
     const channel = this.getChannel(channelId);
@@ -2907,6 +3227,7 @@ export class CollabEngine implements HubBackendBridge {
           await this.cancelChannel(channelId, { drainQueue: false });
           const becameIdle = await this.waitForChannelIdle(channelId, 8_000);
           if (!becameIdle) {
+            this.pendingDrainAfterCancel.add(channelId);
             throw new CodedError("collab.turnStillStopping", undefined, 409);
           }
         }
@@ -3120,7 +3441,8 @@ export class CollabEngine implements HubBackendBridge {
         this.activeGroupReplies.delete(channel.id);
         this.notifyChannelIdleIfReady(channel.id);
         this.eventBus.emit(channel.id, userMessage.traceId, { type: "session.busy", busy: this.isSessionBusy(channel.id) });
-        if (!signal.aborted && !this.deliveryStopped) this.drainChannelQueue(channel.id);
+        const drainAfterCancel = !this.isSessionBusy(channel.id) && this.pendingDrainAfterCancel.delete(channel.id);
+        if ((!signal.aborted || drainAfterCancel) && !this.deliveryStopped) this.drainChannelQueue(channel.id);
         this.scheduleDispatchCallbacks(channel.id);
       }
     }
@@ -3150,9 +3472,15 @@ export class CollabEngine implements HubBackendBridge {
       }
     }
     // 手动停止后，排队中的消息仍应继续执行；steer 内部取消则交由调用方接管顺序
-    if (options?.drainQueue !== false && (turns.length > 0 || groupReplies)) {
+    if (options?.drainQueue === false) {
+      this.pendingDrainAfterCancel.delete(channelId);
+    } else if (turns.length > 0 || groupReplies) {
+      this.pendingDrainAfterCancel.add(channelId);
       const becameIdle = await this.waitForChannelIdle(channelId, 5_000);
-      if (becameIdle) this.drainChannelQueue(channelId);
+      if (becameIdle) {
+        this.pendingDrainAfterCancel.delete(channelId);
+        this.drainChannelQueue(channelId);
+      }
     }
     return { cancelled: Math.max(cancelled, turns.length, groupReplies ? 1 : 0) };
   }
@@ -3259,7 +3587,7 @@ export class CollabEngine implements HubBackendBridge {
   /**
    * 用户在前端确认/拒绝提议卡片（Offer Card）时执行实际动作并回传结果
    */
-  decideOffer(offerId: string, input: DecideOfferInput): OfferRecord {
+  decideOffer(offerId: string, input: DecideOfferInput, source: "desktop" | "feishu" | "telegram" = "desktop"): OfferRecord {
     if (!this.offerHub) throw new CodedError("collab.offerHubNotReady", undefined, 500);
     const offer = this.offerHub.getOffer(offerId);
     if (!offer) throw new CodedError("core.offerNotFound", { id: offerId }, 404);
@@ -3273,7 +3601,7 @@ export class CollabEngine implements HubBackendBridge {
         decisionNote: input.note || "用户已拒绝",
         result: {},
       });
-      this.wakeBotForOfferDecision(resolved);
+      this.wakeBotForOfferDecision(resolved, source);
       return resolved;
     }
 
@@ -3356,6 +3684,8 @@ export class CollabEngine implements HubBackendBridge {
         selectedOption: input.selectedOption ?? "",
         note: input.note ?? "",
       };
+    } else if (offer.kind === "hook_change") {
+      result = this.applyHookOffer(offer, source);
     }
 
     const note = [input.selectedOption, input.note].filter(Boolean).join(" — ");
@@ -3364,7 +3694,7 @@ export class CollabEngine implements HubBackendBridge {
       decisionNote: note || "用户已确认",
       result,
     });
-    this.wakeBotForOfferDecision(resolved);
+    this.wakeBotForOfferDecision(resolved, source);
     return resolved;
   }
 
@@ -3493,6 +3823,7 @@ export class CollabEngine implements HubBackendBridge {
         channel: targetChannel,
         traceId,
         hopDepth: 0,
+        dispatchKind: "automation",
         prompt: `${lookAroundGuard}${automation.prompt}`,
         parentMessageId: null,
         sourceGateway: "api",
@@ -3530,34 +3861,243 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
-  private wakeBotForOfferDecision(offer: OfferRecord): void {
-    const channel = this.getChannel(offer.channelId);
-    const bot = this.botRegistry.getBot(offer.botId);
-    if (!channel || !bot || !bot.enabled) return;
-
-    const traceId = makeSortableId("trc");
-    this.traceTurnCounts.set(traceId, 0);
+  private buildOfferDecisionPrompt(offer: OfferRecord, options?: { steered?: boolean }): string {
     const isOfferEn = this.currentAgentLanguage() === "en-US";
-    const prompt = isOfferEn
-      ? `[Offer card decision] Proposal "${offer.title}" (${offer.kind}, ${offer.id}) was ${offer.status === "accepted" ? "confirmed and executed" : "declined"} by the user.\n` +
+    const statusTextEn = offer.status === "accepted" ? "confirmed and executed" : "declined";
+    const statusTextZh = offer.status === "accepted" ? "确认执行" : "拒绝";
+    const tail = options?.steered
+      ? isOfferEn
+        ? `Take this decision into account as you continue the current reply.`
+        : `请结合该结果继续当前回复。`
+      : isOfferEn
+        ? `Follow up as needed. If no user-facing message is necessary, reply only ${NO_REPLY_TOKEN}.`
+        : `请按需跟进后续步骤；如果只需知晓、无需重复打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
+    return isOfferEn
+      ? `[Offer card decision] Proposal "${offer.title}" (${offer.kind}, ${offer.id}) was ${statusTextEn} by the user.\n` +
         (offer.decisionNote ? `User note: ${offer.decisionNote}\n` : "") +
         (Object.keys(offer.result).length > 0 ? `Result: ${JSON.stringify(offer.result)}\n` : "") +
-        `Follow up as needed. If no user-facing message is necessary, reply only ${NO_REPLY_TOKEN}.`
-      : `[确认卡片处理结果] 提议「${offer.title}」(${offer.kind}, ${offer.id}) 已被用户「${offer.status === "accepted" ? "确认执行" : "拒绝"}」。\n` +
+        tail
+      : `[确认卡片处理结果] 提议「${offer.title}」(${offer.kind}, ${offer.id}) 已被用户「${statusTextZh}」。\n` +
         (offer.decisionNote ? `用户备注：${offer.decisionNote}\n` : "") +
         (Object.keys(offer.result).length > 0 ? `执行结果：${JSON.stringify(offer.result)}\n` : "") +
-        `请按需跟进后续步骤；如果只需知晓、无需重复打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
+        tail;
+  }
 
+  private markOfferDecisionDelivered(offerId: string): void {
+    this.activeOfferDecisionIds.delete(offerId);
+    this.deliveredOfferDecisionIds.add(offerId);
+    if (this.deliveredOfferDecisionIds.size > MAX_DELIVERED_OFFER_DECISIONS) {
+      const oldest = this.deliveredOfferDecisionIds.values().next().value;
+      if (oldest !== undefined) this.deliveredOfferDecisionIds.delete(oldest);
+    }
+  }
+
+  private enqueueOfferDecision(entry: PendingOfferDecision, options?: { front?: boolean }): void {
+    const list = this.pendingOfferDecisions.get(entry.channelId) ?? [];
+    if (list.some((item) => item.offer.id === entry.offer.id)) return;
+    if (options?.front) list.unshift(entry);
+    else list.push(entry);
+    this.pendingOfferDecisions.set(entry.channelId, list);
+  }
+
+  private scheduleOfferDecisionDrain(channelId: string): void {
+    queueMicrotask(() => {
+      if (!this.deliveryStopped) this.drainChannelQueue(channelId);
+    });
+  }
+
+  private drainPendingOfferDecisions(channelId: string): boolean {
+    if (this.deliveryStopped || this.waitingForInitialization(channelId)) return false;
+    const queue = this.pendingOfferDecisions.get(channelId);
+    if (!queue || queue.length === 0) return false;
+    if (this.inFlightOfferDrainChannels.has(channelId)) return true;
+    const channel = this.getChannel(channelId);
+    if (!channel) {
+      this.clearPendingOfferDecisions(channelId, "channel no longer exists");
+      return false;
+    }
+    if (channel.type === "group") {
+      if (this.activeGroupReplies.has(channelId)) return false;
+    } else if (this.isSessionBusy(channelId)) {
+      return false;
+    }
+    const idx = queue.findIndex((item) => !this.isBotBusyInChannel(channelId, item.botId));
+    if (idx < 0) return false;
+    const [next] = queue.splice(idx, 1);
+    if (queue.length === 0) this.pendingOfferDecisions.delete(channelId);
+    this.inFlightOfferDrainChannels.add(channelId);
+    queueMicrotask(() => {
+      this.inFlightOfferDrainChannels.delete(channelId);
+      this.deliverOfferDecisionEntry(next);
+    });
+    return true;
+  }
+
+  private deliverOfferDecisionEntry(entry: PendingOfferDecision): void {
+    if (this.deliveryStopped) {
+      this.activeOfferDecisionIds.delete(entry.offer.id);
+      console.warn("[offer] service stopping; skipping offer decision wake", {
+        offerId: entry.offer.id,
+        channelId: entry.channelId,
+        botId: entry.botId,
+        source: entry.source,
+      });
+      return;
+    }
+    const channel = this.getChannel(entry.channelId);
+    const bot = this.botRegistry.getBot(entry.botId);
+    if (!channel || !bot || !bot.enabled) {
+      this.activeOfferDecisionIds.delete(entry.offer.id);
+      console.warn("[offer] skipping offer decision wake because channel or bot is unavailable", {
+        offerId: entry.offer.id,
+        channelId: entry.channelId,
+        botId: entry.botId,
+        source: entry.source,
+      });
+      this.scheduleOfferDecisionDrain(entry.channelId);
+      return;
+    }
+    const busy =
+      channel.type === "group"
+        ? this.activeGroupReplies.has(channel.id) || this.isBotBusyInChannel(channel.id, bot.id)
+        : this.isSessionBusy(channel.id);
+    if (busy || this.waitingForInitialization(channel.id)) {
+      this.enqueueOfferDecision(entry, { front: true });
+      return;
+    }
+
+    this.traceTurnCounts.set(entry.traceId, 0);
     void this.runBotTurn({
       botId: bot.id,
       channel,
-      traceId,
+      traceId: entry.traceId,
       hopDepth: 0,
-      prompt,
+      prompt: entry.prompt,
       parentMessageId: null,
       sourceGateway: "api",
       silentReply: true,
-    }).catch(() => {});
+    })
+      .then((res) => {
+        if (res?.message?.status === "error") {
+          console.warn("[offer] offer decision wake turn ended with error", {
+            offerId: entry.offer.id,
+            channelId: entry.channelId,
+            botId: entry.botId,
+            source: entry.source,
+          });
+        }
+        this.markOfferDecisionDelivered(entry.offer.id);
+      })
+      .catch((error) => {
+        if (
+          error instanceof CodedError &&
+          (error.code === "collab.agentHasActiveTurn" || error.code === "collab.botAlreadyQueuedInGroup")
+        ) {
+          console.warn("[offer] bot became busy while waking for offer decision; queueing", {
+            offerId: entry.offer.id,
+            channelId: entry.channelId,
+            botId: entry.botId,
+            source: entry.source,
+            code: error.code,
+          });
+          this.enqueueOfferDecision(entry, { front: true });
+          this.scheduleOfferDecisionDrain(entry.channelId);
+          return;
+        }
+        this.activeOfferDecisionIds.delete(entry.offer.id);
+        console.error("[offer] failed to wake bot for offer decision", {
+          offerId: entry.offer.id,
+          channelId: entry.channelId,
+          botId: entry.botId,
+          source: entry.source,
+          error,
+        });
+        this.scheduleOfferDecisionDrain(entry.channelId);
+      });
+  }
+
+  private wakeBotForOfferDecision(
+    offer: OfferRecord,
+    source: "desktop" | "feishu" | "telegram" = "desktop"
+  ): void {
+    if (this.deliveryStopped) {
+      console.warn("[offer] service stopping; skipping offer decision wake", {
+        offerId: offer.id,
+        channelId: offer.channelId,
+        botId: offer.botId,
+        source,
+      });
+      return;
+    }
+    if (this.activeOfferDecisionIds.has(offer.id) || this.deliveredOfferDecisionIds.has(offer.id)) {
+      return;
+    }
+    const channel = this.getChannel(offer.channelId);
+    const bot = this.botRegistry.getBot(offer.botId);
+    if (!channel || !bot || !bot.enabled) {
+      console.warn("[offer] skipping offer decision wake because channel or bot is unavailable", {
+        offerId: offer.id,
+        channelId: offer.channelId,
+        botId: offer.botId,
+        source,
+      });
+      return;
+    }
+
+    const entry: PendingOfferDecision = {
+      offer,
+      channelId: channel.id,
+      botId: bot.id,
+      prompt: this.buildOfferDecisionPrompt(offer),
+      traceId: makeSortableId("trc"),
+      source,
+    };
+    this.activeOfferDecisionIds.add(offer.id);
+
+    if (this.waitingForInitialization(channel.id)) {
+      this.enqueueOfferDecision(entry);
+      return;
+    }
+
+    const busy =
+      channel.type === "group"
+        ? this.activeGroupReplies.has(channel.id) || this.isBotBusyInChannel(channel.id, bot.id)
+        : this.isSessionBusy(channel.id);
+
+    if (!busy) {
+      this.deliverOfferDecisionEntry(entry);
+      return;
+    }
+
+    // Prefer native mid-turn steering in DM when the active turn supports it (no cancel/split).
+    const nativeSteer = channel.type === "dm" ? this.activeTurnSteerHandlers.get(channel.id) : undefined;
+    if (nativeSteer && nativeSteer.botId === bot.id) {
+      void nativeSteer
+        .steer({
+          content: this.buildOfferDecisionPrompt(offer, { steered: true }),
+          attachments: [],
+          sourceGateway: "api",
+          mode: "steer",
+        })
+        .then(() => {
+          this.markOfferDecisionDelivered(entry.offer.id);
+        })
+        .catch((error) => {
+          console.warn("[offer] mid-turn steer failed; queueing offer decision for next turn", {
+            offerId: entry.offer.id,
+            channelId: entry.channelId,
+            botId: entry.botId,
+            source: entry.source,
+            error,
+          });
+          this.enqueueOfferDecision(entry);
+          this.scheduleOfferDecisionDrain(entry.channelId);
+        });
+      return;
+    }
+
+    // Group chats or non-steerable runtimes queue cleanly until the active turn/reply finishes.
+    this.enqueueOfferDecision(entry);
   }
 
   // ── 核心 Bot 执行单轮任务 ───────────────────────────────────────
@@ -3587,7 +4127,8 @@ export class CollabEngine implements HubBackendBridge {
       this.notifyChannelIdleIfReady(channel.id);
       this.botRegistry.setBusy(params.botId, [...this.activeTurns.values()].some((turn) => turn.botId === params.botId));
       this.emitTurnState(channel.id, params.botId, params.traceId, false);
-      if (!this.deliveryStopped && !controller.signal.aborted && (channel.type === "group" || !this.isSessionBusy(channel.id))) {
+      const drainAfterCancel = !this.isSessionBusy(channel.id) && this.pendingDrainAfterCancel.delete(channel.id);
+      if (!this.deliveryStopped && (!controller.signal.aborted || drainAfterCancel) && (channel.type === "group" || !this.isSessionBusy(channel.id))) {
         this.drainChannelQueue(channel.id);
       }
       // The receipt handler schedules the next wake after a successful delivery.
@@ -3622,7 +4163,9 @@ export class CollabEngine implements HubBackendBridge {
 
   hasActiveWork(): boolean {
     return this.removingWorktrees.size > 0 || this.activeTurns.size > 0 || this.activeGroupReplies.size > 0 ||
-      [...this.channelQueues.values()].some(queue => queue.length > 0);
+      this.inFlightOfferDrainChannels.size > 0 ||
+      [...this.channelQueues.values()].some(queue => queue.length > 0) ||
+      [...this.pendingOfferDecisions.values()].some(queue => queue.length > 0);
   }
 
   assertWorkspaceAvailable(cwd: string): void {
@@ -3635,6 +4178,7 @@ export class CollabEngine implements HubBackendBridge {
     this.assertWorkspaceAvailable(cwd);
     const activeChannels = new Set([
       ...this.activeGroupReplies.keys(), ...this.channelQueues.keys(),
+      ...this.pendingOfferDecisions.keys(), ...this.inFlightOfferDrainChannels.values(),
       ...[...this.activeTurns.values()].map(turn => turn.channelId),
     ]);
     const activePaths = [
@@ -3646,6 +4190,73 @@ export class CollabEngine implements HubBackendBridge {
     }
     this.removingWorktrees.add(cwd);
     try { await remove(); } finally { this.removingWorktrees.delete(cwd); }
+  }
+
+  private finishBlockedTurn(params: BotTurnParams, bot: BotConfig, failure?: CodedError): BotTurnResult {
+    const status: "error" | "cancelled" = failure ? "error" : "cancelled";
+    const error = failure ? { code: failure.code, params: failure.params, detail: failure.message } : undefined;
+    const reply = { content: "", thought: "", toolCalls: [], status, error };
+    const message = this.writeTimelineTransaction(() => {
+      const message = params.reservedReply
+        ? this.updateMessage(params.reservedReply.id, reply)
+        : this.insertMessage({
+            ...reply,
+            channelId: params.channel.id,
+            traceId: params.traceId,
+            parentMessageId: params.parentMessageId,
+            senderType: "bot",
+            senderBotId: bot.id,
+            targetBotId: params.targetBotId ?? null,
+            hopDepth: params.hopDepth,
+            attachments: [],
+            sourceGateway: params.sourceGateway ?? "desktop",
+          }, { publish: false });
+      if (params.dispatchId) {
+        this.db.prepare("UPDATE bot_dispatches SET target_message_id = ? WHERE id = ?").run(message.id, params.dispatchId);
+      }
+      // The waiting caller receives this terminal result directly.
+      if (params.subsessionTaskId) {
+        this.db.prepare("UPDATE subsession_tasks SET delivery = 'off' WHERE id = ? AND delivery = 'pending'").run(params.subsessionTaskId);
+      }
+      if (failure && params.dispatchCallbackIds?.length) {
+        const stopCallback = this.db.prepare("UPDATE bot_dispatches SET callback_status = 'off', callback_retry_at_ms = 0 WHERE id = ? AND callback_status = 'sending'");
+        for (const id of params.dispatchCallbackIds) stopCallback.run(id);
+      }
+      if (failure && params.traceId.startsWith("wake_")) {
+        this.db.prepare("UPDATE subsession_tasks SET delivery = 'failed' WHERE parent_id = ? AND wake_trace_id = ? AND delivery = 'sending'")
+          .run(params.channel.id, params.traceId);
+      }
+      return message;
+    });
+    if (params.reservedReply) this.eventBus.emit(message.channelId, message.traceId, { type: "message.updated", message });
+    else this.publishMessage(message);
+    const dispatchId = params.dispatchId ?? params.subsessionTaskId;
+    this.emitChannelStats(message.channelId, message.traceId);
+    this.eventBus.emit(message.channelId, message.traceId, {
+      type: "message.done",
+      messageId: message.id,
+      finishedAt: message.updatedAt,
+      status,
+      reason: failure ? "error" : "aborted",
+      finalContent: "",
+      blocks: [],
+      ...(dispatchId ? { dispatchId } : {}),
+      ...(error ? { error } : {}),
+    });
+    const ledger = this.almaExtensions.rearviewLedger;
+    if (ledger && failure) {
+      try {
+        const id = ledger.startRun(message.channelId);
+        ledger.recordWaypoint(id, "turn", true);
+        ledger.recordWaypoint(id, "hook", true);
+        ledger.setOutcome(id, "!");
+        ledger.commitRun(id);
+      } catch {
+        // Rearview is best-effort.
+      }
+    }
+    if (params.channel.type === "group") this.syncGroupChatLog(params.channel.id);
+    return { message, finalText: failure?.message ?? "" };
   }
 
   private async executeBotTurn(params: BotTurnParams, signal: AbortSignal): Promise<BotTurnResult> {
@@ -3665,6 +4276,131 @@ export class CollabEngine implements HubBackendBridge {
       }
       this.traceTurnCounts.set(params.traceId, usedTurns + 1);
     }
+
+    const remoteHost = remoteCliHost(params.channel);
+    const runtimeType = params.sessionConfigPatch?.runtimeType ?? params.channel.session?.runtimeType ?? bot.runtimeType;
+    const changesRuntime = !!params.sessionConfigPatch && runtimeType !== params.channel.session?.runtimeType;
+    const existingSession = changesRuntime ? undefined : this.db
+      .prepare(
+        "SELECT external_session_id, cwd FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND runtime_type = ? AND status = 'active'"
+      )
+      .get(bot.id, params.channel.id, runtimeType) as { external_session_id: string; cwd: string } | undefined;
+
+    const appSettings = this.settingsStore?.getSettings();
+    let cwd: string;
+    let createCwd = false;
+    const isRemoteChannel = Boolean(params.channel.hostId);
+    const explicitWorkspaceOverride = params.workspaceRoot?.trim() || undefined;
+    if (isRemoteChannel) {
+      cwd = explicitWorkspaceOverride || existingSession?.cwd || params.channel.workspaceRoot;
+      if (!validRemoteCwd(cwd)) {
+        throw new CodedError("collab.invalidRemoteCwd", { cwd }, 400);
+      }
+      this.assertWorkspaceAvailable(cwd);
+    } else if (explicitWorkspaceOverride) {
+      cwd = explicitWorkspaceOverride;
+      this.assertWorkspaceAvailable(cwd);
+      if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new CodedError("collab.cwdMissing", { cwd }, 404);
+      }
+    } else if (params.channel.type === "group") {
+      const defaultGroupWs = this.dataDir
+        ? getGroupWorkspaceDir(params.channel.id, this.dataDir)
+        : process.cwd();
+      cwd = params.channel.workspaceRoot || defaultGroupWs;
+      this.assertWorkspaceAvailable(cwd);
+      createCwd = true;
+    } else {
+      const fallbackWorkspace = this.dataDir
+        ? getBotWorkspaceDir(bot.id, this.dataDir)
+        : process.cwd();
+      // A resumed native session keeps its original cwd (Claude indexes by cwd).
+      cwd =
+        existingSession?.cwd ||
+        params.channel.workspaceRoot ||
+        (params.channel.session && !params.channel.session.primary && this.dataDir
+          ? getBotDir(bot.id, this.dataDir)
+          : bot.workspaceRoot ||
+            expandHomePath(appSettings?.defaultWorkspaceRoot || "") ||
+            fallbackWorkspace);
+      this.assertWorkspaceAvailable(cwd);
+      createCwd = cwd === fallbackWorkspace && !!this.dataDir;
+    }
+    const workspacePath = isRemoteChannel ? path.posix : path;
+    const shouldReuseExistingSession = Boolean(
+      existingSession &&
+        (!explicitWorkspaceOverride || workspacePath.relative(existingSession.cwd, cwd) === "")
+    );
+    const shouldPersistRuntimeSession = !existingSession || shouldReuseExistingSession;
+    const historyLink = changesRuntime ? undefined : this.db.prepare(`SELECT provider_session_id, runtime_type, storage_home, canonical_cwd
+      FROM external_agent_session_links WHERE channel_id=?`).get(params.channel.id) as
+      { provider_session_id: string; runtime_type: string; storage_home: string; canonical_cwd: string } | undefined;
+    const activeTurn = this.activeTurns.get(JSON.stringify([params.channel.id, params.botId]));
+    if (activeTurn) activeTurn.cwd = cwd;
+
+    const baseRuntimeConfig = !remoteHost && bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
+    const binaryOverride = remoteHost ? undefined : appSettings?.runtimeBinaryOverrides?.[runtimeType];
+    const sessionModel = params.sessionConfigPatch?.model === undefined
+      ? params.channel.session?.model
+      : params.sessionConfigPatch.model ?? undefined;
+    const rawEffectiveModel = resolveEffectiveModel({
+      sessionModel,
+      botModel: baseRuntimeConfig.model,
+      runtimeType,
+      botRuntimeType: bot.runtimeType,
+      remoteCli: Boolean(remoteHost),
+    });
+    const validatedModel = this.resolveModelForExternalAccount({
+      bot,
+      channel: params.channel,
+      runtimeType,
+      sessionModel,
+      botModel: baseRuntimeConfig.model,
+      effectiveModel: rawEffectiveModel,
+      remoteHost: Boolean(remoteHost),
+      agentLocale: this.currentAgentLanguage(),
+    });
+    const effectiveModel = validatedModel.effectiveModel;
+    const sessionEffort = params.sessionConfigPatch?.reasoningEffort === undefined
+      ? params.channel.session?.reasoningEffort
+      : params.sessionConfigPatch.reasoningEffort ?? undefined;
+    const rawEffort = validatedModel.notice
+      ? validatedModel.fallbackEffort ?? baseRuntimeConfig.reasoningEffort
+      : sessionEffort ?? baseRuntimeConfig.reasoningEffort;
+    const effectiveEffort = remoteHost ? rawEffort : this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
+    const dispatchCheck = this.checkDispatchBefore({
+      kind: params.dispatchKind ?? (params.subsessionTaskId ? "dispatch_subsession" : params.dispatchId ? "send_to_bot" : "turn"),
+      runtimeType,
+      model: effectiveModel,
+      cwd,
+      dispatchId: params.dispatchId,
+      subsessionTaskId: params.subsessionTaskId,
+    }, bot, params.channel, signal);
+    if (dispatchCheck) {
+      try {
+        await dispatchCheck;
+      } catch (error) {
+        if (signal.aborted) return this.finishBlockedTurn(params, bot);
+        if (!(error instanceof CodedError && error.code === "hooks.dispatchBlocked")) throw error;
+        return this.finishBlockedTurn(params, bot, error);
+      }
+    }
+    if (signal.aborted) return this.finishBlockedTurn(params, bot);
+    if (params.sessionConfigPatch) {
+      try {
+        const channel = await this.applySessionConfig(params.channel.id, params.sessionConfigPatch, signal);
+        params = { ...params, channel };
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        return this.finishBlockedTurn(params, bot);
+      }
+    }
+    if (!isRemoteChannel && !explicitWorkspaceOverride && params.channel.type === "group") {
+      this.ensureGroupScaffold(params.channel.id);
+    }
+    if (createCwd) fs.mkdirSync(cwd, { recursive: true });
+    validatedModel.healBot?.();
+    if (params.onDispatchAllowed) params = { ...params, parentMessageId: params.onDispatchAllowed() };
 
     let botMessage = params.reservedReply ? this.startReservedReply(params.reservedReply) : this.insertMessage({
       channelId: params.channel.id,
@@ -3748,7 +4484,6 @@ export class CollabEngine implements HubBackendBridge {
       return fresh;
     };
 
-    const remoteHost = remoteCliHost(params.channel);
     if (this.dataDir) {
       try {
         syncBotSkills(getBotDir(bot.id, this.dataDir));
@@ -3770,14 +4505,6 @@ export class CollabEngine implements HubBackendBridge {
       headers: { Authorization: `Bearer ${hubToken}` },
     };
 
-    const runtimeType = params.channel.session?.runtimeType ?? bot.runtimeType;
-    const existingSession = this.db
-      .prepare(
-        "SELECT external_session_id, cwd FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND runtime_type = ? AND status = 'active'"
-      )
-      .get(bot.id, params.channel.id, runtimeType) as { external_session_id: string; cwd: string } | undefined;
-
-    const appSettings = this.settingsStore?.getSettings();
     const globalMcps = this.settingsStore?.listEnabledMcpConfigs() ?? [];
     const mergedMcpMap = new Map<string, McpServerConfig>();
     mergedMcpMap.set(hubMcpServer.name, hubMcpServer);
@@ -3812,81 +4539,20 @@ export class CollabEngine implements HubBackendBridge {
         }
       }
     }
-    let cwd: string;
-    const isRemoteChannel = Boolean(params.channel.hostId);
-    const explicitWorkspaceOverride = params.workspaceRoot?.trim() || undefined;
-    if (isRemoteChannel) {
-      cwd = explicitWorkspaceOverride || existingSession?.cwd || params.channel.workspaceRoot;
-      if (!validRemoteCwd(cwd)) {
-        throw new CodedError("collab.invalidRemoteCwd", { cwd }, 400);
-      }
-      this.assertWorkspaceAvailable(cwd);
-    } else if (explicitWorkspaceOverride) {
-      cwd = explicitWorkspaceOverride;
-      this.assertWorkspaceAvailable(cwd);
-      if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
-        throw new CodedError("collab.cwdMissing", { cwd }, 404);
-      }
-    } else if (params.channel.type === "group") {
-      this.ensureGroupScaffold(params.channel.id);
-      const defaultGroupWs = this.dataDir
-        ? getGroupWorkspaceDir(params.channel.id, this.dataDir)
-        : process.cwd();
-      cwd = params.channel.workspaceRoot || defaultGroupWs;
-      this.assertWorkspaceAvailable(cwd);
-      fs.mkdirSync(cwd, { recursive: true });
-    } else {
-      const fallbackWorkspace = this.dataDir
-        ? getBotWorkspaceDir(bot.id, this.dataDir)
-        : process.cwd();
-      // A resumed native session keeps its original cwd (Claude indexes by cwd).
-      cwd =
-        existingSession?.cwd ||
-        params.channel.workspaceRoot ||
-        (params.channel.session && !params.channel.session.primary && this.dataDir
-          ? getBotDir(bot.id, this.dataDir)
-          : bot.workspaceRoot ||
-            expandHomePath(appSettings?.defaultWorkspaceRoot || "") ||
-            fallbackWorkspace);
-      this.assertWorkspaceAvailable(cwd);
-      if (cwd === fallbackWorkspace && this.dataDir) {
-        fs.mkdirSync(cwd, { recursive: true });
-      }
-    }
-    const workspacePath = isRemoteChannel ? path.posix : path;
-    const shouldReuseExistingSession = Boolean(
-      existingSession &&
-        (!explicitWorkspaceOverride || workspacePath.relative(existingSession.cwd, cwd) === "")
-    );
-    const shouldPersistRuntimeSession = !existingSession || shouldReuseExistingSession;
-    const historyLink = this.db.prepare(`SELECT provider_session_id, runtime_type, storage_home, canonical_cwd
-      FROM external_agent_session_links WHERE channel_id=?`).get(params.channel.id) as
-      { provider_session_id: string; runtime_type: string; storage_home: string; canonical_cwd: string } | undefined;
-    const activeTurn = this.activeTurns.get(JSON.stringify([params.channel.id, params.botId]));
-    if (activeTurn) activeTurn.cwd = cwd;
-
-    const baseRuntimeConfig = !remoteHost && bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
-    const binaryOverride = remoteHost ? undefined : appSettings?.runtimeBinaryOverrides?.[runtimeType];
-    const sessionModel = params.channel.session?.model;
-    const effectiveModel = resolveEffectiveModel({
-      sessionModel,
-      botModel: baseRuntimeConfig.model,
-      runtimeType,
-      botRuntimeType: bot.runtimeType,
-      remoteCli: Boolean(remoteHost),
-    });
-    const rawEffort = params.channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
-    const effectiveEffort = remoteHost ? rawEffort : this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
     const dispatchToken = params.channel.session?.primary ? crypto.randomBytes(32).toString("hex") : undefined;
     if (dispatchToken) this.dispatchTokens.set(dispatchToken, { botId: bot.id, channelId: params.channel.id, traceId: params.traceId, hopDepth: params.hopDepth, issuedAt: Date.now() });
     const effectiveRuntimeConfig = {
       ...baseRuntimeConfig,
       ...(dispatchToken && { env: { ...baseRuntimeConfig.env, HAOAGENT_DISPATCH_AUTH: dispatchToken } }),
-      ...(sessionModel ? { model: sessionModel } : {}),
       reasoningEffort: effectiveEffort,
-      orchestrator: params.channel.session?.orchestrator,
+      orchestrator: validatedModel.notice ? undefined : params.channel.session?.orchestrator,
       binary: baseRuntimeConfig.binary || binaryOverride,
     };
+    if (effectiveModel) {
+      effectiveRuntimeConfig.model = effectiveModel;
+    } else {
+      delete effectiveRuntimeConfig.model;
+    }
 
     let session: RuntimeSession | null = null;
     let content = "";
@@ -3901,7 +4567,7 @@ export class CollabEngine implements HubBackendBridge {
     let lastErrorDisplay = "";
     let turnError: MessageErrorInfo | undefined;
     let lastPersistedAt = 0;
-    let runtimeNotice: string | undefined;
+    let runtimeNotice: string | undefined = validatedModel.notice;
     let runtimeNoticeMeta: RuntimeNoticeMeta | undefined;
     let activeStallNotice = false;
     let waitingApprovals = 0;
@@ -4100,6 +4766,17 @@ export class CollabEngine implements HubBackendBridge {
         }
       }
     };
+    const updatePlan = (steps: Extract<RuntimeEvent, { type: "plan_update" }>["steps"]) => {
+      const plan = { type: "plan", steps } as const;
+      const index = blocks.findIndex((block) => block.type === "plan");
+      if (index === -1) blocks.push(plan);
+      else blocks[index] = plan;
+      syncLiveSnapshot("force");
+      this.eventBus.emit(params.channel.id, params.traceId, { type: "message.updated", message: {
+        ...botMessage, content, thought, runtimeNotice, runtimeNoticeMeta, toolCalls: [...toolCallsMap.values()], blocks: [...blocks],
+      } });
+    };
+
     this.liveStreamingMessages.set(botMessage.id, {
       content: "",
       thought: "",
@@ -4115,6 +4792,15 @@ export class CollabEngine implements HubBackendBridge {
         blocks.push(block);
         syncLiveSnapshot("skip");
       },
+      reportProgress: (steps) => {
+        const messageId = appender.messageId();
+        if (signal.aborted || !messageId || !this.liveStreamingMessages.has(messageId) ||
+          !this.db.prepare("SELECT 1 FROM messages WHERE id = ? AND status = 'streaming'").get(messageId)) {
+          return false;
+        }
+        updatePlan(steps);
+        return true;
+      },
     };
     this.activeTurnBlockAppenders.set(turnKey, appender);
     let checkpoint: Awaited<ReturnType<Checkpoints["begin"]>>;
@@ -4128,6 +4814,148 @@ export class CollabEngine implements HubBackendBridge {
     const isAgentEn = agentLocale === "en-US";
     let disallowedTools: string[] | undefined;
     let steerClosed = false;
+    const prepareRemoteAttachments = async (attachments?: AttachmentRecord[]): Promise<AttachmentRecord[] | undefined> => {
+      if (!remoteHost || !attachments || attachments.length === 0) return attachments;
+      if (!this.sshGateway) {
+        throw new CodedError("collab.sshGatewayNotReady", undefined, 503);
+      }
+
+      const prepared: Array<{ attachment: AttachmentRecord; bytes?: Buffer; hash?: string; extension?: string }> = [];
+      const workspaceRoot = this.resolveChannelPreviewWorkspaceRoot(params.channel, bot);
+      for (const attachment of attachments) {
+        if (attachment.scope === "workspace") {
+          const remotePath = resolveSafeRemotePath(cwd, attachment.path);
+          if (!remotePath) {
+            throw new CodedError("collab.remoteAttachmentUnavailable", {
+              name: attachment.name || path.posix.basename(attachment.path),
+              detail: "invalid remote workspace path",
+            }, 400);
+          }
+          prepared.push({ attachment: { ...attachment, path: remotePath } });
+          continue;
+        }
+
+        const baseDir = params.channel.type === "group"
+          ? (() => {
+              const defaultGroupWs = this.dataDir ? getGroupWorkspaceDir(params.channel.id, this.dataDir) : process.cwd();
+              const useCustomDir = Boolean(params.channel.workspaceRoot) &&
+                path.resolve(params.channel.workspaceRoot!) !== path.resolve(defaultGroupWs);
+              return useCustomDir ? params.channel.workspaceRoot! : (this.dataDir ? getGroupDir(params.channel.id, this.dataDir) : process.cwd());
+            })()
+          : (this.dataDir ? getBotDir(bot.id, this.dataDir) : process.cwd());
+        const fallbackRoots = params.channel.type === "group" && this.dataDir
+          ? [getGroupDir(params.channel.id, this.dataDir)]
+          : [];
+        const resolved = resolveAttachmentFilePath(attachment, {
+          workspaceRoot,
+          baseRoot: baseDir,
+          fallbackRoots,
+        });
+        if (!resolved.ok) {
+          throw new CodedError("collab.remoteAttachmentUnavailable", {
+            name: attachment.name || path.posix.basename(attachment.path),
+            detail: resolved.reason,
+          }, 400);
+        }
+        if (resolved.size > REMOTE_ATTACHMENT_MAX_BYTES) {
+          throw new CodedError("collab.remoteAttachmentUnavailable", {
+            name: resolved.name,
+            detail: "file exceeds the 25 MB limit",
+          }, 413);
+        }
+        let bytes: Buffer;
+        try {
+          bytes = fs.readFileSync(resolved.filePath);
+        } catch {
+          throw new CodedError("collab.remoteAttachmentUnavailable", {
+            name: resolved.name,
+            detail: "file is unreadable",
+          }, 400);
+        }
+        if (bytes.length > REMOTE_ATTACHMENT_MAX_BYTES) {
+          throw new CodedError("collab.remoteAttachmentUnavailable", {
+            name: resolved.name,
+            detail: "file exceeds the 25 MB limit",
+          }, 413);
+        }
+        const hash = crypto.createHash("sha256").update(bytes).digest("hex");
+        prepared.push({
+          attachment,
+          bytes,
+          hash,
+          extension: remoteAttachmentExtension(resolved.name),
+        });
+      }
+
+      const pendingUploads = prepared.filter(item => item.bytes && item.hash);
+      const workspaceAttachments = prepared.filter(item => !item.bytes && item.attachment.scope === "workspace");
+      if (pendingUploads.length === 0 && workspaceAttachments.length === 0) return prepared.map(item => item.attachment);
+
+      try {
+        return await this.sshGateway.withSftp(remoteHost, async sftp => {
+          const remoteFs = createRemoteWorkspaceFs(sftp);
+          const home = await remoteFs.realpath(".");
+          if (!validRemoteCwd(home)) {
+            throw new Error("remote home path is invalid");
+          }
+          const channelSegment = sanitizeRemoteAttachmentSegment(params.channel.id, "channel");
+          const uploadRoot = path.posix.join(home, ".haoagent", "uploads", channelSegment);
+          if (pendingUploads.length > 0) await ensureRemoteDirectory(remoteFs, uploadRoot);
+          const output: AttachmentRecord[] = [];
+          for (const item of prepared) {
+            if (!item.bytes || !item.hash) {
+              if (item.attachment.scope === "workspace") {
+                const remotePath = item.attachment.path;
+                try {
+                  await assertRemotePathWithinRoot(remoteFs, cwd, remotePath);
+                  const stat = await remoteFs.stat(remotePath);
+                  if (!stat.isFile) throw new Error("remote workspace attachment is not a regular file");
+                } catch (error) {
+                  throw new CodedError("collab.remoteAttachmentUnavailable", {
+                    name: item.attachment.name || path.posix.basename(remotePath),
+                    detail: error instanceof Error ? error.message : String(error),
+                  }, 400);
+                }
+              }
+              output.push(item.attachment);
+              continue;
+            }
+            const cacheKey = `${remoteHost}:${params.channel.id}:${item.hash}:${item.extension ?? ""}`;
+            const cached = this.remoteAttachmentCache.get(cacheKey);
+            const cachedStat = cached ? await remoteFs.stat(cached).catch(() => undefined) : undefined;
+            const remotePath = cached && cachedStat?.isFile
+              ? cached
+              : path.posix.join(uploadRoot, `${item.hash}${item.extension ?? ""}`);
+            if (!cachedStat?.isFile) {
+              const existing = await remoteFs.lstat(remotePath).catch(() => undefined);
+              if (existing?.isSymbolicLink) {
+                throw new CodedError("collab.remoteAttachmentUploadFailed", {
+                  name: item.attachment.name || item.hash,
+                  detail: "remote upload target is a symbolic link",
+                }, 502);
+              }
+              try {
+                await remoteFs.writeFile(remotePath, item.bytes);
+              } catch (error) {
+                throw new CodedError("collab.remoteAttachmentUploadFailed", {
+                  name: item.attachment.name || item.hash,
+                  detail: error instanceof Error ? error.message : String(error),
+                }, 502);
+              }
+              this.remoteAttachmentCache.set(cacheKey, remotePath);
+            }
+            output.push({ ...item.attachment, path: remotePath });
+          }
+          return output;
+        });
+      } catch (error) {
+        if (error instanceof CodedError) throw error;
+        throw new CodedError("collab.remoteAttachmentUploadFailed", {
+          name: pendingUploads[0]?.attachment.name || "attachment",
+          detail: error instanceof Error ? error.message : String(error),
+        }, 502);
+      }
+    };
     const closeSteerHandler = () => {
       steerClosed = true;
       if (this.activeTurnSteerHandlers.get(params.channel.id)?.traceId === params.traceId) {
@@ -4156,7 +4984,7 @@ export class CollabEngine implements HubBackendBridge {
           }
           if (remoteExecMode === "remote-cli") {
             assertRemoteSelection(runtimeType, sessionModel);
-            remoteHealth = await this.runtimePool(params.channel);
+            remoteHealth = await this.runtimePool(params.channel, false, !params.subsessionTaskId);
             assertRemoteSelection(runtimeType, sessionModel, remoteHealth);
             effectiveRuntimeConfig.reasoningEffort = this.resolveRuntimeEffortForModel(
               runtimeType, sessionModel, rawEffort, remoteHealth
@@ -4231,7 +5059,7 @@ export class CollabEngine implements HubBackendBridge {
       }
       if (remoteHost && !remoteTunnel) delete effectiveRuntimeConfig.env;
       const systemPrompt = await this.assembleSystemPrompt(
-        bot, params.channel, params.prompt, params.hopDepth, remoteHealth, remoteTunnel?.remotePort, agentLocale
+        bot, params.channel, params.prompt, params.hopDepth, remoteHealth, remoteTunnel?.remotePort, agentLocale, runtimeType
       );
       const mcpContext = runtimeType === "codex-app"
         ? isAgentEn
@@ -4239,6 +5067,8 @@ export class CollabEngine implements HubBackendBridge {
           : `\n\n本轮 haoAgent 传给 Codex 的 MCP 名称（仅配置数据，不代表已连接）：${JSON.stringify(effectiveMcpServers.map(s => s.name))}`
         : "";
       checkpoint = await this.checkpoints.begin(params, cwd);
+      signal.throwIfAborted();
+      const turnAttachments = await prepareRemoteAttachments(params.attachments);
       signal.throwIfAborted();
       const dshCatalogBefore =
         runtimeType === "dsh"
@@ -4289,7 +5119,7 @@ export class CollabEngine implements HubBackendBridge {
         if (!attachments || attachments.length === 0) return basePrompt;
         const attachmentLines = attachments.map((att) => {
           let resolvedAbs = att.path;
-          if (!path.isAbsolute(att.path) && this.dataDir) {
+          if (!remoteHost && !path.isAbsolute(att.path) && this.dataDir) {
             if (att.scope === "workspace") {
               const wsRoot = this.resolveChannelPreviewWorkspaceRoot(params.channel, bot);
               resolvedAbs = path.resolve(wsRoot, att.path);
@@ -4341,11 +5171,15 @@ export class CollabEngine implements HubBackendBridge {
                 if (steerClosed || signal.aborted || !session?.steerTurn) {
                   throw new CodedError("collab.turnEnded", undefined, 409);
                 }
+                const steeredAttachments = await prepareRemoteAttachments(steerInput.attachments);
+                if (steerClosed || signal.aborted) {
+                  throw new CodedError("collab.turnEnded", undefined, 409);
+                }
                 const steeredPrompt = formatPromptWithAttachments(
                   steerInput.content,
-                  steerInput.attachments
+                  steeredAttachments
                 );
-                await session.steerTurn(steeredPrompt, steerInput.attachments);
+                await session.steerTurn(steeredPrompt, steeredAttachments);
                 const steeringBlock: SteeringTimelineBlock = {
                   type: "steering",
                   id: makeSortableId("str"),
@@ -4355,16 +5189,27 @@ export class CollabEngine implements HubBackendBridge {
                     : {}),
                   createdAt: new Date().toISOString(),
                 };
-                blocks.push(steeringBlock);
-                syncLiveSnapshot("force");
-                this.eventBus.emit(params.channel.id, params.traceId, {
-                  type: "message.block",
-                  messageId: botMessage.id,
-                  botId: bot.id,
-                  block: steeringBlock,
-                });
-                setLiveActivityPhase("thinking", "已收到插话，等待下一步响应");
-                scheduleStallWatchdog();
+                // Once session.steerTurn() resolves, the runtime has already accepted the input.
+                // Never throw post-steer UI/bookkeeping errors back to callers (would trigger double delivery).
+                try {
+                  blocks.push(steeringBlock);
+                  syncLiveSnapshot("force");
+                  this.eventBus.emit(params.channel.id, params.traceId, {
+                    type: "message.block",
+                    messageId: botMessage.id,
+                    botId: bot.id,
+                    block: steeringBlock,
+                  });
+                  setLiveActivityPhase("thinking", "已收到插话，等待下一步响应");
+                  scheduleStallWatchdog();
+                } catch (postSteerError) {
+                  console.warn("[steer] post-steer bookkeeping failed after runtime accepted input", {
+                    channelId: params.channel.id,
+                    botId: bot.id,
+                    traceId: params.traceId,
+                    error: postSteerError,
+                  });
+                }
                 return {
                   steeringBlock,
                   botMessageId: botMessage.id,
@@ -4384,6 +5229,7 @@ export class CollabEngine implements HubBackendBridge {
           this.activeRearviewRunIds.set(params.channel.id, rvId);
           this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "turn", false);
           this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "provider", false);
+          if (dispatchCheck) this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "hook", false);
           if (effectiveMcpServers.length > 1) {
             this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "mcp", false);
           }
@@ -4565,19 +5411,12 @@ export class CollabEngine implements HubBackendBridge {
         }
         this.markRevisionsSynced(unsyncedRevisions.map((r) => r.id));
       }
-      turnPrompt = formatPromptWithAttachments(turnPrompt, params.attachments);
+      turnPrompt = formatPromptWithAttachments(turnPrompt, turnAttachments);
 
       scheduleStallWatchdog();
       let runtimeSession = session;
       const wake = params.traceId.startsWith("wake_task_");
       const db = this.db;
-      const aiAccountStore = remoteHost ? undefined : this.aiAccountStore;
-      const runtimeManager = this.runtimeManager;
-      const eventBus = this.eventBus;
-      const currentBotId = bot.id;
-      const currentBotName = bot.name;
-      const trackSessionFn = (chId: string, s: RuntimeSession) => this.trackSession(chId, s);
-      const untrackSessionFn = (chId: string, s: RuntimeSession) => this.untrackSession(chId, s);
       const getUiLocale = () => this.currentUiLocale();
       const effectiveApprovalPolicy = normalizeRuntimeApprovalPolicy(
         params.channel.session?.approvalPolicy ??
@@ -4605,25 +5444,15 @@ export class CollabEngine implements HubBackendBridge {
       activeTimers.add(turnTimer);
 
       this.emitChannelStats(params.channel.id, params.traceId);
-      // Keep the turn lock and original batch. Only repeat a clean, empty completion or a clean rate-limit auto-switch, never a tool run.
-      const MAX_ACCOUNT_SWITCH_HOPS = 2;
+      // Keep the turn lock and original batch. Only repeat a clean, empty completion, never a tool run.
       async function* guardedEvents(): AsyncGenerator<RuntimeEvent> {
         let unsafe = false;
-        let accountSwitchHops = 0;
         for (let attempt = 1; ; attempt++) {
           signal.throwIfAborted();
           let completion: Extract<RuntimeEvent, { type: "turn_complete" }> | undefined;
-          let hadTextOutput = false;
-          const bufferedErrors: Array<Extract<RuntimeEvent, { type: "error" }>> = [];
-          const canBufferForAutoSwitch = Boolean(
-            !historyLink && aiAccountStore?.getAutoSwitchEnabled() &&
-              isAiAccountProvider(runtimeType) &&
-              accountSwitchHops < MAX_ACCOUNT_SWITCH_HOPS
-          );
           const usage = new Map<string | number, { input: number; output: number }>();
-          for await (const event of runtimeSession.sendTurn(turnPrompt, params.attachments)) {
+          for await (const event of runtimeSession.sendTurn(turnPrompt, turnAttachments)) {
             if (event.type === "turn_complete") { completion = event; continue; }
-            if (event.type === "text_delta" && event.text.trim()) hadTextOutput = true;
             if (
               event.type === "tool_call" ||
               event.type === "tool_output" ||
@@ -4631,10 +5460,6 @@ export class CollabEngine implements HubBackendBridge {
               (event.type === "runtime_activity" && !event.phase) ||
               event.type === "pty_data"
             ) unsafe = true;
-            if (event.type === "error" && canBufferForAutoSwitch && !unsafe && !hadTextOutput) {
-              bufferedErrors.push(event);
-              continue;
-            }
             if (event.type === "usage") {
               // Provisional streamed usage is display-only; only the turn-end roll-up is counted.
               if (!event.live) usage.set(event.key ?? usage.size, event.usage);
@@ -4643,90 +5468,6 @@ export class CollabEngine implements HubBackendBridge {
             yield event;
           }
           signal.throwIfAborted();
-          if (bufferedErrors.length > 0) {
-            const combinedError = bufferedErrors.map((e) => e.message).join("\n");
-            const rl = detectRateLimitError(combinedError);
-            if (rl.isRateLimit && aiAccountStore && isAiAccountProvider(runtimeType) && !unsafe && !hadTextOutput) {
-              let failover: FailoverResult;
-              try {
-                failover = await aiAccountStore.failoverAccount(
-                  runtimeType,
-                  rl.reason ?? "达到用量上限",
-                  rl.retryAfterMs ?? 15 * 60_000
-                );
-              } catch (failoverErr) {
-                // Never let a store-level failure escape the turn generator: surface it as a notice.
-                failover = {
-                  switched: false,
-                  reason: "switch_failed",
-                  detail: failoverErr instanceof Error ? failoverErr.message : String(failoverErr),
-                };
-              }
-              if (failover.switched) {
-                accountSwitchHops++;
-                runtimeManager.invalidateHealthCache(runtimeType);
-                eventBus.emit("*", params.traceId, {
-                  type: "accounts.updated",
-                  provider: runtimeType,
-                  activeAccountId: failover.toAccountId ?? null,
-                  reason: "auto-switch",
-                });
-                yield {
-                  type: "runtime_notice",
-                  message: `账号「${failover.fromLabel}」已达用量上限，已自动切换至「${failover.toLabel}」并重试…`,
-                };
-                try {
-                  untrackSessionFn(params.channel.id, runtimeSession);
-                  await runtimeSession.close().catch(() => {});
-                  const nextSession = await runtimeManager.createSession(runtimeType, {
-                    botId: currentBotId,
-                    botName: currentBotName,
-                    channelId: params.channel.id,
-                    cwd: sessionCwd,
-                    ...(params.channel.hostId ? { hostId: params.channel.hostId } : {}),
-                    ...(remoteTransport ? { transport: remoteTransport } : {}),
-                    ...(disallowedTools ? { disallowedTools } : {}),
-                    systemPrompt: systemPrompt + mcpContext + extraRemoteSystemPrompt,
-                    mcpServers: effectiveMcpServers,
-                    runtimeConfig: effectiveRuntimeConfig,
-                    approvalPolicy: effectiveApprovalPolicy,
-                  });
-                  runtimeSession = nextSession;
-                  session = nextSession;
-                  trackSessionFn(params.channel.id, nextSession);
-                  continue;
-                } catch (switchErr) {
-                  yield {
-                    type: "error",
-                    code: "ACCOUNT_SWITCH_RETRY_FAILED",
-                    message: `已切换至账号「${failover.toLabel}」，但重建会话失败：${switchErr instanceof Error ? switchErr.message : String(switchErr)}`,
-                    params: {
-                      toLabel: failover.toLabel ?? "",
-                      detail: switchErr instanceof Error ? switchErr.message : String(switchErr),
-                    },
-                  };
-                  yield { type: "turn_complete", stopReason: "error", finalText: "" };
-                  return;
-                }
-              }
-              if (failover.reason && failover.reason !== "disabled") {
-                const reasonText =
-                  failover.reason === "all_cooling_down"
-                    ? "所有已保存账号均处于冷却中，待额度恢复后可继续使用。"
-                    : failover.reason === "all_paused"
-                      ? "其他账号已暂停自动切换，可在「设置 → AI 账户」中恢复。"
-                      : failover.reason === "not_signed_in"
-                        ? "其他账号尚未完成登录，无法自动切换。"
-                        : failover.reason === "no_other_account"
-                          ? "当前仅配置了一个账号，无其他可切换账号。"
-                          : failover.detail || "未能切换至其他账号。";
-                yield { type: "runtime_notice", message: `自动切换账号未执行：${reasonText}` };
-              }
-            }
-            for (const errEv of bufferedErrors) yield errEv;
-            if (completion) yield completion;
-            return;
-          }
           if (finalStatus !== "done" || completion?.stopReason === "error" || completion?.stopReason === "cancelled" ||
               content.trim() || completion?.finalText.trim() || botMessage.attachments.length ||
               blocks.some(b => b.type === "subsession" || b.type === "bot_dispatch" || b.type === "steering") || (!wake && toolCallsMap.size)) {
@@ -5021,13 +5762,7 @@ export class CollabEngine implements HubBackendBridge {
           });
           scheduleStallWatchdog();
         } else if (ev.type === "plan_update") {
-          const plan = blocks.find(block => block.type === "plan");
-          if (plan) plan.steps = ev.steps;
-          else blocks.push({ type: "plan", steps: ev.steps });
-          syncLiveSnapshot("force");
-          this.eventBus.emit(params.channel.id, params.traceId, { type: "message.updated", message: {
-            ...botMessage, content, thought, runtimeNotice, runtimeNoticeMeta, toolCalls: [...toolCallsMap.values()], blocks: [...blocks],
-          } });
+          updatePlan(ev.steps);
           scheduleStallWatchdog();
         } else if (ev.type === "tool_call") {
           const prev = toolCallsMap.get(ev.toolCall.callId);
@@ -5169,6 +5904,7 @@ export class CollabEngine implements HubBackendBridge {
       closeSteerHandler();
       finalStatus = signal.aborted ? "cancelled" : "error";
       const msg = err instanceof SshError ? err.localizedMessage(this.currentUiLocale())
+        : err instanceof CodedError ? formatMessage(err.code, this.currentUiLocale(), err.params)
         : err instanceof Error ? err.message : String(err);
       if (!signal.aborted) {
         lastTurnError = lastTurnError ? `${lastTurnError}\n${msg}` : msg;
@@ -5452,7 +6188,7 @@ export class CollabEngine implements HubBackendBridge {
             messageId: updated.id,
             status: finalStatus,
           },
-          { workspaceRoot: params.channel.workspaceRoot || undefined }
+          { workspaceRoot: params.channel.hostId ? undefined : params.channel.workspaceRoot || undefined }
         )
         .catch(() => {});
     }
@@ -5913,6 +6649,19 @@ export class CollabEngine implements HubBackendBridge {
     return appender?.traceId === ctx.traceId ? appender : undefined;
   }
 
+  async reportTaskProgress(
+    ctx: HubCallerContext,
+    steps: TaskProgressStep[]
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    if (this.getTurnBlockAppender(ctx)?.reportProgress(steps)) return { ok: true };
+    return {
+      ok: false,
+      reason: this.getAgentLocale(ctx) === "en-US"
+        ? "No active reply for this turn."
+        : "本回合没有正在生成的回复。",
+    };
+  }
+
   private writeTimelineTransaction<T>(write: () => T): T {
     this.db.exec("BEGIN");
     try {
@@ -6004,7 +6753,8 @@ export class CollabEngine implements HubBackendBridge {
         const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
         const status: BotDispatchTimelineBlock["status"] =
           target.status === "done" ? "completed" : target.status === "cancelled" ? "cancelled" : "error";
-        const errorText = describeMessageError(parseStoredMessageError(target.error_json), this.currentUiLocale());
+        const messageError = parseStoredMessageError(target.error_json);
+        const errorText = describeMessageError(messageError, this.currentUiLocale());
         const rawText = String(target.content || "") || (status === "completed" ? "" : errorText || target.status);
         const isProjectMode = Boolean(sent.sessionMode && sent.sessionMode !== "inline");
         const summaryText =
@@ -6062,6 +6812,7 @@ export class CollabEngine implements HubBackendBridge {
         const settled = this.settleBotDispatch(sent, {
           status,
           text: summaryText,
+          suppressCallback: messageError?.code === "hooks.dispatchBlocked",
           notificationDetail: status === "cancelled" ? "" : rawText,
           durationMs,
           targetMessageId: status === "completed" && !rawText.trim() ? undefined : row.target_message_id,
@@ -6125,6 +6876,7 @@ export class CollabEngine implements HubBackendBridge {
       gitSummary?: BotDispatchGitSummary;
       notificationDetail?: string;
       interrupted?: boolean;
+      suppressCallback?: boolean;
     }
   ): boolean {
     const {
@@ -6148,7 +6900,7 @@ export class CollabEngine implements HubBackendBridge {
       targetMessageId,
       ...(groupReceiptMessageId ? { groupReceiptMessageId } : {}),
     };
-    const notify = !sent.waitReply && sent.notifyOnComplete;
+    const notify = !outcome.suppressCallback && !sent.waitReply && sent.notifyOnComplete;
     const callbackLocale = this.currentAgentLanguage();
     const isCbEn = callbackLocale === "en-US";
     const callbackPayload = (() => {
@@ -6219,7 +6971,8 @@ export class CollabEngine implements HubBackendBridge {
       const originChannelId = typeof settled.channel_id === "string" ? settled.channel_id : channelIdHint;
       this.recordRearviewWaypoint(originChannelId, "subsession", status !== "completed");
       if (this.almaExtensions.userHooksRunner) {
-        const wsRoot = originChannelId ? this.getChannel(originChannelId)?.workspaceRoot || undefined : undefined;
+        const origin = originChannelId ? this.getChannel(originChannelId) : undefined;
+        const wsRoot = origin?.hostId ? undefined : origin?.workspaceRoot || undefined;
         void this.almaExtensions.userHooksRunner
           .emit(
             "subsession.completed",
@@ -6261,7 +7014,12 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   private async deliverDispatchCallback(channelId: string): Promise<void> {
-    if (this.activeGroupReplies.has(channelId) || this.channelQueues.get(channelId)?.length) return;
+    if (
+      this.activeGroupReplies.has(channelId) ||
+      this.channelQueues.get(channelId)?.length ||
+      this.pendingOfferDecisions.get(channelId)?.length ||
+      this.inFlightOfferDrainChannels.has(channelId)
+    ) return;
     const channel = this.getChannel(channelId);
     if (!channel || channel.archived) return;
     const now = Date.now();
@@ -6440,8 +7198,9 @@ export class CollabEngine implements HubBackendBridge {
       const targetFinished = target?.status === "done" || target?.status === "error" || target?.status === "cancelled";
       const status = target?.status === "done" ? "completed" : target?.status === "error" ? "error" : "cancelled";
       const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
+      const messageError = parseStoredMessageError(target?.error_json);
       const rawText = targetFinished
-        ? (String(target.content) || describeMessageError(parseStoredMessageError(target.error_json), this.currentUiLocale()) || "执行失败")
+        ? (String(target.content) || describeMessageError(messageError, this.currentUiLocale()) || "执行失败")
         : "服务重启，Bot 委派执行中断";
       const text =
         targetFinished && sent.sessionMode && sent.sessionMode !== "inline"
@@ -6451,7 +7210,8 @@ export class CollabEngine implements HubBackendBridge {
       this.settleBotDispatch(sent, {
         status,
         text,
-        notificationDetail: targetFinished ? String(target.content) || describeMessageError(parseStoredMessageError(target.error_json)) : "",
+        notificationDetail: targetFinished ? String(target.content) || describeMessageError(messageError, this.currentUiLocale()) : "",
+        suppressCallback: messageError?.code === "hooks.dispatchBlocked",
         interrupted: !targetFinished,
         durationMs: Number.isFinite(finishedAt) ? Math.max(0, finishedAt - row.started_at_ms) : undefined,
         targetMessageId: targetFinished ? row.target_message_id ?? undefined : undefined,
@@ -6906,6 +7666,7 @@ export class CollabEngine implements HubBackendBridge {
         status: "cancelled",
         text: cancelText,
         notificationDetail: "",
+        suppressCallback: !row.target_message_id,
         durationMs,
         channelId: groupId,
         groupReceiptMessageId,
@@ -7167,8 +7928,7 @@ export class CollabEngine implements HubBackendBridge {
         const wakePrompt = isSyncEn
           ? `[Manual execution session sync] "${bot?.name || botId}" updated results in project primary session "${session.name}" (channel_id="${session.id}", message_id="${botMsg.id}"), manually synced to this group by the user.\nLatest summary:\n<<<\n${summary}\n>>>\nReview or advance as needed; if no user-facing update is necessary, reply only ${NO_REPLY_TOKEN}.`
           : `[执行会话人工同步] 「${bot?.name || botId}」在项目主会话「${session.name}」（channel_id="${session.id}", message_id="${botMsg.id}"）中更新了最新结果，已由用户手动同步回本群。\n最新摘要：\n<<<\n${summary}\n>>>\n请按需验收或继续推进；若无需打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
-        const masterKey = JSON.stringify([group.id, masterId]);
-        const wakeState: { value: "pending" | "fulfilled" | "rejected" } = { value: "pending" };
+        const admission = createDispatchAdmission();
         const wakePromise = this.runBotTurn({
           botId: masterId,
           channel: group,
@@ -7176,24 +7936,17 @@ export class CollabEngine implements HubBackendBridge {
           hopDepth: 0,
           prompt: wakePrompt,
           parentMessageId: receiptMsg.id,
+          onDispatchAllowed: () => {
+            admission.allow();
+            return receiptMsg.id;
+          },
           sourceGateway: "api",
           silentReply: true,
         });
-        wakePromise.then(
-          () => {
-            wakeState.value = "fulfilled";
-          },
-          (err) => {
-            wakeState.value = "rejected";
-            console.error("Failed to wake group master after sync-to-group", err);
-          }
-        );
-        // Give synchronous validation failures a chance to surface before reporting success,
-        // without blocking the HTTP response on the whole master turn.
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        wokeMaster =
-          wakeState.value !== "rejected" &&
-          (wakeState.value === "fulfilled" || this.activeTurns.has(masterKey));
+        void wakePromise.catch(err => console.error("Failed to wake group master after sync-to-group", err));
+        const pendingAdmission = admission.wait(wakePromise);
+        if (pendingAdmission) await pendingAdmission.catch(() => {});
+        wokeMaster = admission.allowed;
       }
     }
 
@@ -7372,28 +8125,11 @@ export class CollabEngine implements HubBackendBridge {
     let originMessageId: string | null = null;
     let promptForTarget: string;
     let runPromise: Promise<BotTurnResult>;
+    const admission = createDispatchAdmission();
     try {
       if (params.itemId && this.workItemStore) this.workItemStore.linkDispatch(params.itemId, dispatchId);
-      const created = this.writeTimelineTransaction(() => {
-        const dispatchMsg = mirrorToChannel ? this.insertMessage({
-          channelId: channel.id,
-          traceId: ctx.traceId,
-          parentMessageId: null,
-          senderType: "bot",
-          senderBotId: ctx.botId,
-          targetBotId: target.id,
-          hopDepth: ctx.hopDepth,
-          content: `**@${target.name}** ${params.message}`,
-          thought: "",
-          toolCalls: [],
-          attachments: [],
-          status: "done",
-          sourceGateway: "api",
-        }, { publish: false }) : undefined;
-        if (!useProjectSessionMode) {
-          sent.targetMessageId = dispatchMsg?.id;
-        }
-        const originMessageId = appender?.messageId() ?? dispatchMsg?.id ?? null;
+      originMessageId = appender?.messageId() ?? null;
+      this.writeTimelineTransaction(() => {
         this.db.prepare(`INSERT INTO bot_dispatches
           (id, channel_id, from_bot_id, origin_message_id, started_at_ms, sent_json, callback_status,
            target_bot_id, target_channel_id, session_mode, workspace_root, worktree_branch, expected_write,
@@ -7416,20 +8152,7 @@ export class CollabEngine implements HubBackendBridge {
             params.message,
             params.itemId ?? null
           );
-        if (originMessageId) this.appendStoredBlock(originMessageId, sent);
-        return { dispatchMsg, originMessageId };
       });
-      dispatchMsg = created.dispatchMsg;
-      originMessageId = created.originMessageId;
-      this.notifyDispatchStarted({
-        id: dispatchId,
-        channelId: channel.id,
-        botId: target.id,
-        title: explicitTitle || params.message,
-        status: "started",
-      });
-      if (dispatchMsg) this.publishMessage(dispatchMsg.id === originMessageId ? { ...dispatchMsg, blocks: [sent] } : dispatchMsg);
-      if (originMessageId && originMessageId !== dispatchMsg?.id) this.publishStoredBlock(originMessageId, sent);
 
       const dispatchAgentLocale = this.currentAgentLanguage();
       const isDispatchEn = dispatchAgentLocale === "en-US";
@@ -7457,7 +8180,6 @@ export class CollabEngine implements HubBackendBridge {
           reusedExistingSession,
           locale: dispatchAgentLocale,
         });
-        this.emitDispatchProgress(dispatchId, executionChannel.id, target.id, "running", "已派发，正在启动…", true);
       } else {
         const itemHint = params.itemId
           ? isDispatchEn
@@ -7481,44 +8203,87 @@ export class CollabEngine implements HubBackendBridge {
           : `来自协作伙伴「${sender?.name || ctx.botId}」的委派任务（dispatch:${dispatchId}）${itemHint}${workspaceHint}：\n\n${params.message}${replyInstruction}`;
       }
 
-      let projectTaskMsgId: string | null = null;
-      if (useProjectSessionMode) {
-        const taskCardBlock: BotDispatchTimelineBlock = {
-          ...sent,
-          sourceGroupId: channel.id,
-          ...(originMessageId ? { originMessageId } : {}),
-        };
-        const taskCardMsg = this.insertMessage(
-          {
-            channelId: executionChannel.id,
-            traceId: `dsp_${dispatchId}`,
-            parentMessageId: null,
-            senderType: "user",
-            senderBotId: null,
-            targetBotId: target.id,
-            hopDepth: 0,
-            content: `[来自群聊「${channel.name}」的委派任务]（dispatch:${dispatchId}）\n\n${params.message}`,
-            thought: "",
-            toolCalls: [],
-            attachments: [],
-            status: "done",
-            sourceGateway: "api",
-          },
-          { publish: false }
-        );
-        this.appendStoredBlock(taskCardMsg.id, taskCardBlock);
-        this.publishMessage({ ...taskCardMsg, blocks: [taskCardBlock] });
-        projectTaskMsgId = taskCardMsg.id;
-        if (createdProjectSessionId) createdProjectTaskMsgId = taskCardMsg.id;
-      }
+      const onDispatchAllowed = () => {
+        if (mirrorToChannel) {
+          dispatchMsg = this.writeTimelineTransaction(() => {
+            const mirror = this.insertMessage({
+              channelId: channel.id,
+              traceId: ctx.traceId,
+              parentMessageId: null,
+              senderType: "bot",
+              senderBotId: ctx.botId,
+              targetBotId: target.id,
+              hopDepth: ctx.hopDepth,
+              content: `**@${target.name}** ${params.message}`,
+              thought: "",
+              toolCalls: [],
+              attachments: [],
+              status: "done",
+              sourceGateway: "api",
+            }, { publish: false });
+            if (!useProjectSessionMode) sent.targetMessageId = mirror.id;
+            originMessageId ??= mirror.id;
+            this.db.prepare("UPDATE bot_dispatches SET origin_message_id = ?, sent_json = ? WHERE id = ?")
+              .run(originMessageId, JSON.stringify(sent), dispatchId);
+            this.appendStoredBlock(originMessageId, sent);
+            return mirror;
+          });
+          this.publishMessage(dispatchMsg.id === originMessageId ? { ...dispatchMsg, blocks: [sent] } : dispatchMsg);
+        }
+        if (!dispatchMsg && originMessageId) this.appendStoredBlock(originMessageId, sent);
+        if (originMessageId && originMessageId !== dispatchMsg?.id) this.publishStoredBlock(originMessageId, sent);
+        let parentMessageId = dispatchMsg?.id ?? null;
+        if (useProjectSessionMode) {
+          const taskCardBlock: BotDispatchTimelineBlock = {
+            ...sent,
+            sourceGroupId: channel.id,
+            ...(originMessageId ? { originMessageId } : {}),
+          };
+          const taskCardMsg = this.insertMessage(
+            {
+              channelId: executionChannel.id,
+              traceId: `dsp_${dispatchId}`,
+              parentMessageId: null,
+              senderType: "user",
+              senderBotId: null,
+              targetBotId: target.id,
+              hopDepth: 0,
+              content: `[来自群聊「${channel.name}」的委派任务]（dispatch:${dispatchId}）\n\n${params.message}`,
+              thought: "",
+              toolCalls: [],
+              attachments: [],
+              status: "done",
+              sourceGateway: "api",
+            },
+            { publish: false }
+          );
+          this.appendStoredBlock(taskCardMsg.id, taskCardBlock);
+          this.publishMessage({ ...taskCardMsg, blocks: [taskCardBlock] });
+          parentMessageId = taskCardMsg.id;
+          if (createdProjectSessionId) createdProjectTaskMsgId = taskCardMsg.id;
+          this.emitDispatchProgress(dispatchId, executionChannel.id, target.id, "running",
+            isDispatchEn ? "Dispatched, starting…" : "已派发，正在启动…", true);
+        }
+        this.notifyDispatchStarted({
+          id: dispatchId,
+          channelId: channel.id,
+          botId: target.id,
+          title: explicitTitle || params.message,
+          status: "started",
+        });
+        admission.allow();
+        return parentMessageId;
+      };
 
+      const launchImmediately = !this.mayCheckDispatchBefore();
       runPromise = this.runBotTurn({
         botId: target.id,
         channel: executionChannel,
         traceId: useProjectSessionMode ? `dsp_${dispatchId}` : ctx.traceId,
         hopDepth: nextHop,
         prompt: promptForTarget,
-        parentMessageId: useProjectSessionMode ? projectTaskMsgId : (dispatchMsg?.id ?? null),
+        parentMessageId: launchImmediately ? onDispatchAllowed() : null,
+        onDispatchAllowed: launchImmediately ? undefined : onDispatchAllowed,
         dispatchId,
         workspaceRoot: useProjectSessionMode ? effectiveWorkspaceRoot : explicitWorkspaceRoot,
       });
@@ -7541,6 +8306,7 @@ export class CollabEngine implements HubBackendBridge {
         result.message.status === "done" ? "completed" : result.message.status === "cancelled" ? "cancelled" : "error";
       const rawText = result.finalText || (result.message.status === "done" ? "" : result.message.status);
       const fullText = rawText;
+      const suppressCallback = !admission.allowed;
 
       if (useProjectSessionMode) {
         const summaryText = status === "completed" ? (extractGroupResultSummary(rawText) || rawText) : rawText;
@@ -7593,6 +8359,7 @@ export class CollabEngine implements HubBackendBridge {
             status,
             text: summaryText,
             notificationDetail: result.finalText,
+            suppressCallback,
             durationMs,
             targetMessageId: result.suppressed ? undefined : result.message.id,
             channelId: channel.id,
@@ -7621,6 +8388,7 @@ export class CollabEngine implements HubBackendBridge {
             status,
             text: rawText,
             notificationDetail: result.finalText,
+            suppressCallback,
             durationMs,
             targetMessageId: result.suppressed ? undefined : result.message.id,
             channelId: channel.id,
@@ -7640,6 +8408,7 @@ export class CollabEngine implements HubBackendBridge {
         this.settleBotDispatch(sent, {
           status,
           text: errText,
+          suppressCallback: !admission.allowed,
           notificationDetail: status === "timeout" ? "" : errText,
           durationMs: Math.max(0, Date.now() - startTime),
           channelId: channel.id,
@@ -7661,7 +8430,15 @@ export class CollabEngine implements HubBackendBridge {
       }
     };
 
-    if (!params.waitReply) {
+    let prelaunchResult: BotTurnResult | void;
+    try {
+      const pendingAdmission = admission.wait(runPromise);
+      prelaunchResult = pendingAdmission ? await pendingAdmission : undefined;
+    } catch (error) {
+      settleError(error);
+      throw error;
+    }
+    if (!params.waitReply && admission.allowed) {
       void runPromise
         .then((res) => finalizeProjectResult(res), settleError)
         .catch((error) => console.error("Failed to persist Bot dispatch outcome", error));
@@ -7687,7 +8464,7 @@ export class CollabEngine implements HubBackendBridge {
     const timeoutMs = Math.max(10_000, params.timeoutSec * 1000);
     let result: BotTurnResult;
     try {
-      result = await waitForCollaborationResult(runPromise, timeoutMs, `等待 ${target.name} 回复超时`);
+      result = prelaunchResult ?? await waitForCollaborationResult(runPromise, timeoutMs, `等待 ${target.name} 回复超时`);
     } catch (error) {
       settleError(error);
       throw error;
@@ -7710,6 +8487,7 @@ export class CollabEngine implements HubBackendBridge {
       // Project sessions receive the complete final text; the short summary is only
       // used for the group receipt / async callback payload.
       reply_text: useProjectSessionMode ? fullText : summaryText,
+      ...(result.message.error?.code === "hooks.dispatchBlocked" ? { code: "hooks.dispatchBlocked", error: result.finalText } : {}),
       duration_ms: durationMs,
     };
   }
@@ -7949,7 +8727,8 @@ export class CollabEngine implements HubBackendBridge {
     try {
       const result = await this.runBotTurn({ botId, channel: parent, traceId, hopDepth: 0, parentMessageId: null, sourceGateway: "api", prompt, silentReply: true });
       delivered = result.message.status === "done";
-      paused = Boolean(result.emptyReply) || result.message.status === "cancelled" || (!delivered && result.message.toolCalls.length > 0);
+      paused = Boolean(result.emptyReply) || result.message.status === "cancelled" ||
+        result.message.error?.code === "hooks.dispatchBlocked" || (!delivered && result.message.toolCalls.length > 0);
     } finally {
       if (!this.deliveryStopped) {
         this.db.prepare("UPDATE subsession_tasks SET delivery = ? WHERE wake_trace_id = ? AND delivery = 'sending'")
@@ -7979,6 +8758,10 @@ export class CollabEngine implements HubBackendBridge {
       await this.waitForChannelIdle(channelId, 5000);
     }));
     // Force-settle any turns that missed the shutdown deadline so SQLite never retains stale streaming rows.
+    this.pendingDrainAfterCancel.clear();
+    for (const channelId of [...this.pendingOfferDecisions.keys()]) {
+      this.clearPendingOfferDecisions(channelId, "service stopping");
+    }
     this.conversationSearch.stop();
     this.toolOutputStore.dispose();
     this.liveStreamingMessages.clear();
@@ -8062,11 +8845,14 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
-  private async runtimePool(channel?: ChannelRecord | null, refresh = false) {
+  private async runtimePool(channel?: ChannelRecord | null, refresh = false, includeVersions = true) {
     const hostId = remoteCliHost(channel);
     if (!hostId) return this.runtimeManager.getCachedHealth();
     if (!this.sshGateway) throw new CodedError("collab.sshProbeNotReady", undefined, 503);
-    return (await this.sshGateway.probeRuntimes(hostId, refresh)).runtimes;
+    const result = includeVersions
+      ? await this.sshGateway.probeRuntimes(hostId, refresh)
+      : await this.sshGateway.probeRuntimes(hostId, refresh, false);
+    return result.runtimes;
   }
 
   async dispatchSubsession(
@@ -8107,7 +8893,8 @@ export class CollabEngine implements HubBackendBridge {
       : "codex-app";
     const appSettings = this.settingsStore?.getSettings();
     const remote = remoteCliHost(callerChannel);
-    const pool = await this.runtimePool(callerChannel);
+    // Discover the host's catalog without spawning an agent before the dispatch hook.
+    const pool = await this.runtimePool(callerChannel, false, false);
     const cachedRuntimes = pool
       .filter((r) => r.available && isInteractiveRuntime(r.type));
     const primaryBaseline = {
@@ -8122,6 +8909,7 @@ export class CollabEngine implements HubBackendBridge {
     };
     let targetChannel: ChannelRecord;
     let effectiveRuntime: InteractiveRuntimeType;
+    let sessionConfigPatch: UpdateSessionConfigInput | undefined;
     let resolvedProfile: SubsessionProfile | undefined;
     let resolvedSelectionReason: string | undefined;
     let routingNote: string | undefined;
@@ -8171,7 +8959,6 @@ export class CollabEngine implements HubBackendBridge {
       if (project && workspacePath.relative(existing.workspaceRoot, project) !== "") {
         throw new CodedError("collab.subsessionBoundOtherDir", { bound: existing.workspaceRoot, target: project }, 409);
       }
-      const reusePolicy = clampApprovalPolicy(params.approvalPolicy ?? existing.session.approvalPolicy, callerChannel.session.approvalPolicy);
       const resolved = resolveSubsessionDispatchConfig({
         profile: params.profile,
         runtimeType: params.runtimeType,
@@ -8203,19 +8990,17 @@ export class CollabEngine implements HubBackendBridge {
       const runtimeChanged = resolved.runtimeType !== existing.session.runtimeType;
       const modelChanged = resolved.model !== existing.session.model;
       const effortChanged = resolved.reasoningEffort !== existing.session.reasoningEffort;
+      const reusePolicy = clampApprovalPolicy(params.approvalPolicy ?? existing.session.approvalPolicy, callerChannel.session.approvalPolicy);
       if (runtimeChanged || modelChanged || effortChanged || reusePolicy !== existing.session.approvalPolicy) {
-        targetChannel = await this.updateSessionConfig(existing.id, {
+        sessionConfigPatch = {
           runtimeType: resolved.runtimeType,
           model: resolved.model ?? null,
           reasoningEffort: resolved.reasoningEffort ?? null,
           approvalPolicy: reusePolicy,
-        });
-      } else {
-        targetChannel = existing;
+        };
       }
-      effectiveRuntime = isInteractiveRuntime(targetChannel.session?.runtimeType)
-        ? targetChannel.session!.runtimeType as InteractiveRuntimeType
-        : "codex-app";
+      targetChannel = existing;
+      effectiveRuntime = resolved.runtimeType;
     } else {
       const resolved = resolveSubsessionDispatchConfig({
         profile: params.profile,
@@ -8267,50 +9052,56 @@ export class CollabEngine implements HubBackendBridge {
     this.db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(subTraceId, callerChannel.id, targetChannel.id, params.title,
         params.notifyOnComplete ? "pending" : "off", appender?.messageId() ?? ctx.traceId, taskCreatedAt, taskCreatedAt);
-    this.notifyDispatchStarted({
-      id: subTraceId,
-      channelId: callerChannel.id,
-      botId: bot.id,
-      title: params.title,
-      status: "started",
-    });
-    this.publishTaskChannels(targetChannel.id, callerChannel.id);
     this.traceTurnCounts.set(subTraceId, 0);
+    const admission = createDispatchAdmission();
+    const onDispatchAllowed = () => {
+      targetChannel = this.getChannel(targetChannel.id) ?? targetChannel;
+      this.publishTaskChannels(targetChannel.id, callerChannel.id);
 
-    const messageId = appender?.messageId();
-    if (messageId) {
-      const block: SubsessionTimelineBlock = {
-        type: "subsession",
-        kind: params.sessionId ? "reused" : "dispatched",
-        sessionId: targetChannel.id,
-        taskId: subTraceId,
+      const messageId = appender?.messageId();
+      if (messageId) {
+        const block: SubsessionTimelineBlock = {
+          type: "subsession",
+          kind: params.sessionId ? "reused" : "dispatched",
+          sessionId: targetChannel.id,
+          taskId: subTraceId,
+          title: params.title,
+          runtimeType: effectiveRuntime,
+          model: targetChannel.session?.model,
+          reasoningEffort: targetChannel.session?.reasoningEffort,
+          ...(resolvedProfile ? { profile: resolvedProfile } : {}),
+          ...(resolvedSelectionReason ? { selectionReason: resolvedSelectionReason } : {}),
+          ...(routingNote ? { routingNote } : {}),
+          summary: summarizeSubsessionText(params.task),
+        };
+        if (this.appendStoredBlock(messageId, block)) this.publishStoredBlock(messageId, block);
+      }
+
+      const taskMessage = this.insertMessage({
+        channelId: targetChannel.id,
+        traceId: subTraceId,
+        parentMessageId: null,
+        senderType: "user",
+        senderBotId: null,
+        targetBotId: ctx.botId,
+        hopDepth: 0,
+        content: `[主会话派发任务] ${params.title}\n\n${params.task}`,
+        thought: "",
+        toolCalls: [],
+        attachments: [],
+        status: "done",
+        sourceGateway: "api",
+      });
+      this.notifyDispatchStarted({
+        id: subTraceId,
+        channelId: callerChannel.id,
+        botId: bot.id,
         title: params.title,
-        runtimeType: effectiveRuntime,
-        model: targetChannel.session?.model,
-        reasoningEffort: targetChannel.session?.reasoningEffort,
-        ...(resolvedProfile ? { profile: resolvedProfile } : {}),
-        ...(resolvedSelectionReason ? { selectionReason: resolvedSelectionReason } : {}),
-        ...(routingNote ? { routingNote } : {}),
-        summary: summarizeSubsessionText(params.task),
-      };
-      if (this.appendStoredBlock(messageId, block)) this.publishStoredBlock(messageId, block);
-    }
-
-    const taskMsg = this.insertMessage({
-      channelId: targetChannel.id,
-      traceId: subTraceId,
-      parentMessageId: null,
-      senderType: "user",
-      senderBotId: null,
-      targetBotId: ctx.botId,
-      hopDepth: 0,
-      content: `[主会话派发任务] ${params.title}\n\n${params.task}`,
-      thought: "",
-      toolCalls: [],
-      attachments: [],
-      status: "done",
-      sourceGateway: "api",
-    });
+        status: "started",
+      });
+      admission.allow();
+      return taskMessage.id;
+    };
 
     const workerPrompt =
       this.currentAgentLanguage() === "en-US"
@@ -8326,13 +9117,16 @@ export class CollabEngine implements HubBackendBridge {
           `执行要求：围绕派发目标完成任务，在最终回复中说明结果、产出和验证情况。若已确认某个问题妨碍任务目标达成，用 report_subsession_blocker 提前报告一次，说明受影响的目标、依据和仍可推进的部分；可自行恢复的工具错误按正常流程处理。`;
 
     const startedAt = Date.now();
+    const launchImmediately = !sessionConfigPatch && !this.mayCheckDispatchBefore();
     const runPromise = this.runBotTurn({
       botId: ctx.botId,
       channel: targetChannel,
       traceId: subTraceId,
       hopDepth: 1,
       prompt: workerPrompt,
-      parentMessageId: taskMsg.id,
+      parentMessageId: launchImmediately ? onDispatchAllowed() : null,
+      onDispatchAllowed: launchImmediately ? undefined : onDispatchAllowed,
+      sessionConfigPatch,
       subsessionTaskId: subTraceId,
       sourceGateway: "api",
     });
@@ -8352,12 +9146,18 @@ export class CollabEngine implements HubBackendBridge {
     void runPromise.then(
       res => this.finishTask(subTraceId, res.message.status, res.finalText),
       err => {
-        if (!remote) this.recordRuntimeFailure(effectiveRuntime, String(err));
+        if (!admission.allowed) {
+          this.db.prepare("UPDATE subsession_tasks SET delivery = 'off' WHERE id = ? AND delivery = 'pending'").run(subTraceId);
+        } else if (!remote) {
+          this.recordRuntimeFailure(effectiveRuntime, String(err));
+        }
         this.finishTask(subTraceId, "error", String(err));
       },
     ).catch(err => console.error("Failed to persist subtask result", err));
 
-    if (!params.waitResult) {
+    const pendingAdmission = admission.wait(runPromise);
+    const prelaunchResult = pendingAdmission ? await pendingAdmission : undefined;
+    if (!params.waitResult && admission.allowed) {
       return {
         status: "dispatched",
         task_id: subTraceId,
@@ -8376,7 +9176,7 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     const timeoutMs = Math.max(15_000, params.timeoutSec * 1000);
-    const result = await waitForCollaborationResult(runPromise, timeoutMs, `等待分会话「${targetChannel.name}」完成超时`);
+    const result = prelaunchResult ?? await waitForCollaborationResult(runPromise, timeoutMs, `等待分会话「${targetChannel.name}」完成超时`);
     const task = this.getSubsessionTask(subTraceId);
     if (task && task.state !== "running") this.recordSubsessionReport(task, true, appender);
     const durationMs = Math.max(0, Date.now() - startedAt);
@@ -8394,6 +9194,7 @@ export class CollabEngine implements HubBackendBridge {
       approval_policy: targetChannel.session?.approvalPolicy ?? null,
       message_id: result.message.id,
       reply_text: result.finalText,
+      ...(result.message.error?.code === "hooks.dispatchBlocked" ? { code: "hooks.dispatchBlocked", error: result.finalText } : {}),
       duration_ms: durationMs,
     };
   }
@@ -9151,7 +9952,13 @@ export class CollabEngine implements HubBackendBridge {
     if (!this.offerHub) throw new CodedError("collab.offerHubNotReady", undefined, 500);
     let normalizedPayload = input.payload;
     let summary = input.summary;
-    if (input.kind === "add_mcp_server") {
+    let title = input.title;
+    if (input.kind === "hook_change") {
+      const identity = this.hookIdentity(ctx.botId, ctx.channelId);
+      if (!identity.manager) throw new CodedError("hooks.permissionDenied", undefined, 403);
+      normalizedPayload = this.normalizeHookProposal(input.payload, identity);
+      title = formatMessage("hooks.proposalTitle", this.currentAgentLanguage());
+    } else if (input.kind === "add_mcp_server") {
       const servers = normalizeMcpServerPayload(input.payload);
       normalizedPayload = { servers };
       if (!summary?.trim()) {
@@ -9163,10 +9970,160 @@ export class CollabEngine implements HubBackendBridge {
       channelId: ctx.channelId,
       botId: ctx.botId,
       kind: input.kind,
-      title: input.title,
+      title,
       summary,
       payload: normalizedPayload,
     });
+  }
+
+  private hookIdentity(botId: string, channelId: string) {
+    const caller = this.botRegistry.getBot(botId);
+    const channel = this.getChannel(channelId);
+    if (!caller || !channel) throw new CodedError("hooks.permissionDenied", undefined, 403);
+    const master = caller.isMaster;
+    const manager = master || (channel.type === "group" && channel.masterBotId === botId);
+    const workspaceRoot = channel.hostId ? "" : channel.workspaceRoot || caller.workspaceRoot;
+    return { master, manager, workspaceRoot };
+  }
+
+  private hookWorkspace(workspaceRoot: string, identity: ReturnType<CollabEngine["hookIdentity"]>, requireTrust: boolean): string {
+    if (!path.isAbsolute(workspaceRoot)) throw new CodedError("hooks.workspaceNotRegistered", undefined, 400);
+    const key = normalizeWorkspaceKey(workspaceRoot);
+    if (!identity.master && (!identity.workspaceRoot || normalizeWorkspaceKey(identity.workspaceRoot) !== key)) {
+      throw new CodedError("hooks.permissionDenied", undefined, 403);
+    }
+    if (!isRegisteredHookWorkspace(this.db, workspaceRoot)) {
+      throw new CodedError("hooks.workspaceNotRegistered", undefined, 400);
+    }
+    const resolved = path.resolve(workspaceRoot);
+    if (requireTrust) this.almaExtensions.userHooksRunner?.assertWorkspaceAvailable?.(resolved);
+    return resolved;
+  }
+
+  private normalizeHookProposal(payload: Record<string, unknown>, identity: ReturnType<CollabEngine["hookIdentity"]>): Record<string, unknown> {
+    const parsed = HookChangeRequestSchema.safeParse(payload);
+    if (!parsed.success) throw new CodedError("hooks.invalidRule", undefined, 400);
+    const { action, scope, id, expectedRevision, rule, patch } = parsed.data;
+    const workspaceRoot = scope === "workspace" && parsed.data.workspaceRoot
+      ? this.hookWorkspace(parsed.data.workspaceRoot, identity, true)
+      : undefined;
+    if ((scope === "workspace") !== Boolean(workspaceRoot) || (scope === "global" && parsed.data.workspaceRoot)) {
+      throw new CodedError("hooks.workspaceNotRegistered", undefined, 400);
+    }
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.listStoredHooks || !runner.validateHook) throw new CodedError("hooks.unavailable", undefined, 503);
+    if (action === "create") {
+      const validation = runner.validateHook(rule);
+      if (!validation.ok || id || patch || expectedRevision !== undefined) throw new CodedError("hooks.invalidRule", undefined, 400);
+      return { action, scope, workspaceRoot, rule: validation.rule, riskLevel: validation.riskLevel } satisfies HookChangePreview;
+    }
+    if (!id || rule || (action === "update" ? !patch || Object.keys(patch).length === 0 : Boolean(patch))) {
+      throw new CodedError("hooks.invalidRule", undefined, 400);
+    }
+    const current = runner.listStoredHooks(workspaceRoot).find((hook) => hook.id === id && hook.scope === scope);
+    if (!current) throw new CodedError("hooks.notFound", undefined, 404);
+    if (expectedRevision !== undefined && expectedRevision !== current.revision) throw new CodedError("hooks.conflict", undefined, 409);
+    const changed = { ...current, ...patch };
+    const validation = runner.validateHook(changed);
+    if (action === "update" && !validation.ok) throw new CodedError("hooks.invalidRule", undefined, 400);
+    const preview = {
+      event: changed.event, command: changed.command, args: changed.args, timeoutMs: changed.timeoutMs,
+      enabled: action === "enable" || (action !== "disable" && changed.enabled),
+    };
+    return {
+      action, scope, workspaceRoot, id, expectedRevision: current.revision, rule: preview,
+      riskLevel: validation.ok ? validation.riskLevel : current.riskLevel,
+      base: storedHookFingerprint(current),
+      ...(patch ? { changedFields: Object.keys(patch).filter((field) =>
+        JSON.stringify(current[field as keyof typeof current]) !== JSON.stringify(changed[field as keyof typeof changed])) } : {}),
+    };
+  }
+
+  private applyHookOffer(offer: OfferRecord, source: string): Record<string, unknown> {
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.getAudit || !runner.createHook || !runner.updateHook || !runner.deleteHook || !runner.setHookEnabled) {
+      throw new CodedError("hooks.unavailable", undefined, 503);
+    }
+    const applied = runner.getAudit(500).find((entry) => entry.offerId === offer.id);
+    if (applied) return { hookId: applied.hookId, revision: applied.revision, action: applied.action };
+    if (!(Date.now() < Date.parse(offer.createdAt) + HOOK_OFFER_VALID_MS)) {
+      throw new CodedError("hooks.offerExpired", undefined, 409);
+    }
+    const identity = this.hookIdentity(offer.botId, offer.channelId);
+    if (!identity.manager) throw new CodedError("hooks.permissionDenied", undefined, 403);
+    const proposal = offer.payload as unknown as HookChangePreview;
+    const { action, scope, id, rule, expectedRevision, workspaceRoot } = proposal;
+    const actor = { actor: `user:${source}`, proposedBy: offer.botId, offerId: offer.id };
+    if (action === "create") {
+      const safe = this.normalizeHookProposal(offer.payload, identity) as unknown as HookChangePreview;
+      const hook = runner.createHook({ scope, workspaceRoot: safe.workspaceRoot, rule: safe.rule, actor });
+      return { hookId: hook.id, revision: hook.revision, action };
+    }
+    if (!id || !expectedRevision || !offer.payload.base || !runner.listStoredHooks ||
+        (scope !== "global" && scope !== "workspace") || (scope === "workspace") !== Boolean(workspaceRoot)) {
+      throw new CodedError("hooks.invalidRule", undefined, 400);
+    }
+    const root = workspaceRoot ? this.hookWorkspace(workspaceRoot, identity, true) : undefined;
+    const current = runner.listStoredHooks(root).find((hook) => hook.scope === scope && hook.id === id);
+    if (!current || current.revision !== expectedRevision || storedHookFingerprint(current) !== offer.payload.base) {
+      throw new CodedError("hooks.conflict", undefined, 409);
+    }
+    if (action === "delete") {
+      runner.deleteHook(id, expectedRevision, actor, root);
+      return { hookId: id, revision: expectedRevision, action };
+    }
+    if (action !== "update" && action !== "enable" && action !== "disable") throw new CodedError("hooks.invalidRule", undefined, 400);
+    const hook = action === "update"
+      ? runner.updateHook(id, rule, expectedRevision, actor, root)
+      : runner.setHookEnabled(id, action === "enable", expectedRevision, actor, root);
+    return { hookId: id, revision: hook.revision, action };
+  }
+
+  async listHooks(ctx: HubCallerContext, workspaceRoot?: string): Promise<StoredHookRule[]> {
+    const identity = this.hookIdentity(ctx.botId, ctx.channelId);
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.listStoredHooks) throw new CodedError("hooks.unavailable", undefined, 503);
+    const candidate = workspaceRoot ?? (!identity.manager && isRegisteredHookWorkspace(this.db, identity.workspaceRoot) ? identity.workspaceRoot : undefined);
+    const root = candidate ? this.hookWorkspace(candidate, identity, false) : undefined;
+    return runner.listStoredHooks(root).filter((hook) => identity.manager || hook.scope === "workspace");
+  }
+
+  async validateHook(_ctx: HubCallerContext, rule: unknown): Promise<Record<string, unknown>> {
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.validateHook) throw new CodedError("hooks.unavailable", undefined, 503);
+    return runner.validateHook(rule);
+  }
+
+  private async proposeHook(ctx: HubCallerContext, payload: Record<string, unknown>) {
+    const offer = await this.proposeAction(ctx, { kind: "hook_change", title: "", summary: "", payload });
+    return { applied: false, pending_confirmation: true, offer_id: offer.id, risk_level: offer.payload.riskLevel };
+  }
+
+  async createHook(ctx: HubCallerContext, params: { scope: HookScope; workspaceRoot?: string; rule: unknown }) {
+    return this.proposeHook(ctx, { action: "create", ...params });
+  }
+
+  async updateHook(ctx: HubCallerContext, params: { id: string; patch: Record<string, unknown>; expectedRevision?: number; workspaceRoot?: string }) {
+    return this.proposeHook(ctx, { action: "update", scope: params.workspaceRoot ? "workspace" : "global", ...params });
+  }
+
+  async deleteHook(ctx: HubCallerContext, params: { id: string; expectedRevision?: number; workspaceRoot?: string }) {
+    return this.proposeHook(ctx, { action: "delete", scope: params.workspaceRoot ? "workspace" : "global", ...params });
+  }
+
+  async setHookEnabled(ctx: HubCallerContext, params: { id: string; enabled: boolean; expectedRevision?: number; workspaceRoot?: string }) {
+    return this.proposeHook(ctx, { action: params.enabled ? "enable" : "disable", scope: params.workspaceRoot ? "workspace" : "global", ...params });
+  }
+
+  async getHookAudit(ctx: HubCallerContext, limit = 100): Promise<HookAuditEntry[]> {
+    const identity = this.hookIdentity(ctx.botId, ctx.channelId);
+    if (!identity.manager) throw new CodedError("hooks.permissionDenied", undefined, 403);
+    const runner = this.almaExtensions.userHooksRunner;
+    if (!runner?.getAudit) throw new CodedError("hooks.unavailable", undefined, 503);
+    const root = identity.workspaceRoot ? normalizeWorkspaceKey(identity.workspaceRoot) : undefined;
+    return runner.getAudit(500).filter((entry) => identity.master || entry.scope === "global" ||
+      (entry.workspaceRoot && normalizeWorkspaceKey(entry.workspaceRoot) === root)).slice(0, limit)
+      .map(({ before: _before, after: _after, ...entry }) => entry);
   }
 
   /**
@@ -9893,13 +10850,19 @@ export class CollabEngine implements HubBackendBridge {
     hopDepth: number,
     remoteHealth?: RuntimeHealthInfo[],
     tunnelPort?: number,
-    localeOverride?: "zh-CN" | "en-US"
+    localeOverride?: "zh-CN" | "en-US",
+    runtimeTypeOverride?: RuntimeType,
+    options?: { allowTools?: boolean }
   ): Promise<string> {
     const promptLocale = localeOverride ?? this.currentAgentLanguage();
     const isEn = promptLocale === "en-US";
-    // Stable prefix: shared instructions, Bot identity, and session configuration.
+    const effectiveRuntimeType = runtimeTypeOverride ?? channel.session?.runtimeType ?? bot.runtimeType;
+    const taskProgressPrompt =
+      options?.allowTools === false ? "" : buildTaskProgressPrompt(effectiveRuntimeType, promptLocale);
+    // Stable prefix: shared instructions, runtime task-progress guidance, Bot identity, and session configuration.
     const parts: string[] = [
       buildSharedSystemPrompt(promptLocale),
+      ...(taskProgressPrompt ? [taskProgressPrompt] : []),
       isEn
         ? `## Current Identity & Persona (SOUL.md; lower priority than the user's explicit request)\n- Bot ID: \`${bot.id}\`\n- Name: ${bot.name}\n- Role: ${bot.role}\n\n${bot.persona}`
         : `## 当前身份与人设（SOUL.md，优先级低于用户当前明确请求）\n- Bot ID: \`${bot.id}\`\n- 名称: ${bot.name}\n- 角色定位: ${bot.role}\n\n${bot.persona}`,

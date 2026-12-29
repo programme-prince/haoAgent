@@ -303,7 +303,7 @@ export type WsServerEvent =
   | { type: "browser.control_updated"; tabId: string; controlOwner: BrowserControlOwner; updatedBy: string }
   | { type: "browser.cursor_event"; cursor: BrowserCursorEvent }
   | { type: "accounts.updated"; provider?: import("./ai-accounts.js").AiAccountProvider; activeAccountId?: string | null; reason?: string }
-  | { type: "runtimes.updated"; reason?: "warmup" | "revalidated" | "updates" | "refresh" }
+  | { type: "runtimes.updated"; reason?: "warmup" | "revalidated" | "updates" | "refresh" | "account-switch"; types?: RuntimeType[] }
   | {
       type: "boot.progress";
       runtimesWarmupStatus: "running" | "done";

@@ -1,5 +1,12 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { extractClaudeEffortOptions, parseClaudeProvider } from "./claude-sdk.js";
+import {
+  extractClaudeEffortOptions,
+  parseClaudeProvider,
+  readClaudeLocalModels,
+} from "./claude-sdk.js";
 import { stripProviderSuffix } from "../routing-gateway.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn() }));
@@ -120,4 +127,26 @@ it("extracts per-model Claude effort options respecting supportsEffort and suppo
       supportedEffortLevels: [],
     })
   ).toEqual([]);
+});
+
+it("prefers env.ANTHROPIC_MODEL over settings.model when reading local Claude models", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-claude-models-"));
+  try {
+    fs.writeFileSync(
+      path.join(dir, "settings.json"),
+      JSON.stringify({
+        model: "claude-sonnet-4-6",
+        env: {
+          ANTHROPIC_BASE_URL: "http://localhost:3425/api",
+          ANTHROPIC_AUTH_TOKEN: "test-token",
+          ANTHROPIC_MODEL: "group/coding",
+        },
+      })
+    );
+    const models = await readClaudeLocalModels(undefined, { CLAUDE_CONFIG_DIR: dir });
+    expect(models[0]).toMatchObject({ id: "group/coding", isDefault: true });
+    expect(models.find((m) => m.id === "claude-sonnet-4-6")).toBeUndefined();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

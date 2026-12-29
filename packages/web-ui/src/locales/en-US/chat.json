@@ -169,7 +169,8 @@
     "openSessionFirst": "Open a session first",
     "missingWorkDir": "Current session has no working directory",
     "openSessionWindowFirst": "Open a session window first",
-    "desktopUnsupported": "Desktop terminal is not supported in this environment"
+    "desktopUnsupported": "Desktop terminal is not supported in this environment",
+    "remoteMainWindowOnly": "Open remote SSH terminals in the desktop main window"
   },
   "tabs": {
     "toggleLeftSidebar": "Toggle left sidebar",
@@ -296,7 +297,8 @@
       "add_mcp_server": "Configure MCP",
       "create_automation": "Create automation",
       "human_decision": "Confirm decision",
-      "draft_issue": "Product feedback"
+      "draft_issue": "Product feedback",
+      "hook_change": "Hook change"
     },
     "pendingPrefix": "Pending · {{state}}",
     "notWritten": "Not written yet",
@@ -504,6 +506,12 @@
   },
   "composer": {
     "scrollBottom": "Scroll to bottom",
+    "collapseTitle": "Collapse composer",
+    "collapseAria": "Collapse composer",
+    "expandTitle": "Expand composer",
+    "expandAria": "Expand composer",
+    "collapsedPlaceholder": "Type a message… / Click to expand",
+    "collapsedPendingAria": "Unsent draft or attachment pending",
     "dropHint": "Release to attach images or files",
     "dropTreeHint": "Release to reference paths in composer (images attach automatically; hold Shift for path only)",
     "quotingPrefix": "Quoting {{name}}: ",

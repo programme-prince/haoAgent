@@ -96,7 +96,49 @@
   },
   "panel": {
     "title": "AI 账户",
-    "description": "切换本机引擎的账户后，从下一条消息起生效，无需重启。进行中的任务仍使用原账户。若旧对话无法续聊，可切回原账户或新建对话。",
+    "description": "账户切换请在 cc-switch 或 magpie 中完成，haoAgent 会自动识别当前生效账户与额度（只读展示，不支持应用内切换或修改）。",
+    "sources": {
+      "effective": "当前生效 · {{account}}（{{source}}）",
+      "effectiveSimple": "当前生效 · {{account}}",
+      "system-default": "系统默认",
+      "managed": "托管登录",
+      "custom-api": "托管第三方 API",
+      "cc-switch": "cc-switch",
+      "magpie": "Magpie",
+      "native": "原生登录"
+    },
+    "ccSwitch": {
+      "title": "从 cc-switch 导入",
+      "description": "将 Codex 或 Claude Code 的 API 供应商导入 haoAgent 隔离账户。导入后点击「切换使用」即可启用。",
+      "providers": "cc-switch 供应商",
+      "loading": "正在读取供应商…",
+      "empty": "cc-switch 中没有此引擎的供应商。",
+      "current": "cc-switch 当前选择",
+      "writtenBy": "cc-switch · {{name}}",
+      "oauth": "官方 OAuth 登录，请在托管账户中单独登录。",
+      "unsupported": "此引擎暂不支持导入。",
+      "incomplete": "需要 API Key 和兼容的接口配置。",
+      "import": "导入供应商",
+      "importing": "正在导入…",
+      "imported": "已导入供应商，点击「切换使用」启用。"
+    },
+    "systemWrite": {
+      "title": "写入系统默认",
+      "confirm": "将「{{account}}」的 API 配置应用到此引擎的系统默认账户？haoAgent 会先备份原配置。",
+      "ccSwitchWarning": "cc-switch 下次切换供应商时可能覆盖这次修改。",
+      "confirmAction": "备份并写入",
+      "success": "已更新系统默认，原配置已备份。",
+      "failed": "无法写入系统默认（{{error}}）",
+      "oauthUnsupported": "请用第三方 API 账户写入系统默认，官方登录凭证由各账户单独管理。",
+      "engineUnsupported": "目前 Codex 和 Claude Code 支持写入系统默认。"
+    },
+    "magpie": {
+      "badge": "Magpie",
+      "gateway": "Magpie 网关 {{endpoint}}",
+      "route": "路由 {{route}}",
+      "upstreams": "已配置上游 · {{upstreams}}",
+      "unresolved": "本地配置未列出上游"
+    },
     "authBadge": {
       "authenticated": "已登录",
       "configured": "已配置",
@@ -139,6 +181,7 @@
       "unsavedSuffix": "（尚未保存到多账号列表）",
       "notDetectedBefore": "尚未检测到本机 agy 登录凭证。要添加账户，请点击下方「启动 agy 登录新账户」或在 agy 中运行 ",
       "notDetectedAfter": " 重新登录后点击「保存当前登录」。",
+      "notDetectedReadOnly": "尚未检测到本机 agy 登录凭证，请先在 agy CLI 中完成登录。",
       "saving": "保存中...",
       "saveCurrent": "保存当前登录"
     },
@@ -220,6 +263,9 @@
       "savedAntigravity": "已保存当前 Antigravity 账户：{{label}}",
       "importedManaged": "已将当前系统账号导入为托管账户：{{label}}",
       "switchedAccount": "{{provider}} 从下一条消息起使用「{{label}}」。",
+      "switchedAccountSyncedBots": "{{provider}} 从下一条消息起使用「{{label}}」，已同步 {{botCount}} 个 Bot 的模型设置。",
+      "switchedAccountSyncedSessions": "{{provider}} 从下一条消息起使用「{{label}}」，已同步 {{sessionCount}} 个会话的模型设置。",
+      "switchedAccountSyncedBoth": "{{provider}} 从下一条消息起使用「{{label}}」，已同步 {{botCount}} 个 Bot 和 {{sessionCount}} 个会话的模型设置。",
       "switchFailed": "切换账号失败：{{error}}",
       "testResult": "「{{label}}」{{message}}",
       "testFailed": "测试连接失败：{{error}}",
@@ -830,11 +876,11 @@
   },
   "daemon": {
     "providerSubtitles": {
-      "codex-app": "通过隔离 CODEX_HOME 同时登录多个 OpenAI / ChatGPT 账号或接入第三方中转 API，共享 skills 与配置",
-      "claude-sdk": "通过隔离 CLAUDE_CONFIG_DIR 同时登录多个 Anthropic 账号或接入第三方中转 API，共享 skills/plugins 与设置",
-      "antigravity": "与本机 agy CLI 共用 Google 账户；切换会同步更新本机默认 agy 登录凭证",
-      "dsh": "通过隔离 DSH_HOME 管理 DeepSeek 账号；请先在 DeepSeek Harness 官方桌面端登录，再导入当前账号",
-      "opencode": "通过隔离 XDG 目录同时管理多套 OpenCode 供应商凭证或第三方兼容 API 配置"
+      "codex-app": "只读展示本机 ~/.codex（CODEX_HOME）、cc-switch 或 magpie 当前生效的 Codex 账户与额度",
+      "claude-sdk": "只读展示本机 ~/.claude（CLAUDE_CONFIG_DIR）、cc-switch 或 magpie 当前生效的 Claude Code 账户与额度",
+      "antigravity": "只读展示本机 agy CLI 当前登录的 Google 账户与额度",
+      "dsh": "只读展示本机 ~/.dsh（DSH_HOME）当前登录的 DeepSeek Harness 账户与余额",
+      "opencode": "只读展示本机当前配置的 OpenCode 供应商凭证状态"
     },
     "plan": {
       "customApi": "自定义接口",

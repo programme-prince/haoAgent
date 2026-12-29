@@ -169,7 +169,8 @@
     "openSessionFirst": "请先打开一个会话",
     "missingWorkDir": "当前会话缺少工作目录",
     "openSessionWindowFirst": "请先打开一个会话窗口",
-    "desktopUnsupported": "当前环境不支持桌面终端"
+    "desktopUnsupported": "当前环境不支持桌面终端",
+    "remoteMainWindowOnly": "请在桌面主窗口打开远程 SSH 终端"
   },
   "tabs": {
     "toggleLeftSidebar": "切换左侧栏",
@@ -296,7 +297,8 @@
       "add_mcp_server": "配置 MCP",
       "create_automation": "创建自动化",
       "human_decision": "确认决策",
-      "draft_issue": "产品反馈"
+      "draft_issue": "产品反馈",
+      "hook_change": "Hook 变更"
     },
     "pendingPrefix": "待确认 · {{state}}",
     "notWritten": "尚未写入",
@@ -504,6 +506,12 @@
   },
   "composer": {
     "scrollBottom": "回到底部",
+    "collapseTitle": "折叠输入框",
+    "collapseAria": "折叠输入框",
+    "expandTitle": "展开输入框",
+    "expandAria": "展开输入框",
+    "collapsedPlaceholder": "输入消息… / 点击展开",
+    "collapsedPendingAria": "有未发送的草稿或附件",
     "dropHint": "松开鼠标以添加图片或文件附件",
     "dropTreeHint": "松开鼠标以引用路径到输入框（图片将自动附带，按住 Shift 仅插路径）",
     "quotingPrefix": "引用 {{name}}：",

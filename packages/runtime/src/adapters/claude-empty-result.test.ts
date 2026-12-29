@@ -164,6 +164,75 @@ it("emits plan_update for Claude TodoWrite and TaskCreate/TaskUpdate tool calls"
   ]);
 });
 
+it("emits incremental plan_update snapshots for batched TaskCreate and TaskUpdate calls", async () => {
+  const session = await sessionWith([
+    {
+      type: "assistant",
+      message: {
+        content: [
+          { type: "tool_use", id: "tc_1", name: "TaskCreate", input: { subject: "Read files" } },
+          { type: "tool_use", id: "tc_2", name: "TaskCreate", input: { subject: "Apply patch" } },
+          { type: "tool_use", id: "tc_3", name: "TaskCreate", input: { subject: "Run tests" } },
+        ],
+      },
+    },
+    {
+      type: "user",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: "tc_1", content: [{ type: "text", text: "Task #1 created successfully" }] },
+          { type: "tool_result", tool_use_id: "tc_2", content: "Task #2 created successfully" },
+          { type: "tool_result", tool_use_id: "tc_3", content: "Task #3 created successfully" },
+        ],
+      },
+    },
+    {
+      type: "assistant",
+      message: {
+        content: [
+          { type: "tool_use", id: "tu_1", name: "TaskUpdate", input: { taskId: "1", status: "in_progress" } },
+          { type: "tool_use", id: "tu_2", name: "TaskUpdate", input: { taskId: "1", status: "completed" } },
+        ],
+      },
+    },
+    {
+      type: "user",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: "tu_1", content: "Updated task #1" },
+          { type: "tool_result", tool_use_id: "tu_2", content: "Updated task #1" },
+        ],
+      },
+    },
+    { type: "result", subtype: "success", is_error: false, num_turns: 2, result: "done", stop_reason: "end_turn" },
+  ]);
+  const events = [];
+  for await (const event of session.sendTurn("batch plan")) events.push(event);
+  const plans = events.filter((e) => e.type === "plan_update").map((e) => e.steps);
+  expect(plans).toEqual([
+    [{ title: "Read files", status: "pending" }],
+    [
+      { title: "Read files", status: "pending" },
+      { title: "Apply patch", status: "pending" },
+    ],
+    [
+      { title: "Read files", status: "pending" },
+      { title: "Apply patch", status: "pending" },
+      { title: "Run tests", status: "pending" },
+    ],
+    [
+      { title: "Read files", status: "in_progress" },
+      { title: "Apply patch", status: "pending" },
+      { title: "Run tests", status: "pending" },
+    ],
+    [
+      { title: "Read files", status: "completed" },
+      { title: "Apply patch", status: "pending" },
+      { title: "Run tests", status: "pending" },
+    ],
+  ]);
+});
+
 it("commits only successful main-agent plans and clears them on empty TodoWrite", async () => {
   const use = (id: string, name: string, input: object, parent_tool_use_id?: string) => ({
     type: "assistant", parent_tool_use_id, message: { content: [{ type: "tool_use", id, name, input }] },

@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api.js";
 import {
+  getContextLimit,
   isTurnAggregatedUsageRuntime,
+  resolveContextWindowLimit,
   supportsRuntimeNativeContext,
   supportsRuntimePerRequestTps,
   type ChannelSessionStats,
@@ -11,6 +13,7 @@ import {
   type RuntimeContextUsage,
   type RuntimeHealthInfo,
 } from "@haoagent/shared";
+export { getContextLimit };
 import {
   buildCostBreakdownTooltip,
   formatCacheHitRate,
@@ -38,27 +41,6 @@ export function estimateTextTokens(text: string): number {
     }
   }
   return Math.ceil(cjk * 1.45 + other * 0.28);
-}
-
-export function getContextLimit(modelId?: string, runtimeType?: string, modelLabel?: string): number {
-  const key = `${modelId || ""} ${modelLabel || ""} ${runtimeType || ""}`.toLowerCase();
-  if (key.includes("[1m]") || /\b1m\b/.test(key) || key.includes("gemini")) return 1_000_000;
-  // DeepSeek V4 / V4.1 Flash / Pro natively support a 1M context window; older V3 / R1 / chat / reasoner are 128K.
-  if (
-    /\bdeepseek[-_\s]?v4\b/i.test(key) ||
-    /\bdeepseek-v4(?:\.\d+)?(?:-[a-z0-9-]+)?\b/i.test(key) ||
-    /\bdeepseek-flash\b/i.test(key)
-  ) {
-    return 1_000_000;
-  }
-  if (key.includes("deepseek") || (!modelId && runtimeType === "dsh")) return 128_000;
-  if (key.includes("glm-") || key.includes("qwen") || key.includes("kimi") || key.includes("moonshot")) return 128_000;
-  if (key.includes("gpt-5") || key.includes("gpt-6")) return 400_000;
-  if (key.includes("codex") || key.includes("o3") || key.includes("o4")) return 272_000;
-  if (key.includes("claude") || key.includes("opus") || key.includes("sonnet") || key.includes("haiku")) {
-    return 200_000;
-  }
-  return 200_000;
 }
 
 export function formatTokenCount(n: number): string {
@@ -98,6 +80,7 @@ export function computeContextBreakdown(params: {
   mcpServerCount?: number;
   actualTokens?: number | null;
   declaredWindow?: number | null;
+  catalogWindow?: number | null;
 }): ContextBreakdown {
   const {
     messages,
@@ -108,9 +91,16 @@ export function computeContextBreakdown(params: {
     mcpServerCount = 0,
     actualTokens,
     declaredWindow,
+    catalogWindow,
   } = params;
 
-  const limit = declaredWindow || getContextLimit(modelId, runtimeType, modelLabel);
+  const limit = resolveContextWindowLimit({
+    modelId,
+    modelLabel,
+    runtimeType,
+    reportedWindow: declaredWindow,
+    catalogWindow,
+  });
 
   const baseSystem =
     runtimeType === "claude-sdk" ? 1500 : runtimeType === "codex-app" ? 1200 : 1000;
@@ -230,11 +220,16 @@ export function ContextMeter(props: MeterProps) {
     Boolean(props.nativeContextEnabled) ||
     supportsRuntimeNativeContext(props.runtimeType, props.runtime?.capabilities)
   );
-  const catalogModel = props.remoteCli || props.runtimeType === "dsh"
-    ? props.runtime?.models?.find(m => props.modelId ? m.id === props.modelId : m.isDefault)
-    : undefined;
+  const catalogModel = props.runtime?.models?.find((m) =>
+    props.modelId ? m.id === props.modelId : m.isDefault
+  );
   const contextModelId = props.modelId ?? (props.runtimeType === "dsh" ? catalogModel?.id : undefined);
-  const catalogWindow = catalogModel?.contextWindow;
+  const catalogWindow =
+    typeof catalogModel?.contextWindow === "number" &&
+    Number.isFinite(catalogModel.contextWindow) &&
+    catalogModel.contextWindow > 0
+      ? catalogModel.contextWindow
+      : undefined;
   const { channelId, runtimeType } = props;
   const [nativeReading, setNativeReading] = useState<{
     channelId: string;
@@ -296,7 +291,8 @@ export function ContextMeter(props: MeterProps) {
         systemPromptText: props.systemPromptText,
         mcpServerCount: props.mcpServerCount,
         actualTokens: usage?.tokens ?? null,
-        declaredWindow: usage?.window ?? catalogWindow ?? null,
+        declaredWindow: usage?.window ?? null,
+        catalogWindow: catalogWindow ?? null,
       }),
     [
       props.messages,

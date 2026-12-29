@@ -1,4 +1,7 @@
 import {
+  CodedError,
+  formatMessage,
+  HOOK_EVENTS,
   normalizeReasoningEffort,
   type ApprovalPolicy,
   AutomationRecord,
@@ -39,11 +42,66 @@ import {
   WorkItemComment,
   WorkItemRecord,
   WorkItemStatus,
+  HookScope,
+  StoredHookRule,
+  HookAuditEntry,
 } from "@haoagent/shared";
 import type { HubCallerContext } from "./auth.js";
 import { HUB_TOOL_DESCRIPTIONS_EN } from "./tool-descriptions-en.js";
 
 export type HubAgentLocale = "zh-CN" | "en-US";
+
+export interface TaskProgressStep {
+  title: string;
+  status: "pending" | "in_progress" | "completed" | "failed" | "skipped";
+}
+
+const MAX_TASK_PROGRESS_STEPS = 30;
+const MAX_TASK_PROGRESS_TITLE = 200;
+const TASK_PROGRESS_STATUSES = new Map<string, TaskProgressStep["status"]>([
+  ["pending", "pending"],
+  ["inprogress", "in_progress"],
+  ["running", "in_progress"],
+  ["active", "in_progress"],
+  ["working", "in_progress"],
+  ["completed", "completed"],
+  ["complete", "completed"],
+  ["done", "completed"],
+  ["finished", "completed"],
+  ["success", "completed"],
+  ["failed", "failed"],
+  ["error", "failed"],
+  ["errored", "failed"],
+  ["blocked", "failed"],
+  ["skipped", "skipped"],
+  ["cancelled", "skipped"],
+  ["canceled", "skipped"],
+]);
+
+const HOOK_RULE_PROPERTIES = {
+  event: { type: "string", enum: HOOK_EVENTS },
+  command: { type: "string", minLength: 1, maxLength: 1024 },
+  args: { type: "array", maxItems: 64, items: { type: "string", maxLength: 4096 } },
+  timeoutMs: { type: "integer", minimum: 500, maximum: 120000 },
+  enabled: { type: "boolean" },
+} as const;
+const HOOK_RULE_INPUT = { type: "object", required: ["event", "command"], properties: HOOK_RULE_PROPERTIES, additionalProperties: false } as const;
+const HOOK_PATCH_INPUT = { type: "object", minProperties: 1, properties: HOOK_RULE_PROPERTIES, additionalProperties: false } as const;
+
+function readHookTarget(args: Record<string, unknown>) {
+  const { id, expected_revision, workspace_root } = args;
+  if (typeof id !== "string" || id.trim().length === 0 || id.length > 256 ||
+      (expected_revision !== undefined && (!Number.isSafeInteger(expected_revision) || Number(expected_revision) < 1))) {
+    throw new CodedError("hooks.invalidRule", undefined, 400);
+  }
+  return { id: id.trim(), expectedRevision: expected_revision as number | undefined, workspaceRoot: readHookWorkspace(workspace_root) };
+}
+
+function readHookWorkspace(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim() || value.length > 4096) throw new CodedError("hooks.invalidRule", undefined, 400);
+  return value.trim();
+}
 
 function normalizeSearchTime(value: unknown, field: "since" | "until"): string | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
@@ -64,6 +122,10 @@ export interface ChannelSummaryItem {
 
 export interface HubBackendBridge {
   getAgentLocale?(ctx: HubCallerContext): HubAgentLocale;
+  reportTaskProgress?(
+    ctx: HubCallerContext,
+    steps: TaskProgressStep[]
+  ): Promise<{ ok: true } | { ok: false; reason: string }>;
   listBots(ctx: HubCallerContext, channelOnly: boolean): Promise<BotConfig[]>;
   updateBot?(
     ctx: HubCallerContext,
@@ -262,6 +324,13 @@ export interface HubBackendBridge {
     params: { question: string; options: string[]; timeoutSec: number; asyncMode?: boolean }
   ): Promise<Record<string, unknown>>;
   proposeAction(ctx: HubCallerContext, input: CreateOfferInput): Promise<OfferRecord>;
+  listHooks?(ctx: HubCallerContext, workspaceRoot?: string): Promise<StoredHookRule[]>;
+  validateHook?(ctx: HubCallerContext, rule: unknown): Promise<Record<string, unknown>>;
+  createHook?(ctx: HubCallerContext, params: { scope: HookScope; workspaceRoot?: string; rule: unknown }): Promise<Record<string, unknown>>;
+  updateHook?(ctx: HubCallerContext, params: { id: string; patch: Record<string, unknown>; expectedRevision?: number; workspaceRoot?: string }): Promise<Record<string, unknown>>;
+  deleteHook?(ctx: HubCallerContext, params: { id: string; expectedRevision?: number; workspaceRoot?: string }): Promise<Record<string, unknown>>;
+  setHookEnabled?(ctx: HubCallerContext, params: { id: string; enabled: boolean; expectedRevision?: number; workspaceRoot?: string }): Promise<Record<string, unknown>>;
+  getHookAudit?(ctx: HubCallerContext, limit?: number): Promise<HookAuditEntry[]>;
   sendArtifact(
     ctx: HubCallerContext,
     params: { path?: string; filename?: string; content?: string; caption?: string }
@@ -404,6 +473,32 @@ export const HUB_REMOTE_WORKSPACE_TOOLS = [
 ] as const;
 
 export const HUB_MCP_TOOLS = [
+  {
+    name: "report_task_progress",
+    description: "创建或更新当前回合的任务进度卡片。每次提交完整步骤清单，替换本回合先前的清单。空清单无效。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["steps"],
+      properties: {
+        steps: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_TASK_PROGRESS_STEPS,
+          description: "完整步骤清单。每项提供标题和状态（pending、in_progress、completed、failed、skipped）。",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["title", "status"],
+            properties: {
+              title: { type: "string", minLength: 1, maxLength: MAX_TASK_PROGRESS_TITLE },
+              status: { type: "string", minLength: 1 },
+            },
+          },
+        },
+      },
+    },
+  },
   {
     name: "list_bots",
     description: "列出当前 haoAgent 平台中所有可用 Bot 及其角色、擅长领域与在线状态。",
@@ -1168,16 +1263,51 @@ export const HUB_MCP_TOOLS = [
     },
   },
   {
+    name: "list_hooks",
+    description: "列出当前权限可查看的生命周期 Hook 及其元数据。",
+    inputSchema: { type: "object", additionalProperties: false, properties: { workspace_root: { type: "string" } } },
+  },
+  {
+    name: "validate_hook",
+    description: "校验 Hook 规则并返回风险分析，校验时不执行命令。dispatch.before 在运行时启动前执行，全部退出码为 0 才放行；非零、超时、启动失败或信号终止均会阻断。",
+    inputSchema: { type: "object", required: ["rule"], additionalProperties: false, properties: { rule: HOOK_RULE_INPUT } },
+  },
+  {
+    name: "create_hook",
+    description: "提出创建生命周期 Hook 的建议，用户确认后才写入。",
+    inputSchema: { type: "object", required: ["scope", "rule"], additionalProperties: false, properties: { scope: { type: "string", enum: ["global", "workspace"] }, workspace_root: { type: "string" }, rule: HOOK_RULE_INPUT } },
+  },
+  {
+    name: "update_hook",
+    description: "提出修改生命周期 Hook 的建议，确认时检查修订号。",
+    inputSchema: { type: "object", required: ["id", "patch"], additionalProperties: false, properties: { id: { type: "string" }, patch: HOOK_PATCH_INPUT, expected_revision: { type: "integer", minimum: 1 }, workspace_root: { type: "string" } } },
+  },
+  {
+    name: "delete_hook",
+    description: "提出删除生命周期 Hook 的建议，确认时检查修订号。",
+    inputSchema: { type: "object", required: ["id"], additionalProperties: false, properties: { id: { type: "string" }, expected_revision: { type: "integer", minimum: 1 }, workspace_root: { type: "string" } } },
+  },
+  {
+    name: "set_hook_enabled",
+    description: "提出启用或停用生命周期 Hook 的建议。",
+    inputSchema: { type: "object", required: ["id", "enabled"], additionalProperties: false, properties: { id: { type: "string" }, enabled: { type: "boolean" }, expected_revision: { type: "integer", minimum: 1 }, workspace_root: { type: "string" } } },
+  },
+  {
+    name: "get_hook_audit",
+    description: "读取当前权限可查看的生命周期 Hook 变更审计。",
+    inputSchema: { type: "object", additionalProperties: false, properties: { limit: { type: "integer", minimum: 1, maximum: 500 } } },
+  },
+  {
     name: "propose_action",
     description:
-      "向用户呈现可视化确认卡片（Offer Card），用户一键确认后由 Daemon 执行。支持 create_bot / create_group / add_mcp_server（配置全局 MCP 服务器，自动兼容标准 mcpServers JSON、单条对象或命令行，同名覆盖更新）/ create_automation / human_decision / draft_issue（将 haoAgent 产品反馈整理为可编辑 GitHub Issue 草稿，title 为问题标题，payload.body 为正文）。",
+      "向用户呈现可视化确认卡片（Offer Card），用户一键确认后由 Daemon 执行。支持 create_bot / create_group / add_mcp_server（配置全局 MCP 服务器，自动兼容标准 mcpServers JSON、单条对象或命令行，同名覆盖更新）/ create_automation / human_decision / draft_issue（将 haoAgent 产品反馈整理为可编辑 GitHub Issue 草稿，title 为问题标题，payload.body 为正文）/ hook_change（主 Bot 或群主控提议，用户在桌面确认后变更 Hook）。",
     inputSchema: {
       type: "object",
       required: ["kind", "title"],
       properties: {
         kind: {
           type: "string",
-          enum: ["create_bot", "create_group", "add_mcp_server", "create_automation", "human_decision", "draft_issue"],
+          enum: ["create_bot", "create_group", "add_mcp_server", "create_automation", "human_decision", "draft_issue", "hook_change"],
         },
         title: { type: "string", description: "卡片标题（自然语言，一目了然）" },
         summary: { type: "string", description: "向用户解释提议背景与影响" },
@@ -1901,10 +2031,13 @@ export class HubMcpHandler {
       try {
         const output = await this.dispatchTool(ctx, toolName, args);
         const text = typeof output === "string" ? output : JSON.stringify(output, null, 2);
+        const dispatchBlocked = (toolName === "send_to_bot" || toolName === "dispatch_subsession") &&
+          output != null && typeof output === "object" && "code" in output && output.code === "hooks.dispatchBlocked";
         return {
           jsonrpc: "2.0",
           id,
           result: {
+            ...(dispatchBlocked ? { isError: true } : {}),
             content: [{ type: "text", text }],
           },
         };
@@ -1915,7 +2048,9 @@ export class HubMcpHandler {
           id,
           result: {
             isError: true,
-            content: [{ type: "text", text: JSON.stringify({ error: message }) }],
+            content: [{ type: "text", text: JSON.stringify(err instanceof CodedError && err.code.startsWith("hooks.")
+              ? { error: formatMessage(err.code, this.resolveLocale(ctx), err.params), code: err.code }
+              : { error: message }) }],
           },
         };
       }
@@ -1941,6 +2076,47 @@ export class HubMcpHandler {
     const isEn = locale === "en-US";
     const t = (zh: string, en: string) => (isEn ? en : zh);
     switch (toolName) {
+      case "report_task_progress": {
+        if (typeof args !== "object" || Array.isArray(args) || Object.keys(args).some((key) => key !== "steps")) {
+          throw new Error(t("只接受 steps 参数。", "Only the steps argument is accepted."));
+        }
+        if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > MAX_TASK_PROGRESS_STEPS) {
+          throw new Error(t(
+            `steps 必须包含 1–${MAX_TASK_PROGRESS_STEPS} 个步骤。`,
+            `steps must contain 1–${MAX_TASK_PROGRESS_STEPS} steps.`
+          ));
+        }
+        const steps = args.steps.map((step, index): TaskProgressStep => {
+          if (!step || typeof step !== "object" || Array.isArray(step) ||
+            Object.keys(step).some((key) => key !== "title" && key !== "status")) {
+            throw new Error(t(
+              `步骤 ${index + 1} 必须是仅含 title 和 status 的对象。`,
+              `Step ${index + 1} must be an object with only title and status.`
+            ));
+          }
+          if (typeof step.title !== "string" || !step.title.trim() ||
+            (step.title.length > MAX_TASK_PROGRESS_TITLE && [...step.title].length > MAX_TASK_PROGRESS_TITLE)) {
+            throw new Error(t(
+              `步骤 ${index + 1} 的 title 必须为非空文本，最多 ${MAX_TASK_PROGRESS_TITLE} 个字符。`,
+              `Step ${index + 1} needs a non-blank title of at most ${MAX_TASK_PROGRESS_TITLE} characters.`
+            ));
+          }
+          const status = typeof step.status === "string"
+            ? TASK_PROGRESS_STATUSES.get(step.status.trim().toLowerCase().replace(/[_\s-]/g, ""))
+            : undefined;
+          if (!status) {
+            throw new Error(t(
+              `步骤 ${index + 1} 的 status 必须为 pending、in_progress、completed、failed 或 skipped。`,
+              `Step ${index + 1} needs a status of pending, in_progress, completed, failed, or skipped.`
+            ));
+          }
+          return { title: step.title.trim(), status };
+        });
+        if (!this.bridge.reportTaskProgress) {
+          throw new Error(t("当前后端不支持任务进度上报。", "This backend does not support task progress reporting."));
+        }
+        return this.bridge.reportTaskProgress(ctx, steps);
+      }
       case "list_bots": {
         const bots = await this.bridge.listBots(ctx, Boolean(args.channel_only));
         return {
@@ -2528,6 +2704,42 @@ export class HubMcpHandler {
           timeoutSec: Number(args.timeout_sec) || 600,
           asyncMode: Boolean(args.async),
         });
+      }
+      case "list_hooks": {
+        if (!this.bridge.listHooks) throw new Error("Hook management is unavailable in this environment.");
+        return { hooks: await this.bridge.listHooks(ctx, readHookWorkspace(args.workspace_root)) };
+      }
+      case "validate_hook": {
+        if (!this.bridge.validateHook) throw new Error("Hook management is unavailable in this environment.");
+        return this.bridge.validateHook(ctx, args.rule);
+      }
+      case "create_hook": {
+        if (!this.bridge.createHook) throw new Error("Hook management is unavailable in this environment.");
+        const scope = args.scope === "workspace" ? "workspace" : args.scope === "global" ? "global" : "";
+        if (!scope) throw new CodedError("hooks.invalidRule", undefined, 400);
+        return this.bridge.createHook(ctx, { scope, workspaceRoot: readHookWorkspace(args.workspace_root), rule: args.rule });
+      }
+      case "update_hook": {
+        if (!this.bridge.updateHook) throw new Error("Hook management is unavailable in this environment.");
+        if (!args.patch || typeof args.patch !== "object" || Array.isArray(args.patch)) throw new CodedError("hooks.invalidRule", undefined, 400);
+        return this.bridge.updateHook(ctx, { ...readHookTarget(args), patch: args.patch as Record<string, unknown> });
+      }
+      case "delete_hook": {
+        if (!this.bridge.deleteHook) throw new Error("Hook management is unavailable in this environment.");
+        return this.bridge.deleteHook(ctx, readHookTarget(args));
+      }
+      case "set_hook_enabled": {
+        if (!this.bridge.setHookEnabled) throw new Error("Hook management is unavailable in this environment.");
+        if (typeof args.enabled !== "boolean") throw new CodedError("hooks.invalidRule", undefined, 400);
+        return this.bridge.setHookEnabled(ctx, { ...readHookTarget(args), enabled: args.enabled });
+      }
+      case "get_hook_audit": {
+        if (!this.bridge.getHookAudit) throw new Error("Hook management is unavailable in this environment.");
+        const limit = args.limit === undefined ? 100 : args.limit;
+        if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 500) {
+          throw new CodedError("hooks.invalidRule", undefined, 400);
+        }
+        return { entries: await this.bridge.getHookAudit(ctx, limit) };
       }
       case "propose_action": {
         const kind = String(args.kind || "").trim() as CreateOfferInput["kind"];

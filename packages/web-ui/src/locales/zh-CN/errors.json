@@ -10,6 +10,24 @@
     "untitled": "未命名任务",
     "interrupted": "服务重启时任务中断。"
   },
+  "hooks": {
+    "proposalTitle": "Hook 变更提议",
+    "permissionDenied": "当前操作需要 Hook 管理权限。",
+    "desktopOnly": "请通过本机桌面主窗口确认或修改 Hook。",
+    "workspaceNotRegistered": "请选择已注册的工作区。",
+    "workspaceNotTrusted": "请先信任该工作区。",
+    "unsafePath": "Hook 配置必须位于真实的工作区目录，且不能使用符号链接。",
+    "invalidRule": "Hook 规则、操作或修订号无效。",
+    "dispatchBlocked": "dispatch.before Hook {{hookId}} 已阻止本次运行：{{reason}}",
+    "exitCode": "退出码 {{code}}",
+    "signal": "进程被信号 {{signal}} 终止",
+    "timeout": "执行超时（{{ms}} 毫秒）",
+    "processError": "进程错误：{{detail}}",
+    "notFound": "找不到该 Hook 或审计记录。",
+    "conflict": "Hook 已发生变化。请刷新列表或重新提交提议。",
+    "offerExpired": "Hook 提议已过期。请重新提交提议。",
+    "unavailable": "Hook 管理暂不可用。"
+  },
   "imOffer": {
     "kind": {
       "create_bot": "创建 Bot",
@@ -17,7 +35,26 @@
       "add_mcp_server": "配置 MCP 服务器",
       "create_automation": "创建自动化",
       "human_decision": "等待决策",
-      "draft_issue": "审阅反馈草稿"
+      "draft_issue": "审阅反馈草稿",
+      "hook_change": "变更 Hook"
+    },
+    "hookReadOnly": "请回到 haoAgent 桌面端确认此变更",
+    "hookDetails": {
+      "action": "操作：{{value}}",
+      "hook": "Hook：{{value}}",
+      "event": "事件：{{value}}",
+      "matcher": "匹配条件：{{value}}",
+      "command": "命令：{{value}}",
+      "scope": "作用域：{{value}}",
+      "workspace": "工作区：{{value}}",
+      "risk": "风险：{{value}}",
+      "revision": "版本：{{value}}",
+      "new": "新建",
+      "changes": "变更字段：{{value}}",
+      "timeout": "超时：{{value}} 毫秒",
+      "enabled": "启用",
+      "disabled": "停用",
+      "truncated": "在 haoAgent 桌面端可查看完整 Hook 详情。"
     },
     "confirm": "确认并执行",
     "confirmDecision": "确认决策",
@@ -36,6 +73,15 @@
       "unavailable": "暂时无法访问该提议，请重试或打开 haoAgent。",
       "failed": "无法处理该提议，请在 haoAgent 中检查详情后重试。"
     }
+  },
+  "imReply": {
+    "error": "回复因错误而结束。",
+    "cancelled": "回复已取消。"
+  },
+  "imApproval": {
+    "allowed": "审批已通过",
+    "denied": "审批已拒绝",
+    "expired": "审批已过期"
   },
   "imAttachment": {
     "sendFailed": "附件发送失败：{{items}}",
@@ -220,6 +266,8 @@
     "remoteFilesDesktopOnly": "请通过本机桌面主窗口操作远程项目文件",
     "remoteFilesReadDesktopOnly": "请通过本机桌面主窗口访问远程项目文件",
     "remotePreviewReadFailed": "无法读取远程文件。请检查 SSH 连接、文件是否存在及读取权限。",
+    "remoteDownloadFailed": "远程文件下载失败：{{detail}}",
+    "remoteDownloadNameInvalid": "远程文件名不安全，已拒绝下载",
     "previewNotAFile": "只能预览普通文件。",
     "workspaceRequired": "请指定会话工作区",
     "workspaceReadOnly": "当前会话工作区仅供浏览",
@@ -268,8 +316,23 @@
     "openCodeDefaultCredsEmpty": "系统默认 OpenCode 凭证为空，无法导入。",
     "thirdPartyApiUnsupported": "{{provider}} 暂不支持第三方 API 接入",
     "aiAccountNotFound": "未找到指定的 AI 账户",
+    "aiAccountsReadOnly": "haoAgent 不再支持应用内切换或管理 AI 账户。请在 cc-switch 或 magpie 中切换，haoAgent 会自动识别。",
     "officialAccountNotEditable": "该账户为官方登录账户，不能按第三方 API 配置编辑",
     "apiKeyRequired": "请填写 API Key",
+    "ccSwitchMissing": "未找到 cc-switch 数据库。",
+    "ccSwitchUnreadable": "无法读取 cc-switch 数据库。请检查访问权限和 cc-switch 版本。",
+    "ccSwitchProviderMissing": "这个供应商已从 cc-switch 移除。请重新打开列表。",
+    "ccSwitchOAuth": "官方 OAuth 登录不能导入。请在托管账号中单独登录。",
+    "ccSwitchUnsupported": "暂时只支持导入 Codex 和 Claude Code 的供应商。",
+    "ccSwitchIncomplete": "这个供应商没有可导入的 API Key 和兼容的接口配置。",
+    "ccSwitchImportFailed": "无法保存托管账号。请检查 haoAgent 数据目录的写入权限。",
+    "aiSystemWriteUnsupported": "仅支持将 Codex 或 Claude Code 的第三方 API 账户写入系统默认。",
+    "aiSystemWriteBusy": "这个引擎正在执行任务。请在任务结束后写入系统默认。",
+    "aiSystemWriteExpired": "确认已失效，请重新发起写入。",
+    "aiSystemConfigInvalid": "系统配置格式无效或路径指向特殊文件，无法安全替换。",
+    "aiSystemConfigReadFailed": "无法读取系统配置。请检查文件访问权限。",
+    "aiSystemConfigChanged": "账户或系统配置已变更。请刷新后重新确认写入。",
+    "aiSystemConfigWriteFailed": "无法备份或替换系统配置。请检查文件和备份目录的写入权限。",
     "antigravitySnapshotMissing": "该 Antigravity 账号缺少已保存的凭证快照，请重新登录并保存。",
     "antigravityCredentialTooLarge": "Antigravity 凭证体积超出 Windows 凭据管理器上限（2560 字节）",
     "antigravityCredentialInvalid": "无效的 Antigravity 凭证格式，无法写入",
@@ -481,6 +544,8 @@
     "maxHopsReached": "已达到频道最大协作深度限制 ({{maxHops}})",
     "maxBotTurnsReached": "单次请求协作调用次数达到上限 ({{maxTurns}})",
     "invalidRemoteCwd": "无效的远程工作目录：{{cwd}}",
+    "remoteAttachmentUnavailable": "无法读取远端 CLI 附件「{{name}}」：{{detail}}",
+    "remoteAttachmentUploadFailed": "无法上传远端 CLI 附件「{{name}}」：{{detail}}",
     "cwdMissing": "指定的工作目录不存在：{{cwd}}",
     "nativeSessionChanged": "原生会话的工作目录或运行时已变化，请从智能体历史重新恢复。",
     "sshGatewayNotReady": "SSH 远程网关未就绪，无法启动远程会话",

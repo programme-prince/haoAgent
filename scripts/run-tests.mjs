@@ -1,7 +1,25 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const isCi = process.env.CI === "true" || process.env.CI === "1";
+
+function parsePositiveIntEnv(name) {
+  const raw = process.env[name]?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return null;
+  const parsed = Number.parseInt(raw, 10);
+  return parsed > 0 ? parsed : null;
+}
+
+function getAvailableCpus() {
+  try {
+    return typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+  } catch {
+    return 2;
+  }
+}
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = fs.realpathSync.native(path.resolve(scriptDir, ".."));
@@ -150,9 +168,17 @@ function resolveCommand(rawArgs) {
       ? ["--filter", `!${rootPkgName}`]
       : ["--filter", "./packages/*", "--filter", "./apps/*"];
     // Process-spawning tests flake when all suites run at full parallel load;
-    // cap workspace concurrency and raise the timeout floor (per-test explicit
-    // timeouts still take precedence).
-    const pnpmArgs = ["-r", "--workspace-concurrency=2", ...filterArgs, "test", "--testTimeout=20000", ...extraArgs];
+    // serialize packages on CI to keep daemon, runtime, and Chromium suites from starving each other.
+    const workspaceConcurrency =
+      parsePositiveIntEnv("HAOAGENT_TEST_WORKSPACE_CONCURRENCY") ?? (isCi ? 1 : 2);
+    const pnpmArgs = [
+      "-r",
+      `--workspace-concurrency=${workspaceConcurrency}`,
+      ...filterArgs,
+      "test",
+      "--testTimeout=20000",
+      ...extraArgs,
+    ];
     const npmExecPath = process.env.npm_execpath;
     if (npmExecPath && /\.[cm]?js$/i.test(npmExecPath)) {
       return {
@@ -181,6 +207,19 @@ function resolveCommand(rawArgs) {
     const vitestArgs = filtered.filter(
       (arg, idx) => !arg.startsWith("--testTimeout=") || idx === lastTimeoutIdx,
     );
+    // Reserve CPU headroom on CI runners for spawned git/node/Chromium subprocesses.
+    const hasWorkerConfig = vitestArgs.some(
+      (arg) =>
+        arg.startsWith("--maxWorkers") ||
+        arg === "--no-file-parallelism" ||
+        arg.startsWith("--fileParallelism"),
+    );
+    if (isCi && !hasWorkerConfig) {
+      const ciWorkers =
+        parsePositiveIntEnv("HAOAGENT_TEST_MAX_WORKERS") ??
+        Math.max(1, Math.min(2, getAvailableCpus() - 1));
+      vitestArgs.push(`--maxWorkers=${ciWorkers}`);
+    }
     return {
       command: process.execPath,
       commandArgs: [vitestEntry, ...vitestArgs],

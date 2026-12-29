@@ -1,4 +1,4 @@
-import { CodedError } from "@haoagent/shared";
+import { CodedError, HOOK_OFFER_VALID_MS } from "@haoagent/shared";
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { OfferKind, OfferRecord, OfferStatus } from "@haoagent/shared";
@@ -72,7 +72,7 @@ export class OfferHub {
     return row ? this.rowToRecord(row) : null;
   }
 
-  listOffers(filters?: { channelId?: string; status?: OfferStatus; limit?: number; allPending?: boolean }): OfferRecord[] {
+  listOffers(filters?: { channelId?: string; status?: OfferStatus; limit?: number; allPending?: boolean; excludeHookChanges?: boolean }): OfferRecord[] {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
@@ -83,6 +83,12 @@ export class OfferHub {
     if (filters?.status) {
       clauses.push("status = ?");
       params.push(filters.status);
+    }
+    if (filters?.excludeHookChanges) {
+      clauses.push("kind <> 'hook_change'");
+    } else if (filters?.status === "pending") {
+      clauses.push("(kind <> 'hook_change' OR created_at > ?)");
+      params.push(new Date(Date.now() - HOOK_OFFER_VALID_MS).toISOString());
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";

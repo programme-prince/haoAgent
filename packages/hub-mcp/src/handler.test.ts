@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { UserHookRuleSchema } from "@haoagent/shared";
 import {
   HUB_MCP_TOOLS,
   HUB_REMOTE_WORKSPACE_TOOLS,
@@ -127,6 +128,140 @@ const callerCtx: HubCallerContext = {
   hopDepth: 0,
   issuedAt: Date.now(),
 };
+
+it("advertises dispatch.before on validate_hook and returns hook rule validation", async () => {
+  const handler = new HubMcpHandler({
+    ...makeBridge(() => "en-US"),
+    validateHook: async (_ctx, rule) => {
+      const parsed = UserHookRuleSchema.safeParse(rule);
+      return parsed.success ? { ok: true, rule: parsed.data, riskLevel: "medium", warnings: [] } : { ok: false, error: "event" };
+    },
+  });
+  const list = await handler.handleJsonRpc(callerCtx, { id: 1, method: "tools/list" }) as {
+    result: { tools: typeof HUB_MCP_TOOLS };
+  };
+  expect(list.result.tools.find(tool => tool.name === "validate_hook")).toMatchObject({
+    description: expect.stringContaining("dispatch.before"),
+    inputSchema: { properties: { rule: { properties: { event: { enum: expect.arrayContaining(["dispatch.before"]) } } } } },
+  });
+  const validate = async (event: string) => {
+    const result = await handler.handleJsonRpc(callerCtx, {
+      id: 1, method: "tools/call", params: { name: "validate_hook", arguments: { rule: { event, command: "node" } } },
+    }) as { result: { content: Array<{ text: string }> } };
+    return JSON.parse(result.result.content[0].text);
+  };
+  await expect(validate("dispatch.before")).resolves.toMatchObject({ ok: true, rule: { event: "dispatch.before" } });
+  await expect(validate("dispatch.invalid")).resolves.toEqual({ ok: false, error: "event" });
+});
+
+it.each(["send_to_bot", "dispatch_subsession"] as const)("reports a dispatch hook rejection from %s as a tool error", async name => {
+  const denial = { code: "hooks.dispatchBlocked", status: "error", error: "Blocked by dispatch.before hook h1" };
+  const handler = new HubMcpHandler({
+    ...makeBridge(() => "en-US"),
+    sendToBot: async () => denial,
+    dispatchSubsession: async () => denial,
+  });
+  const argumentsForTool = name === "send_to_bot"
+    ? { target_bot_id: "bot_2", message: "test" }
+    : { title: "test", task: "test" };
+  const result = await handler.handleJsonRpc(callerCtx, {
+    id: 1, method: "tools/call", params: { name, arguments: argumentsForTool },
+  });
+  expect(result).toMatchObject({
+    result: { isError: true, content: [{ type: "text", text: JSON.stringify(denial, null, 2) }] },
+  });
+});
+
+describe("report_task_progress", () => {
+  const call = (handler: HubMcpHandler, args: unknown) => handler.handleJsonRpc(callerCtx, {
+    id: 1,
+    method: "tools/call",
+    params: { name: "report_task_progress", arguments: args },
+  });
+  const step = { title: "Review", status: "pending" };
+
+  it("advertises a bounded checklist scoped to the current turn", async () => {
+    const handler = new HubMcpHandler(makeBridge(() => "en-US"));
+    const response = await handler.handleJsonRpc(callerCtx, { id: 1, method: "tools/list" });
+    expect(response).toMatchObject({ result: { tools: expect.arrayContaining([
+      expect.objectContaining({
+        name: "report_task_progress",
+        inputSchema: {
+          type: "object",
+          additionalProperties: false,
+          required: ["steps"],
+          properties: {
+            steps: {
+              type: "array", minItems: 1, maxItems: 30, description: expect.any(String),
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["title", "status"],
+                properties: {
+                  title: { type: "string", minLength: 1, maxLength: 200 },
+                  status: { type: "string", minLength: 1 },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]) } });
+  });
+
+  it.each([
+    ["missing steps", {}],
+    ["non-object arguments", []],
+    ["non-array steps", { steps: "Review" }],
+    ["empty steps", { steps: [] }],
+    ["too many steps", { steps: Array(31).fill(step) }],
+    ["non-object step", { steps: [null] }],
+    ["missing title", { steps: [{ status: "pending" }] }],
+    ["blank title", { steps: [{ ...step, title: " \t" }] }],
+    ["long title", { steps: [{ ...step, title: "a".repeat(201) }] }],
+    ["missing status", { steps: [{ title: "Review" }] }],
+    ["non-string status", { steps: [{ ...step, status: 1 }] }],
+    ["unknown status", { steps: [{ ...step, status: "unrecognized" }] }],
+    ["self-selected channel", { steps: [step], channelId: "other" }],
+    ["self-selected bot", { steps: [step], botId: "other" }],
+    ["self-selected trace", { steps: [step], traceId: "other" }],
+    ["extra step field", { steps: [{ ...step, id: "other" }] }],
+  ])("rejects %s before invoking the bridge", async (_name, args) => {
+    const reportTaskProgress = vi.fn<NonNullable<HubBackendBridge["reportTaskProgress"]>>();
+    const handler = new HubMcpHandler({ ...makeBridge(() => "en-US"), reportTaskProgress });
+    const response = await call(handler, args);
+    expect(response).toMatchObject({ result: { isError: true } });
+    expect(reportTaskProgress).not.toHaveBeenCalled();
+  });
+
+  it("normalizes statuses and forwards the authenticated caller context", async () => {
+    const reportTaskProgress = vi.fn<NonNullable<HubBackendBridge["reportTaskProgress"]>>().mockResolvedValue({ ok: true });
+    const handler = new HubMcpHandler({ ...makeBridge(() => "en-US"), reportTaskProgress });
+    const titles = [" Review ", "Implement", "Test", "Commit", "Failed", "Unused", "Wrap up"];
+    const statuses = ["pending", "inProgress", "IN-PROGRESS", "done", "failed", "cancelled", "completed"];
+    const response = await call(handler, {
+      steps: titles.map((title, index) => ({ title, status: statuses[index] })),
+    });
+    expect(reportTaskProgress).toHaveBeenCalledExactlyOnceWith(callerCtx, [
+      { title: "Review", status: "pending" },
+      { title: "Implement", status: "in_progress" },
+      { title: "Test", status: "in_progress" },
+      { title: "Commit", status: "completed" },
+      { title: "Failed", status: "failed" },
+      { title: "Unused", status: "skipped" },
+      { title: "Wrap up", status: "completed" },
+    ]);
+    expect(response).toMatchObject({ result: { content: [{ text: JSON.stringify({ ok: true }, null, 2) }] } });
+  });
+
+  it.each([
+    ["en-US", "This backend does not support task progress reporting."],
+    ["zh-CN", "当前后端不支持任务进度上报。"],
+  ] as const)("reports unsupported backends in %s", async (locale, error) => {
+    const response = await call(new HubMcpHandler(makeBridge(() => locale)), { steps: [step] });
+    expect(response).toMatchObject({ result: { isError: true, content: [{ text: JSON.stringify({ error }) }] } });
+  });
+});
 
 describe("Hub MCP bilingual tool definitions and outputs", () => {
   it("covers every Hub and remote tool in en-US with identical schemas and zero Han characters", () => {

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   normalizeReasoningEffort,
+  resolveContextWindow,
   resolveOpenCodeDirs,
   sortReasoningEfforts,
   type ReasoningEffort,
@@ -645,7 +646,16 @@ export function buildOpenCodeModelOptions(
               : efforts[0]
         : undefined;
 
-    const contextWindow = liveEntry?.contextLimit ?? catalog?.contextLimit;
+    const rawContextWindow = liveEntry?.contextLimit ?? catalog?.contextLimit;
+    const contextWindow =
+      rawContextWindow !== undefined
+        ? (resolveContextWindow({
+            modelId: id,
+            modelLabel: label,
+            reportedWindow: liveEntry?.contextLimit,
+            catalogWindow: catalog?.contextLimit,
+          }) ?? undefined)
+        : undefined;
     const pricing = liveEntry?.costLabel || liveEntry?.isFree !== undefined ? liveEntry : catalog;
     const { isFree, costLabel } = pricing ?? {};
     return {

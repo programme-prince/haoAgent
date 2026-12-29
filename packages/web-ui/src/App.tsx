@@ -33,6 +33,7 @@ import {
   InteractiveRuntimeTypeSchema,
   type InteractiveRuntimeType,
   type RuntimeHealthInfo,
+  type RuntimeType,
   type SystemInfoResponse,
   type TerminalBotOperationRequest,
   type TerminalGrantRecord,
@@ -87,12 +88,15 @@ import {
   copyRichMessageToClipboard,
   downloadAttachment,
   extractClipboardFiles,
+  extractHtmlEmbeddedImages,
   formatAttachmentTypeLabel,
   formatFileSize,
   isImageAttachment,
   isLargeImageSize,
+  isRichMessageClipboardHtml,
   MAX_ATTACHMENT_BYTES,
   readFileAsDataUrl,
+  shouldAttachPastedFiles,
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
 import { FilePreviewThumbnail } from "./components/FilePreviewThumbnail.js";
@@ -107,7 +111,7 @@ import { CliUpdateStatusBar } from "./components/CliUpdateStatusBar.js";
 import { summarizeCliUpdateCheck, useCliUpdates } from "./use-cli-updates.js";
 import { shortCommandTitle } from "./tool-outputs.js";
 import { summarizeActivities } from "./terminal-status.js";
-import { useTerminals, type ShellTab } from "./use-terminals.js";
+import { useTerminals, resolveRemoteTerminalDir, type ShellTab } from "./use-terminals.js";
 import { useCostCurrency } from "./session-stats.js";
 import { useToolOutputs } from "./use-tool-outputs.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
@@ -251,7 +255,12 @@ import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
 import { collectComposerHistory } from "./composer-history.js";
 import { useComposerAssist } from "./use-composer-assist.js";
+import {
+  readComposerCollapsedPreference,
+  writeComposerCollapsedPreference,
+} from "./composer-collapse.js";
 import { ComposerSuggestions } from "./components/ComposerSuggestions.js";
+import { ComposerCollapsedBar } from "./components/ComposerCollapsedBar.js";
 import { EnhancePreview } from "./components/EnhancePreview.js";
 import { TasksHubView, type TasksTab } from "./components/TasksHubView.js";
 import { BrowserPip } from "./components/BrowserPip.js";
@@ -554,6 +563,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const [startupPreviewOpen, setStartupPreviewOpen] = useState(false);
   const { t } = useTranslation("common");
   const { t: tc } = useTranslation("chat");
+  const { t: tm } = useTranslation("misc");
   const locale = useLocale();
   const [leftPanelWidth, setLeftPanelWidth] = usePanelWidth("left");
   const [rightPanelWidth, setRightPanelWidth] = usePanelWidth("right");
@@ -649,6 +659,8 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   activeFileTabIdRef.current = activeFileTabId;
   const refreshCoreSeqRef = useRef(0);
   const refreshRuntimesSeqRef = useRef(0);
+  const refreshFullRuntimesSeqRef = useRef(0);
+  const refreshRuntimeTypeSeqRef = useRef<Partial<Record<RuntimeType, number>>>({});
   const runtimesInFlightCountRef = useRef(0);
   const hasAppliedRuntimesRef = useRef(false);
   const runtimesRetryTimerRef = useRef<number | null>(null);
@@ -711,6 +723,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const setDraft = (value: string | ((prior: string) => string)) => setDrafts((previous) => ({
     ...previous, [activeChannelId]: typeof value === "function" ? value(previous[activeChannelId] || "") : value,
   }));
+  const [composerCollapsed, setComposerCollapsed] = useState(() =>
+    readComposerCollapsedPreference(typeof window === "undefined" ? undefined : window),
+  );
   const [searchQuery, setSearchQuery] = useState("");
 
   // 布局折叠与弹窗状态
@@ -1013,7 +1028,62 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     terminalSettingsConfig?.workspaceShellHistory,
   ]);
   const { prefs: chatAppearance } = useChatAppearance();
-  const floating = useTerminals("floating", terminalPrefs.value.directory || terminalPrefs.home, true, terminalPrefs.value.shell, true);
+  const toolOutputsRef = useRef<ReturnType<typeof useToolOutputs> | null>(null);
+  const terminalOpHandlerRef = useRef<((op: TerminalBotOperationRequest) => void) | null>(null);
+  const remote = useRemoteHosts(op => {
+    if (op.hostId && ownsSession(op.channelId)) terminalOpHandlerRef.current?.(op);
+  }, Boolean(child));
+  const activateRemoteHost = useRemoteHostAutoConnect(
+    remote,
+    activeChannel?.archived ? undefined : activeChannel?.hostId,
+    workspaceTarget?.kind === "project" ? workspaceTarget.project.hostId
+      : workspaceTarget?.kind === "channel" && !workspaceTarget.channel.archived ? workspaceTarget.channel.hostId : undefined,
+    projectSettings?.hostId,
+  );
+  const activeChannelRemoteHost = activeChannel?.hostId
+    ? remote.hosts.find((host) => host.id === activeChannel.hostId)
+    : undefined;
+  useRemotePoolHosts(remote.hosts);
+  const remoteCli = isRemoteCli(activeChannel);
+  const activePool = useRemotePool(remoteCli ? activeChannelRemoteHost : undefined, activeChannelId);
+  const detachedHostLoading = Boolean(child && activeChannel?.hostId && !remote.hostsReady && !remote.error);
+  const remotePoolLoading = detachedHostLoading || activePool.loading;
+  const activeRuntime = activeChannel?.session?.runtimeType;
+  const syncComposerBotDefault = Boolean(
+    !remoteCli && activeChannel && activeDmBot &&
+    isBotPrimarySession(activeChannel, activeDmBot.id) && activeRuntime === activeDmBot.runtimeType
+  );
+  const sessionHealth = remoteCli ? activePool.runtimes : runtimes;
+  const activeHealth = sessionHealth.find(r => r.type === activeRuntime);
+  const remoteIssue = remoteCli && !remotePoolLoading
+    ? activePool.error || remoteRuntimeIssue(activeHealth)
+    : "";
+  const menuTarget = sidebarContextMenu?.target;
+  const menuChannel = menuTarget?.kind === "session" ? menuTarget.channel
+    : menuTarget?.kind === "bot" ? menuTarget.primary : undefined;
+  const parent = menuChannel && channelMap.get(menuChannel.id);
+  const childPool = useRemotePool(isRemoteCli(parent) && parent?.session?.primary
+    ? remote.hosts.find(h => h.id === parent.hostId) : undefined, parent?.id);
+  const remoteChildChoices = isRemoteCli(parent) ? remoteChoices(childPool.runtimes) : undefined;
+  const activeTerminalDir = activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir;
+  const activeChannelRemoteContext = activeChannel?.hostId ? {
+    hostId: activeChannel.hostId,
+    host: activeChannelRemoteHost,
+    onHostUnavailable: () => showToastMsg(tc("toast.remoteHostNotFound")),
+  } : undefined;
+  const floatingLocalDir = terminalPrefs.value.directory || terminalPrefs.home;
+  const floatingCwd = activeChannel?.hostId
+    ? resolveRemoteTerminalDir(activeChannel.workspaceRoot)
+    : floatingLocalDir;
+  const floating = useTerminals(
+    "floating",
+    floatingCwd,
+    true,
+    terminalPrefs.value.shell,
+    true,
+    undefined,
+    activeChannelRemoteContext
+  );
   useEffect(() => {
     if (!floating.available) return;
     const configured = resolveShortcutChord("terminal.toggleFloating", shortcutPrefs);
@@ -1037,42 +1107,6 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [floating.available, floating.toggle, shortcutPrefs, terminalPrefs.value.key]);
-  const toolOutputsRef = useRef<ReturnType<typeof useToolOutputs> | null>(null);
-  const terminalOpHandlerRef = useRef<((op: TerminalBotOperationRequest) => void) | null>(null);
-  const remote = useRemoteHosts(op => {
-    if (op.hostId && ownsSession(op.channelId)) terminalOpHandlerRef.current?.(op);
-  });
-  const activateRemoteHost = useRemoteHostAutoConnect(
-    remote,
-    activeChannel?.archived ? undefined : activeChannel?.hostId,
-    workspaceTarget?.kind === "project" ? workspaceTarget.project.hostId
-      : workspaceTarget?.kind === "channel" && !workspaceTarget.channel.archived ? workspaceTarget.channel.hostId : undefined,
-    projectSettings?.hostId,
-  );
-  const activeChannelRemoteHost = activeChannel?.hostId
-    ? remote.hosts.find((host) => host.id === activeChannel.hostId)
-    : undefined;
-  useRemotePoolHosts(remote.hosts);
-  const remoteCli = isRemoteCli(activeChannel);
-  const activePool = useRemotePool(remoteCli ? activeChannelRemoteHost : undefined, activeChannelId);
-  const activeRuntime = activeChannel?.session?.runtimeType;
-  const syncComposerBotDefault = Boolean(
-    !remoteCli && activeChannel && activeDmBot &&
-    isBotPrimarySession(activeChannel, activeDmBot.id) && activeRuntime === activeDmBot.runtimeType
-  );
-  const sessionHealth = remoteCli ? activePool.runtimes : runtimes;
-  const activeHealth = sessionHealth.find(r => r.type === activeRuntime);
-  const remoteIssue = remoteCli && !activePool.loading
-    ? activePool.error || remoteRuntimeIssue(activeHealth)
-    : "";
-  const menuTarget = sidebarContextMenu?.target;
-  const menuChannel = menuTarget?.kind === "session" ? menuTarget.channel
-    : menuTarget?.kind === "bot" ? menuTarget.primary : undefined;
-  const parent = menuChannel && channelMap.get(menuChannel.id);
-  const childPool = useRemotePool(isRemoteCli(parent) && parent?.session?.primary
-    ? remote.hosts.find(h => h.id === parent.hostId) : undefined, parent?.id);
-  const remoteChildChoices = isRemoteCli(parent) ? remoteChoices(childPool.runtimes) : undefined;
-  const activeTerminalDir = activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir;
   const terminals = useTerminals(
     activeChannelId,
     activeTerminalDir,
@@ -1080,11 +1114,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     terminalPrefs.value.shell,
     false,
     () => toolOutputsRef.current?.select(""),
-    activeChannel?.hostId ? {
-      hostId: activeChannel.hostId,
-      host: activeChannelRemoteHost,
-      onHostUnavailable: () => showToastMsg(tc("toast.remoteHostNotFound")),
-    } : undefined,
+    activeChannelRemoteContext,
     hasOwnBinding(shortcutPrefs, "terminal.toggleDock")
       ? resolveShortcutChord("terminal.toggleDock", shortcutPrefs)
       : undefined
@@ -1174,13 +1204,13 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     const presets: TerminalAgentDirectoryPreset[] = [];
     const floatDir = (terminalPrefs.value.directory || terminalPrefs.home || "").trim();
     if (floatDir) presets.push({ label: tc("terminal.floatingDir"), path: floatDir });
-    if (workspaceDir && workspaceDir !== floatDir) presets.push({ label: tc("terminal.currentWorkspace"), path: workspaceDir });
+    if (!activeChannel?.hostId && workspaceDir && workspaceDir !== floatDir) presets.push({ label: tc("terminal.currentWorkspace"), path: workspaceDir });
     return {
       directoryPresets: presets,
       binaryOverrides: terminalBinaryOverrides,
       onOpenRuntimeSettings: () => openSettings("runtimes"),
     };
-  }, [terminalPrefs.value.directory, terminalPrefs.home, workspaceDir, terminalBinaryOverrides, tc]);
+  }, [activeChannel?.hostId, terminalPrefs.value.directory, terminalPrefs.home, workspaceDir, terminalBinaryOverrides, tc]);
   const backgroundTerminalItems = useMemo<BackgroundTaskStatusItem[]>(() => {
     const list: BackgroundTaskStatusItem[] = [];
     for (const tab of terminals.tabs) {
@@ -1285,10 +1315,39 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   const prevVisibleChatIdRef = useRef<string>("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<RichComposerHandle>(null);
+  const collapsedComposerRef = useRef<HTMLButtonElement>(null);
+  const focusCollapsedComposerRef = useRef(false);
   const tabsRef = useRef<HTMLDivElement>(null);
   const fileUploadRef = useRef<HTMLInputElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const newSessionMenuRef = useRef<HTMLDivElement>(null);
+
+  const focusComposer = useCallback(() => {
+    setComposerCollapsed(false);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, []);
+
+  const collapseComposer = () => {
+    setShowMentionMenu(false);
+    setMentionQuery("");
+    focusCollapsedComposerRef.current = true;
+    setComposerCollapsed(true);
+  };
+
+  useLayoutEffect(() => {
+    if (!composerCollapsed || !focusCollapsedComposerRef.current) return;
+    focusCollapsedComposerRef.current = false;
+    collapsedComposerRef.current?.focus({ preventScroll: true });
+  }, [composerCollapsed]);
+
+  useEffect(() => {
+    writeComposerCollapsedPreference(composerCollapsed, window);
+  }, [composerCollapsed]);
+
+  const openComposerPrompt = useCallback((id: string) => {
+    setComposerCollapsed(false);
+    setSelectedPromptId(id);
+  }, []);
 
   const saveVisibleChatScroll = (container?: HTMLDivElement | null) => {
     const channelId = visibleChatIdRef.current;
@@ -1467,8 +1526,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         }
       }
       if (matchShortcutEvent(e, resolveShortcutChord("chat.focusComposer", prefs))) {
+        if (!visibleChatIdRef.current) return;
         e.preventDefault();
-        requestAnimationFrame(() => composerRef.current?.focus());
+        focusComposer();
         return;
       }
       if (!isEditing && matchShortcutEvent(e, resolveShortcutChord("chat.newGroup", prefs))) {
@@ -1665,7 +1725,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         return;
       }
     }
-    if (promptId) setSelectedPromptId(promptId);
+    if (promptId) openComposerPrompt(promptId);
     openChannelTabRef.current(channelId);
   };
   // 关闭会话视图：仅隐藏中间区的聊天界面并回到默认工作区首页，会话本身保留在侧边栏，
@@ -1696,7 +1756,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     );
     const offer = notification.kind === "offer_requested" && offers.find(offer => offer.id === notification.refId);
     if (pendingPrompt && offer && offer.kind !== "draft_issue" && !away) {
-      setSelectedPromptId(offer.id);
+      openComposerPrompt(offer.id);
       if (activeChannelId) openChannelTab(activeChannelId);
       else {
         closeSettings();
@@ -2554,20 +2614,74 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       runtimesRetryTimerRef.current = null;
     }
   };
-  const refreshRuntimes = async (forceRefresh = false): Promise<boolean> => {
-    clearRuntimesRetry();
+  const refreshRuntimes = async (
+    forceRefresh = false,
+    types?: RuntimeType[]
+  ): Promise<boolean> => {
+    const uniqueTypes =
+      types && types.length > 0 ? Array.from(new Set(types)) : undefined;
+    if (!uniqueTypes) clearRuntimesRetry();
     const reqSeq = ++refreshRuntimesSeqRef.current;
+    if (uniqueTypes) {
+      for (const rt of uniqueTypes) {
+        refreshRuntimeTypeSeqRef.current[rt] = reqSeq;
+      }
+    } else {
+      refreshFullRuntimesSeqRef.current = reqSeq;
+    }
     runtimesInFlightCountRef.current += 1;
     try {
-      const rRes = await api.getRuntimesHealth(forceRefresh);
-      if (reqSeq !== refreshRuntimesSeqRef.current) return true;
-      setRuntimes(rRes.runtimes);
-      hasAppliedRuntimesRef.current = true;
-      runtimesRetryAttemptRef.current = 0;
-      bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
+      const rRes = await api.getRuntimesHealth(forceRefresh, uniqueTypes);
+      if (uniqueTypes) {
+        const targetSet = new Set(uniqueTypes);
+        setRuntimes((prev) => {
+          const next = new Map(prev.map((item) => [item.type, item]));
+          for (const item of rRes.runtimes) {
+            if (!targetSet.has(item.type)) {
+              if (!next.has(item.type)) next.set(item.type, item);
+              continue;
+            }
+            if (
+              (refreshRuntimeTypeSeqRef.current[item.type] ?? 0) === reqSeq &&
+              reqSeq > refreshFullRuntimesSeqRef.current
+            ) {
+              next.set(item.type, item);
+            }
+          }
+          return Array.from(next.values());
+        });
+        return true;
+      }
+      if (reqSeq !== refreshFullRuntimesSeqRef.current) return true;
+      setRuntimes((prev) => {
+        const prevMap = new Map(prev.map((item) => [item.type, item]));
+        const next: RuntimeHealthInfo[] = [];
+        const seen = new Set<RuntimeType>();
+        for (const item of rRes.runtimes) {
+          seen.add(item.type);
+          const typeSeq = refreshRuntimeTypeSeqRef.current[item.type] ?? 0;
+          if (typeSeq > reqSeq && prevMap.has(item.type)) {
+            next.push(prevMap.get(item.type)!);
+          } else {
+            next.push(item);
+          }
+        }
+        for (const item of prev) {
+          if (!seen.has(item.type) && (refreshRuntimeTypeSeqRef.current[item.type] ?? 0) > reqSeq) {
+            next.push(item);
+          }
+        }
+        return next;
+      });
+      if (reqSeq === refreshRuntimesSeqRef.current) {
+        hasAppliedRuntimesRef.current = true;
+        runtimesRetryAttemptRef.current = 0;
+        bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
+      }
       return true;
     } catch {
       if (
+        !uniqueTypes &&
         !appUnmountedRef.current &&
         reqSeq === refreshRuntimesSeqRef.current &&
         !hasAppliedRuntimesRef.current &&
@@ -2854,10 +2968,16 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         setSelectedPromptId(current => current === ev.approvalId ? "" : current);
         setNeedsYouRefreshSignal((n) => n + 1);
       } else if (ev.type === "offer.created") {
-        setOffers((prev) => [ev.offer, ...prev.filter((o) => o.id !== ev.offer.id)]);
+        if (ev.offer.kind === "hook_change" && !ev.offer.payload.action) {
+          void refreshOffers(async () => (await api.listOffers({ status: "pending", allPending: true })).offers).catch(() => {});
+          window.dispatchEvent(new Event("haoagent:hooks-changed"));
+        } else {
+          setOffers((prev) => [ev.offer, ...prev.filter((o) => o.id !== ev.offer.id)]);
+        }
       } else if (ev.type === "offer.resolved") {
         setOffers((prev) => prev.filter((o) => o.id !== ev.offer.id));
         setSelectedPromptId(current => current === ev.offer.id ? "" : current);
+        if (ev.offer.kind === "hook_change") window.dispatchEvent(new Event("haoagent:hooks-changed"));
         if (ev.offer.status === "accepted") {
           void refreshCore();
           setAutomationsRefreshSignal((n) => n + 1);
@@ -2868,13 +2988,13 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         setAutomationsRefreshSignal((n) => n + 1);
       } else if (ev.type === "accounts.updated") {
         window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", { detail: ev }));
-        if (ev.reason === "auto-switch" || ev.reason === "selected") {
-          void refreshRuntimes(false);
+        if (ev.reason === "external" || ev.reason === "system-write") {
+          void refreshRuntimes(false, ev.provider ? [ev.provider] : undefined);
         }
       } else if (ev.type === "group.digest.updated") {
         window.dispatchEvent(new CustomEvent("haoagent:group-digest-updated", { detail: ev }));
       } else if (ev.type === "runtimes.updated") {
-        void refreshRuntimes(false);
+        void refreshRuntimes(false, ev.types && ev.types.length > 0 ? ev.types : undefined);
       } else if (ev.type === "boot.progress") {
         bootCallbacksRef.current?.onBootProgress?.(ev);
         if (
@@ -3431,6 +3551,26 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     return () => cancelAnimationFrame(raf);
   }, [messageRows, visibleChatId, loadedChannelId, loadingOlder]);
 
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (!el || !visibleChatId || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (
+        visibleChatIdRef.current !== visibleChatId ||
+        loadedChannelIdRef.current !== visibleChatId ||
+        pendingRestoreChannelRef.current ||
+        programmaticScrollRef.current
+      ) return;
+      if (autoFollowRef.current) {
+        scrollToBottom(false);
+      } else {
+        setShowScrollBottom(!isNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visibleChatId]);
+
   const syncActiveJumpMessage = (el?: HTMLDivElement | null) => {
     const container = el ?? chatScrollRef.current;
     if (!container || userMessages.length === 0) {
@@ -3587,6 +3727,52 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       setUploadingFiles(false);
     }
   };
+
+  const handleComposerPastedFiles = (files: File[], meta?: { skippedDirectoryCount: number }) => {
+    if (meta?.skippedDirectoryCount) {
+      showToastMsg(files.length > 0 ? tc("toast.skippedFoldersSome") : tc("toast.folderPasteUnsupported"));
+    }
+    if (files.length > 0) void handleUploadFiles(files, { fromPaste: true });
+  };
+
+  const collapsedPasteRef = useRef<(event: ClipboardEvent) => void>(() => {});
+  collapsedPasteRef.current = (event) => {
+    const target = event.target;
+    const clipboard = event.clipboardData;
+    if (!composerCollapsed || !visibleChatId || event.defaultPrevented || !clipboard ||
+        document.querySelector("[aria-modal=true], dialog[open]")) return;
+    if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, [role=textbox]"))) return;
+
+    const { files, skippedDirectoryCount } = extractClipboardFiles(clipboard);
+    const plainText = clipboard.getData("text/plain");
+    const html = clipboard.getData("text/html");
+    let richImages: File[] = [];
+    if (isRichMessageClipboardHtml(html)) {
+      richImages = extractHtmlEmbeddedImages(html);
+      if (!richImages.length) richImages = files.filter(file => file.type.startsWith("image/"));
+    }
+    const attachments = richImages.length ? richImages : files;
+    if (!richImages.length && !shouldAttachPastedFiles({ files, plainText, html })) {
+      if (skippedDirectoryCount && !plainText.trim() && !html.trim()) {
+        event.preventDefault();
+        handleComposerPastedFiles([], { skippedDirectoryCount });
+      }
+      return;
+    }
+    event.preventDefault();
+    if (richImages.length && plainText) {
+      setDraft(prior => prior ? `${prior}\n\n${plainText}` : plainText);
+    }
+    focusComposer();
+    handleComposerPastedFiles(attachments, { skippedDirectoryCount });
+  };
+
+  useEffect(() => {
+    if (!composerCollapsed || !visibleChatId) return;
+    const onPaste = (event: ClipboardEvent) => collapsedPasteRef.current(event);
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [composerCollapsed, visibleChatId]);
 
   /**
    * 发送前把仍停留在本地的待发送附件上传到会话工作区。
@@ -3751,7 +3937,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     }
     setActiveFileTabId("");
     setActiveBrowserTabId("");
-    setTimeout(() => composerRef.current?.focus(), 60);
+    focusComposer();
     showToastMsg(tc("toast.attachedToComposer"));
   };
 
@@ -3762,15 +3948,16 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     return null;
   };
 
-  const handleComposerDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleComposerDragEnter = (e: React.DragEvent<HTMLElement>) => {
     const kind = detectComposerDropKind(e.dataTransfer);
     if (!kind) return;
     e.preventDefault();
+    setComposerCollapsed(false);
     composerDragDepthRef.current += 1;
     setComposerDragOver(kind);
   };
 
-  const handleComposerDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleComposerDragOver = (e: React.DragEvent<HTMLElement>) => {
     const kind = detectComposerDropKind(e.dataTransfer);
     if (!kind) return;
     e.preventDefault();
@@ -3778,7 +3965,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     if (composerDragOver !== kind) setComposerDragOver(kind);
   };
 
-  const handleComposerDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleComposerDragLeave = (e: React.DragEvent<HTMLElement>) => {
     const kind = detectComposerDropKind(e.dataTransfer);
     if (!kind) return;
     e.preventDefault();
@@ -3824,18 +4011,20 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 
     if (fallbackRefItems.length > 0) {
       const text = formatTreeDropReferences(fallbackRefItems, !sameWorkspace);
-      if (composerRef.current) {
+      const isVisibleChannel = visibleChatIdRef.current === activeChannelId;
+      if (isVisibleChannel && composerRef.current) {
         composerRef.current.insertText(text);
       } else {
         setDraft((prior) => `${prior}${prior && !/\s$/.test(prior) ? " " : ""}${text} `);
       }
-      requestAnimationFrame(() => composerRef.current?.focus());
+      if (isVisibleChannel) focusComposer();
     }
   };
 
-  const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
+  const handleComposerDrop = (e: React.DragEvent<HTMLElement>) => {
     const kind = detectComposerDropKind(e.dataTransfer);
     if (!kind) return;
+    setComposerCollapsed(false);
     e.preventDefault();
     composerDragDepthRef.current = 0;
     setComposerDragOver(null);
@@ -3944,19 +4133,24 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       showToastMsg(tc("toast.attachmentUploadingWait"));
       return;
     }
-    if (activeChannel?.hostId && !activeChannelRemoteHost) {
-      showToastMsg(tc("toast.linkedRemoteHostNotFound"));
-      return;
-    }
-    if (activeChannelRemoteHost) {
+    if (activeChannel?.hostId) {
+      const hostId = activeChannel.hostId;
       preparingRemoteSends.current.add(activeChannelId);
       try {
-        if (activeChannelRemoteHost.state !== "connected") {
-          try { await api.connectRemoteHost(activeChannelRemoteHost.id, "demand"); }
-          finally { await remote.refresh(); }
+        const hosts = child ? await remote.refresh() : remote.hosts;
+        if (!hosts) return showToastMsg(tm("remoteHostsLib.readHostFailed"));
+        let remoteHost = hosts.find(host => host.id === hostId);
+        if (!remoteHost) return showToastMsg(tc("toast.linkedRemoteHostNotFound"));
+        if (remoteHost.state !== "connected") {
+          try { await api.connectRemoteHost(remoteHost.id, "demand"); }
+          finally {
+            const refreshed = await remote.refresh();
+            const next = refreshed?.find(host => host.id === hostId);
+            if (next) remoteHost = next;
+          }
         }
         if (remoteCli) {
-          const pool = await loadRemotePool(activeChannelRemoteHost);
+          const pool = await loadRemotePool(remoteHost);
           const runtime = pool.runtimes.find(r => r.type === activeRuntime);
           const issue = pool.error || remoteRuntimeIssue(runtime);
           if (issue) return showToastMsg(issue);
@@ -4164,7 +4358,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         preview,
       },
     }));
-    requestAnimationFrame(() => composerRef.current?.focus());
+    focusComposer();
   };
 
   const handleQuoteSelection = (message: MessageRecord, selectedText: string) => {
@@ -4184,7 +4378,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         preview,
       },
     }));
-    requestAnimationFrame(() => composerRef.current?.focus());
+    focusComposer();
   };
 
   const handleMoveQuestionToComposer = (
@@ -4264,7 +4458,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       }
       openChannelTab(res.channel.id);
       showToastMsg(tc("toast.forkedSession", { name: res.channel.name, count: res.copiedCount }));
-      requestAnimationFrame(() => composerRef.current?.focus());
+      focusComposer();
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -4515,7 +4709,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     historyLoaded: loadedChannelId === activeChannelId,
     prefs: composerAssistPrefs,
     setDraft: (value) => setDraft(value),
-    focusComposer: () => requestAnimationFrame(() => composerRef.current?.focus()),
+    focusComposer,
     onToast: showToastMsg,
   });
   const lastReply = useMemo(() => {
@@ -4643,7 +4837,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       if (reused) {
         showToastMsg(tc("toast.switchedEmptySession", { name: channel.name }));
       }
-      requestAnimationFrame(() => composerRef.current?.focus());
+      focusComposer();
     } catch (error) {
       if (workspace) throw error;
       showToastMsg(error instanceof Error ? error.message : String(error));
@@ -4888,8 +5082,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     isChatWorkspace && (showInspector || !activeFileTab || activeFileTab.scope === "git-changes")
       ? activeChannel?.id : undefined,
     workspaceDir, `${lastDone ?? ""}|${projectRefresh}`);
+  const canReadProjectTree = !child || !activeChannel?.hostId || activeChannelRemoteHost?.state === "connected";
   useEffect(() => {
-    if (!dmId) return;
+    if (!dmId || !canReadProjectTree) return;
     let cancelled = false;
     const reqKey = projectKey;
     const expandedSnapshot =
@@ -4917,7 +5112,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
         }
       });
     return () => { cancelled = true; };
-  }, [projectKey, lastDone, projectRefresh]);
+  }, [projectKey, lastDone, projectRefresh, canReadProjectTree]);
   const currentProject = project?.key === projectKey ? project.data : undefined;
   const fileIndex = useMemo(() => currentProject && indexProject(currentProject.dir, currentProject.tree), [currentProject]);
   const chatWorkspace = currentProject?.dir || workspaceDir;
@@ -4974,7 +5169,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     if (toolOutputs.active) toolOutputs.select("");
     openChannelTab(activeChannel.id);
     setDraft(prior => `${prior}${prior ? "\n\n" : ""}${fence}text\n${text}\n${fence}\n`);
-    requestAnimationFrame(() => composerRef.current?.focus());
+    focusComposer();
   } : undefined;
 
   const channelWorkspace = (target: ChannelRecord) => {
@@ -5011,7 +5206,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     codeRefs.add({ ...selection, savedVersion, workspace, scope, botId: tab.botId, channelId: target.id,
       id: crypto.randomUUID(), tabId: tab.tabId, path: tab.relPath });
     openChannelTab(target.id);
-    requestAnimationFrame(() => composerRef.current?.focus());
+    focusComposer();
   };
 
   const jumpToReference = (ref: CodeReference) => {
@@ -5372,27 +5567,34 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     activeChannel?.projectId || activeChannel?.worktreeBranch ? activeChannel : null;
   const terminalBridgeAvailable = Boolean(window.__HAOAGENT_TERMINAL__);
   const canCreateTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId && activeTerminalDir);
-  const canCreateRemoteTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId);
+  const canCreateRemoteTerminal = Boolean(!child && !away && terminalBridgeAvailable && activeChannelId);
   const terminalUnavailableHint = away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionFirst") : tc("terminal.missingWorkDir");
-  const remoteTerminalUnavailableHint = away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionWindowFirst") : tc("terminal.desktopUnsupported");
+  const remoteTerminalUnavailableHint = child ? tc("terminal.remoteMainWindowOnly") : away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionWindowFirst") : tc("terminal.desktopUnsupported");
   const terminalShellChoices = (Object.keys(shellNames) as Array<keyof typeof shellNames>)
     .filter((shell) => shell !== "ssh" && (window.__HAOAGENT_TERMINAL__?.windows ? shell !== "shell" : shell === "shell"))
     .map((shell) => ({ shell, available: terminalPrefs.shells.includes(shell) }));
   const connectRemoteHostById = async (hostId: string) => {
-    await api.connectRemoteHost(hostId);
-    await remote.refresh();
+    try { await api.connectRemoteHost(hostId); }
+    finally { await remote.refresh(); }
   };
-  const openRemoteTerminal = async (host: RemoteHostSummary) => {
+  const openRemoteTerminal = async (host: RemoteHostSummary, target: "dock" | "floating" = "dock") => {
     setShowNewSessionMenu(false);
     if (!canCreateRemoteTerminal) return showToastMsg(remoteTerminalUnavailableHint);
+    const defaultDir = target === "floating" && activeChannel?.hostId === host.id
+      ? resolveRemoteTerminalDir(activeChannel.workspaceRoot)
+      : "/";
     const cwd = await promptDialog(
       tc("confirm.sshPromptMessage", { target: host.username + "@" + host.host + ":" + host.port }),
-      "/", { title: tc("confirm.sshPromptTitle"), confirmLabel: tc("confirm.openTerminalAction"), placeholder: "/home/user/project" }
+      defaultDir, { title: tc("confirm.sshPromptTitle"), confirmLabel: tc("confirm.openTerminalAction"), placeholder: "/home/user/project" }
     );
     if (cwd === null) return;
     if (!validRemoteCwd(cwd)) return showToastMsg(tc("toast.invalidRemoteCwd"));
     if (!ownsSession(activeChannelId)) return showToastMsg(tc("toast.openTerminalInOwningWindow"));
     closeSettings();
+    if (target === "floating") {
+      floating.createRemote(host, cwd);
+      return;
+    }
     setWorkspaceView("chat");
     setActiveFileTabId("");
     setActiveBrowserTabId("");
@@ -5840,7 +6042,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                   messageActions.current.showToastMsg(tc("toast.dispatchCancelled"));
                 }
               }
-              onOpenApproval={setSelectedPromptId}
+              onOpenApproval={openComposerPrompt}
               onReworkDispatch={(block) => {
                 const targetBot = botMap?.get(block.targetBotId);
                 const name = targetBot?.name || block.targetBotId;
@@ -7565,10 +7767,10 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               cliUpdates={cliUpdates}
               mcpServers={mcpServers}
               remoteHosts={remote.hosts}
-              onRemoteHostsChange={remote.refresh}
+              onRemoteHostsChange={async () => { await remote.refresh(); }}
               remoteReady={remote.ready}
-              remoteError={remote.error}
-              onRemoteRetry={remote.retry}
+              remoteError={child ? remote.error || tm("remoteHostsLib.desktopOnlyHint") : remote.error}
+              onRemoteRetry={child ? () => { void remote.refresh(); } : remote.retry}
               onOpenRemoteTerminal={canCreateRemoteTerminal ? openRemoteTerminal : undefined}
               onAddRemoteProject={(host) => {
                 closeSettings();
@@ -8139,7 +8341,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               {/* Floating Composer */}
               <div className="composer-outer">
                 {conversationPrompts}
-                {activeChannel?.hostId && activeChannelRemoteHost?.state !== "connected" && (
+                {activeChannel?.hostId && !detachedHostLoading && activeChannelRemoteHost?.state !== "connected" && (
                   <div className="composer-remote-status" role="status" aria-live="polite">
                     <div className="composer-remote-offline-card">
                       <div className="composer-remote-text">
@@ -8152,7 +8354,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                         <span className="composer-remote-offline-sub">
                           {activeChannelRemoteHost?.error
                             ? localizeDaemonError(activeChannelRemoteHost.error)
-                            : tc("remoteBanner.offlineHint")}
+                            : (child && !activeChannelRemoteHost && remote.error) || tc("remoteBanner.offlineHint")}
                         </span>
                       </div>
                       <div className="composer-remote-actions">
@@ -8170,6 +8372,10 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                             {activeChannelRemoteHost.state === "connecting" || activeChannelRemoteHost.state === "reconnecting"
                               ? tc("remoteBanner.connectingBtn")
                               : tc("remoteBanner.connect")}
+                          </button>
+                        ) : child && remote.error ? (
+                          <button type="button" className="btn xs" onClick={() => void remote.refresh()}>
+                            {t("actions.retry")}
                           </button>
                         ) : (
                           <button type="button" className="btn xs" onClick={() => openSettings("hosts")}>
@@ -8203,7 +8409,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                   </button>
                 )}
 
-                {showMentionMenu && activeChannel.type === "group" && mentionCandidates.length > 0 && (
+                {!composerCollapsed && showMentionMenu && activeChannel.type === "group" && mentionCandidates.length > 0 && (
                   <div className="mention-menu" ref={mentionMenuRef} role="listbox" aria-label={tc("mention.menuAria")}>
                     {mentionCandidates.map((item, idx) => {
                       const isSelected = idx === Math.min(mentionSelectedIdx, mentionCandidates.length - 1);
@@ -8315,11 +8521,15 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                   />
                 )}
                 <div
-                  className={`composer-card ${composerDragOver ? "drag-over" : ""}`}
+                  className={`composer-card-shell ${composerCollapsed ? "is-collapsed" : ""}`}
                   onDragEnter={handleComposerDragEnter}
                   onDragOver={handleComposerDragOver}
                   onDragLeave={handleComposerDragLeave}
                   onDrop={handleComposerDrop}
+                >
+                <div className="composer-card-slot" id="chat-composer-editor" inert={composerCollapsed ? true : undefined}>
+                <div
+                  className={`composer-card ${composerDragOver ? "drag-over" : ""}`}
                 >
                   {composerDragOver && (
                     <div className="composer-drop-overlay" aria-hidden="true">
@@ -8558,18 +8768,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                         void handleSend("normal");
                       }
                     }}
-                    onPasteFiles={(files, meta) => {
-                      if (meta?.skippedDirectoryCount) {
-                        showToastMsg(
-                          files.length > 0
-                            ? tc("toast.skippedFoldersSome")
-                            : tc("toast.folderPasteUnsupported")
-                        );
-                      }
-                      if (files.length > 0) {
-                        void handleUploadFiles(files, { fromPaste: true });
-                      }
-                    }}
+                    onPasteFiles={handleComposerPastedFiles}
                   />
                   <div className="composer-toolbar">
                     <div className="composer-left">
@@ -8632,7 +8831,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                               }
                               return next;
                             });
-                            composerRef.current?.focus();
+                            focusComposer();
                           }}
                         >
                           <IconAt size={15} />
@@ -8653,7 +8852,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                           remote={remoteCli ? {
                             host: activeChannelRemoteHost?.label,
                             issue: remoteIssue,
-                            loading: activePool.loading,
+                            loading: remotePoolLoading,
                             refresh: activePool.connected ? activePool.refresh : undefined,
                           } : undefined}
                           modelGovernance={remoteCli ? undefined : systemInfo?.settings.subsessionRouting?.modelGovernance}
@@ -8730,55 +8929,69 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                           </button>
                         </>
                       ) : null}
-                      <ContextMeter
-                        key={activeChannel.id}
-                        channelId={activeChannel.id}
-                        busy={isStreaming}
-                        messages={messages}
-                        nativeContextEnabled={activeChannel.type === "group"}
-                        remoteCli={remoteCli}
-                        modelId={
-                          activeChannel.session?.effectiveModel ||
-                          activeChannel.session?.model ||
-                          (!remoteCli &&
-                          activeDmBot &&
-                          (!activeChannel.session?.runtimeType ||
-                            activeChannel.session.runtimeType === activeDmBot.runtimeType)
-                            ? activeDmBot.runtimeConfig.model
-                            : undefined) ||
-                          (activeChannel.type === "group"
-                            ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeConfig.model
-                            : undefined)
-                        }
-                        runtimeType={
-                          activeRuntime ||
-                          activeDmBot?.runtimeType ||
-                          (activeChannel.type === "group"
-                            ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeType
-                            : undefined)
-                        }
-                        runtime={sessionHealth.find(
-                          (item) =>
-                            item.type ===
-                            (activeRuntime ||
-                              activeDmBot?.runtimeType ||
-                              (activeChannel.type === "group"
-                                ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeType
-                                : undefined))
-                        )}
-                        stats={channelStats?.channelId === activeChannel.id ? channelStats : null}
-                        currency={costCurrency}
-                        onToggleCurrency={toggleCostCurrency}
-                        systemPromptText={
-                          activeDmBot
-                            ? `${activeDmBot.role}\n${activeDmBot.persona}`
-                            : activeGroupBots.map((b) => `${b.role}\n${b.persona}`).join("\n")
-                        }
-                        mcpServerCount={
-                          mcpServers.filter((s) => s.enabled).length +
-                          (activeDmBot?.extraMcpServers?.length ?? 0)
-                        }
-                      />
+                      {(() => {
+                        const groupMasterBot =
+                          activeChannel.type === "group"
+                            ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")
+                            : undefined;
+                        const meterRuntimeType =
+                          activeChannel.type === "group"
+                            ? groupMasterBot?.runtimeType || activeRuntime
+                            : activeRuntime || activeDmBot?.runtimeType;
+                        const sessionMatchesMeterRuntime =
+                          !activeChannel.session?.runtimeType ||
+                          !meterRuntimeType ||
+                          activeChannel.session.runtimeType === meterRuntimeType;
+                        const meterModelId =
+                          activeChannel.type === "group"
+                            ? (sessionMatchesMeterRuntime
+                                ? activeChannel.session?.effectiveModel || activeChannel.session?.model
+                                : undefined) || groupMasterBot?.runtimeConfig.model
+                            : activeChannel.session?.effectiveModel ||
+                              activeChannel.session?.model ||
+                              (!remoteCli &&
+                              activeDmBot &&
+                              (!activeChannel.session?.runtimeType ||
+                                activeChannel.session.runtimeType === activeDmBot.runtimeType)
+                                ? activeDmBot.runtimeConfig.model
+                                : undefined);
+                        return (
+                          <ContextMeter
+                            key={activeChannel.id}
+                            channelId={activeChannel.id}
+                            busy={isStreaming}
+                            messages={messages}
+                            nativeContextEnabled={activeChannel.type === "group"}
+                            remoteCli={remoteCli}
+                            modelId={meterModelId}
+                            runtimeType={meterRuntimeType}
+                            runtime={sessionHealth.find((item) => item.type === meterRuntimeType)}
+                            stats={channelStats?.channelId === activeChannel.id ? channelStats : null}
+                            currency={costCurrency}
+                            onToggleCurrency={toggleCostCurrency}
+                            systemPromptText={
+                              activeDmBot
+                                ? `${activeDmBot.role}\n${activeDmBot.persona}`
+                                : activeGroupBots.map((b) => `${b.role}\n${b.persona}`).join("\n")
+                            }
+                            mcpServerCount={
+                              mcpServers.filter((s) => s.enabled).length +
+                              (activeDmBot?.extraMcpServers?.length ?? 0)
+                            }
+                          />
+                        );
+                      })()}
+                      <button
+                        type="button"
+                        className="icon-btn composer-collapse-btn"
+                        title={tc("composer.collapseTitle")}
+                        aria-label={tc("composer.collapseAria")}
+                        aria-controls="chat-composer-editor"
+                        aria-expanded={!composerCollapsed}
+                        onClick={collapseComposer}
+                      >
+                        <IconChevronDown size={16} />
+                      </button>
                       {isStreaming && !draft.trim() && !channelAttachments.length && !codeRefs.items.length ? (
                         <button type="button" className="send-circle stop" title={tc("composer.stopRunning")} aria-label={tc("composer.stopRunning")}
                           onClick={() => void api.cancelChannel(activeChannel.id)}><IconStop size={11} /></button>
@@ -8789,6 +9002,21 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                       )}
                     </div>
                   </div>
+                </div>
+                </div>
+                {composerCollapsed && (
+                  <ComposerCollapsedBar
+                    draft={draft}
+                    attachmentCount={channelAttachments.length + codeRefs.items.length}
+                    placeholder={tc("composer.collapsedPlaceholder")}
+                    pendingAriaLabel={tc("composer.collapsedPendingAria")}
+                    expandAriaLabel={tc("composer.expandAria")}
+                    expandTitle={tc("composer.expandTitle")}
+                    editorId="chat-composer-editor"
+                    buttonRef={collapsedComposerRef}
+                    onExpand={focusComposer}
+                  />
+                )}
                 </div>
                 <ComposerWorkspace
                   actions={activeChannel && activeChannelProject && <ProjectActionBar key={activeChannel.id}
@@ -8857,7 +9085,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
             );
           })}
           {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
-            remoteHosts={remote.hosts} onOpenRemoteTerminal={openRemoteTerminal}
+            remoteHosts={remote.hosts} onOpenRemoteTerminal={canCreateRemoteTerminal ? openRemoteTerminal : undefined}
             onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         </main>
         <BrowserPip
@@ -8933,7 +9161,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
           />
         )}
 
-        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
+        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
+          remoteHosts={remote.hosts} onOpenRemoteTerminal={canCreateRemoteTerminal ? (host) => openRemoteTerminal(host, "floating") : undefined}
+          onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         {/* Right Inspector Panel */}
         {sideVisible && sideSource && activeChannel && (
           <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name}
@@ -8954,7 +9184,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
             onReturn={text => {
               if (activeChannelRef.current !== sideSource.parent) return;
               setDraft(prior => `${prior}${prior ? "\n\n" : ""}${text}`);
-              requestAnimationFrame(() => composerRef.current?.focus());
+              focusComposer();
               showToastMsg(tc("toast.addedToMainDraft"));
             }} />
         )}
@@ -9030,7 +9260,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               recordChannelUpsert(channel);
               setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
               openChannelTab(channel.id);
-              requestAnimationFrame(() => composerRef.current?.focus());
+              focusComposer();
             }}
             onOpenAgentHistoryTerminal={terminals.available ? (session) => {
               const agent = session.agent === "codex" || session.agent === "claude"
@@ -9053,7 +9283,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
             onAnalyzePull={(text) => {
               openChannelTab(activeChannelId);
               setDraft(prev => prev ? prev.trimEnd() + "\n\n" + text : text);
-              requestAnimationFrame(() => composerRef.current?.focus());
+              focusComposer();
               showToastMsg(tc("toast.analysisRequestInserted"));
             }}
             onOpenGitChanges={openGitChangesInCenter}

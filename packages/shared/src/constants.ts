@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import type { RuntimeType } from "./types/bot.js";
 
 export const DEFAULT_DAEMON_HOST = "127.0.0.1";
 export const DEFAULT_DAEMON_PORT = 18790;
@@ -157,4 +158,46 @@ export function buildSharedSystemPrompt(locale: "zh-CN" | "en-US" = "zh-CN"): st
     return SHARED_SYSTEM_PROMPT_BASE_EN;
   }
   return SHARED_SYSTEM_PROMPT_BASE;
+}
+
+const TASK_PROGRESS_FALLBACK: Partial<Record<RuntimeType, { zh: string; en: string }>> = {
+  "claude-sdk": {
+    zh: "使用原生工具 `TaskCreate` 和 `TaskUpdate`，如这两个工具不可用则使用 `TodoWrite`。",
+    en: "Use the native `TaskCreate` and `TaskUpdate` tools, or `TodoWrite` if those are unavailable.",
+  },
+  "codex-app": {
+    zh: "使用原生工具 `update_plan`。",
+    en: "Use the native `update_plan` tool.",
+  },
+  opencode: {
+    zh: "使用原生工具 `todowrite`。",
+    en: "Use the native `todowrite` tool.",
+  },
+  antigravity: {
+    zh: "使用原生工具 `update_steps`。",
+    en: "Use the native `update_steps` tool.",
+  },
+  dsh: {
+    zh: "若当前会话提供原生待办工具（如 `todo_write`），则使用该工具。",
+    en: "If the current session provides a native todo tool such as `todo_write`, use it.",
+  },
+  acp: {
+    zh: "若当前 ACP 会话支持原生计划、待办工具或计划上报，则使用该能力。",
+    en: "Use native plan or todo tools or plan reporting when supported by this ACP session.",
+  },
+};
+
+/** Task progress guidance for runtimes with Hub MCP or native planning support. */
+export function buildTaskProgressPrompt(
+  runtimeType?: RuntimeType,
+  locale: "zh-CN" | "en-US" = "zh-CN"
+): string {
+  const fallback = runtimeType && TASK_PROGRESS_FALLBACK[runtimeType];
+  if (!fallback) return "";
+  if (locale === "en-US") {
+    return `## Task Progress Tracking
+For multi-step tasks, first call the haoagent-hub MCP tool \`report_task_progress\` with a checklist of 3–8 steps. Mark upcoming steps \`pending\` and resend the full checklist as each step starts (\`in_progress\`) and finishes (\`completed\`, \`failed\`, or \`skipped\`). Only if the MCP tool is unavailable, follow the native guidance for this session. ${fallback.en} Skip the checklist for simple questions or single-step tasks.`;
+  }
+  return `## 任务进度展示
+开始多步骤任务时，优先调用 haoagent-hub MCP 工具 \`report_task_progress\`，列出 3–8 步。将待办步骤标为 \`pending\`，每步开始（\`in_progress\`）和结束（\`completed\`、\`failed\` 或 \`skipped\`）时重新提交完整清单。仅当 MCP 工具不可用时，才按本会话的原生工具说明处理。 ${fallback.zh} 简单问答或单步任务无需创建清单。`;
 }

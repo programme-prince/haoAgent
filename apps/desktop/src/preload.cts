@@ -21,6 +21,18 @@ contextBridge.exposeInMainWorld("__HAOAGENT_OPEN_WORKSPACE__", async (dirPath: s
   }
   return ipcRenderer.invoke("haoagent:open-workspace", dirPath);
 });
+// Streams a remote-host file to a user-chosen local path via the main process.
+// The daemon capability token stays in the main process; the renderer only
+// passes the download URL and the suggested file name.
+contextBridge.exposeInMainWorld("__HAOAGENT_DOWNLOAD_REMOTE_FILE__", async (request: {
+  url: string;
+  defaultName: string;
+}) => {
+  if (!navigator.userActivation.isActive) {
+    throw new Error(isZh() ? "请通过右键菜单下载远程文件" : "Use the context menu to download remote files");
+  }
+  return ipcRenderer.invoke("haoagent:download-remote-file", request);
+});
 
 // A presentation flag only. Window operations stay in the native overlay.
 if (process.platform === "win32") {

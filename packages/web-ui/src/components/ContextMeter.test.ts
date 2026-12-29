@@ -91,6 +91,96 @@ describe("ContextMeter", () => {
     }));
     expect(html).toContain("256K");
   });
+
+  it("honors catalog contextWindow for non-DSH runtimes and ignores invalid declaredWindow values", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ContextMeter, {
+        channelId: "ch1",
+        messages: [makeMsg("hello")],
+        busy: false,
+        runtimeType: "claude-sdk",
+        modelId: "deepseek-flash",
+        runtime: {
+          type: "claude-sdk",
+          available: true,
+          models: [{ id: "deepseek-flash", label: "DeepSeek-V4.1-Flash", contextWindow: 512_000 }],
+        },
+      })
+    );
+    expect(html).toContain("512K");
+
+    const invalid = computeContextBreakdown({
+      messages: [makeMsg("hello")],
+      runtimeType: "claude-sdk",
+      modelId: "deepseek-flash",
+      actualTokens: 185_000,
+      declaredWindow: -100,
+    });
+    expect(invalid.limit).toBe(1_000_000);
+    expect(invalid.percent).toBe(19);
+  });
+
+  it("reconciles generic 200K declared/catalog windows to 1M for DeepSeek V4.1 Flash without affecting other models", () => {
+    for (const modelId of [
+      "deepseek-v4.1-flash",
+      "wb-deepseek-v4.1-flash",
+      "deepseekv4.1flash",
+      "opencode/deepseek-v4.1-flash-free",
+    ]) {
+      const fromReported = computeContextBreakdown({
+        messages: [makeMsg("hello")],
+        runtimeType: "codex-app",
+        modelId,
+        actualTokens: 100_000,
+        declaredWindow: 200_000,
+      });
+      expect(fromReported.limit, modelId).toBe(1_000_000);
+      expect(fromReported.percent, modelId).toBe(10);
+
+      const fromCatalog = computeContextBreakdown({
+        messages: [makeMsg("hello")],
+        runtimeType: "opencode",
+        modelId,
+        actualTokens: 100_000,
+        declaredWindow: null,
+        catalogWindow: 200_000,
+      });
+      expect(fromCatalog.limit, modelId).toBe(1_000_000);
+      expect(fromCatalog.percent, modelId).toBe(10);
+    }
+
+    // Stale 200K reported window falls back to non-default catalog window before 1M inference.
+    const fallbackCatalog = computeContextBreakdown({
+      messages: [makeMsg("hello")],
+      runtimeType: "codex-app",
+      modelId: "deepseek-v4.1-flash",
+      actualTokens: 128_000,
+      declaredWindow: 200_000,
+      catalogWindow: 512_000,
+    });
+    expect(fallbackCatalog.limit).toBe(512_000);
+    expect(fallbackCatalog.percent).toBe(25);
+
+    // Explicit [200k] and non-DeepSeek models stay at 200K.
+    expect(
+      computeContextBreakdown({
+        messages: [makeMsg("hello")],
+        runtimeType: "claude-sdk",
+        modelId: "deepseek-flash[200k]",
+        actualTokens: 100_000,
+        declaredWindow: 200_000,
+      }).limit
+    ).toBe(200_000);
+    expect(
+      computeContextBreakdown({
+        messages: [makeMsg("hello")],
+        runtimeType: "claude-sdk",
+        modelId: "claude-sonnet-4-6",
+        actualTokens: 100_000,
+        declaredWindow: 200_000,
+      }).limit
+    ).toBe(200_000);
+  });
   it("labels remote estimates without claiming a missing route for direct usage", () => {
     const render = (remoteCli: boolean) => renderToStaticMarkup(React.createElement(ContextMeter, {
       channelId: "ch1", messages: [makeMsg("hello")], busy: false, remoteCli, runtimeType: "codex-app",

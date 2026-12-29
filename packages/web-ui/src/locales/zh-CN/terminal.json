@@ -516,6 +516,7 @@
     },
     "toolbar": {
       "newRemoteTitle": "新建远程终端（SSH · {{label}}）",
+      "newRemoteUnavailableTitle": "新建远程终端（远程主机不可用）",
       "newLocalTitle": "新建终端（默认 {{shell}}）",
       "newAria": "新建终端",
       "agentTitle": "启动智能体 CLI（Codex / Claude Code / OpenCode / Pi）",

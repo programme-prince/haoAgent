@@ -8,6 +8,7 @@ import {
   type ImChannelMappingRecord,
   type ImGatewayAccountStatus,
   type ImGatewayPlatformStatus,
+  type ImGatewayOutboxStatus,
   type ImGatewayPreferences,
   type ImGatewayPreferencesPatch,
   type ImPlatform,
@@ -113,6 +114,7 @@ export function IntegrationsSettings(props: {
   const [saving, setSaving] = useState(false);
 
   const [statuses, setStatuses] = useState<ImGatewayPlatformStatus[]>([]);
+  const [outboxStatus, setOutboxStatus] = useState<ImGatewayOutboxStatus>();
   const [mappings, setMappings] = useState<ImChannelMappingRecord[]>([]);
   const [selectedFeishuAccountId, setSelectedFeishuAccountId] = useState(prefs?.feishuApps?.[0]?.id ?? "");
   const [newExternalIds, setNewExternalIds] = useState<Record<ImPlatform, string>>({
@@ -174,6 +176,7 @@ export function IntegrationsSettings(props: {
     try {
       const [stRes, mpRes] = await Promise.all([api.getImGatewaysStatus(), api.listImMappings()]);
       setStatuses(stRes.platforms);
+      setOutboxStatus(stRes.outbox);
       setMappings(mpRes.mappings);
     } catch (err) {
       onToastRef.current(err instanceof Error ? err.message : t("integrations.loadFailed"));
@@ -183,6 +186,19 @@ export function IntegrationsSettings(props: {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setInterval(async () => {
+      try {
+        const result = await api.getImGatewaysStatus(controller.signal);
+        if (!controller.signal.aborted) setOutboxStatus(result.outbox);
+      } catch {
+        // A transient status request failure can be retried on the next tick.
+      }
+    }, 5_000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, []);
 
   const updateFeishuDraft = (id: string, patch: Partial<FeishuAppDraft>) => {
     setFeishuDrafts((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
@@ -520,6 +536,16 @@ export function IntegrationsSettings(props: {
               <span>{t("integrations.notifyOnApproval")}</span>
             </label>
           </div>
+          {outboxStatus && outboxStatus.pending > 0 && (
+            <div role="status">
+              <p className="settings-card-desc">{t("integrations.imOutboxStatus", { ...outboxStatus })}</p>
+              {outboxStatus.recentError && (
+                <p className="im-error-banner">{outboxStatus.recentError === "IM_ACCOUNT_CHANGED"
+                  ? t("integrations.imOutboxAccountChanged")
+                  : t("integrations.imOutboxRecentError", { error: outboxStatus.recentError })}</p>
+              )}
+            </div>
+          )}
           <div className="im-save-bar settings-card--mt">
             <div className="im-save-actions">
               <button type="button" className="btn primary sm" disabled={saving} onClick={() => void saveConfig()}>

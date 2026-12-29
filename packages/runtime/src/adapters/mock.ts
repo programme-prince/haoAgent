@@ -9,6 +9,7 @@ class MockSession implements RuntimeSession {
   readonly id = `mock_${crypto.randomBytes(4).toString("hex")}`;
   readonly externalSessionId = `mock_ext_${crypto.randomBytes(4).toString("hex")}`;
   private cancelled = false;
+  private completing = false;
   private finished = false;
   private readonly pendingSteers: string[] = [];
 
@@ -16,6 +17,7 @@ class MockSession implements RuntimeSession {
 
   async *sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
     this.cancelled = false;
+    this.completing = false;
     this.finished = false;
     this.pendingSteers.length = 0;
     yield { type: "session_ready", externalSessionId: this.externalSessionId };
@@ -110,14 +112,16 @@ class MockSession implements RuntimeSession {
         combinedFinal += followUp;
       }
 
+      this.completing = true;
       yield { type: "turn_complete", stopReason: "end_turn", finalText: combinedFinal };
     } finally {
+      this.completing = false;
       this.finished = true;
     }
   }
 
   async steerTurn(prompt: string): Promise<void> {
-    if (this.cancelled || this.finished) {
+    if (this.cancelled || this.completing || this.finished) {
       throw new Error("当前轮次尚未就绪或已结束");
     }
     this.pendingSteers.push(prompt);

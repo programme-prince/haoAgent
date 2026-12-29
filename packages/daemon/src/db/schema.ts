@@ -908,6 +908,7 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       external_id TEXT NOT NULL,
       bot_id      TEXT NOT NULL,
       channel_id  TEXT NOT NULL,
+      chat_kind   TEXT NOT NULL DEFAULT 'group' CHECK (chat_kind IN ('group', 'p2p')),
       created_at  TEXT NOT NULL,
       UNIQUE (platform, account_id, external_id)
     );
@@ -977,10 +978,11 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
           external_id TEXT NOT NULL,
           bot_id      TEXT NOT NULL,
           channel_id  TEXT NOT NULL,
+          chat_kind   TEXT NOT NULL DEFAULT 'group' CHECK (chat_kind IN ('group', 'p2p')),
           created_at  TEXT NOT NULL,
           UNIQUE (platform, account_id, external_id)
         );
-        INSERT INTO im_channel_mappings_new (id, platform, account_id, external_id, bot_id, channel_id, created_at)
+        INSERT INTO im_channel_mappings_new (id, platform, account_id, external_id, bot_id, channel_id, chat_kind, created_at)
         SELECT
           id,
           platform,
@@ -988,6 +990,7 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
           external_id,
           bot_id,
           channel_id,
+          'group',
           created_at
         FROM im_channel_mappings;
         DROP TABLE im_channel_mappings;
@@ -998,6 +1001,13 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       db.exec("ROLLBACK");
       throw err;
     }
+  }
+  const imMappingKindCols = db.prepare("PRAGMA table_info(im_channel_mappings)").all() as Array<{ name: string }>;
+  if (!imMappingKindCols.some((c) => c.name === "chat_kind")) {
+    db.exec("ALTER TABLE im_channel_mappings ADD COLUMN chat_kind TEXT NOT NULL DEFAULT 'group' CHECK (chat_kind IN ('group', 'p2p'))");
+  }
+  if (!imMappingKindCols.some((c) => c.name === "provider_id")) {
+    db.exec("ALTER TABLE im_channel_mappings ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''");
   }
   const imSentCols = db.prepare("PRAGMA table_info(im_sent_messages)").all() as Array<{ name: string }>;
   if (!imSentCols.some((c) => c.name === "account_id")) {
@@ -1013,22 +1023,40 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       throw err;
     }
   }
+  if (!imSentCols.some((c) => c.name === "hook_private")) {
+    db.exec("ALTER TABLE im_sent_messages ADD COLUMN hook_private INTEGER NOT NULL DEFAULT 0");
+  }
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_im_channel_mappings_channel ON im_channel_mappings(channel_id);
     CREATE INDEX IF NOT EXISTS idx_im_channel_mappings_account ON im_channel_mappings(platform, account_id);
-    CREATE TABLE IF NOT EXISTS im_dispatch_outbox (
+    CREATE TABLE IF NOT EXISTS im_outbox (
       dedupe_key          TEXT NOT NULL,
       mapping_id          TEXT NOT NULL REFERENCES im_channel_mappings(id) ON DELETE CASCADE,
       channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-      dispatch_id         TEXT NOT NULL,
-      body                TEXT NOT NULL,
+      kind                TEXT NOT NULL,
+      ref_id              TEXT NOT NULL,
+      payload_json        TEXT NOT NULL,
       attempts            INTEGER NOT NULL DEFAULT 0,
-      next_attempt_at_ms  INTEGER,
+      next_attempt_at_ms  INTEGER NOT NULL,
+      last_error          TEXT NOT NULL DEFAULT '',
+      created_at          TEXT NOT NULL,
       PRIMARY KEY (dedupe_key, mapping_id)
     );
-    CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_due ON im_dispatch_outbox(next_attempt_at_ms);
-    CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_mapping ON im_dispatch_outbox(mapping_id);
-    CREATE INDEX IF NOT EXISTS idx_im_dispatch_outbox_channel ON im_dispatch_outbox(channel_id);
+    CREATE INDEX IF NOT EXISTS idx_im_outbox_due ON im_outbox(next_attempt_at_ms, created_at);
+    CREATE INDEX IF NOT EXISTS idx_im_outbox_ref ON im_outbox(kind, ref_id);
+    CREATE INDEX IF NOT EXISTS idx_im_outbox_order ON im_outbox(mapping_id, channel_id, kind);
+    CREATE TABLE IF NOT EXISTS im_outbox_segments (
+      dedupe_key TEXT NOT NULL,
+      mapping_id TEXT NOT NULL,
+      segment INTEGER NOT NULL,
+      message_id TEXT NOT NULL,
+      PRIMARY KEY (dedupe_key, mapping_id, segment),
+      FOREIGN KEY (dedupe_key, mapping_id) REFERENCES im_outbox(dedupe_key, mapping_id) ON DELETE CASCADE
+    );
+    CREATE TRIGGER IF NOT EXISTS trg_im_outbox_rebind AFTER UPDATE OF channel_id ON im_channel_mappings
+    WHEN OLD.channel_id <> NEW.channel_id BEGIN
+      DELETE FROM im_outbox WHERE mapping_id = OLD.id AND channel_id = OLD.channel_id;
+    END;
     CREATE TABLE IF NOT EXISTS desktop_restart_markers (
       id             TEXT PRIMARY KEY,
       ipc_request_id TEXT UNIQUE,
@@ -1045,6 +1073,28 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       locale         TEXT NOT NULL DEFAULT ''
     );
   `);
+  const imOutboxCols = db.prepare("PRAGMA table_info(im_outbox)").all() as Array<{ name: string }>;
+  if (!imOutboxCols.some((c) => c.name === "last_error_at_ms")) {
+    db.exec("ALTER TABLE im_outbox ADD COLUMN last_error_at_ms INTEGER NOT NULL DEFAULT 0");
+  }
+  // Import unsent settlements from the previous dispatch-only queue.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'im_dispatch_outbox'").get()) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(`
+        INSERT OR IGNORE INTO im_outbox
+          (dedupe_key, mapping_id, channel_id, kind, ref_id, payload_json, attempts, next_attempt_at_ms, created_at)
+        SELECT 'dispatch:' || dedupe_key, mapping_id, channel_id, 'dispatch', dedupe_key,
+          json_object('text', body, 'dispatchId', dispatch_id), attempts, next_attempt_at_ms, datetime('now')
+        FROM im_dispatch_outbox WHERE next_attempt_at_ms IS NOT NULL AND body <> '' ORDER BY rowid;
+        DROP TABLE im_dispatch_outbox;
+        COMMIT;
+      `);
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
   const mcpCols = db.prepare("PRAGMA table_info(global_mcp_servers)").all() as Array<{ name: string }>;
   if (!mcpCols.some((c) => c.name === "oauth_json")) {
     db.exec("ALTER TABLE global_mcp_servers ADD COLUMN oauth_json TEXT NOT NULL DEFAULT ''");

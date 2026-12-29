@@ -340,10 +340,12 @@ describe("cancel_dispatch and list_active_dispatches MCP tools", () => {
     return { channel: json.channel };
   }
 
-  async function waitForCondition(check: () => boolean, timeoutMs = 3000): Promise<void> {
+  async function waitForCondition(check: () => boolean, timeoutMs = 8000): Promise<void> {
     const started = Date.now();
     while (!check()) {
-      if (Date.now() - started > timeoutMs) throw new Error("waitForCondition timed out");
+      if (Date.now() - started > timeoutMs) {
+        throw new Error(`waitForCondition timed out after ${Date.now() - started}ms`);
+      }
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
   }

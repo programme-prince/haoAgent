@@ -38,6 +38,7 @@ import type { AddressInfo } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  AI_ACCOUNT_PROVIDERS,
   AiAccountProviderSchema,
   AnswerWorkItemInputSchema,
   BatchPrivatizeInputSchema,
@@ -55,19 +56,12 @@ import {
   DispatchTaskSchema,
   EditFactInputSchema,
   GrantPrivateMemoryInputSchema,
-  ReorderAiAccountsInputSchema,
   ResolveCandidateInputSchema,
   RevokePrivacyGrantsInputSchema,
   SaveExperienceInputSchema,
   SaveFactInputSchema,
   SearchMemoriesInputSchema,
-  SelectAiAccountInputSchema,
   SetFactPrivacyInputSchema,
-  StartAiAccountLoginInputSchema,
-  TestCustomApiConnectionInputSchema,
-  UpdateAiAccountInputSchema,
-  UpsertCustomApiAccountInputSchema,
-  UpdateAiAccountsSettingsInputSchema,
   UpdateFactQualityInputSchema,
   USER_MEMORY_SCOPE,
   botMemoryScope,
@@ -101,6 +95,7 @@ import {
   UpdateProjectSchema,
   ProjectRunRequestSchema,
   readUserQuestions,
+  NO_REPLY_TOKEN,
   SendMessageInputSchema,
   UpdateAppSettingsInputSchema,
   UpdateAutomationInputSchema,
@@ -108,6 +103,7 @@ import {
   UpdateChannelInputSchema,
   UpdateGlobalMcpInputSchema,
   UpdateWorkItemInputSchema,
+  type AiAccountProvider,
   type AiAccountsSnapshot,
   type AiProviderAccountGroup,
   type AttachmentRecord,
@@ -121,6 +117,8 @@ import {
   type ImOfferDecisionEvent,
   type ImOfferDecisionResult,
   type RuntimeHealthInfo,
+  type RuntimeModelOption,
+  type RuntimeType,
   type TerminalControlOwner,
   type TerminalDescriptor,
   type BrowserAgentOpResult,
@@ -145,6 +143,7 @@ import {
 } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
 import { AiAccountStore } from "./core/ai-account-store.js";
+import { startAiAccountWatcher } from "./core/ai-account-watcher.js";
 import type { AntigravityCredentialBackend } from "./core/antigravity-credential-bridge.js";
 import type { TerminalAuthStore } from "./core/terminal-auth-store.js";
 import type { BrowserControlStore } from "./core/browser-control-store.js";
@@ -212,6 +211,7 @@ import { ImGatewayManager } from "./gateways/gateway-manager.js";
 import { FeishuDiscoveredChatStore } from "./gateways/feishu-discovered-chats.js";
 import type { AttachmentRootCandidates } from "./gateways/attachment-resolver.js";
 import { TelegramGatewayAdapter } from "./gateways/telegram-adapter.js";
+import { telegramProviderId } from "./gateways/im-text.js";
 import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
 import { SwarmStallSentinel, evaluateBudgetBreaker } from "./core/swarm-guard.js";
 import { runToolFree } from "./core/tool-free.js";
@@ -410,6 +410,7 @@ export interface DaemonInstance {
   readonly botRegistry: BotRegistry;
   readonly memoryStore: BotMemoryStore;
   readonly collabEngine: CollabEngine;
+  readonly eventBus: DaemonEventBus;
   readonly approvalHub: ApprovalHub;
   readonly needsYouHub: NeedsYouHub;
   readonly prCiWatcher: PrCiWatcher;
@@ -772,6 +773,26 @@ function setLocalFileCors(req: IncomingMessage, res: ServerResponse): void {
   if (origin === "null" || (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
     res.setHeader("Access-Control-Allow-Origin", origin);
   }
+}
+
+/**
+ * Strict whitelist for names placed into Content-Disposition or native save
+ * dialogs. ASCII-safe by construction: no control characters, separators,
+ * Windows-reserved device names, or trailing dots/spaces.
+ */
+export function isValidDownloadFilename(name: string): boolean {
+  if (!name || name.length > 200 || /^\.+$/.test(name)) return false;
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(name)) return false;
+  if (/[/\\:]/.test(name) || name.includes("\0")) return false;
+  // Windows reserved device names, with or without an extension ("CON", "CON.txt").
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.[^.]*)?$/i.test(name.replace(/[\s.]+$/, ""))) return false;
+  return true;
+}
+
+/** RFC 6266/5987 attachment disposition with an ASCII fallback plus UTF-8 name. */
+function contentDispositionAttachment(name: string): string {
+  const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
 function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, fullPath: string, stat: fs.Stats, format: string) {
@@ -1191,15 +1212,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     homeDir: options.aiAccountHomeDir,
     env: options.aiAccountEnv,
   });
+  let aiAccountWatcher: ReturnType<typeof startAiAccountWatcher> | undefined;
   let sshGatewayRef: SshGateway | undefined;
   const agentHistory = new AgentHistoryService(
     db,
-    type => aiAccountStore.getLaunchEnvForRuntime(type),
+    () => undefined,
     { remoteSsh: () => sshGatewayRef },
   );
-  runtimeManager.setRuntimeEnvResolver((type) => aiAccountStore.getLaunchEnvForRuntime(type));
-  runtimeManager.setBeforeCreateSession((type) => aiAccountStore.ensureActiveAccountReady(type));
-  const pendingAccountLogins = new Map<string, { accountId?: string; isNew: boolean; finalized?: boolean }>();
   const reviewing = new Set<string>();
   /** 建议与增强分开计数，避免自动生成的建议挡住用户手动触发的 Ctrl+J。 */
   const assistingSuggestions = new Set<string>();
@@ -1257,18 +1276,34 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     aiAccountStore,
     antigravityUsage
   );
-  aiAccountStore.setActiveRuntimeChecker((provider) => collabEngine.hasActiveTurnsForRuntime(provider));
+  const previousAccountFingerprints = new Map<AiAccountProvider, string>();
+  for (const p of AI_ACCOUNT_PROVIDERS) {
+    previousAccountFingerprints.set(p, aiAccountStore.getActiveAccountModelHint(p).fingerprint);
+  }
   collabEngine.conversationSearch.startBackgroundBackfill();
   externalUsage.warmInBackground();
   const githubReader = options.githubReader ?? readGitHub;
   const pulls = new GitHubPulls(db, githubReader, notificationService);
   const needsYouHub = new NeedsYouHub(db, approvalHub);
   const initialSettings = settingsStore.getSettings();
+  const outboundSecretGuard = new OutboundSecretGuard({
+    getConfiguredSecrets: () => {
+      const settings = settingsStore.getSettings();
+      const prefs = settings.imGateways;
+      return [
+        settings.browser?.chromeRelayToken,
+        prefs?.telegram.botToken,
+        ...(prefs?.feishuApps.map((app) => app.appSecret) ?? []),
+      ].filter((secret): secret is string => Boolean(secret));
+    },
+  });
   const userHooksRunner = new UserHooksRunner({
     globalHooksPath: path.join(dataDir, "hooks.json"),
     trustedWorkspaces: initialSettings.hooks?.trustedWorkspaces ?? [],
-    onEmit: (_event, channelId, failed) => {
-      collabEngine.recordRearviewWaypoint(channelId, "hook", failed);
+    outputGuard: outboundSecretGuard,
+    onEmit: (event, channelId, failed) => {
+      // The guarded turn records its own waypoint after admission.
+      if (event !== "dispatch.before") collabEngine.recordRearviewWaypoint(channelId, "hook", failed);
     },
   });
   const boardEngine = new BoardEngine({
@@ -1307,6 +1342,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       return { channelId: created.id };
     },
     onCardMoved: (board, card, fromColumn, toColumn) => {
+      const boardProject = board.projectId
+        ? db.prepare("SELECT host_id FROM projects WHERE id = ?").get(board.projectId) as { host_id?: string } | undefined
+        : undefined;
       void userHooksRunner
         .emit(
           "board.card_moved",
@@ -1317,7 +1355,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             toColumn,
             ...(card.channelId ? { channelId: card.channelId } : {}),
           },
-          { workspaceRoot: board.workspaceRoot || undefined }
+          { workspaceRoot: boardProject?.host_id ? undefined : board.workspaceRoot || undefined }
         )
         .catch(() => {});
       if (card.channelId) {
@@ -1343,17 +1381,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore.setChromeRelayToken(persistedRelayToken);
   }
   const rearviewLedger = new RearviewLedger(path.join(dataDir, "rearview"));
-  const outboundSecretGuard = new OutboundSecretGuard({
-    getConfiguredSecrets: () => {
-      const settings = settingsStore.getSettings();
-      const prefs = settings.imGateways;
-      return [
-        settings.browser?.chromeRelayToken,
-        prefs?.telegram.botToken,
-        ...(prefs?.feishuApps.map((app) => app.appSecret) ?? []),
-      ].filter((secret): secret is string => Boolean(secret));
-    },
-  });
   const mcpOAuthManager = new McpOAuthManager(db);
   const runAfterTurnPrompt = async (
     channelId: string,
@@ -1362,7 +1389,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   ): Promise<string | null> => {
     if (dbPath === ":memory:") return null;
     const channel = collabEngine.getChannel(channelId);
-    const bot = channel?.memberBotIds?.[0] ? botRegistry.getBot(channel.memberBotIds[0]) : botRegistry.listBots()[0];
+    if (!channel) return null;
+    const bot = channel.memberBotIds[0] ? botRegistry.getBot(channel.memberBotIds[0]) : botRegistry.listBots()[0];
     if (!bot) return null;
     const rt = sideChatRuntimePicker(channel?.session?.runtimeType ?? bot.runtimeType);
     if (!rt) return null;
@@ -1380,7 +1408,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         systemPrompt,
         prompt,
         controller.signal,
-        rt
+        rt,
+        collabEngine.toolFreeDispatchCheck(channel, bot)
       );
     } catch {
       return null;
@@ -1484,11 +1513,31 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const getImLocale = () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
   const imOfferStore = {
     getOffer: (id: string) => offerHub.getOffer(id),
-    decideOffer: (id: string, input: DecideOfferInput) => collabEngine.decideOffer(id, input),
+    decideOffer: (id: string, input: DecideOfferInput, source: "feishu" | "telegram") => collabEngine.decideOffer(id, input, source),
   };
   const decideImOffer = (gen: number, event: ImOfferDecisionEvent): ImOfferDecisionResult => {
     if (imGatewaysClosing || gen !== imConfigGeneration) return "unavailable";
     return imGatewayManager.decideImOffer(event, getImLocale(), imOfferStore);
+  };
+  const syncPendingIm = (channelId?: string) => imGatewayManager.resyncPending(
+    getImLocale(),
+    approvalHub.listPending().map((approval) => ({
+      channelId: approval.channelId,
+      card: {
+        approvalId: approval.id,
+        summary: approval.summary,
+        danger: approval.actionType === "command",
+        ...(approval.detail?.toolName === "AskUserQuestion" ? { questions: readUserQuestions(approval.detail.input) } : {}),
+      },
+    })),
+    channelId,
+  ).catch((err) => {
+    console.warn("[ImGatewayManager] Failed to reconcile IM cards:", outboundSecretGuard.redact(String(err)));
+  });
+  const recoverImConnection = (gen: number) => {
+    if (imGatewaysClosing || gen !== imConfigGeneration) return;
+    imGatewayManager.resumeOutbox(true);
+    void syncPendingIm();
   };
   const reconfigureImGateways = async (): Promise<void> => {
     if (imGatewaysClosing) return;
@@ -1504,15 +1553,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       await imGatewayManager.stopAll().catch(() => {});
       if (gen !== imConfigGeneration) return;
     if (prefs?.telegram.enabled && prefs.telegram.botToken) {
+      const tokenBotId = telegramProviderId(prefs.telegram.botToken);
+      const offsetKey = tokenBotId ? `telegram_offset:${tokenBotId}` : "telegram_offset";
       imGatewayManager.registerAdapter(
         new TelegramGatewayAdapter({
           botToken: prefs.telegram.botToken,
           getLocale: getImLocale,
           onOfferDecision: (ev) => decideImOffer(gen, ev),
-          loadOffset: () => Number(imGatewayManager.getKvState("telegram_offset") ?? "0") || 0,
-          saveOffset: (offset) => imGatewayManager.setKvState("telegram_offset", String(offset)),
+          onReconnected: () => recoverImConnection(gen),
+          loadOffset: () => Number(imGatewayManager.getKvState(offsetKey) ?? "0") || 0,
+          saveOffset: (offset) => imGatewayManager.setKvState(offsetKey, String(offset)),
           onInboundMessage: async (ev) => {
-            const mapping = imGatewayManager.getMapping("telegram", ev.externalId);
+            if (gen !== imConfigGeneration) return;
+            const mapping = imGatewayManager.getInboundMapping("telegram", ev.externalId);
             if (!mapping) return;
             await collabEngine.handleUserMessage(mapping.channelId, {
               content: ev.text,
@@ -1522,7 +1575,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           },
           onApprovalDecision: async (ev) => {
-            const mapping = imGatewayManager.getMapping("telegram", ev.externalId);
+            if (gen !== imConfigGeneration) return { ok: false, message: "Unavailable" };
+            const mapping = imGatewayManager.getInboundMapping("telegram", ev.externalId);
             if (!mapping) return { ok: false, message: "Unmapped chat" };
             const pending = approvalHub.listPending().find((a) => a.id === ev.approvalId);
             if (!pending || pending.channelId !== mapping.channelId) {
@@ -1546,16 +1600,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           discoveredChats: {
             load: () => feishuDiscoveredChatStore.list(app.id, appId),
             save: (chat) => {
-              if (gen === imConfigGeneration) feishuDiscoveredChatStore.save(app.id, appId, chat);
+              if (gen !== imConfigGeneration) return;
+              feishuDiscoveredChatStore.save(app.id, appId, chat);
+              imGatewayManager.recordFeishuChatKind(app.id, appId, chat.chatId, chat.kind);
             },
           },
-          acceptsInboundAttachment: (chatId) => gen === imConfigGeneration && Boolean(imGatewayManager.getMapping("feishu", chatId, app.id)),
+          acceptsInboundAttachment: (chatId) => gen === imConfigGeneration && Boolean(imGatewayManager.getInboundMapping("feishu", chatId, app.id)),
           getLocale: getImLocale,
           onOfferDecision: (ev) => decideImOffer(gen, ev),
+          onReconnected: () => recoverImConnection(gen),
           redactQuestionText: (text) => outboundSecretGuard.redact(text),
           onInboundMessage: async (ev) => {
             if (gen !== imConfigGeneration) return;
-            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
+            const mapping = imGatewayManager.getInboundMapping("feishu", ev.externalId, app.id);
             if (!mapping) return;
             const attachments: AttachmentRecord[] = [];
             if (ev.attachments?.length) {
@@ -1575,7 +1632,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           },
           onDesktopControlCommand: async (ev) => {
             if (gen !== imConfigGeneration) return { handled: false };
-            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
+            const mapping = imGatewayManager.getInboundMapping("feishu", ev.externalId, app.id);
             if (!mapping) return { handled: false };
             const locale = resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
             if (ev.action === "status") {
@@ -1610,7 +1667,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             };
           },
           onApprovalDecision: async (ev) => {
-            const mapping = imGatewayManager.getMapping("feishu", ev.externalId, app.id);
+            const mapping = imGatewayManager.getInboundMapping("feishu", ev.externalId, app.id);
             if (!mapping) return { ok: false, message: "Unmapped chat" };
             const pending = approvalHub.listPending().find((a) => a.id === ev.approvalId);
             if (!pending || pending.channelId !== mapping.channelId) {
@@ -1632,10 +1689,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     if (gen === imConfigGeneration) {
       await imGatewayManager.startAll().catch(() => {});
       if (gen === imConfigGeneration) {
-        if (prefs?.notifyOnDispatch !== false) imGatewayManager.resumeDispatchResults();
-        void imGatewayManager.resyncOfferStatuses(getImLocale(), imOfferStore).catch(() => {
-          console.warn("[ImGatewayManager] Failed to reconcile proposal cards");
-        });
+        recoverImConnection(gen);
       }
     }
     } finally {
@@ -1706,7 +1760,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     },
     enqueueDispatchResult: (event) => {
       const settings = settingsStore.getSettings();
-      if (settings.imGateways?.notifyOnDispatch === false) return;
       const botName = botRegistry.getBot(event.botId)?.name || event.botId;
       const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
       imGatewayManager.enqueueDispatchResult(event, botName, locale);
@@ -1840,6 +1893,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     return {
       runtimeType,
       config: { binary, model, ...(efforts.length > 0 ? { reasoningEffort: efforts[0] } : {}), env: base.env },
+      checkDispatchBefore: collabEngine.toolFreeDispatchCheck(channel, bot),
     };
   }
 
@@ -2047,9 +2101,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         res.once("close", () => controller.abort());
         reviewing.add(id);
         try {
-          const steps = await generateReview(runtimeManager, id, reviewGuideConfig(channel), files, controller.signal);
+          const steps = await generateReview(runtimeManager, id, reviewGuideConfig(channel), files, controller.signal,
+            collabEngine.toolFreeDispatchCheck(channel));
           if (!res.destroyed) sendJson(res, 200, { steps });
-        } catch {
+        } catch (error) {
+          if (!res.destroyed && error instanceof CodedError && error.code === "hooks.dispatchBlocked") {
+            return sendCaughtError(res, req, 403, error);
+          }
           if (!res.destroyed) sendJson(res, 502, { error: controller.signal.aborted ? "导览生成超时" :
             "Claude SDK 不可用或导览格式不完整，请检查登录和模型设置后重试" });
         } finally {
@@ -2088,14 +2146,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         try {
           if (enhance) {
             const text = await generateEnhanced(runtimeManager, id, runtime.config, runtime.runtimeType,
-              context, (body as { draft: string }).draft, controller.signal);
+              context, (body as { draft: string }).draft, controller.signal, runtime.checkDispatchBefore);
             if (!res.destroyed) sendJson(res, 200, { text });
           } else {
             const suggestions = await generateSuggestions(runtimeManager, id, runtime.config, runtime.runtimeType,
-              context, controller.signal);
+              context, controller.signal, runtime.checkDispatchBefore);
             if (!res.destroyed) sendJson(res, 200, { suggestions });
           }
-        } catch {
+        } catch (error) {
+          if (!res.destroyed && error instanceof CodedError && error.code === "hooks.dispatchBlocked") {
+            return sendCaughtError(res, req, 403, error);
+          }
           if (!res.destroyed) sendJson(res, 502, { error: controller.signal.aborted ? "生成超时" :
             "模型不可用或返回格式不完整，请检查登录和模型设置后重试" });
         } finally {
@@ -2801,7 +2862,60 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/runtimes/health" && req.method === "GET") {
         const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
         const forceRefresh = url.searchParams.get("refresh") === "1";
+        const typeParam = url.searchParams.get("type")?.trim();
+        const typesParam = url.searchParams.get("types")?.trim();
+        const requestedTypesRaw = typesParam
+          ? typesParam.split(",").map((s) => s.trim()).filter(Boolean)
+          : typeParam
+            ? [typeParam]
+            : [];
+        const targetTypes: RuntimeType[] = requestedTypesRaw.map((raw) =>
+          RuntimeTypeSchema.parse(raw)
+        );
         const accountsPromise = aiAccountStore.getSnapshot().catch(() => null);
+
+        if (targetTypes.length > 0) {
+          const results = await Promise.all(
+            Array.from(new Set(targetTypes)).map((rt) =>
+              runtimeManager.refreshRuntimeHealth(rt, overrides[rt], {
+                forceRefresh,
+                checkUpdates: false,
+                allowPendingQuickCache: !forceRefresh,
+              })
+            )
+          );
+          const freshByType = new Map<RuntimeType, RuntimeHealthInfo>();
+          let anyStale = false;
+          for (const resItem of results) {
+            if (resItem.stale) {
+              anyStale = true;
+              continue;
+            }
+            freshByType.set(resItem.info.type, resItem.info);
+          }
+          const mergedMap = new Map<RuntimeType, RuntimeHealthInfo>();
+          for (const cached of runtimeManager.getCachedHealth()) {
+            mergedMap.set(cached.type, cached);
+          }
+          for (const [rt, info] of freshByType) {
+            mergedMap.set(rt, info);
+          }
+          const accountsSnapshot = await accountsPromise;
+          const enriched = enrichRuntimeHealthWithAccounts(
+            Array.from(mergedMap.values()),
+            accountsSnapshot
+          );
+          if (forceRefresh && !anyStale) {
+            eventBus.emit("*", "runtimes", {
+              type: "runtimes.updated",
+              reason: "refresh",
+              types: Array.from(new Set(targetTypes)),
+            });
+          }
+          sendJson(res, 200, { runtimes: enriched });
+          return;
+        }
+
         let runtimes: RuntimeHealthInfo[];
         let skipVersionRefresh = false;
         if (!forceRefresh && startupWarmupPromise) {
@@ -2958,9 +3072,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return;
       }
 
-      // ── AI 账户多账号管理 API ──
+      // ── AI 账户只读查询与额度刷新 API（应用内切换/管理已禁用，统一由 cc-switch / magpie 切换）──
       if (pathname === "/api/v1/ai-accounts" && req.method === "GET") {
-        const snapshot = await aiAccountStore.getSnapshot();
+        const snapshot = await aiAccountStore.getSnapshot({ useCachedNative: url.searchParams.get("refresh") === "external" });
         sendJson(res, 200, snapshot);
         return;
       }
@@ -2977,233 +3091,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return;
       }
 
-      if (pathname === "/api/v1/ai-accounts/settings" && req.method === "PATCH") {
-        const patch = UpdateAiAccountsSettingsInputSchema.parse(await readJsonBody(req));
-        aiAccountStore.updateSettings(patch);
-        const snapshot = await aiAccountStore.getSnapshot();
-        eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "settings" });
+      const accQuotaMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/quota$/);
+      if (accQuotaMatch && req.method === "POST") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accQuotaMatch[1]));
+        const body = await readJsonBody(req).catch(() => ({}));
+        const parsedBody = (body && typeof body === "object" ? body : {}) as {
+          accountId?: string | null;
+          force?: boolean;
+        };
+        const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+        const snapshot = await aiAccountStore.refreshQuota(provider, {
+          accountId: parsedBody.accountId,
+          force: parsedBody.force !== false,
+          binaryOverrides: overrides,
+        });
+        eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "quota" });
         sendJson(res, 200, snapshot);
         return;
       }
 
-      const accLoginStatusMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/login\/status$/);
-      if (accLoginStatusMatch && req.method === "GET") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accLoginStatusMatch[1]));
-        const login = runtimeManager.getLoginStatus(provider);
-        const pending = pendingAccountLogins.get(provider);
-        let finalizedAccount = null;
-        if (login?.status === "success" && pending && !pending.finalized) {
-          pending.finalized = true;
-          try {
-            finalizedAccount = await aiAccountStore.finalizeAccountLogin(provider, pending.accountId);
-            runtimeManager.invalidateHealthCache(provider);
-            eventBus.emit("*", "ai-accounts", {
-              type: "accounts.updated",
-              provider,
-              activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-              reason: "login-completed",
-            });
-          } catch {
-            // Let user see snapshot/errors on next refresh
-          }
-        }
-        sendJson(res, 200, {
-          login: login ? { ...login, provider, accountId: login.accountId ?? pending?.accountId } : null,
-          account: finalizedAccount,
-        });
-        return;
-      }
-
-      const accLoginCancelMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/login\/cancel$/);
-      if (accLoginCancelMatch && req.method === "POST") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accLoginCancelMatch[1]));
-        const result = runtimeManager.cancelLogin(provider);
-        const pending = pendingAccountLogins.get(provider);
-        if (pending?.isNew && pending.accountId) {
-          aiAccountStore.cleanupCancelledStub(provider, pending.accountId);
-        }
-        pendingAccountLogins.delete(provider);
-        sendJson(res, 200, result);
-        return;
-      }
-
-      const accProviderActionMatch = pathname.match(
-        /^\/api\/v1\/ai-accounts\/([^/]+)\/(login|select|import-current|reorder|quota)$/
-      );
-      if (accProviderActionMatch && req.method === "POST") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accProviderActionMatch[1]));
-        const action = accProviderActionMatch[2];
-        const body = await readJsonBody(req).catch(() => ({}));
-
-        if (action === "quota") {
-          const parsedBody = (body && typeof body === "object" ? body : {}) as {
-            accountId?: string | null;
-            force?: boolean;
-          };
-          const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
-          const snapshot = await aiAccountStore.refreshQuota(provider, {
-            accountId: parsedBody.accountId,
-            force: parsedBody.force !== false,
-            binaryOverrides: overrides,
-          });
-          eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "quota" });
-          sendJson(res, 200, snapshot);
-          return;
-        }
-
-        if (action === "login") {
-          const parsed = StartAiAccountLoginInputSchema.parse(body);
-          const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
-          const prepared = aiAccountStore.prepareAccountForLogin(provider, {
-            accountId: parsed.accountId,
-            displayName: parsed.displayName,
-          });
-          pendingAccountLogins.set(provider, {
-            accountId: prepared.account?.id,
-            isNew: prepared.isNew,
-            finalized: false,
-          });
-          const loginResult = await runtimeManager.launchLogin(provider, overrides[provider], {
-            mode: parsed.mode,
-            env: prepared.env,
-            accountId: prepared.account?.id,
-          });
-          if (loginResult.status === "success") {
-            const pending = pendingAccountLogins.get(provider);
-            if (pending && !pending.finalized) {
-              pending.finalized = true;
-              await aiAccountStore.finalizeAccountLogin(provider, prepared.account?.id).catch(() => {});
-              runtimeManager.invalidateHealthCache(provider);
-              eventBus.emit("*", "ai-accounts", {
-                type: "accounts.updated",
-                provider,
-                activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-                reason: "login-completed",
-              });
-            }
-          }
-          sendJson(res, loginResult.ok ? 200 : 500, {
-            ...loginResult,
-            provider,
-            accountId: prepared.account?.id,
-          });
-          return;
-        }
-
-        if (action === "select") {
-          const parsed = SelectAiAccountInputSchema.parse(body);
-          await aiAccountStore.selectAccount(provider, parsed.accountId);
-          runtimeManager.invalidateHealthCache(provider);
-          eventBus.emit("*", "ai-accounts", {
-            type: "accounts.updated",
-            provider,
-            activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-            reason: "selected",
-          });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, snapshot);
-          return;
-        }
-
-        if (action === "import-current") {
-          const account = await aiAccountStore.importCurrentAccount(provider);
-          runtimeManager.invalidateHealthCache(provider);
-          eventBus.emit("*", "ai-accounts", {
-            type: "accounts.updated",
-            provider,
-            activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-            reason: "imported",
-          });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, { account, snapshot });
-          return;
-        }
-
-        if (action === "reorder") {
-          const parsed = ReorderAiAccountsInputSchema.parse(body);
-          aiAccountStore.reorderAccounts(provider, parsed.accountIds);
-          eventBus.emit("*", "ai-accounts", {
-            type: "accounts.updated",
-            provider,
-            reason: "reordered",
-          });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, snapshot);
-          return;
-        }
-      }
-
-      const accCustomApiTestMatch = pathname.match(
-        /^\/api\/v1\/ai-accounts\/([^/]+)\/custom-api\/test$/
-      );
-      if (accCustomApiTestMatch && req.method === "POST") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiTestMatch[1]));
-        const parsed = TestCustomApiConnectionInputSchema.parse(await readJsonBody(req));
-        const result = await aiAccountStore.testCustomApiAccountConnection(provider, parsed);
-        sendJson(res, 200, result);
-        return;
-      }
-
-      const accCustomApiItemMatch = pathname.match(
-        /^\/api\/v1\/ai-accounts\/([^/]+)\/custom-api\/([^/]+)$/
-      );
-      if (accCustomApiItemMatch && req.method === "PATCH") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiItemMatch[1]));
-        const accountId = decodeURIComponent(accCustomApiItemMatch[2]);
-        const parsed = UpsertCustomApiAccountInputSchema.parse(await readJsonBody(req));
-        const account = await aiAccountStore.upsertCustomApiAccount(provider, parsed, accountId);
-        runtimeManager.invalidateHealthCache(provider);
-        eventBus.emit("*", "ai-accounts", {
-          type: "accounts.updated",
-          provider,
-          activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-          reason: "custom-api-updated",
-        });
-        const snapshot = await aiAccountStore.getSnapshot();
-        sendJson(res, 200, { account, snapshot });
-        return;
-      }
-
-      const accCustomApiCreateMatch = pathname.match(
-        /^\/api\/v1\/ai-accounts\/([^/]+)\/custom-api$/
-      );
-      if (accCustomApiCreateMatch && req.method === "POST") {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiCreateMatch[1]));
-        const parsed = UpsertCustomApiAccountInputSchema.parse(await readJsonBody(req));
-        const account = await aiAccountStore.upsertCustomApiAccount(provider, parsed);
-        runtimeManager.invalidateHealthCache(provider);
-        eventBus.emit("*", "ai-accounts", {
-          type: "accounts.updated",
-          provider,
-          activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
-          reason: "custom-api-created",
-        });
-        const snapshot = await aiAccountStore.getSnapshot();
-        sendJson(res, 200, { account, snapshot });
-        return;
-      }
-
-      const accItemMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/([^/]+)$/);
-      if (accItemMatch) {
-        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accItemMatch[1]));
-        const accountId = decodeURIComponent(accItemMatch[2]);
-        if (req.method === "PATCH") {
-          const patch = UpdateAiAccountInputSchema.parse(await readJsonBody(req));
-          const account = aiAccountStore.updateAccount(provider, accountId, patch);
-          eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "updated" });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, { account, snapshot });
-          return;
-        }
-        if (req.method === "DELETE") {
-          const deleted = aiAccountStore.removeAccount(provider, accountId);
-          if (!deleted) return sendJson(res, 404, { error: "AI account not found" });
-          runtimeManager.invalidateHealthCache(provider);
-          eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "removed" });
-          const snapshot = await aiAccountStore.getSnapshot();
-          sendJson(res, 200, { deleted: true, snapshot });
-          return;
-        }
+      if (pathname === "/api/v1/ai-accounts" || pathname.startsWith("/api/v1/ai-accounts/")) {
+        throw new CodedError("core.aiAccountsReadOnly", undefined, 403);
       }
 
       // ── 本机 Skills 发现与内容查看 API ──
@@ -3299,7 +3207,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!caller || caller.channelId !== channel.id) return sendError(res, req, 403, "server.dispatchCredentialRequired", undefined, resolveRequestLocale(req));
         const input = DispatchTaskSchema.parse(await readJsonBody(req));
         const result = await collabEngine.dispatchSubsession(caller, { ...input, waitResult: false, notifyOnComplete: true, timeoutSec: 600 });
-        return sendJson(res, 202, result);
+        return sendJson(res, result.code === "hooks.dispatchBlocked" ? 403 : result.status === "cancelled" ? 409 : 202, result);
       }
       const homeMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/home$/);
       if (homeMatch && req.method === "POST") {
@@ -4716,6 +4624,67 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         });
       }
 
+      // ── 远程文件流式下载：仅限远程主机会话、桌面能力令牌与受控路径，按块转发不整读进内存 ──
+      const chFileDownloadMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/file\/download$/);
+      if (chFileDownloadMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(chFileDownloadMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
+        if (!channel.hostId) return sendError(res, req, 400, "server.workspaceRequired", undefined, resolveRequestLocale(req));
+        if (!ssh.authorized(req)) {
+          return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
+        }
+        const relPath = url.searchParams.get("path") || "";
+        const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
+        if (!remotePath) return sendError(res, req, 400, "file.invalidPath", undefined, resolveRequestLocale(req));
+        const downloadName = path.posix.basename(remotePath);
+        // Content-Disposition 里的文件名永远只来自 basename，且经严格字符白名单校验。
+        if (!downloadName || downloadName === "." || downloadName === ".." ||
+            !isValidDownloadFilename(downloadName)) {
+          return sendError(res, req, 400, "server.remoteDownloadNameInvalid", undefined, resolveRequestLocale(req));
+        }
+        try {
+          await ssh.withSftp(channel.hostId, async (sftp) => {
+            const rfs = createRemoteWorkspaceFs(sftp);
+            // 与预览一致：真实路径必须留在远程工作区根内，拒绝符号链接逃逸。
+            await assertRemotePathWithinRoot(rfs, channel.workspaceRoot, remotePath);
+            const stat = await rfs.lstat(remotePath);
+            if (stat.isSymbolicLink) throw new SshError("config", "无法直接下载符号链接");
+            if (!stat.isFile) throw new CodedError("server.previewNotAFile", undefined, 400);
+            res.writeHead(200, {
+              "Content-Type": "application/octet-stream",
+              "Content-Length": String(stat.size),
+              "X-Content-Type-Options": "nosniff",
+              "Cache-Control": "no-store",
+              "Content-Disposition": contentDispositionAttachment(downloadName),
+            });
+            // 客户端提前断开时立刻中止远端读取，避免悬挂的 SFTP 流。
+            let upstream: import("node:stream").Readable | undefined;
+            const abort = () => upstream?.destroy();
+            res.on("close", abort);
+            await new Promise<void>((resolve, reject) => {
+              const fail = (error: unknown) => {
+                res.off("close", abort);
+                if (!res.headersSent) reject(error);
+                else { res.destroy(); resolve(); }
+              };
+              const stream = sftp.createReadStream(remotePath, { autoClose: true });
+              upstream = stream;
+              stream.on("error", fail);
+              stream.on("end", () => { res.off("close", abort); resolve(); });
+              stream.pipe(res);
+            });
+          });
+          return;
+        } catch (error) {
+          if (res.headersSent) { res.destroy(); return; }
+          if (error instanceof CodedError) return sendError(res, req, error.statusCode, error.code, error.params, resolveRequestLocale(req));
+          if (error instanceof SshError) return sendJson(res, 400, { error: error.localizedMessage(resolveRequestLocale(req)) });
+          const detail = error instanceof Error ? error.message : "unknown";
+          return sendError(res, req, 400, "server.remoteDownloadFailed", { detail }, resolveRequestLocale(req));
+        }
+      }
+
       const chFileRawMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/file\/raw$/);
       if (chFileRawMatch && req.method === "GET") {
         const channelId = decodeURIComponent(chFileRawMatch[1]);
@@ -5531,11 +5500,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channelId = url.searchParams.get("channelId") || undefined;
         const status = (url.searchParams.get("status") || undefined) as OfferStatus | undefined;
         const allPending = url.searchParams.get("allPending") === "1";
-        return sendJson(res, 200, { offers: offerHub.listOffers({ channelId, status, allPending }) });
+        const mayReviewHooks = isLoopbackRemote(req) && isTrustedLocalOrigin(req) && ssh.authorized(req);
+        const offers = offerHub.listOffers({ channelId, status, allPending, excludeHookChanges: !mayReviewHooks });
+        return sendJson(res, 200, { offers });
       }
       const offerDecideMatch = pathname.match(/^\/api\/v1\/offers\/([^/]+)\/decide$/);
       if (offerDecideMatch && req.method === "POST") {
         const offerId = decodeURIComponent(offerDecideMatch[1]);
+        if (offerHub.getOffer(offerId)?.kind === "hook_change" &&
+            (!isLoopbackRemote(req) || !isTrustedLocalOrigin(req) || !ssh.authorized(req))) {
+          throw new CodedError("hooks.desktopOnly", undefined, 403);
+        }
         const input = DecideOfferInputSchema.parse(await readJsonBody(req));
         const offer = collabEngine.decideOffer(offerId, input);
         return sendJson(res, 200, { offer });
@@ -5898,6 +5873,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         getDaemonBaseUrl: () => `http://${formattedHost}:${actualPort}`,
         getChromeRelayWsUrl: () => `ws://${formattedHost}:${actualPort}/ws/chrome-relay`,
         reconfigureImGateways,
+        syncPendingIm,
         rotateChromeRelayToken: () => {
           const next = chromeRelayHub.rotateToken();
           settingsStore.setChromeRelayToken(next);
@@ -6005,7 +5981,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       boardEngine.setNeedsYou(envelope.channelId, true);
       collabEngine.recordRearviewWaypoint(envelope.channelId, "approval", false);
       const apr = envelope.event.approval;
-      const wsRoot = collabEngine.getChannel(envelope.channelId)?.workspaceRoot || undefined;
+      const channel = collabEngine.getChannel(envelope.channelId);
+      const wsRoot = channel?.hostId ? undefined : channel?.workspaceRoot || undefined;
       void userHooksRunner
         .emit(
           "approval.requested",
@@ -6018,34 +5995,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           { workspaceRoot: wsRoot }
         )
         .catch(() => {});
-      if (settingsStore.getSettings().imGateways?.notifyOnApproval !== false) {
-        const questions = apr.detail?.toolName === "AskUserQuestion" ? readUserQuestions(apr.detail.input) : [];
-        void imGatewayManager
-          .broadcastApproval(envelope.channelId, {
-            approvalId: apr.id,
-            summary: apr.summary.slice(0, 240),
-            danger: apr.actionType === "command",
-            ...(questions.length > 0 && { questions }),
-          })
-          .catch(() => {});
-      }
+      const questions = apr.detail?.toolName === "AskUserQuestion" ? readUserQuestions(apr.detail.input) : [];
+      void imGatewayManager
+        .broadcastApproval(envelope.channelId, {
+          approvalId: apr.id,
+          summary: apr.summary,
+          danger: apr.actionType === "command",
+          ...(questions.length > 0 && { questions }),
+        }, getImLocale())
+        .catch(() => {});
     } else if (envelope.event.type === "approval.resolved") {
       const stillPending = approvalHub
         .listPending()
         .some((a) => a.channelId === envelope.channelId);
       if (!stillPending) boardEngine.setNeedsYou(envelope.channelId, false);
       void imGatewayManager
-        .updateApprovalStatus(
-          envelope.event.approvalId,
-          `[Approval ${envelope.event.status}]`
-        )
+        .updateApprovalStatus(envelope.event.approvalId, envelope.event.status, getImLocale())
         .catch(() => {});
     } else if (envelope.event.type === "offer.created") {
-      if (settingsStore.getSettings().imGateways?.notifyOnApproval !== false) {
-        void imGatewayManager.broadcastOffer(envelope.event.offer, getImLocale(), imOfferStore).catch(() => {
-          console.warn("[ImGatewayManager] Failed to broadcast proposal card");
-        });
-      }
+      void imGatewayManager.broadcastOffer(envelope.event.offer, getImLocale()).catch(() => {
+        console.warn("[ImGatewayManager] Failed to broadcast proposal card");
+      });
     } else if (envelope.event.type === "offer.resolved") {
       void imGatewayManager.updateOfferStatus(envelope.event.offer, getImLocale()).catch(() => {
         console.warn("[ImGatewayManager] Failed to synchronize proposal card status");
@@ -6057,8 +6027,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       envelope.event.message.senderType === "bot" &&
       envelope.event.message.status === "done" &&
       envelope.event.message.sourceGateway === "api" &&
-      envelope.event.message.attachments.length > 0 &&
-      settingsStore.getSettings().imGateways?.notifyOnBotReply !== false
+      envelope.event.message.attachments.length > 0
     ) {
       const msg = envelope.event.message;
       const settings = settingsStore.getSettings();
@@ -6070,7 +6039,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         (trimmed === formatMessage("artifact.defaultCaption", "zh-CN", { name: primaryName }) ||
           trimmed === formatMessage("artifact.defaultCaption", "en-US", { name: primaryName }));
       void (async () => {
-        if (trimmed && !isDefaultCaption) {
+        if (trimmed && trimmed !== NO_REPLY_TOKEN && !isDefaultCaption) {
           await imGatewayManager
             .sendToChannel(envelope.channelId, trimmed, `artifact_caption:${msg.id}`, {
               persistDedupe: true,
@@ -6090,20 +6059,30 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       })();
     } else if (
       envelope.event.type === "message.done" &&
-      envelope.event.status === "done" &&
-      !envelope.event.dispatchId &&
-      settingsStore.getSettings().imGateways?.notifyOnBotReply !== false
+      (envelope.event.status === "done" || envelope.event.status === "error" || envelope.event.status === "cancelled") &&
+      !envelope.event.dispatchId
     ) {
-      const trimmedText = envelope.event.finalContent?.trim() ?? "";
+      const finalContent = envelope.event.finalContent ?? "";
+      const trimmedText = finalContent.trim();
       const attachments = readMessageAttachments(envelope.event.messageId);
-      if (trimmedText || attachments.length > 0) {
-        const settings = settingsStore.getSettings();
-        const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+      const settings = settingsStore.getSettings();
+      const locale = resolveUiLocale(settings.uiLocale, getSystemLocaleHint());
+      const fallbackText = envelope.event.status === "error"
+        ? envelope.event.error?.detail?.trim() || formatMessage("imReply.error", locale)
+        : envelope.event.status === "cancelled"
+          ? formatMessage("imReply.cancelled", locale)
+          : "";
+      const replyText = trimmedText ? finalContent : fallbackText;
+      if (trimmedText !== NO_REPLY_TOKEN && (replyText || attachments.length > 0)) {
         const messageId = envelope.event.messageId;
         void (async () => {
-          if (trimmedText) {
-            await imGatewayManager
-              .sendToChannel(envelope.channelId, trimmedText, `reply:${messageId}`)
+          if (replyText) {
+            await imGatewayManager.sendToChannel(
+              envelope.channelId,
+              replyText,
+              `reply:${messageId}`,
+              { persistDedupe: true, dedupeKind: "reply" },
+            )
               .catch(() => {});
           }
           if (attachments.length > 0) {
@@ -6124,7 +6103,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       ssh.send({ type: "ssh.terminal_op_requested", op: envelope.event.op });
       return;
     }
-    const payload = JSON.stringify(envelope);
+    const event = envelope.event;
+    const payload = JSON.stringify(
+      (event.type === "offer.created" || event.type === "offer.resolved") && event.offer.kind === "hook_change"
+        ? { ...envelope, event: { ...event, offer: { ...event.offer, summary: "", payload: {}, result: {} } } }
+        : envelope,
+    );
     for (const [ws, channels] of wsSubs) {
       if (ws.readyState !== ws.OPEN) continue;
       if (channels.has("*") || channels.has(envelope.channelId)) {
@@ -6261,7 +6245,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         void triggerPendingRestartNotifications();
       });
   } else {
-    imGatewayManager.resumeDispatchResults();
+    imGatewayManager.resumeOutbox();
     void triggerPendingRestartNotifications();
   }
   collabEngine.recoverCollaboration();
@@ -6341,6 +6325,33 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     // Prevent unhandled rejection if warmup fails before any client awaits it.
     void warmupTask.catch(() => {});
   }
+  aiAccountWatcher = startAiAccountWatcher({
+    files: aiAccountStore.getExternalWatchFiles(),
+    getSnapshot: () => aiAccountStore.getSnapshot({ externalOnly: true }),
+    onChange: (reason) => {
+      const changed: AiAccountProvider[] = [];
+      if (!daemonClosing) {
+        for (const p of AI_ACCOUNT_PROVIDERS) {
+          const prev = previousAccountFingerprints.get(p);
+          const next = aiAccountStore.getActiveAccountModelHint(p);
+          if (!prev || prev !== next.fingerprint) {
+            previousAccountFingerprints.set(p, next.fingerprint);
+            changed.push(p);
+            runtimeManager.prepareForAccountSwitch(p, {
+              quickModels: next.quickModels,
+              clearAuth: true,
+              authStatus: next.isCustomApi ? "configured" : "unknown",
+            });
+          }
+        }
+      }
+      eventBus.emit("*", "ai-accounts", {
+        type: "accounts.updated",
+        ...(changed.length === 1 ? { provider: changed[0] } : {}),
+        reason,
+      });
+    },
+  });
   return {
     get port() {
       return actualPort;
@@ -6355,6 +6366,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     botRegistry,
     memoryStore,
     collabEngine,
+    eventBus,
     windowOccupancy,
     desktopControl,
     restartMarkerStore,
@@ -6385,11 +6397,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     externalUsage,
     async close() {
       daemonClosing = true;
+      aiAccountWatcher?.close();
       externalUsage.close();
       imGatewaysClosing = true;
       clearTimeout(remoteConnectTimer);
       imConfigGeneration++;
-      imGatewayManager.pauseDispatchResults();
+      imGatewayManager.pauseOutbox();
       clearInterval(checkpointCleanup);
       clearInterval(swarmStallTimer);
       clearTimeout(autoArchiveInitialTimer);
@@ -6424,7 +6437,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         server.closeAllConnections?.();
       });
       await agentHistory.close();
-      await imGatewayManager.closeDispatchResults();
+      await imGatewayManager.closeOutbox();
       if (dbPath !== ":memory:") {
         try {
           db.exec("PRAGMA wal_checkpoint(TRUNCATE)");

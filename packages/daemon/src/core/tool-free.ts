@@ -7,6 +7,8 @@ import { supportsRuntimeReviewOnly, type RuntimeConfig, type RuntimeType, CodedE
 
 export class ToolFreeViolation extends Error {}
 
+export type ToolFreeDispatchCheck = (runtimeType: RuntimeType, model: string | undefined, cwd: string, signal: AbortSignal) => Promise<void> | undefined;
+
 async function createScratchDir(signal: AbortSignal) {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
@@ -20,7 +22,8 @@ async function createScratchDir(signal: AbortSignal) {
 }
 
 export async function runToolFree(manager: Pick<RuntimeManager, "createSession">, channelId: string,
-  config: RuntimeConfig, systemPrompt: string, prompt: string, signal: AbortSignal, runtimeType: RuntimeType = "claude-sdk") {
+  config: RuntimeConfig, systemPrompt: string, prompt: string, signal: AbortSignal, runtimeType: RuntimeType = "claude-sdk",
+  checkDispatchBefore?: ToolFreeDispatchCheck) {
   if (!supportsRuntimeReviewOnly(runtimeType)) {
     throw new CodedError("core.sideChatUnsupportedRuntime", { runtime: runtimeType }, 400);
   }
@@ -29,6 +32,8 @@ export async function runToolFree(manager: Pick<RuntimeManager, "createSession">
   const cancel = () => { void session?.cancelTurn().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
   try {
+    const dispatchCheck = checkDispatchBefore?.(runtimeType, config.model, cwd, signal);
+    if (dispatchCheck) await dispatchCheck;
     signal.throwIfAborted();
     session = await manager.createSession(runtimeType, {
       botId: "readonly", botName: "只读问答", channelId, cwd,

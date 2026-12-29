@@ -17,10 +17,7 @@ import type {
   SshConfigHost,
   SshPtyLeaseRecord,
   UpdateRemoteHostInput,
-  AiAccountLoginResult,
   AiAccountProvider,
-  AiAccountRecord,
-  AiCustomApiTestResult,
   AiAccountsSnapshot,
   AppSettings,
   ApprovalRecord,
@@ -48,10 +45,13 @@ import type {
   GlobalMcpServerRecord,
   HookEventName,
   HookExecutionLogEntry,
+  HookAuditEntry,
+  StoredHookRule,
   HooksListResponse,
   FeishuChatSummary,
   ImChannelMappingRecord,
   ImGatewayPlatformStatus,
+  ImGatewayOutboxStatus,
   ImPlatform,
   PlanDefinition,
   PlanWeaveStatusResponse,
@@ -109,10 +109,6 @@ import type {
   TerminalGrantRecord,
   TerminalPermissionSet,
   ToolOutputSnapshot,
-  TestCustomApiConnectionInput,
-  UpdateAiAccountInput,
-  UpsertCustomApiAccountInput,
-  UpdateAiAccountsSettingsInput,
   UpdateAppSettingsInput,
   UpdateAutomationInput,
   UpdateBotInput,
@@ -163,6 +159,25 @@ interface AgentHistoryFilters {
 export function getChannelFileRawUrl(channelId: string, relPath: string, scope?: "workspace" | "group"): string {
   const scopeParam = scope ? `&scope=${scope}` : "";
   return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${scopeParam}`;
+}
+
+/** Streaming remote-file download endpoint; the desktop main process attaches the capability token. */
+export function getChannelFileDownloadUrl(channelId: string, relPath: string): string {
+  return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/download?path=${encodeURIComponent(relPath)}`;
+}
+
+export interface DownloadRemoteFileResult {
+  saved: boolean;
+  canceled?: boolean;
+  path?: string;
+}
+
+export function downloadRemoteFileBridge(): ((request: { url: string; defaultName: string }) => Promise<DownloadRemoteFileResult>) | undefined {
+  return (typeof window !== "undefined"
+    ? (window as unknown as {
+        __HAOAGENT_DOWNLOAD_REMOTE_FILE__?: (request: { url: string; defaultName: string }) => Promise<DownloadRemoteFileResult>;
+      }).__HAOAGENT_DOWNLOAD_REMOTE_FILE__
+    : undefined);
 }
 
 export function getBotFileRawUrl(botId: string, relPath: string): string {
@@ -249,7 +264,8 @@ export async function syncUiLocaleToDaemon(pref: LanguagePref): Promise<void> {
 }
 
 export async function sshControlAccess() {
-  if (typeof window === "undefined" || !/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(getApiBase()))
+  if (typeof window === "undefined" || window.__HAOAGENT_WINDOW__?.channelId ||
+      !/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(getApiBase()))
     return null;
   return await window.__HAOAGENT_TERMINAL__?.sshControl?.() ?? null;
 }
@@ -262,13 +278,16 @@ export function isDetachedChannelFileRead(pathname: string): boolean {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path)
+  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|offers(?:\?|$|\/[^/]+\/decide$)|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path)
     ? await sshControlAccess() : null;
   const resolvedLocale = resolveLocale(readLanguagePref());
+  const pathname = path.split("?")[0]!;
+  const detachedSshRequest = typeof window !== "undefined" && window.__HAOAGENT_WINDOW__?.channelId &&
+    (/^\/api\/v1\/remote-hosts(?:\/|$)/.test(pathname) ||
+      ((!init?.method || init.method.toUpperCase() === "GET") && isDetachedChannelFileRead(pathname)));
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
-    ...(control || ((!init?.method || init.method === "GET") && isDetachedChannelFileRead(path.split("?")[0]!))
-      ? { redirect: "error" } : {}),
+    ...(control || detachedSshRequest ? { redirect: "error" } : {}),
     headers: {
       "Content-Type": "application/json",
       "X-HaoAgent-Locale": resolvedLocale,
@@ -582,10 +601,17 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
-  getRuntimesHealth: (forceRefresh = false) =>
-    request<{ runtimes: RuntimeHealthInfo[] }>(
-      `/api/v1/runtimes/health${forceRefresh ? "?refresh=1" : ""}`
-    ),
+  getRuntimesHealth: (forceRefresh = false, types?: RuntimeType[]) => {
+    const params = new URLSearchParams();
+    if (forceRefresh) params.set("refresh", "1");
+    if (types && types.length > 0) {
+      params.set(types.length === 1 ? "type" : "types", types.join(","));
+    }
+    const qs = params.toString();
+    return request<{ runtimes: RuntimeHealthInfo[] }>(
+      `/api/v1/runtimes/health${qs ? `?${qs}` : ""}`
+    );
+  },
   getAntigravitySubagentTrace: async (
     conversationId: string,
     logUri?: string
@@ -645,7 +671,8 @@ export const api = {
       { method: "POST" }
     ),
 
-  getAiAccounts: () => request<AiAccountsSnapshot>("/api/v1/ai-accounts"),
+  getAiAccounts: (options?: { externalRefresh?: boolean }) =>
+    request<AiAccountsSnapshot>(options?.externalRefresh ? "/api/v1/ai-accounts?refresh=external" : "/api/v1/ai-accounts"),
   refreshAllAiAccountsQuota: (force = false) =>
     request<AiAccountsSnapshot>("/api/v1/ai-accounts/quota/refresh", {
       method: "POST",
@@ -659,84 +686,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(options ?? { force: true }),
     }),
-  updateAiAccountsSettings: (patch: UpdateAiAccountsSettingsInput) =>
-    request<AiAccountsSnapshot>("/api/v1/ai-accounts/settings", {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    }),
-  startAiAccountLogin: (
-    provider: AiAccountProvider,
-    options?: { accountId?: string; displayName?: string; mode?: RuntimeLoginMode }
-  ) =>
-    request<AiAccountLoginResult>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/login`, {
-      method: "POST",
-      body: JSON.stringify(options ?? {}),
-    }),
-  getAiAccountLoginStatus: (provider: AiAccountProvider) =>
-    request<{ login: AiAccountLoginResult | null; account: AiAccountRecord | null }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/login/status`
-    ),
-  cancelAiAccountLogin: (provider: AiAccountProvider) =>
-    request<{ ok: boolean; cancelled: boolean }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/login/cancel`,
-      { method: "POST" }
-    ),
-  importCurrentAiAccount: (provider: AiAccountProvider) =>
-    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/import-current`,
-      { method: "POST" }
-    ),
-  selectAiAccount: (provider: AiAccountProvider, accountId: string | null) =>
-    request<AiAccountsSnapshot>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/select`, {
-      method: "POST",
-      body: JSON.stringify({ accountId }),
-    }),
-  updateAiAccount: (provider: AiAccountProvider, accountId: string, patch: UpdateAiAccountInput) =>
-    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      }
-    ),
-  reorderAiAccounts: (provider: AiAccountProvider, accountIds: string[]) =>
-    request<AiAccountsSnapshot>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/reorder`, {
-      method: "POST",
-      body: JSON.stringify({ accountIds }),
-    }),
-  createCustomApiAccount: (provider: AiAccountProvider, input: UpsertCustomApiAccountInput) =>
-    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/custom-api`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      }
-    ),
-  updateCustomApiAccount: (
-    provider: AiAccountProvider,
-    accountId: string,
-    input: UpsertCustomApiAccountInput
-  ) =>
-    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/custom-api/${encodeURIComponent(accountId)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(input),
-      }
-    ),
-  testCustomApiConnection: (provider: AiAccountProvider, input: TestCustomApiConnectionInput) =>
-    request<AiCustomApiTestResult>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/custom-api/test`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      }
-    ),
-  removeAiAccount: (provider: AiAccountProvider, accountId: string) =>
-    request<{ deleted: boolean; snapshot: AiAccountsSnapshot }>(
-      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}`,
-      { method: "DELETE" }
-    ),
 
   listLocalSkills: () => request<LocalSkillsResponse>("/api/v1/skills"),
   readLocalSkillContent: (skillPath: string) =>
@@ -1418,6 +1367,20 @@ export const api = {
     }),
   getHooksLog: () =>
     request<{ entries: HookExecutionLogEntry[] }>("/api/v1/hooks/log"),
+  getHooksAudit: (limit = 100) =>
+    request<{ entries: HookAuditEntry[] }>(`/api/v1/hooks/audit?limit=${encodeURIComponent(String(limit))}`),
+  createGlobalHook: (rule: UserHookRule) =>
+    request<{ hook: StoredHookRule }>("/api/v1/hooks", { method: "POST", body: JSON.stringify({ scope: "global", rule }) }),
+  setGlobalHookEnabled: (hook: StoredHookRule, enabled: boolean) =>
+    request<{ hook: StoredHookRule }>(`/api/v1/hooks/${encodeURIComponent(hook.id)}/${enabled ? "enable" : "disable"}`, {
+      method: "POST", body: JSON.stringify({ expectedRevision: hook.revision }),
+    }),
+  deleteGlobalHook: (hook: StoredHookRule) =>
+    request<{ deleted: boolean }>(`/api/v1/hooks/${encodeURIComponent(hook.id)}`, {
+      method: "DELETE", body: JSON.stringify({ expectedRevision: hook.revision }),
+    }),
+  restoreHook: (auditId: string) =>
+    request<{ hook: StoredHookRule }>(`/api/v1/hooks/audit/${encodeURIComponent(auditId)}/restore`, { method: "POST" }),
 
   // ── Alma P2: After-turn Skill Candidates & Briefs ──
   listSkillCandidates: (status?: "pending" | "accepted" | "dismissed") =>
@@ -1522,7 +1485,7 @@ export const api = {
 
   // ── Alma P5: IM Gateways ──
   getImGatewaysStatus: (signal?: AbortSignal) =>
-    request<{ platforms: ImGatewayPlatformStatus[] }>("/api/v1/im-gateways/status", { signal }),
+    request<{ platforms: ImGatewayPlatformStatus[]; outbox?: ImGatewayOutboxStatus }>("/api/v1/im-gateways/status", { signal }),
   listFeishuChats: (accountId?: string, options?: { signal?: AbortSignal; discoveredOnly?: boolean }) => {
     const query = new URLSearchParams();
     if (accountId) query.set("accountId", accountId);

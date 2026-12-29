@@ -18,7 +18,7 @@ it.skipIf(process.platform !== "win32")("supports a fixed version probe for vend
     await expect(probeCliBinary(binary)).resolves.toMatchObject({ version: "fixture-1.0", binaryPath: binary });
     await expect(probeCliBinary(binary, { directOnly: true })).rejects.toThrow("Cannot launch Windows CLI wrapper directly");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
   }
 });
 
@@ -28,7 +28,7 @@ describe("resolveCliCommand", () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-proc test-"));
   });
   afterEach(() => {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
   });
 
   it("unwraps Windows .cmd shims to native exe or node script without shell:true", () => {
@@ -143,7 +143,7 @@ describe("probeCliBinary retry and error classification", () => {
       expect(res.version).toBe("fixture-2.0.0");
       expect(fs.existsSync(marker)).toBe(true);
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     }
   }, 10_000);
 

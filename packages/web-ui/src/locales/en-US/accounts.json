@@ -96,7 +96,49 @@
   },
   "panel": {
     "title": "AI Accounts",
-    "description": "For local engines, account changes apply from the next message without restarting. Running tasks keep their account. If you can't resume a conversation after switching, switch back or start a new conversation.",
+    "description": "Account switching is handled in cc-switch or magpie. haoAgent automatically detects the active account and quota in read-only mode (in-app switching and editing are disabled).",
+    "sources": {
+      "effective": "Effective account · {{account}} ({{source}})",
+      "effectiveSimple": "Effective account · {{account}}",
+      "system-default": "System default",
+      "managed": "Managed sign-in",
+      "custom-api": "Managed third-party API",
+      "cc-switch": "cc-switch",
+      "magpie": "Magpie",
+      "native": "Native sign-in"
+    },
+    "ccSwitch": {
+      "title": "Import from cc-switch",
+      "description": "Import a Codex or Claude Code API provider into a separate haoAgent account. Use “Switch” after import to activate it.",
+      "providers": "cc-switch providers",
+      "loading": "Reading providers…",
+      "empty": "No cc-switch providers for this engine.",
+      "current": "Selected in cc-switch",
+      "writtenBy": "cc-switch · {{name}}",
+      "oauth": "Official OAuth. Sign in separately with a managed account.",
+      "unsupported": "Import is unavailable for this engine.",
+      "incomplete": "Requires an API key and a compatible endpoint.",
+      "import": "Import provider",
+      "importing": "Importing…",
+      "imported": "Provider imported. Select “Switch” to activate it."
+    },
+    "systemWrite": {
+      "title": "Write to system default",
+      "confirm": "Apply the API configuration from “{{account}}” to this engine's system default? haoAgent will back up the original configuration before writing.",
+      "ccSwitchWarning": "cc-switch may overwrite this change the next time it switches providers.",
+      "confirmAction": "Back up and write",
+      "success": "System default updated. The original configuration was backed up.",
+      "failed": "Could not write the system default ({{error}})",
+      "oauthUnsupported": "Use a third-party API account to write the system default. Official sign-ins keep their own credentials.",
+      "engineUnsupported": "Writing the system default is currently available for Codex and Claude Code."
+    },
+    "magpie": {
+      "badge": "Magpie",
+      "gateway": "Magpie gateway {{endpoint}}",
+      "route": "Route {{route}}",
+      "upstreams": "Configured upstreams · {{upstreams}}",
+      "unresolved": "No upstreams listed in the local configuration"
+    },
     "authBadge": {
       "authenticated": "Signed in",
       "configured": "Configured",
@@ -139,6 +181,7 @@
       "unsavedSuffix": " (not yet saved to multi-account list)",
       "notDetectedBefore": "No local agy credentials detected. To add an account, click \"Launch agy to sign in\" below or run ",
       "notDetectedAfter": " in agy, sign in again, then click \"Save current sign-in\".",
+      "notDetectedReadOnly": "No local agy credentials detected. Please sign in using the agy CLI first.",
       "saving": "Saving...",
       "saveCurrent": "Save current sign-in"
     },
@@ -220,6 +263,9 @@
       "savedAntigravity": "Saved current Antigravity account: {{label}}",
       "importedManaged": "Imported system account as managed profile: {{label}}",
       "switchedAccount": "{{provider}} will use “{{label}}” from its next message.",
+      "switchedAccountSyncedBots": "{{provider}} will use “{{label}}” from its next message. Synced model settings for {{botCount}} bot(s).",
+      "switchedAccountSyncedSessions": "{{provider}} will use “{{label}}” from its next message. Synced model settings for {{sessionCount}} session(s).",
+      "switchedAccountSyncedBoth": "{{provider}} will use “{{label}}” from its next message. Synced model settings for {{botCount}} bot(s) and {{sessionCount}} session(s).",
       "switchFailed": "Failed to switch account: {{error}}",
       "testResult": "\"{{label}}\" {{message}}",
       "testFailed": "Connection test failed: {{error}}",
@@ -830,11 +876,11 @@
   },
   "daemon": {
     "providerSubtitles": {
-      "codex-app": "Sign in to multiple OpenAI / ChatGPT accounts via isolated CODEX_HOME profiles or connect a third-party relay API, sharing skills and config",
-      "claude-sdk": "Sign in to multiple Anthropic accounts via isolated CLAUDE_CONFIG_DIR profiles or connect a third-party relay API, sharing skills/plugins and settings",
-      "antigravity": "Shares the Google account with the local agy CLI; switching also updates the local default agy credentials",
-      "dsh": "Manage DeepSeek accounts via isolated DSH_HOME profiles; sign in with the official DeepSeek Harness desktop app, then import the current account",
-      "opencode": "Manage multiple OpenCode provider credentials or third-party compatible API configs via isolated XDG directories"
+      "codex-app": "Read-only view of the active Codex account and quota from local ~/.codex (CODEX_HOME), cc-switch, or magpie",
+      "claude-sdk": "Read-only view of the active Claude Code account and quota from local ~/.claude (CLAUDE_CONFIG_DIR), cc-switch, or magpie",
+      "antigravity": "Read-only view of the Google account and quota currently signed in to the local agy CLI",
+      "dsh": "Read-only view of the active DeepSeek Harness account and balance from local ~/.dsh (DSH_HOME)",
+      "opencode": "Read-only view of currently configured local OpenCode provider credentials"
     },
     "plan": {
       "customApi": "Custom API",

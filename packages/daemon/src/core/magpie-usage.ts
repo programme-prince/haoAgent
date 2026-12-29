@@ -27,8 +27,11 @@ export interface ResolvedGroupSegment {
 }
 
 export function defaultMagpieUsagePath(): string {
-  const dir = process.env.MAGPIE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".config", "magpie");
-  return path.join(dir, "usage.jsonl");
+  return path.join(getMagpieConfigDir(), "usage.jsonl");
+}
+
+export function getMagpieConfigDir(home = os.homedir(), env = process.env): string {
+  return env.MAGPIE_CONFIG_DIR?.trim() || path.join(home, ".config", "magpie");
 }
 
 function normalizeReq(req: string): string {

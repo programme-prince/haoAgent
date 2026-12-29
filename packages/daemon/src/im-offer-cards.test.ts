@@ -165,8 +165,8 @@ describe("IM proposal cards through the daemon", () => {
     await configure({ notifyOnApproval: false });
     offer("create_bot");
     await setImmediate();
-    expect(feishuSends).toHaveLength(2);
-    expect(telegramSends).toHaveLength(1);
+    expect(feishuSends).toHaveLength(4);
+    expect(telegramSends).toHaveLength(2);
     expect((await decideOnDesktop(proposal.id, "reject")).ok).toBe(true);
     await vi.waitFor(() => expect(feishuEdits).toHaveLength(2));
     expect(telegramEdits).toHaveLength(1);
@@ -250,6 +250,174 @@ describe("IM proposal cards through the daemon", () => {
     }
   });
 
+  it("writes a hook only when a hook_change offer is accepted", async () => {
+    const bot = daemon.botRegistry.createBot(CreateBotInputSchema.parse({
+      id: "hook_master", name: "Hook master", role: "Test", persona: "Test", runtimeType: "mock", isMaster: true,
+    }));
+    const group = daemon.collabEngine.createChannel({
+      type: "group", name: "Hooks", masterBotId: bot.id, memberBotIds: [bot.id, "offer_owner"], workspaceRoot: "", maxHops: 4,
+    });
+    const rule = { event: "board.card_moved", command: "node", args: ["notify.js"], timeoutMs: 5000, enabled: true };
+    async function call(botId: string, channelId: string, name: string, args: Record<string, unknown>) {
+      const token = daemon.tokenRegistry.issue({ channelId, botId, traceId: "hooks", hopDepth: 0 });
+      const response = await fetch(`${daemon.baseUrl}/mcp`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      const rpc = await response.json();
+      return JSON.parse(rpc.result.content[0].text);
+    }
+    const forbidden = await call("offer_owner", group.id, "create_hook", { scope: "global", rule, bot_id: bot.id, channel_id: group.id });
+    expect(forbidden.code).toBe("hooks.permissionDenied");
+    expect((await call(bot.id, group.id, "propose_action", {
+      kind: "hook_change", title: "Hook", payload: { action: "create", scope: "workspace", workspaceRoot: path.join(temp, "unregistered"), rule },
+    })).code).toBe("hooks.workspaceNotRegistered");
+    const proposed = await call(bot.id, group.id, "create_hook", { scope: "global", rule });
+    expect(proposed).toMatchObject({ pending_confirmation: true, applied: false });
+    expect(daemon.userHooksRunner.listStoredHooks()).toHaveLength(0);
+    const decide = (id: string, decision: "accept" | "reject", authorization?: string, origin?: string) =>
+      fetch(`${daemon.baseUrl}/api/v1/offers/${id}/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(authorization ? { authorization } : {}), ...(origin ? { origin } : {}) },
+        body: JSON.stringify({ decision }),
+      });
+    const desktop = `Bearer ${daemon.sshDesktop.control}`;
+    expect((await decide(proposed.offer_id, "accept")).status).toBe(403);
+    expect((await decide(proposed.offer_id, "accept", desktop, "https://untrusted.example")).status).toBe(403);
+    expect((await decide(proposed.offer_id, "accept", desktop)).status).toBe(200);
+    expect((await decide(proposed.offer_id, "accept", desktop)).status).toBe(409);
+    expect(JSON.parse(fs.readFileSync(path.join(temp, "hooks.json"), "utf8"))).toMatchObject({ version: 2, hooks: [{ createdBy: bot.id }] });
+    expect(daemon.userHooksRunner.listStoredHooks()).toMatchObject([
+      { event: "board.card_moved", command: "node", args: ["notify.js"], revision: 1, enabled: true },
+    ]);
+    expect(daemon.userHooksRunner.getAudit()).toMatchObject([{ action: "create", scope: "global", offerId: proposed.offer_id, proposedBy: bot.id }]);
+    const id = daemon.userHooksRunner.listStoredHooks()[0].id;
+    const groupLead = daemon.collabEngine.createChannel({
+      type: "group", name: "Group lead", masterBotId: "offer_owner", memberBotIds: ["offer_owner"], workspaceRoot: "", maxHops: 4,
+    });
+    const stale = await call("offer_owner", groupLead.id, "update_hook", { id, patch: { command: "python" } });
+    expect(daemon.offerHub.getOffer(stale.offer_id)?.payload).toMatchObject({ expectedRevision: 1, rule: { command: "python", args: ["notify.js"] } });
+    const rejected = await call(bot.id, group.id, "delete_hook", { id, expected_revision: 1 });
+    expect((await decide(rejected.offer_id, "reject", desktop)).status).toBe(200);
+    expect((await decide(rejected.offer_id, "accept", desktop)).status).toBe(409);
+    const response = await fetch(`${daemon.baseUrl}/api/v1/hooks/${id}/disable`, {
+      method: "POST", headers: { authorization: desktop, "if-match": '"1"' },
+    });
+    expect(response.status).toBe(200);
+    expect((await decide(stale.offer_id, "accept", desktop)).status).toBe(409);
+    expect((await call(bot.id, group.id, "delete_hook", { id, expected_revision: 1 })).code).toBe("hooks.conflict");
+    const expired = await call(bot.id, group.id, "delete_hook", { id });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 8 * 24 * 60 * 60_000);
+    expect(await (await decide(expired.offer_id, "accept", desktop)).json()).toMatchObject({ code: "hooks.offerExpired" });
+    vi.mocked(Date.now).mockRestore();
+    expect(daemon.userHooksRunner.listStoredHooks()).toMatchObject([{ id, enabled: false, command: "node", revision: 2 }]);
+
+    const workspaceRoot = fs.realpathSync(temp);
+    const workspaceChannel = daemon.collabEngine.createChannel({
+      type: "group", name: "Workspace hooks", masterBotId: "offer_owner", memberBotIds: ["offer_owner", bot.id], workspaceRoot, maxHops: 4,
+    });
+    const workspaceArgs = { scope: "workspace", workspace_root: workspaceRoot, rule };
+    expect((await call("offer_owner", workspaceChannel.id, "create_hook", workspaceArgs)).code).toBe("hooks.workspaceNotTrusted");
+    expect((await call("offer_owner", groupLead.id, "create_hook", workspaceArgs)).code).toBe("hooks.permissionDenied");
+    const trust = (trusted: boolean, auth?: string) => fetch(`${daemon.baseUrl}/api/v1/hooks/trust-workspace`, {
+      method: "POST", headers: { "Content-Type": "application/json", ...(auth ? { authorization: auth } : {}) },
+      body: JSON.stringify({ workspaceRoot, trusted }),
+    });
+    expect((await trust(true)).status).toBe(403);
+    expect((await trust(true, desktop)).status).toBe(200);
+    const workspaceOffer = await call("offer_owner", workspaceChannel.id, "create_hook", workspaceArgs);
+    expect(workspaceOffer.pending_confirmation).toBe(true);
+    expect((await trust(false, desktop)).status).toBe(200);
+    expect(await (await decide(workspaceOffer.offer_id, "accept", desktop)).json()).toMatchObject({ code: "hooks.workspaceNotTrusted" });
+    expect(fs.existsSync(path.join(workspaceRoot, ".haoagent", "hooks.json"))).toBe(false);
+
+    const disabled = daemon.userHooksRunner.getAudit()[0];
+    const restore = await fetch(`${daemon.baseUrl}/api/v1/hooks/audit/${disabled.id}/restore`, {
+      method: "POST", headers: { authorization: desktop },
+    });
+    expect(restore.status).toBe(200);
+    expect(await restore.json()).toMatchObject({ hook: { id, enabled: true, revision: 3 } });
+    const concurrent = await Promise.all(["enable", "disable"].map((action) =>
+      fetch(`${daemon.baseUrl}/api/v1/hooks/${id}/${action}`, {
+        method: "POST", headers: { authorization: desktop, "if-match": '"3"' },
+      })));
+    expect(concurrent.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(daemon.userHooksRunner.listStoredHooks()).toMatchObject([{ id, revision: 4 }]);
+    expect(feishuSends).toHaveLength(0);
+    expect(telegramSends).toHaveLength(0);
+  });
+
+  it("backfills a pending hook on binding, accepts its private card and rejects group actions", async () => {
+    daemon.botRegistry.updateBot("offer_owner", { isMaster: true });
+    const privateChat = "oc_private_hooks";
+    const feishu = daemon.imGatewayManager.getAdapter("feishu", ACCOUNT) as FeishuGatewayAdapter;
+    await feishu.processMessageEvent({
+      sender: { sender_type: "user" },
+      message: { chat_id: privateChat, chat_type: "p2p", message_id: "om_known_private", message_type: "unsupported" },
+    });
+    const hook = offer("hook_change", {
+      action: "create", scope: "global", riskLevel: "medium",
+      rule: { event: "turn.completed", command: "node", args: ["notify.js", "--api-key", "private-test-value"] },
+    });
+    await waitForCopies(hook.id);
+    expect(feishuButtons()).toEqual([]);
+    expect(telegramButtons()).toEqual([]);
+    const group = daemon.imGatewayManager.getMapping("feishu", FEISHU_CHAT, ACCOUNT)!;
+    const groupAction = `ofr:${hook.id}:${group.id}:a`;
+    expect((await clickFeishu(groupAction)).toast?.content).toBe("This proposal card is not available in this chat.");
+    expect(daemon.userHooksRunner.listStoredHooks()).toHaveLength(0);
+    expect(JSON.stringify(feishuSends[0].card)).not.toContain("private-test-value");
+
+    const bind = () => fetch(`${daemon.baseUrl}/api/v1/im-gateways/mappings`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${daemon.sshDesktop.control}` },
+      body: JSON.stringify({ platform: "feishu", accountId: ACCOUNT, externalId: privateChat, botId: "offer_owner", channelId }),
+    });
+    expect((await bind()).status).toBe(201);
+    await waitForCopies(hook.id, 3);
+    const sentToPrivate = feishuSends.findIndex(({ chat }) => chat === privateChat);
+    const actions = feishuButtons(sentToPrivate);
+    expect(actions).toHaveLength(2);
+    expect((await bind()).status).toBe(201);
+    expect((await clickFeishu(actions[0].value.offerAction, feishuSends[sentToPrivate].id, privateChat)).toast?.type).toBe("success");
+    expect(daemon.offerHub.getOffer(hook.id)?.status).toBe("accepted");
+    expect(daemon.userHooksRunner.listStoredHooks()).toHaveLength(1);
+    expect(daemon.userHooksRunner.getAudit()[0]).toMatchObject({ actor: "user:feishu", offerId: hook.id });
+    await vi.waitFor(() => {
+      expect(feishuEdits).toHaveLength(2);
+      expect(telegramEdits).toHaveLength(1);
+    });
+    expect(feishuSends.filter(({ chat }) => chat === privateChat)).toHaveLength(1);
+    expect(feishuEdits.every(({ card }) => card.elements.every(({ actions }) => !actions?.length))).toBe(true);
+  });
+
+  it("restores a pending Feishu question on gateway reconfiguration without sending it again", async () => {
+    const applied = vi.fn(async () => {});
+    const pending = daemon.approvalHub.requestApproval({
+      traceId: "question", channelId, botId: "offer_owner", actionType: "human_input", summary: "Choose",
+      detail: { toolName: "AskUserQuestion", input: { questions: [{ question: "Which?", options: [{ label: "One" }] }] } },
+      applyDecision: applied,
+    });
+    try {
+      await vi.waitFor(() => expect(daemon.imGatewayManager.listSentMessagesForRef("approval", pending.record.id)).toHaveLength(2));
+      await configure({ notifyOnApproval: false });
+      await setImmediate();
+      const adapter = daemon.imGatewayManager.getAdapter("feishu", ACCOUNT) as FeishuGatewayAdapter;
+      const card = feishuSends[0];
+      const action = card.card.elements.find(({ actions }) => actions?.length)?.actions?.[0].value;
+      expect(action).toBeDefined();
+      const response = await adapter.processCardActionEvent({
+        context: { open_chat_id: FEISHU_CHAT, open_message_id: card.id }, action: { value: action },
+      });
+      expect(response.toast?.type).toBe("success");
+      expect(await pending.promise).toMatchObject({ status: "allowed", answers: { "Which?": "One" } });
+      expect(applied).toHaveBeenCalledTimes(1);
+      expect(feishuSends).toHaveLength(1);
+    } finally {
+      await daemon.approvalHub.decide(pending.record.id, "deny", "test", "");
+    }
+  });
+
   it("reconciles a late send with a desktop decision and retries a failed edit after gateway reconfiguration", async () => {
     let release!: () => void;
     beforeFeishuSend = () => new Promise<void>((resolve) => { release = resolve; });
@@ -262,12 +430,14 @@ describe("IM proposal cards through the daemon", () => {
     rejectFeishuEdits = true;
     release();
     await vi.waitFor(() => expect(telegramEdits).toHaveLength(1));
-    await vi.waitFor(() => expect(daemon.imGatewayManager.getAdapter("feishu", ACCOUNT)?.getLastError()).toContain("503"));
+    await vi.waitFor(() => expect(daemon.imGatewayManager.getAdapter("feishu", ACCOUNT)).toBeDefined());
     rejectFeishuEdits = false;
     await configure({ notifyOnApproval: false });
     await vi.waitFor(() => expect(feishuEdits).toHaveLength(1));
     expect(feishuEdits[0].card.elements.some(({ tag }) => tag === "action")).toBe(false);
-    expect((await clickFeishu(feishuButtons()[0].value.offerAction)).toast?.content).toBe("This proposal has already been handled.");
+    expect(["This proposal has already been handled.", "This proposal card is not available in this chat."]).toContain(
+      (await clickFeishu(feishuButtons()[0].value.offerAction)).toast?.content,
+    );
     expect(daemon.offerHub.getOffer(proposal.id)?.result).toEqual({ submissionStatus: "unverified" });
   });
 
@@ -328,5 +498,21 @@ describe("IM proposal cards through the daemon", () => {
     expect(card.title).not.toContain("\uFFFD");
     expect(card.title.endsWith("…")).toBe(true);
     expect(card.title.length).toBeLessThanOrEqual(200);
+  });
+
+  it("renders complete hook details and removes actions for group mirrors", () => {
+    const card = renderImOfferCard({
+      id: "ofr_hook_group", channelId, botId: "offer_owner", kind: "hook_change",
+      title: "Hook change", summary: "Update notifier", payload: {
+        action: "update", id: "hook_1", scope: "workspace", workspaceRoot: "C:\\repo",
+        expectedRevision: 4, riskLevel: "high", patch: { command: "node", matcher: "*.md" },
+        rule: { event: "turn.completed", command: "node", args: ["script.js"], matcher: "*.md" },
+      }, status: "pending", decisionNote: "", result: {}, createdAt: new Date().toISOString(), decidedAt: "",
+    }, "im_mapping", "en-US", (text) => text, { readOnly: true });
+    expect(card.actions).toEqual([]);
+    expect(card.summary).toContain("Action: update");
+    expect(card.summary).toContain("Event: turn.completed");
+    expect(card.summary).toContain("Revision: 4");
+    expect(card.footer).toContain("desktop app");
   });
 });

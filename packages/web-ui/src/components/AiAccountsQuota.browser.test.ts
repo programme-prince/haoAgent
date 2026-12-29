@@ -60,6 +60,8 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
           import { AiAccountsPanel } from "./src/components/AiAccountsPanel.tsx";
+          import { AppDialogHost } from "./src/components/AppDialogHost.tsx";
+          import { i18n } from "./src/i18n/index.ts";
 
           const HOUR = 3600000;
           const now = Date.now();
@@ -110,13 +112,39 @@ it("shows remaining quota in the accounts panel header and detail", async contex
             ],
           };
 
-          window.fetch = async () =>
-            new Response(JSON.stringify(snapshot), { status: 200, headers: { "Content-Type": "application/json" } });
+          const fixtureProvider = snapshot.providers[1];
+          fixtureProvider.effectiveSource = "magpie";
+          fixtureProvider.systemDefaultConnection = {
+            endpointOrigin: "http://localhost:3425",
+            model: "group/coding",
+            magpieRoute: { gatewayOrigin: "http://localhost:3425", route: "group/coding", upstreams: ["example/model"] },
+          };
+          fixtureProvider.accounts = [];
+          let reads = 0;
+          let poll;
+          let visibility = "visible";
+          Object.defineProperty(document, "visibilityState", { get: () => visibility });
+          const setIntervalReal = window.setInterval.bind(window);
+          window.setInterval = (callback, delay, ...args) => {
+            if (delay === 45000) { poll = callback; return -42; }
+            return setIntervalReal(callback, delay, ...args);
+          };
+          window.fetch = async (url) => {
+            const endpoint = new URL(String(url), location.href).pathname;
+            if (endpoint === "/api/v1/ai-accounts") reads++;
+            else if (endpoint !== "/api/v1/ai-accounts/quota/refresh") {
+              throw new Error("Unexpected write endpoint called: " + endpoint);
+            }
+            return new Response(JSON.stringify(snapshot), { status: 200, headers: { "Content-Type": "application/json" } });
+          };
 
           const h = React.createElement;
           const container = document.querySelector("#app");
           flushSync(() => createRoot(container).render(
-            h(AiAccountsPanel, { runtimes: [], onRefreshRuntimes: async () => {}, onToast: () => {} })
+            h(React.Fragment, null,
+              h(AiAccountsPanel, { runtimes: [], onRefreshRuntimes: async () => {}, onToast: () => {} }),
+              h(AppDialogHost)
+            )
           ));
 
           const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -151,9 +179,57 @@ it("shows remaining quota in the accounts panel header and detail", async contex
           const resetLabels = Array.from(document.querySelectorAll(".ai-quota-reset")).map(el => el.textContent);
           const panelText = document.querySelector(".ai-accounts-panel").textContent;
 
+          const eventually = async (predicate) => {
+            for (let i = 0; i < 75 && !predicate(); i++) await wait(20);
+            return Boolean(predicate());
+          };
+          const refreshes = [];
+          let before = reads;
+          fixtureProvider.effectiveSource = "cc-switch";
+          fixtureProvider.systemDefaultConnection = {
+            ...fixtureProvider.systemDefaultConnection,
+            ccSwitchProvider: "External relay",
+          };
+          snapshot.updatedAt = new Date(now + 1000).toISOString();
+          window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", { detail: { reason: "external" } }));
+          refreshes.push(await eventually(() => reads > before && document.body.textContent.includes("External relay")));
+          before = reads;
+          window.dispatchEvent(new Event("focus"));
+          refreshes.push(await eventually(() => reads > before));
+          before = reads;
+          visibility = "hidden";
+          poll?.();
+          await wait(20);
+          refreshes.push(reads === before);
+          visibility = "visible";
+          document.dispatchEvent(new Event("visibilitychange"));
+          refreshes.push(await eventually(() => reads > before));
+          before = reads;
+          poll?.();
+          refreshes.push(await eventually(() => reads > before));
+
+          const claude = document.querySelectorAll(".ai-provider-card")[1];
+          claude.querySelector(".ai-provider-header").click();
+          await eventually(() => claude.textContent.includes("已配置上游 · example/model"));
+          const zhDescription = document.querySelector(".ai-accounts-panel .settings-section-head p").textContent;
+          const zhRoute = claude.textContent.includes("已配置上游 · example/model");
+          const zhForbidden = Array.from(document.querySelectorAll(".ai-accounts-panel button"))
+            .map(el => el.textContent.trim())
+            .filter(txt => /切换使用|从 cc-switch 导入|写入系统默认|添加新账号|接入第三方 API|设备码登录|在终端登录|编辑|移除|测试连接|重新登录/.test(txt));
+          const toggleCount = document.querySelectorAll(".ai-accounts-panel .switch-btn").length;
+          await i18n.changeLanguage("en-US");
+          await eventually(() => claude.textContent.includes("Configured upstreams · example/model"));
+          const enDescription = document.querySelector(".ai-accounts-panel .settings-section-head p").textContent;
+          const enRoute = claude.textContent.includes("Configured upstreams · example/model");
+          const enForbidden = Array.from(document.querySelectorAll(".ai-accounts-panel button"))
+            .map(el => el.textContent.trim())
+            .filter(txt => /^(Switch|Import from cc-switch|Write to system default|Add account|Connect third-party API|Device code sign-in|Sign in in terminal|Edit|Remove|Test|Re-authenticate)$/i.test(txt));
+
           document.querySelector("body > pre").textContent = JSON.stringify({
             headerRows, headerTitle, detail, resetLabels,
-            mentionsUsed: /已用\\s*\\d/.test(panelText),
+            mentionsUsed: /已用\s*\d/.test(panelText),
+            refreshes, zhDescription, enDescription, zhRoute, enRoute,
+            zhForbidden, enForbidden, toggleCount,
           });
         `;
       },
@@ -239,6 +315,12 @@ it("shows remaining quota in the accounts panel header and detail", async contex
     // No "已用 N%" wording anywhere in the panel.
     expect(result.mentionsUsed).toBe(false);
     expect(result.resetLabels.length).toBeGreaterThan(0);
+    expect(result.refreshes).toEqual([true, true, true, true, true]);
+    expect(result.zhDescription).toMatch(/cc-switch.*magpie.*自动识别/);
+    expect(result.enDescription).toMatch(/cc-switch.*magpie.*automatically detects/i);
+    expect(result).toMatchObject({
+      zhRoute: true, enRoute: true, zhForbidden: [], enForbidden: [], toggleCount: 0,
+    });
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await Promise.all(profiles.filter(p => !crashedProfiles.has(p)).map(p => rm(p, { recursive: true, force: true })));

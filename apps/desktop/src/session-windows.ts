@@ -26,6 +26,8 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
   sshDesktop?: () => SshDesktopAccess | undefined;
   icon?: string;
   terminalHost?: string;
+  /** Registers per-window IPC bridges (e.g. remote file download) on detached session windows. */
+  registerChildDownloads?: (win: BrowserWindow, entry: string, channelId: string) => void;
   persistence: TerminalBridgePersistenceOptions;
 }) {
   const children = new Map<string, Host>();
@@ -82,21 +84,38 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
 
   // The native sender, not a channel supplied by the old UI, decides who can mutate.
   const request = main.webContents.session.webRequest;
-  const authorizeDetachedReads = entry.startsWith("file:") && remoteSocketUrl(options.baseUrl) && options.sshDesktop;
-  if (authorizeDetachedReads) {
-    request.onBeforeSendHeaders({ urls: [options.baseUrl + "/api/v1/channels/*"] }, (req, respond) => {
+  const authorizeDetachedRequests = entry.startsWith("file:") && remoteSocketUrl(options.baseUrl) && options.sshDesktop;
+  if (authorizeDetachedRequests) {
+    request.onBeforeSendHeaders({ urls: [
+      options.baseUrl + "/api/v1/channels/*",
+      options.baseUrl + "/api/v1/remote-hosts*",
+    ] }, (req, respond) => {
       const host = hosts.get(req.webContentsId ?? -1);
-      const url = new URL(req.url);
-      const route = /^\/api\/v1\/channels\/([^/]+)\/(files|file|file\/raw)$/.exec(url.pathname);
-      if (url.origin !== options.baseUrl || req.method !== "GET" || req.resourceType !== "xhr" ||
-          !host?.channelId || host.released || owner(host.channelId) !== host ||
+      let url: URL;
+      try { url = new URL(req.url); } catch { return respond({}); }
+      if (url.origin !== options.baseUrl || url.username || url.password || req.resourceType !== "xhr" ||
+          !host?.channelId || host.released || host.win.isDestroyed() || owner(host.channelId) !== host ||
           req.frame !== host.win.webContents.mainFrame || req.frame?.url !== entry ||
-          route?.[1] !== encodeURIComponent(host.channelId) || url.searchParams.get("scope") === "group" ||
           !Object.keys(req.requestHeaders).some(name => name.toLowerCase() === "x-haoagent-locale")) {
         return respond({});
       }
+      const fileRoute = /^\/api\/v1\/channels\/([^/]+)\/(?:files|file|file\/raw)$/.exec(url.pathname);
+      const fileRead = req.method === "GET" && fileRoute?.[1] === encodeURIComponent(host.channelId) &&
+        url.searchParams.get("scope") !== "group";
+      const remoteRead = req.method === "GET" && (url.pathname === "/api/v1/remote-hosts" ||
+        /^\/api\/v1\/remote-hosts\/rh_[0-9a-f]{12}\/runtimes$/.test(url.pathname));
+      const connectMode = url.searchParams.get("mode");
+      const remoteConnect = req.method === "POST" &&
+        /^\/api\/v1\/remote-hosts\/rh_[0-9a-f]{12}\/connect$/.test(url.pathname) &&
+        (connectMode === null || connectMode === "background" || connectMode === "demand");
+      if (!fileRead && !remoteRead && !remoteConnect) return respond({});
+
+      // Keep the SSH IPC and the credential prompt socket exclusive to the main window.
       const access = options.sshDesktop?.();
-      respond(access ? { requestHeaders: { ...req.requestHeaders, Authorization: "Bearer " + access.control } } : {});
+      if (!access) return respond({});
+      const requestHeaders = Object.fromEntries(Object.entries(req.requestHeaders)
+        .filter(([name]) => name.toLowerCase() !== "authorization"));
+      respond({ requestHeaders: { ...requestHeaders, Authorization: "Bearer " + access.control } });
     });
   }
   request.onBeforeRequest({ urls: [options.baseUrl + "/api/v1/*"] }, (req, respond) => {
@@ -201,6 +220,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
       bind(next);
       changed();
       registerBrowserBridge(child, entry);
+      options.registerChildDownloads?.(child, entry, data.channelId);
       child.webContents.on("will-navigate", (e, url) => { if (url !== entry) e.preventDefault(); });
       child.webContents.setWindowOpenHandler(({ url }) => {
         if (/^https?:/.test(url)) void shell.openExternal(url);
@@ -261,7 +281,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
     boundDaemon?.off("message", onProbe);
     boundDaemon = null;
     request.onBeforeRequest(null);
-    if (authorizeDetachedReads) request.onBeforeSendHeaders(null);
+    if (authorizeDetachedRequests) request.onBeforeSendHeaders(null);
     for (const h of children.values()) h.win.destroy();
   });
   return { terminals, rebindDaemon, hasChildren: () => children.size > 0,

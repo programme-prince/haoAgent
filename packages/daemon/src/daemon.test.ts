@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { setImmediate as flushImmediate } from "node:timers/promises";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
-import { buildSharedSystemPrompt, parseMcpServerInput, USER_MEMORY_SCOPE } from "@haoagent/shared";
+import { buildSharedSystemPrompt, buildTaskProgressPrompt, parseMcpServerInput, USER_MEMORY_SCOPE, type MessageRecord } from "@haoagent/shared";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { ModelPricingService } from "./core/model-pricing.js";
 import { MagpieUsageResolver } from "./core/magpie-usage.js";
@@ -115,6 +115,136 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(daemon.memoryStore.deleteFact(USER_MEMORY_SCOPE, { id: fact.id })?.id).toBe(fact.id);
     expect(await assemble(isolated)).toBe(`${emptyPrompt}\n\n${notice}`);
     expect(await assemble(isolated)).toBe(emptyPrompt);
+  });
+
+  it.each(["zh-CN", "en-US"] as const)(
+    "injects runtime-specific task progress guidance in the stable prefix and omits it when tools are disallowed (%s)",
+    async (locale) => {
+      const engine = daemon.collabEngine;
+      const bot = daemon.botRegistry.createBot({
+        id: "bot_plan_prompt",
+        name: "Plan Bot",
+        role: "Tester",
+        persona: "Persona fixture",
+        avatar: "",
+        runtimeType: "codex-app",
+        runtimeConfig: {},
+        workspaceRoot: tmpDir,
+        isMaster: false,
+        extraMcpServers: [],
+        approvalPolicy: "ask-all",
+      });
+      const channel = engine.createChannel({ type: "group", name: "Plan Prompt", memberBotIds: [bot.id] });
+      const assemble = (runtimeType: "claude-sdk" | "codex-app" | "opencode" | "antigravity" | "dsh" | "acp" | "pi" | "pty" | "mock", allowTools?: boolean) =>
+        engine["assembleSystemPrompt"](
+          bot,
+          channel,
+          "Run multi-step task",
+          0,
+          undefined,
+          undefined,
+          locale,
+          runtimeType,
+          allowTools === undefined ? undefined : { allowTools }
+        );
+
+      const base = buildSharedSystemPrompt(locale);
+      for (const runtimeType of ["claude-sdk", "codex-app", "opencode", "antigravity", "dsh", "acp"] as const) {
+        const prompt = await assemble(runtimeType);
+        const section = buildTaskProgressPrompt(runtimeType, locale);
+        expect(prompt.startsWith(`${base}\n\n${section}\n\n`)).toBe(true);
+        expect(section).toContain("report_task_progress");
+        if (runtimeType === "codex-app") {
+          expect(section.indexOf("report_task_progress")).toBeLessThan(section.indexOf("update_plan"));
+        }
+
+        const disabledPrompt = await assemble(runtimeType, false);
+        expect(disabledPrompt).not.toContain("report_task_progress");
+        expect(disabledPrompt).not.toContain(section);
+      }
+
+      for (const runtimeType of ["pi", "pty", "mock"] as const) {
+        const prompt = await assemble(runtimeType);
+        expect(prompt).not.toContain(locale === "en-US" ? "## Task Progress Tracking" : "## 任务进度展示");
+      }
+    }
+  );
+
+  it("streams and persists a single plan across Hub progress reports and native plan events", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "progress", name: "Progress", avatar: "", role: "", persona: "",
+      runtimeType: "codex-app", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false,
+      extraMcpServers: [], approvalPolicy: "ask-all",
+    });
+    const engine = daemon.collabEngine;
+    const channel = engine.getChannel(`ch_dm_${bot.id}`)!;
+    const ctx = { botId: bot.id, channelId: channel.id, traceId: "progress-turn", hopDepth: 0, issuedAt: Date.now() };
+    const first = [{ title: "Review", status: "pending" }];
+    const second = [{ title: "Review", status: "in_progress" }];
+    const native = [{ title: "Review", status: "done" }];
+    const finish = [{ title: "Review", status: "completed" }];
+    const rejected = [{ title: "Unrelated", status: "pending" as const }];
+    const plans = (message?: MessageRecord) => message?.blocks?.filter(block => block.type === "plan") ?? [];
+    const rejectedReports: unknown[] = [];
+    const hubReports: unknown[] = [];
+    const liveMessages: Array<MessageRecord | undefined> = [];
+    const streamingUpdates: MessageRecord[] = [];
+    const unsubscribe = engine["eventBus"].subscribe(({ channelId, traceId, event }) => {
+      if (channelId === ctx.channelId && traceId === ctx.traceId && event.type === "message.updated" &&
+        event.message.status === "streaming") {
+        streamingUpdates.push(event.message);
+      }
+    });
+
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_runtime, options) => ({
+      id: "progress-session",
+      async *sendTurn() {
+        const hub = options.mcpServers.find(server => server.name === "haoagent-hub");
+        if (hub?.transport !== "http") throw new Error("Expected Hub MCP HTTP configuration");
+        const report = async (status: string) => {
+          const response = await fetch(hub.url, {
+            method: "POST",
+            headers: { ...hub.headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0", id: 1, method: "tools/call",
+              params: { name: "report_task_progress", arguments: { steps: [{ title: " Review ", status }] } },
+            }),
+          });
+          const rpc = await response.json();
+          hubReports.push(JSON.parse(rpc.result.content[0].text));
+          liveMessages.push(engine.listMessages(channel.id).find(message => message.traceId === ctx.traceId));
+        };
+        rejectedReports.push(await engine.reportTaskProgress({ ...ctx, traceId: "older-turn" }, rejected));
+        rejectedReports.push(await engine.reportTaskProgress({ ...ctx, botId: "other-bot" }, rejected));
+        rejectedReports.push(await engine.reportTaskProgress({ ...ctx, channelId: "other-channel" }, rejected));
+        await report("pending");
+        yield { type: "text_delta", text: "Reviewed." };
+        await report("inProgress");
+        yield { type: "plan_update", steps: native };
+        await report("done");
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "Reviewed." };
+      },
+      async resolveApproval() {}, async close() {}, async cancelTurn() {},
+    }));
+
+    try {
+      expect(await engine.reportTaskProgress(ctx, rejected)).toMatchObject({ ok: false, reason: expect.any(String) });
+      const result = await engine.runBotTurn({
+        botId: bot.id, channel, traceId: ctx.traceId, prompt: "Review", parentMessageId: null, hopDepth: 0,
+      });
+      expect(rejectedReports).toEqual(Array(3).fill({ ok: false, reason: expect.any(String) }));
+      expect(hubReports).toEqual(Array(3).fill({ ok: true }));
+      expect(liveMessages.map(message => message?.status)).toEqual(Array(3).fill("streaming"));
+      expect(liveMessages.map(plans)).toEqual([first, second, finish].map(steps => [{ type: "plan", steps }]));
+      expect(streamingUpdates.map(plans)).toEqual([first, second, native, finish].map(steps => [{ type: "plan", steps }]));
+      expect(result.message).toMatchObject({ status: "done", content: "Reviewed." });
+      expect(plans(result.message)).toEqual([{ type: "plan", steps: finish }]);
+      expect(plans(engine.listMessages(channel.id).find(message => message.id === result.message.id)))
+        .toEqual([{ type: "plan", steps: finish }]);
+      expect(await engine.reportTaskProgress(ctx, rejected)).toMatchObject({ ok: false, reason: expect.any(String) });
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("paginates message history by an exclusive cursor and bounds the page size", async () => {
@@ -666,6 +796,7 @@ describe("haoAgent Daemon end-to-end", () => {
       { id: "voice", type: "audio", name: "feishu-om_voice.opus", mimeType: "audio/ogg", bytes: Buffer.from("OggS\0OpusHead") },
     ] as const;
     const sendCard = vi.fn();
+    const sendText = vi.fn();
     const nativeFetch = globalThis.fetch;
     const start = vi.spyOn(FeishuGatewayAdapter.prototype, "start").mockResolvedValue();
     const requests = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
@@ -678,8 +809,14 @@ describe("haoAgent Daemon end-to-end", () => {
         headers: { "content-type": file.type === "audio" ? "application/octet-stream" : file.mimeType },
       });
       if (init?.method === "POST") {
-        sendCard(JSON.parse(JSON.parse(String(init.body)).content));
-        return Response.json({ code: 0, data: { message_id: "om_question" } });
+        const body = JSON.parse(String(init.body));
+        const content = JSON.parse(body.content);
+        if (body.msg_type === "interactive") {
+          sendCard(content);
+          return Response.json({ code: 0, data: { message_id: "om_question" } });
+        }
+        sendText(content.text);
+        return Response.json({ code: 0, data: { message_id: `om_reply_${sendText.mock.calls.length}` } });
       }
       return Response.json({ code: 0 });
     });
@@ -775,6 +912,7 @@ describe("haoAgent Daemon end-to-end", () => {
         applyDecision: applied, signal: abort.signal,
       });
       await vi.waitFor(() => expect(daemon.imGatewayManager.listSentMessagesForRef("approval", pending.record.id)).toHaveLength(1));
+      await vi.waitFor(() => expect(sendText.mock.calls.flat()).toEqual(Array(files.length + 1).fill("received")));
       const sent = sendCard.mock.calls[0][0];
       expect(sent.header.title.content).toContain("Question");
       const select = sent.elements.find((element: { tag: string }) => element.tag === "action").actions[0].value;

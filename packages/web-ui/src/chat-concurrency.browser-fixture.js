@@ -9,6 +9,7 @@ import "./claude-theme.css";
 import { api } from "./api.ts";
 import { App } from "./App.tsx";
 import { WORKSPACE_TABS_STORAGE_KEY } from "./tab-utils.ts";
+import { COMPOSER_COLLAPSED_STORAGE_KEY } from "./composer-collapse.ts";
 
 const metrics = window.chatBenchmark = { app: 0, list: 0, markdown: 0, composer: 0, rowRects: 0, dateFormats: 0, dateFormatMs: 0 };
 const getRect = Element.prototype.getBoundingClientRect;
@@ -79,9 +80,117 @@ function percentile(samples, p) {
   return Math.round([...samples].sort((a, b) => a - b)[Math.ceil(samples.length * p) - 1] * 10) / 10;
 }
 
+async function verifyComposer(container, root, draft) {
+  const find = selector => document.querySelector(selector);
+  const expand = () => find(".composer-collapsed-bar");
+  const collapse = () => find(".composer-collapse-btn");
+  const editor = () => find(".composer-prosemirror");
+  const attachments = () => [...document.querySelectorAll(".composer-att-card")];
+  const check = (condition, description) => {
+    if (!condition) throw new Error(description);
+  };
+  const finishTransition = async () => {
+    await paint();
+    await Promise.all(find(".composer-card-shell").getAnimations().map(animation => animation.finished));
+  };
+  const switchSession = async name => {
+    const group = [...document.querySelectorAll(".group-card")].find(button => button.textContent.includes(name));
+    check(group, `Missing group ${name}`);
+    group.click();
+    await until(() => group.classList.contains("active"), `selected ${name}`);
+    await paint();
+  };
+  const transfer = (name, type = "text/plain") => {
+    const data = new DataTransfer();
+    data.items.add(new File(["fixture"], name, { type }));
+    return data;
+  };
+  const distanceFromBottom = () => container.scrollHeight - container.clientHeight - container.scrollTop;
+
+  const approval = { id: "composer-approval", channelId: channel.id, botId: "lead", actionType: "shell",
+    summary: "Composer approval fixture", detail: { toolName: "Shell" }, status: "pending", createdAt: date };
+  emit(channel.id, { type: "approval.requested", approval });
+  emit(channel.id, { type: "queue.updated", queue: [
+    { id: "composer-queued", channelId: channel.id, content: "Composer queue fixture", attachments: [], createdAt: date },
+  ] });
+  emit(channel.id, { type: "message.created", message: { ...reply, id: "composer-stream" } });
+  await until(() => find(".user-question-form"), "approval card");
+  await until(() => find(".composer-queue-item"), "queue item");
+  await until(() => find(".composer-foot"), "status footer");
+
+  check(!expand(), "Composer should default to expanded");
+  check(collapse().getBoundingClientRect().height >= 36, "Collapse target must be at least 36 px");
+  container.scrollTop = container.scrollHeight;
+  await paint();
+  const expandedHeight = find(".composer-card").getBoundingClientRect().height;
+  collapse().focus();
+  collapse().click();
+  await until(() => expand() && document.activeElement === expand(), "focus transferred to collapse bar");
+  await finishTransition();
+  const bar = expand().getBoundingClientRect();
+  check(bar.height === 40 && expandedHeight > bar.height, "Collapsed composer should reclaim conversation space");
+  check(distanceFromBottom() <= 2, "Collapse should preserve tail following");
+  check(find(".composer-card-slot").inert, "Collapsed controls should be removed from the focus order");
+  check(find(".user-question-form").getBoundingClientRect().bottom <= bar.top, "Approval should remain above the composer");
+  check(find(".composer-queue-item").getBoundingClientRect().bottom <= bar.top, "Queue should remain above the composer");
+  check(find(".composer-foot").getBoundingClientRect().top >= bar.bottom, "Footer should remain below the composer");
+  check(expand().textContent.includes(draft), "Collapsed bar should show the active draft");
+
+  expand().dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer("paste.txt"), bubbles: true, cancelable: true }));
+  await until(() => !expand() && document.activeElement === editor() && attachments().length === 1, "collapsed file paste");
+  await finishTransition();
+  check(distanceFromBottom() <= 2, "Expand should preserve tail following");
+  check(getComputedStyle(find(".composer-card-slot")).overflow === "visible", "Expanded composer must let popovers extend past its bounds");
+
+  collapse().click();
+  await until(() => expand() && expand().querySelector(".composer-collapsed-pending"), "pending draft and attachment");
+  await switchSession(children[0].name);
+  check(expand() && !expand().querySelector(".composer-collapsed-pending"), "Draft and files must not appear in another session");
+  check(attachments().length === 0, "Another session must have no pending attachment");
+  await switchSession(channel.name);
+  check(expand() && attachments().length === 1, "Switching back must restore the pending file");
+
+  const data = transfer("drop.txt");
+  container.dispatchEvent(new DragEvent("dragenter", { dataTransfer: data, bubbles: true, cancelable: true }));
+  await paint();
+  check(expand(), "A file drag outside the composer must not open it");
+  const shell = find(".composer-card-shell");
+  expand().dispatchEvent(new DragEvent("dragenter", { dataTransfer: data, bubbles: true, cancelable: true }));
+  await until(() => !expand(), "file drag into the collapsed composer");
+  shell.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+  await until(() => attachments().length === 2, "one attachment added per paste and drop");
+  check(editor().textContent === draft, "Draft must survive the round trip");
+
+  collapse().click();
+  await until(() => expand(), "composer ready for focus shortcut");
+  const modKey = /Mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+  expand().dispatchEvent(new KeyboardEvent("keydown", { key: "l", ...modKey, bubbles: true, cancelable: true }));
+  await until(() => !expand() && document.activeElement === editor(), "focus shortcut opens composer");
+
+  collapse().click();
+  await until(() => expand(), "composer ready for approval notification");
+  emit(channel.id, { type: "notification.created", notification: {
+    id: "composer-notification", channelId: channel.id, botId: approval.botId, kind: "approval_requested",
+    priority: "normal", title: approval.summary, body: "", refId: approval.id,
+    actionable: true, meta: {}, createdAt: date, readAt: date, resolvedAt: "",
+  } });
+  await until(() => find(".rail-btn .rail-badge"), "pending notification badge");
+  find(".rail-btn:has(.rail-badge)").click();
+  await until(() => find(".notif-item-actions button"), "approval notification shortcut");
+  find(".notif-item-actions button").click();
+  await until(() => !expand() && find(".user-question-form"), "notification reopens composer and selects the approval");
+
+  collapse().click();
+  await until(() => localStorage.getItem(COMPOSER_COLLAPSED_STORAGE_KEY) === "1", "persisted closed preference");
+  root.unmount();
+  createRoot(find("#root")).render(React.createElement(App));
+  await until(() => expand(), "restored folded composer on App remount");
+}
+
 async function run() {
   localStorage.setItem(WORKSPACE_TABS_STORAGE_KEY, JSON.stringify({ openTabIds: [channel.id], activeChannelId: channel.id }));
-  createRoot(document.querySelector("#root")).render(React.createElement(App));
+  const root = createRoot(document.querySelector("#root"));
+  root.render(React.createElement(App));
   const chat = () => document.querySelector(".canvas-scroll");
   await until(() => chat()?.querySelector('[data-msg-id="m01215"]') && document.querySelector(".tiptap"), "loaded history");
   void checkpoint("loaded", { scrollHeight: chat().scrollHeight, clientHeight: chat().clientHeight });
@@ -191,10 +300,12 @@ async function run() {
   emit(channel.id, { type: "dispatch.progress", dispatchId, status: "running", activity: "Updated activity" });
   await until(() => dispatchRow()?.textContent.includes("Updated activity"), "changed dispatch progress");
   const dispatchProgressVisible = !dispatchRow().textContent.includes("Unrelated activity");
+  const { scrollHeight, clientHeight } = container;
+  await verifyComposer(container, root, typed);
   return { typed, input, tick, historyCount, railCount, scrollHeld, prependDrift, counts,
     streamOrder, completedEditVisible, dispatchProgressVisible,
-    scrollable: container.scrollHeight > container.clientHeight,
-    scrollHeight: container.scrollHeight, clientHeight: container.clientHeight,
+    scrollable: scrollHeight > clientHeight,
+    scrollHeight, clientHeight,
     inputP95: percentile(inputTimes, 0.95), scrollP95: percentile(scrollTimes, 0.95), beforePrependScroll, afterPrependScroll,
     longTasks: longTasks.length, longTaskMs: longTasks.reduce((sum, duration) => sum + duration, 0) };
 }

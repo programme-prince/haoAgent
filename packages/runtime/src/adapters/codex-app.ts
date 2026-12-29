@@ -598,8 +598,13 @@ class CodexAppSession implements RuntimeSession {
           ? `Codex 正在重连，请检查网络或中转服务。${detail}`
           : this.turnError });
       } else if (method === "turn/plan/updated" && Array.isArray(params.plan)) {
-        queue.push({ type: "plan_update", steps: params.plan.flatMap(entry =>
-          entry && typeof entry.step === "string" ? [{ title: entry.step, status: String(entry.status || "pending") }] : []) });
+        const steps = params.plan.flatMap((entry) => {
+          const title = entry && typeof entry.step === "string" ? entry.step.trim() : "";
+          return title ? [{ title, status: String(entry.status || "pending") }] : [];
+        });
+        if (params.plan.length === 0 || steps.length > 0) {
+          queue.push({ type: "plan_update", steps });
+        }
       } else if (method === "item/agentMessage/delta") {
         const delta = String(params.delta || "");
         if (delta) {

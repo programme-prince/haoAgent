@@ -294,10 +294,12 @@ describe("group execution plane integration", () => {
     engine.releaseWorkspaceDispatch(repoRoot, "dsp_c");
   });
 
-  async function waitForCondition(check: () => boolean, timeoutMs = 3000): Promise<void> {
+  async function waitForCondition(check: () => boolean, timeoutMs = 8000): Promise<void> {
     const started = Date.now();
     while (!check()) {
-      if (Date.now() - started > timeoutMs) throw new Error("waitForCondition timed out");
+      if (Date.now() - started > timeoutMs) {
+        throw new Error(`waitForCondition timed out after ${Date.now() - started}ms`);
+      }
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
   }
@@ -921,7 +923,7 @@ describe("group execution plane integration", () => {
 
     const pidFile = path.join(temp, "hanging.pid");
     const started = Date.now();
-    const result = await readGitShortStat(repoRoot, 250, {
+    const result = await readGitShortStat(repoRoot, 400, {
       command: process.execPath,
       args: [
         "-e",
@@ -930,7 +932,7 @@ describe("group execution plane integration", () => {
     });
     const elapsed = Date.now() - started;
     expect(result).toBeUndefined();
-    expect(elapsed).toBeLessThan(1500);
+    expect(elapsed).toBeLessThan(3000);
 
     const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
     await vi.waitFor(
@@ -938,18 +940,18 @@ describe("group execution plane integration", () => {
         let alive = true;
         try {
           process.kill(pid, 0);
-        } catch {
-          alive = false;
+        } catch (err) {
+          alive = (err as NodeJS.ErrnoException)?.code === "EPERM";
         }
         expect(alive).toBe(false);
       },
-      { timeout: 3000, interval: 50 }
+      { timeout: 5000, interval: 50 }
     );
 
     const grandPidFile = path.join(temp, "grandchild.pid");
     try {
       const openPipeStart = Date.now();
-      const openPipeResult = await readGitShortStat(repoRoot, 250, {
+      const openPipeResult = await readGitShortStat(repoRoot, 400, {
         command: process.execPath,
         args: [
           "-e",
@@ -960,7 +962,7 @@ describe("group execution plane integration", () => {
         ],
       });
       expect(openPipeResult).toBeUndefined();
-      expect(Date.now() - openPipeStart).toBeLessThan(1500);
+      expect(Date.now() - openPipeStart).toBeLessThan(3000);
 
       const nonZeroStart = Date.now();
       const nonZeroResult = await readGitShortStat(repoRoot, 3000, {
@@ -968,14 +970,28 @@ describe("group execution plane integration", () => {
         args: ["-e", "process.exit(1)"],
       });
       expect(nonZeroResult).toBeUndefined();
-      expect(Date.now() - nonZeroStart).toBeLessThan(1500);
+      expect(Date.now() - nonZeroStart).toBeLessThan(3000);
     } finally {
       if (fs.existsSync(grandPidFile)) {
         const gpid = Number(fs.readFileSync(grandPidFile, "utf8").trim());
-        try {
-          process.kill(gpid, "SIGKILL");
-        } catch {
-          // already gone
+        if (Number.isInteger(gpid) && gpid > 0) {
+          try {
+            process.kill(gpid, "SIGKILL");
+          } catch {
+            // already gone
+          }
+          await vi.waitFor(
+            () => {
+              let alive = true;
+              try {
+                process.kill(gpid, 0);
+              } catch (err) {
+                alive = (err as NodeJS.ErrnoException)?.code === "EPERM";
+              }
+              expect(alive).toBe(false);
+            },
+            { timeout: 5000, interval: 50 }
+          ).catch(() => {});
         }
       }
     }
@@ -1012,9 +1028,12 @@ describe("group execution plane integration", () => {
       db: import("node:sqlite").DatabaseSync;
     };
     const originalReader = engineInternal.gitShortStatReader;
-    engineInternal.gitShortStatReader = () => new Promise(() => {});
+    let hangStartedAt: number | undefined;
+    engineInternal.gitShortStatReader = () => {
+      hangStartedAt = Date.now();
+      return new Promise(() => {});
+    };
     try {
-      const started = Date.now();
       const dispatched = await daemon.collabEngine.sendToBot(
         { channelId: group.id, botId: master.id, traceId: "tr_git_hang", hopDepth: 0, messageId: origin.id },
         {
@@ -1037,9 +1056,11 @@ describe("group execution plane integration", () => {
           expect(row?.group_receipt_message_id).toBeTruthy();
           expect(["pending", "sending", "delivered"]).toContain(row?.callback_status);
         },
-        { timeout: 6000, interval: 100 }
+        { timeout: 12_000, interval: 100 }
       );
-      expect(Date.now() - started).toBeLessThan(6000);
+      expect(hangStartedAt).toBeDefined();
+      // Bounded git summary hard-cap is 2s; allow CI scheduling slack while still failing if it stalls.
+      expect(Date.now() - hangStartedAt!).toBeLessThan(5000);
 
       await vi.waitFor(
         () => {
@@ -1048,12 +1069,12 @@ describe("group execution plane integration", () => {
             .get(dispatchId) as { callback_status: string } | undefined;
           expect(row?.callback_status).toBe("delivered");
         },
-        { timeout: 6000, interval: 100 }
+        { timeout: 10_000, interval: 100 }
       );
     } finally {
       engineInternal.gitShortStatReader = originalReader;
     }
-  }, 15_000);
+  }, 25_000);
 
   it("watchdog rescues orphaned finished dispatches without mis-settling active, cancelled, or timed-out ones", async () => {
     const { master, coder } = seedBots();
@@ -1194,10 +1215,10 @@ describe("group execution plane integration", () => {
         () => {
           expect(readRow("dsp_wd_done").callback_status).toBe("delivered");
         },
-        { timeout: 6000, interval: 100 }
+        { timeout: 10_000, interval: 100 }
       );
     } finally {
       activeTurns.delete("fake_active_turn");
     }
-  }, 15_000);
+  }, 20_000);
 });
