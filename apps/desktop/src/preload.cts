@@ -244,6 +244,7 @@ if (process.isMainFrame && location.protocol === "file:") {
     saveClipboardImage: dataUrl => ipcRenderer.invoke("haoagent:terminal-save-clipboard-image", dataUrl),
     home: () => ipcRenderer.invoke("haoagent:terminal-home"),
     shortcutFree: key => ipcRenderer.invoke("haoagent:terminal-shortcut", key),
+    resolveWslAutomountRoot: distro => ipcRenderer.invoke("haoagent:wsl-automount-root", distro),
     getSystemInfo: () => ipcRenderer.invoke("haoagent:terminal-system-info"),
     setRuntimeConfig: config => ipcRenderer.invoke("haoagent:terminal-set-config", config),
     stopSession: id => ipcRenderer.invoke("haoagent:terminal-stop-session", id),

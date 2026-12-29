@@ -5583,8 +5583,11 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     const defaultDir = target === "floating" && activeChannel?.hostId === host.id
       ? resolveRemoteTerminalDir(activeChannel.workspaceRoot)
       : "/";
+    const targetLabel = host.kind === "wsl" && host.wslDistro
+      ? `WSL · ${host.wslDistro}`
+      : host.username + "@" + host.host + ":" + host.port;
     const cwd = await promptDialog(
-      tc("confirm.sshPromptMessage", { target: host.username + "@" + host.host + ":" + host.port }),
+      tc("confirm.sshPromptMessage", { target: targetLabel }),
       defaultDir, { title: tc("confirm.sshPromptTitle"), confirmLabel: tc("confirm.openTerminalAction"), placeholder: "/home/user/project" }
     );
     if (cwd === null) return;

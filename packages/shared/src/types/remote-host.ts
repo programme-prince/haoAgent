@@ -2,7 +2,9 @@ import { z } from "zod";
 import type { TerminalBotOperationRequest } from "./terminal.js";
 
 export const RemoteHostIdSchema = z.string().regex(/^rh_[0-9a-f]{12}$/);
-export const RemoteHostAuthMethodSchema = z.enum(["agent", "key", "password", "keyboard-interactive"]);
+export const RemoteHostKindSchema = z.enum(["ssh", "wsl"]).default("ssh");
+export type RemoteHostKind = z.infer<typeof RemoteHostKindSchema>;
+export const RemoteHostAuthMethodSchema = z.enum(["agent", "key", "password", "keyboard-interactive", "none"]);
 export type RemoteHostAuthMethod = z.infer<typeof RemoteHostAuthMethodSchema>;
 
 const field = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\x00-\x1f\x7f]+$/)
@@ -17,10 +19,13 @@ export function unsafeProxyCommand(value: string): boolean {
 /** Only non-secret settings belong here. Passwords and passphrases use an ephemeral, separate socket. */
 export const RemoteHostSchema = z.strictObject({
   id: RemoteHostIdSchema,
+  kind: RemoteHostKindSchema,
+  wslDistro: field(256).optional(),
+  wslVersion: z.union([z.literal(1), z.literal(2)]).optional(),
   label: field(200),
   configHost: hostname.optional(),
   host: hostname,
-  port: z.number().int().min(1).max(65535).default(22),
+  port: z.number().int().min(0).max(65535).default(22),
   username: field(200),
   authMethod: RemoteHostAuthMethodSchema.default("agent"),
   identityFile: field(4096).optional(),
@@ -34,7 +39,7 @@ export const RemoteHostSchema = z.strictObject({
   rememberPassphrase: z.literal(false).default(false),
   systemSshConnectionReuse: z.boolean().default(true),
   remotePlatform: z.enum(["linux", "darwin", "win32"]).optional(),
-  source: z.enum(["manual", "ssh-config"]).default("manual"),
+  source: z.enum(["manual", "ssh-config", "wsl"]).default("manual"),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -43,6 +48,9 @@ export const CreateRemoteHostInputSchema = RemoteHostSchema.omit({
 });
 export const UpdateRemoteHostInputSchema = CreateRemoteHostInputSchema.partial().extend({
   // Zod also applies object defaults to omitted optional properties. PATCH must not reset them.
+  kind: RemoteHostKindSchema.removeDefault().optional(),
+  wslDistro: field(256).nullish(),
+  wslVersion: z.union([z.literal(1), z.literal(2)]).nullish(),
   port: RemoteHostSchema.shape.port.removeDefault().optional(),
   authMethod: RemoteHostAuthMethodSchema.optional(),
   rememberPassphrase: z.literal(false).optional(),
@@ -57,6 +65,39 @@ export const UpdateRemoteHostInputSchema = CreateRemoteHostInputSchema.partial()
 export type RemoteHost = z.infer<typeof RemoteHostSchema>;
 export type CreateRemoteHostInput = z.input<typeof CreateRemoteHostInputSchema>;
 export type UpdateRemoteHostInput = z.input<typeof UpdateRemoteHostInputSchema>;
+
+export function isValidRemoteHostConsistency(host: Pick<RemoteHost, "kind" | "wslDistro" | "port" | "authMethod">): string | null {
+  if (host.kind === "wsl") {
+    if (!host.wslDistro?.trim()) return "WSL distribution name is required";
+    return null;
+  }
+  if (host.port < 1 || host.port > 65535) return "SSH port must be between 1 and 65535";
+  if (host.authMethod === "none") return "SSH host must select a valid auth method";
+  return null;
+}
+
+export interface WslDistroInfo {
+  name: string;
+  version: 1 | 2;
+  isDefault: boolean;
+  state?: "running" | "stopped" | "unknown";
+  basePath?: string;
+  registeredHostId?: string;
+}
+
+export interface WslDiscoveryResult {
+  supported: boolean;
+  executable?: string;
+  distros: WslDistroInfo[];
+}
+
+export function isWslMountPath(value: string, mountRoot = "/mnt/"): boolean {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("/")) return false;
+  const normRoot = mountRoot.endsWith("/") ? mountRoot : `${mountRoot}/`;
+  const escaped = normRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escaped}[a-zA-Z](?:/|$)`).test(trimmed);
+}
 export type RemoteHostConnectionState = "disconnected" | "connecting" | "connected" |
   "reconnecting" | "reconnection-failed" | "auth-failed" | "error";
 export interface RemoteHostSummary extends RemoteHost {

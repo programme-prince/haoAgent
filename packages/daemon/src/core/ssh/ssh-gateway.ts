@@ -3,7 +3,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { SFTPWrapper } from "ssh2";
 import type { WebSocket } from "ws";
-import { browseRemoteDirectory, createRemoteDirectory, createRemoteWorkspaceFs } from "../workspace-fs.js";
+import { browseRemoteDirectory, createRemoteDirectory, createRemoteWorkspaceFs, type WorkspaceFs } from "../workspace-fs.js";
+import { WslHostBackend } from "../wsl/wsl-host-backend.js";
 import {
   RemoteGitCloneInputSchema, RemoteMkdirInputSchema,
   SshControlMessageSchema, SshPtyMessageSchema, type HostKeyDecision, type SshControlEvent,
@@ -54,6 +55,7 @@ export class SshGateway {
     pty: randomBytes(32).toString("hex"),
   };
   private readonly store: RemoteHostStore;
+  readonly wsl = new WslHostBackend();
   private control?: WebSocket;
   private readonly pending = new Map<string, Pending>();
   private readonly bindings = new Map<string, Binding>();
@@ -67,7 +69,21 @@ export class SshGateway {
       onHostKeyVerification: (request, signal) => this.ask({
         ...request, type: "ssh.host_key_verification_required", requestId: randomUUID(),
       }, signal) as Promise<HostKeyDecision>,
-    }, home);
+    }, home, (distro) => this.wsl.getHostStateSync(distro));
+  }
+
+  private wslDistroFor(hostId: string): string | undefined {
+    try {
+      const host = this.store.findHost(hostId);
+      if (host.kind === "wsl") {
+        if (!host.wslDistro) throw new SshError("config", "WSL distribution name is required", "wsl.invalidDistro");
+        return host.wslDistro;
+      }
+      return undefined;
+    } catch (err) {
+      if (err instanceof SshError && err.message.includes("WSL")) throw err;
+      return undefined;
+    }
   }
 
   authorized(req: IncomingMessage) {
@@ -76,15 +92,35 @@ export class SshGateway {
 
   bound(id: string) { return this.bindings.get(id); }
 
+  isWslHost(hostId: string): boolean {
+    return this.store.isWslHost(hostId);
+  }
+
   withSftp<T>(hostId: string, fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
     return this.store.withSftp(hostId, fn);
   }
 
+  withWorkspaceFs<T>(hostId: string, fn: (fsImpl: WorkspaceFs) => Promise<T>): Promise<T> {
+    const distro = this.wslDistroFor(hostId);
+    if (distro) return this.wsl.withWorkspaceFs(distro, fn);
+    return this.withSftp(hostId, (sftp) => fn(createRemoteWorkspaceFs(sftp)));
+  }
+
   execGit(hostId: string, cwd: string, args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }): Promise<string> {
+    const distro = this.wslDistroFor(hostId);
+    if (distro) return this.wsl.execGit(distro, cwd, args, options);
     return this.store.execGit(hostId, cwd, args, options);
   }
 
+  gitClone(hostId: string, parentDir: string, url: string, name?: string): Promise<{ path: string; name: string }> {
+    const distro = this.wslDistroFor(hostId);
+    if (distro) return this.wsl.gitClone(distro, parentDir, url, name);
+    return this.store.gitClone(hostId, parentDir, url, name);
+  }
+
   createProcessTransport(hostId: string): Promise<ProcessTransport> {
+    const distro = this.wslDistroFor(hostId);
+    if (distro) return this.wsl.createProcessTransport(distro, hostId);
     return this.store.createProcessTransport(hostId);
   }
 
@@ -93,10 +129,14 @@ export class SshGateway {
   }
 
   probeRuntimes(hostId: string, refresh = false, includeVersions = true): Promise<RemoteRuntimesProbeResult> {
+    const distro = this.wslDistroFor(hostId);
+    if (distro) return this.wsl.probeRuntimes(distro, refresh, includeVersions);
     return this.store.probeRuntimes(hostId, refresh, includeVersions);
   }
 
   openReverseTunnel(hostId: string, localPort: number): Promise<SshReverseHttpTunnel> {
+    const distro = this.wslDistroFor(hostId);
+    if (distro) return this.wsl.openHubBridge(distro, localPort);
     return this.store.openReverseTunnel(hostId, localPort);
   }
 
@@ -106,6 +146,8 @@ export class SshGateway {
     command: string,
     options?: { timeoutMs?: number; maxBuffer?: number }
   ): Promise<RemoteShellExecResult> {
+    const distro = this.wslDistroFor(hostId);
+    if (distro) return this.wsl.execCommand(distro, cwd, command, options);
     return this.store.execCommand(hostId, cwd, command, options);
   }
 
@@ -116,6 +158,8 @@ export class SshGateway {
     subPath?: string,
     maxResults?: number
   ): Promise<{ matches: string[]; truncated: boolean }> {
+    const distro = this.wslDistroFor(hostId);
+    if (distro) return this.wsl.searchFiles(distro, rootDir, query, subPath, maxResults);
     return this.store.searchFiles(hostId, rootDir, query, subPath, maxResults);
   }
 
@@ -288,6 +332,29 @@ export class SshGateway {
     if (!this.authorized(req)) return send(res, 403, { error: "请通过本机桌面主窗口管理远程主机" });
     const route = pathname.slice("/api/v1/remote-hosts".length);
     try {
+      if (route === "/wsl-distros" && req.method === "GET") {
+        const parsedUrl = new URL(req.url ?? pathname, "http://127.0.0.1");
+        const refresh = parsedUrl.searchParams.get("refresh") === "1";
+        const discovery = await this.wsl.discover(refresh);
+        const existing = this.store.list().filter((h) => h.kind === "wsl" && h.wslDistro);
+        const byDistro = new Map(existing.map((h) => [h.wslDistro!.toLowerCase(), h.id]));
+        const distros = discovery.distros.map((d) => ({
+          ...d,
+          registeredHostId: byDistro.get(d.name.toLowerCase()),
+        }));
+        return send(res, 200, { supported: discovery.supported, distros });
+      }
+      if (route === "/wsl-sync" && req.method === "POST") {
+        const discovery = await this.wsl.discover(true);
+        let changed = false;
+        const distros = discovery.distros.map((d) => {
+          const host = this.store.upsertWslDistro(d);
+          changed = true;
+          return { ...d, registeredHostId: host.id };
+        });
+        if (changed) this.changed();
+        return send(res, 200, { supported: discovery.supported, distros, hosts: this.store.list() });
+      }
       if (route === "/ssh-config-hosts" && req.method === "GET")
         return send(res, 200, { hosts: await this.store.config.list() });
       if (!route && req.method === "GET") return send(res, 200, { hosts: this.store.list() });
@@ -309,29 +376,29 @@ export class SshGateway {
           return send(res, 200, { leases: this.store.listLeases(id) });
         }
         if (action === "runtimes" && req.method === "GET") {
-          const result = await this.store.probeRuntimes(id, true);
+          const result = await this.probeRuntimes(id, true);
           return send(res, 200, result);
         }
         if (action === "browse" && req.method === "GET") {
           const parsedUrl = new URL(req.url ?? pathname, "http://127.0.0.1");
           const dir = parsedUrl.searchParams.get("path") ?? "";
-          const result = await this.store.withSftp(id, (sftp) =>
-            browseRemoteDirectory(createRemoteWorkspaceFs(sftp), dir)
+          const result = await this.withWorkspaceFs(id, (fsImpl) =>
+            browseRemoteDirectory(fsImpl, dir)
           );
           return send(res, 200, result);
         }
         if (action === "mkdir" && req.method === "POST") {
           const parsed = RemoteMkdirInputSchema.safeParse(await body(req));
           if (!parsed.success) return send(res, 400, { error: "目录参数无效" });
-          const created = await this.store.withSftp(id, (sftp) =>
-            createRemoteDirectory(createRemoteWorkspaceFs(sftp), parsed.data.parentDir, parsed.data.name)
+          const created = await this.withWorkspaceFs(id, (fsImpl) =>
+            createRemoteDirectory(fsImpl, parsed.data.parentDir, parsed.data.name)
           );
           return send(res, 201, created);
         }
         if (action === "git-clone" && req.method === "POST") {
           const parsed = RemoteGitCloneInputSchema.safeParse(await body(req));
           if (!parsed.success) return send(res, 400, { error: "克隆参数无效" });
-          const cloned = await this.store.gitClone(id, parsed.data.parentDir, parsed.data.url, parsed.data.name);
+          const cloned = await this.gitClone(id, parsed.data.parentDir, parsed.data.url, parsed.data.name);
           return send(res, 201, cloned);
         }
         if (!action && req.method === "PATCH") {
@@ -349,6 +416,9 @@ export class SshGateway {
           return send(res, 200, { state, error });
         }
         if (action === "connect" && req.method === "POST") {
+          if (this.store.isWslHost(id)) {
+            return send(res, 200, { state: this.store.state(id).state });
+          }
           const mode = new URL(req.url ?? pathname, "http://127.0.0.1").searchParams.get("mode");
           if (mode === "background" || mode === "demand") {
             if (mode === "background") await this.store.connectInBackground(id);
@@ -360,6 +430,9 @@ export class SshGateway {
           return send(res, 200, { state: this.store.connect(id).state });
         }
         if (action === "disconnect" && req.method === "POST") {
+          if (this.store.isWslHost(id)) {
+            return send(res, 200, { state: this.store.state(id).state });
+          }
           this.store.disconnect(id);
           this.changed();
           return send(res, 200, { state: "disconnected" });
@@ -374,8 +447,11 @@ export class SshGateway {
   }
 
   dispose() {
+    this.wsl.dispose();
     this.store.dispose();
     for (const entry of this.pending.values()) entry.cancel();
     this.control?.terminate();
   }
 }
+
+export { SshGateway as WorkspaceHostGateway };

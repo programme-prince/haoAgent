@@ -63,7 +63,8 @@ export class TerminalAuthStore {
 
   registerTerminal(descriptor: TerminalDescriptor): TerminalDescriptor {
     const existing = this.terminals.get(descriptor.id);
-    if (descriptor.shell === "ssh" ? !RemoteHostIdSchema.safeParse(descriptor.hostId).success ||
+    const isRemoteShell = descriptor.shell === "ssh" || (descriptor.shell === "wsl" && descriptor.hostId !== undefined);
+    if (isRemoteShell ? !RemoteHostIdSchema.safeParse(descriptor.hostId).success ||
       !validRemoteCwd(descriptor.cwd) || descriptor.isAgentCli : descriptor.hostId !== undefined) {
       throw new CodedError("core.terminalParamsInvalid", undefined, 400);
     }

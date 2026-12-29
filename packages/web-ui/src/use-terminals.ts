@@ -39,6 +39,7 @@ export type TerminalPaneAgent = TerminalAgentLaunch & {
 export type Pane = {
   id: string; channelId: string; cwd: string; shell: TerminalShell; title: string;
   hostId?: string;
+  wslDistro?: string;
   persist?: boolean;
   leaseId?: string;
   status: "starting" | "running" | "exited";
@@ -397,11 +398,15 @@ export function useTerminals(
     if (!bridge || !channelId || child) return;
     const targetDir = resolveRemoteTerminalDir(directory, cwd);
     const persist = options?.persist ?? host.persistTerminals;
-    const title = "SSH · " + host.label + " · " + host.username + "@" + host.host + ":" + host.port;
+    const isWsl = host.kind === "wsl" && Boolean(host.wslDistro);
+    const title = isWsl
+      ? `WSL · ${host.wslDistro}`
+      : "SSH · " + host.label + " · " + host.username + "@" + host.host + ":" + host.port;
     const pane: Pane = {
-      ...newPane("ssh", title),
+      ...newPane(isWsl ? "wsl" : "ssh", title),
       cwd: targetDir,
       hostId: host.id,
+      ...(isWsl ? { wslDistro: host.wslDistro } : {}),
       ...(persist ? { persist: true } : {}),
       ...(options?.leaseId ? { leaseId: options.leaseId } : {}),
     };

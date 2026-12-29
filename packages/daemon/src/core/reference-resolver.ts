@@ -167,19 +167,26 @@ export function createDaemonReferenceResolver(deps: DaemonReferenceResolverDeps)
   const resolveHost = (id: string): ResolvedReferenceCard | null => {
     const row = deps.db
       .prepare(
-        "SELECT id, label, host, port, username, remote_platform FROM remote_hosts WHERE id = ? OR label = ? LIMIT 1"
+        "SELECT id, kind, wsl_distro, label, host, port, username, remote_platform FROM remote_hosts WHERE id = ? OR label = ? LIMIT 1"
       )
       .get(id, id) as
-      | { id: string; label: string; host: string; port: number; username: string; remote_platform: string | null }
+      | { id: string; kind?: string; wsl_distro?: string | null; label: string; host: string; port: number; username: string; remote_platform: string | null }
       | undefined;
     if (!row) return null;
+    const isWsl = row.kind === "wsl";
     return {
       uri: buildReferenceUri("host", row.id),
       kind: "host",
       id: row.id,
       title: row.label || row.host,
-      summary: `${row.username}@${row.host}:${row.port}`,
-      meta: { host: row.host, port: row.port, ...(row.remote_platform ? { platform: row.remote_platform } : {}) },
+      summary: isWsl ? `WSL · ${row.wsl_distro || row.host}` : `${row.username}@${row.host}:${row.port}`,
+      meta: {
+        kind: isWsl ? "wsl" : "ssh",
+        ...(isWsl && row.wsl_distro ? { wslDistro: row.wsl_distro } : {}),
+        host: row.host,
+        port: row.port,
+        ...(row.remote_platform ? { platform: row.remote_platform } : {}),
+      },
       missing: false,
     };
   };

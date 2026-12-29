@@ -30,7 +30,7 @@ export interface SpawnedTransportProcess {
 }
 
 export interface ProcessTransport {
-  readonly kind: "local" | "ssh";
+  readonly kind: "local" | "ssh" | "wsl";
   readonly hostId?: string;
   spawn(spec: ProcessSpawnSpec): SpawnedTransportProcess;
 }

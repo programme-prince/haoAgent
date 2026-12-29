@@ -173,6 +173,18 @@
     "disconnected": "Remote connection was disconnected.",
     "authCancelled": "Authentication cancelled"
   },
+  "wsl": {
+    "unsupported": "WSL is not supported on this platform",
+    "invalidDistro": "Invalid WSL distribution name",
+    "distroMissing": "WSL distribution not found",
+    "operationTimeout": "WSL operation timed out",
+    "operationFailed": "WSL operation failed",
+    "bridgeFailed": "Failed to start WSL haoagent-hub loopback bridge",
+    "invalidCwd": "Invalid WSL working directory path",
+    "invalidCommand": "Invalid WSL command",
+    "mountExecBlocked": "Refusing to execute a command from a Windows mounted drive in native WSL mode",
+    "groupModelBlocked": "WSL remote CLI cannot use local group/ routing aliases; select a concrete model"
+  },
   "dsh": {
     "cwdMissing": "DSH working directory does not exist: {{cwd}}",
     "launchNotFound": "Unable to start DeepSeek Harness ({{bin}}): command not found or executable path is invalid. Enter dsh.cmd or the full dsh path in settings.",

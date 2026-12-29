@@ -344,6 +344,15 @@ export interface RuntimeLoginResult {
 
 export const api = {
   listRemoteHosts: () => request<{ hosts: RemoteHostSummary[] }>("/api/v1/remote-hosts"),
+  listWslDistros: (refresh = false) =>
+    request<{ supported: boolean; distros: import("@haoagent/shared").WslDistroInfo[] }>(
+      `/api/v1/remote-hosts/wsl-distros${refresh ? "?refresh=1" : ""}`
+    ),
+  syncWslHosts: () =>
+    request<{ supported: boolean; distros: import("@haoagent/shared").WslDistroInfo[]; hosts: RemoteHostSummary[] }>(
+      "/api/v1/remote-hosts/wsl-sync",
+      { method: "POST" }
+    ),
   listSshConfigHosts: () => request<{ hosts: SshConfigHost[] }>("/api/v1/remote-hosts/ssh-config-hosts"),
   createRemoteHost: (input: CreateRemoteHostInput) => request<{ host: RemoteHost }>("/api/v1/remote-hosts", {
     method: "POST", body: JSON.stringify(input),

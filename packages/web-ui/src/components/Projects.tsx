@@ -4,6 +4,7 @@ import {
   formatBranchSuggestion,
   getModelReasoningEffortOptions,
   getReasoningEffortMeta,
+  isWslMountPath,
   type BotConfig,
   type ChannelRecord,
   type GitPreferences,
@@ -12,6 +13,7 @@ import {
   type ProjectRecord,
   type RemoteHostSummary,
   type ReorderDirection,
+  type WslDistroInfo,
 } from "@haoagent/shared";
 import { isRemoteCli, remoteChoices, useRemotePool, type SessionWorkspace } from "../remote-cli.js";
 import { api } from "../api.js";
@@ -649,12 +651,21 @@ export function WorkspaceDialog(props: {
   const { t } = useTranslation("projects");
   const { target, onClose, bots, runtimes, remoteHosts } = props;
   const choose = (window as Window & { __HAOAGENT_CHOOSE_PROJECT__?: () => Promise<string | null> }).__HAOAGENT_CHOOSE_PROJECT__;
-  const initialSource = target.kind === "add" && target.source === "remote" ? "remote" : "local";
+  const initialHost = target.kind === "add" && target.hostId ? remoteHosts.find(h => h.id === target.hostId) : undefined;
+  const initialSource: "local" | "wsl" | "remote" =
+    target.kind === "add" && target.source === "remote"
+      ? (initialHost?.kind === "wsl" ? "wsl" : "remote")
+      : "local";
+  const sshRemoteHosts = remoteHosts.filter(h => h.kind !== "wsl");
   const initialHostId = target.kind === "add" && target.hostId
     ? target.hostId
-    : (remoteHosts.find(h => h.state === "connected")?.id ?? remoteHosts[0]?.id ?? "");
+    : (sshRemoteHosts.find(h => h.state === "connected")?.id ?? sshRemoteHosts[0]?.id ?? "");
   const [root, setRoot] = useState("");
-  const [addSource, setAddSource] = useState<"local" | "remote">(initialSource);
+  const [addSource, setAddSource] = useState<"local" | "wsl" | "remote">(initialSource);
+  const [wslSupported, setWslSupported] = useState(false);
+  const [wslDistros, setWslDistros] = useState<WslDistroInfo[]>([]);
+  const [selectedWslDistro, setSelectedWslDistro] = useState(initialHost?.kind === "wsl" ? (initialHost.wslDistro ?? "") : "");
+  const [syncingWsl, setSyncingWsl] = useState(false);
   const [remoteAddMode, setRemoteAddMode] = useState<"browse" | "mkdir" | "clone">("browse");
   const [selectedHostId, setSelectedHostId] = useState(initialHostId);
   const [browsePath, setBrowsePath] = useState("");
@@ -728,12 +739,56 @@ export function WorkspaceDialog(props: {
   const [git, setGit] = useState<GitWorkspace>();
   const [gitError, setGitError] = useState("");
 
+  const isRemoteLikeSource = addSource === "remote" || addSource === "wsl";
+  useEffect(() => {
+    if (target.kind !== "add") return;
+    let live = true;
+    api.listWslDistros().then((res) => {
+      if (!live) return;
+      setWslSupported(res.supported);
+      setWslDistros(res.distros);
+      if (res.distros.length > 0 && !selectedWslDistro) {
+        const def = res.distros.find(d => d.isDefault) ?? res.distros[0];
+        setSelectedWslDistro(def.name);
+        if (def.registeredHostId && addSource === "wsl") {
+          setSelectedHostId(def.registeredHostId);
+        }
+      }
+    }).catch(() => {
+      if (live) setWslSupported(false);
+    });
+    return () => { live = false; };
+  }, [target.kind]);
+
+  useEffect(() => {
+    if (target.kind !== "add" || addSource !== "wsl" || !selectedWslDistro) return;
+    const matched = wslDistros.find(d => d.name === selectedWslDistro);
+    if (matched?.registeredHostId) {
+      if (selectedHostId !== matched.registeredHostId) setSelectedHostId(matched.registeredHostId);
+      return;
+    }
+    const existingHost = remoteHosts.find(h => h.kind === "wsl" && h.wslDistro === selectedWslDistro);
+    if (existingHost) {
+      if (selectedHostId !== existingHost.id) setSelectedHostId(existingHost.id);
+      return;
+    }
+    let live = true;
+    setSyncingWsl(true);
+    api.syncWslHosts().then((res) => {
+      if (!live) return;
+      setWslDistros(res.distros);
+      const synced = res.distros.find(d => d.name === selectedWslDistro);
+      if (synced?.registeredHostId) setSelectedHostId(synced.registeredHostId);
+    }).catch(() => {}).finally(() => { if (live) setSyncingWsl(false); });
+    return () => { live = false; };
+  }, [target.kind, addSource, selectedWslDistro, wslDistros, remoteHosts, selectedHostId]);
+
   useEffect(() => {
     if (target.kind !== "add" || addSource !== "remote") return;
-    if (!selectedHostId && remoteHosts.length > 0) {
-      setSelectedHostId(remoteHosts.find(h => h.state === "connected")?.id ?? remoteHosts[0].id);
+    if (!selectedHostId && sshRemoteHosts.length > 0) {
+      setSelectedHostId(sshRemoteHosts.find(h => h.state === "connected")?.id ?? sshRemoteHosts[0].id);
     }
-  }, [target.kind, addSource, selectedHostId, remoteHosts]);
+  }, [target.kind, addSource, selectedHostId, sshRemoteHosts]);
 
   const loadRemoteDir = async (hostId: string, dir = "") => {
     setBrowsing(true);
@@ -753,10 +808,10 @@ export function WorkspaceDialog(props: {
   };
 
   useEffect(() => {
-    if (target.kind !== "add" || addSource !== "remote") return;
-    if (!selectedHostId || selectedAddHost?.state !== "connected") return;
+    if (target.kind !== "add" || !isRemoteLikeSource) return;
+    if (!selectedHostId || (addSource === "remote" && selectedAddHost?.state !== "connected")) return;
     void loadRemoteDir(selectedHostId, "");
-  }, [target.kind, addSource, selectedHostId, selectedAddHost?.state]);
+  }, [target.kind, addSource, isRemoteLikeSource, selectedHostId, selectedAddHost?.state]);
 
   useEffect(() => {
     setSelectedModel("");
@@ -803,7 +858,7 @@ export function WorkspaceDialog(props: {
     try {
       if (target.kind === "add") {
         setAdding(true);
-        if (addSource === "remote") {
+        if (isRemoteLikeSource) {
           const parentDir = (browsePath || root.trim() || "/").trim();
           let targetPath = root.trim();
           if (remoteAddMode === "mkdir") {
@@ -834,7 +889,10 @@ export function WorkspaceDialog(props: {
   };
   const addingProject = target.kind === "add";
   const title = addingProject ? t("workspace.addProjectTitle") : t("workspace.newSessionTitle");
-  const remoteAddReady = selectedAddHost?.state === "connected" && (
+  const remoteHostReady = addSource === "wsl"
+    ? Boolean(selectedHostId && !syncingWsl)
+    : selectedAddHost?.state === "connected";
+  const remoteAddReady = remoteHostReady && (
     remoteAddMode === "browse"
       ? Boolean(root.trim())
       : remoteAddMode === "mkdir"
@@ -842,7 +900,7 @@ export function WorkspaceDialog(props: {
         : Boolean((browsePath || root.trim()) && cloneUrl.trim())
   );
   const disabled = addingProject
-    ? (addSource === "remote" ? !selectedHostId || !remoteAddReady : !root.trim())
+    ? (isRemoteLikeSource ? !selectedHostId || !remoteAddReady : !root.trim())
     : (isRemoteProject && projectRemoteHost?.state !== "connected") || !bot || !runtime || (mode !== "current" && !git) || (mode === "new" && !branch.trim());
   const actions = project?.preferences?.actions ?? [];
   const selectedAction = actions.find(item => item.id === initialization);
@@ -862,7 +920,24 @@ export function WorkspaceDialog(props: {
               <button type="button" aria-pressed={addSource === "local"} onClick={() => { setAddSource("local"); setRoot(""); setError(""); }}>
                 <IconFolder /><span>{t("workspace.localDir")}</span>{addSource === "local" && <IconCheck />}
               </button>
-              <button type="button" aria-pressed={addSource === "remote"} onClick={() => { setAddSource("remote"); setRoot(""); setError(""); }}>
+              {wslSupported && (
+                <button type="button" aria-pressed={addSource === "wsl"} onClick={() => {
+                  setAddSource("wsl");
+                  setBrowsePath(""); setBrowseHome(""); setBrowseEntries([]); setRoot(""); setError("");
+                  const def = wslDistros.find(d => d.name === selectedWslDistro) ?? wslDistros.find(d => d.isDefault) ?? wslDistros[0];
+                  if (def) {
+                    setSelectedWslDistro(def.name);
+                    setSelectedHostId(def.registeredHostId ?? remoteHosts.find(h => h.kind === "wsl" && h.wslDistro === def.name)?.id ?? "");
+                  }
+                }}>
+                  <IconTerminal /><span>{t("workspace.wslDistro")}</span>{addSource === "wsl" && <IconCheck />}
+                </button>
+              )}
+              <button type="button" aria-pressed={addSource === "remote"} onClick={() => {
+                setAddSource("remote");
+                setBrowsePath(""); setBrowseHome(""); setBrowseEntries([]); setRoot(""); setError("");
+                setSelectedHostId(sshRemoteHosts.find(h => h.state === "connected")?.id ?? sshRemoteHosts[0]?.id ?? "");
+              }}>
                 <IconGlobe /><span>{t("workspace.remoteHostSsh")}</span>{addSource === "remote" && <IconCheck />}
               </button>
             </div>
@@ -878,41 +953,72 @@ export function WorkspaceDialog(props: {
               </>
             ) : (
               <div className="remote-add-stack">
-                <label htmlFor="remote-host-select">{t("workspace.remoteHostLabel")}</label>
-                {remoteHosts.length === 0 ? (
-                  <div className="project-location">{t("workspace.noRemoteHosts")}</div>
+                {addSource === "wsl" ? (
+                  <>
+                    <label htmlFor="wsl-distro-select">{t("workspace.wslDistroLabel")}</label>
+                    {wslDistros.length === 0 ? (
+                      <div className="project-location">{t("workspace.wslNoDistros")}</div>
+                    ) : (
+                      <InspectorCompactSelect
+                        ariaLabel={t("workspace.wslDistroLabel")}
+                        value={selectedWslDistro}
+                        options={wslDistros.map(d => ({
+                          value: d.name,
+                          label: `${d.name} (WSL ${d.version}${d.isDefault ? ` · ${t("workspace.wslDefaultTag")}` : ""})`,
+                        }))}
+                        onChange={(value) => {
+                          setSelectedWslDistro(value);
+                          setBrowsePath("");
+                          setBrowseHome("");
+                          setBrowseEntries([]);
+                          setRoot("");
+                          setError("");
+                          const matched = wslDistros.find(d => d.name === value);
+                          const existing = remoteHosts.find(h => h.kind === "wsl" && h.wslDistro === value);
+                          setSelectedHostId(matched?.registeredHostId ?? existing?.id ?? "");
+                        }}
+                      />
+                    )}
+                  </>
                 ) : (
                   <>
-                    <InspectorCompactSelect
-                      ariaLabel={t("workspace.selectRemoteHostAria")}
-                      value={selectedHostId}
-                      options={remoteHosts.map(h => ({
-                        value: h.id,
-                        label: `${h.label} (${t(REMOTE_HOST_STATE_KEYS[h.state])})`,
-                        sublabel: `${h.username}@${h.host}:${h.port}`,
-                      }))}
-                      onChange={(value) => {
-                        setSelectedHostId(value);
-                        setBrowsePath("");
-                        setBrowseHome("");
-                        setBrowseEntries([]);
-                        setRoot("");
-                        setError("");
-                      }}
-                    />
-                    {selectedHostId && selectedAddHost?.state !== "connected" && (
-                      <button
-                        type="button"
-                        className="btn xs"
-                        style={{ alignSelf: "flex-start" }}
-                        disabled={connectingHost || selectedAddHost?.state === "connecting"}
-                        onClick={() => void connectHost(selectedHostId)}
-                      >
-                        {connectingHost || selectedAddHost?.state === "connecting" ? t("workspace.connecting") : t("workspace.connectRemoteHost")}
-                      </button>
+                    <label htmlFor="remote-host-select">{t("workspace.remoteHostLabel")}</label>
+                    {sshRemoteHosts.length === 0 ? (
+                      <div className="project-location">{t("workspace.noRemoteHosts")}</div>
+                    ) : (
+                      <InspectorCompactSelect
+                        ariaLabel={t("workspace.selectRemoteHostAria")}
+                        value={selectedHostId}
+                        options={sshRemoteHosts.map(h => ({
+                          value: h.id,
+                          label: `${h.label} (${t(REMOTE_HOST_STATE_KEYS[h.state])})`,
+                          sublabel: `${h.username}@${h.host}:${h.port}`,
+                        }))}
+                        onChange={(value) => {
+                          setSelectedHostId(value);
+                          setBrowsePath("");
+                          setBrowseHome("");
+                          setBrowseEntries([]);
+                          setRoot("");
+                          setError("");
+                        }}
+                      />
                     )}
-                    {selectedHostId && selectedAddHost?.state === "connected" && (
-                      <>
+                  </>
+                )}
+                {addSource === "remote" && selectedHostId && selectedAddHost?.state !== "connected" && (
+                  <button
+                    type="button"
+                    className="btn xs"
+                    style={{ alignSelf: "flex-start" }}
+                    disabled={connectingHost || selectedAddHost?.state === "connecting"}
+                    onClick={() => void connectHost(selectedHostId)}
+                  >
+                    {connectingHost || selectedAddHost?.state === "connecting" ? t("workspace.connecting") : t("workspace.connectRemoteHost")}
+                  </button>
+                )}
+                {selectedHostId && remoteHostReady && (
+                  <>
                         <div className="remote-add-tabs" role="group" aria-label={t("workspace.remoteAddModeAria")}>
                           <button type="button" aria-pressed={remoteAddMode === "browse"} onClick={() => { setRemoteAddMode("browse"); setError(""); }}>
                             <IconFolder size={13} /> {t("workspace.modeBrowse")}
@@ -1027,10 +1133,13 @@ export function WorkspaceDialog(props: {
                             />
                           </>
                         )}
+                        {addSource === "wsl" && isWslMountPath(remoteAddMode === "browse" ? (root.trim() || currentRemoteParent) : currentRemoteParent) && (
+                          <div className="project-location" role="status" style={{ color: "var(--color-warning)" }}>
+                            {t("workspace.wslMountWarning")}
+                          </div>
+                        )}
                       </>
                     )}
-                  </>
-                )}
               </div>
             )}
           </div>
@@ -1204,7 +1313,7 @@ export function WorkspaceDialog(props: {
       <div className="modal-footer"><button type="button" className="btn" disabled={busy} onClick={onClose}>{t("workspace.cancel")}</button>
         <button className="btn primary" disabled={disabled || busy}>
           {busy ? t("workspace.processing") : addingProject
-            ? (addSource === "remote" && remoteAddMode === "mkdir" ? t("workspace.submitMkdirAdd") : addSource === "remote" && remoteAddMode === "clone" ? t("workspace.submitCloneAdd") : t("workspace.addProjectTitle"))
+            ? (isRemoteLikeSource && remoteAddMode === "mkdir" ? t("workspace.submitMkdirAdd") : isRemoteLikeSource && remoteAddMode === "clone" ? t("workspace.submitCloneAdd") : t("workspace.addProjectTitle"))
             : mode === "new" ? t("workspace.submitCreateWorktree") : t("workspace.newSessionTitle")}
         </button></div>
     </form>

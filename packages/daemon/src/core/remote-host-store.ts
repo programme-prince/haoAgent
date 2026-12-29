@@ -3,8 +3,9 @@ import { homedir } from "node:os";
 import type { DatabaseSync } from "node:sqlite";
 import type { Client, SFTPWrapper } from "ssh2";
 import {
-  CreateRemoteHostInputSchema, RemoteHostSchema, UpdateRemoteHostInputSchema,
-  type DeployRemoteKeyResult, type RemoteHost, type RemoteHostSummary,
+  CreateRemoteHostInputSchema, isValidRemoteHostConsistency, RemoteHostSchema, UpdateRemoteHostInputSchema,
+  type DeployRemoteKeyResult, type RemoteHost, type RemoteHostConnectionState, type RemoteHostSummary,
+  type WslDistroInfo,
 } from "@haoagent/shared";
 import { credentialValid, type SshCredentials } from "./ssh/ssh-auth.js";
 import { SshConfigResolver } from "./ssh/ssh-config-resolver.js";
@@ -33,7 +34,8 @@ import type { SshPtyLeaseRecord } from "@haoagent/shared";
 
 // An explicit allowlist in both directions keeps new form fields out of SQLite.
 const columns = {
-  id: "id", label: "label", configHost: "config_host", host: "host", port: "port", username: "username",
+  id: "id", kind: "kind", wslDistro: "wsl_distro", wslVersion: "wsl_version",
+  label: "label", configHost: "config_host", host: "host", port: "port", username: "username",
   authMethod: "auth_method", identityFile: "identity_file", identityAgent: "identity_agent",
   identitiesOnly: "identities_only", proxyCommand: "proxy_command", jumpHost: "jump_host",
   gssapiAuthentication: "gssapi_authentication", agentForward: "agent_forward",
@@ -65,7 +67,13 @@ export class RemoteHostStore {
   private readonly sftpChannels = new Map<string, { client: Client; promise: Promise<SFTPWrapper> }>();
   private readonly home: string;
 
-  constructor(private readonly db: DatabaseSync, dataDir: string, private readonly callbacks: SshConnectionCallbacks, home?: string) {
+  constructor(
+    private readonly db: DatabaseSync,
+    dataDir: string,
+    private readonly callbacks: SshConnectionCallbacks,
+    home?: string,
+    private readonly wslStateResolver?: (distro: string) => { state: RemoteHostConnectionState; error?: string }
+  ) {
     this.home = home ?? homedir();
     this.config = new SshConfigResolver(this.home);
     this.keys = new SshHostKeys(dataDir, this.home);
@@ -76,6 +84,49 @@ export class RemoteHostStore {
     return this.db.prepare("SELECT * FROM remote_hosts ORDER BY created_at, id").all().map(row => this.summary(decode(row)));
   }
 
+  findHost(id: string): RemoteHost {
+    return this.find(id);
+  }
+
+  isWslHost(id: string): boolean {
+    try {
+      return this.find(id).kind === "wsl";
+    } catch {
+      return false;
+    }
+  }
+
+  upsertWslDistro(distro: WslDistroInfo): RemoteHost {
+    const existingRow = this.db
+      .prepare("SELECT * FROM remote_hosts WHERE kind = 'wsl' AND wsl_distro = ? LIMIT 1")
+      .get(distro.name) as Record<string, unknown> | undefined;
+    if (existingRow) {
+      const existing = decode(existingRow);
+      if (existing.wslVersion !== distro.version) {
+        return this.update(existing.id, { wslVersion: distro.version });
+      }
+      return existing;
+    }
+    const now = new Date().toISOString();
+    return this.save(RemoteHostSchema.parse({
+      id: "rh_" + randomBytes(6).toString("hex"),
+      kind: "wsl",
+      wslDistro: distro.name,
+      wslVersion: distro.version,
+      label: `WSL · ${distro.name}`,
+      host: "wsl.localhost",
+      port: 0,
+      username: "wsl",
+      authMethod: "none",
+      rememberPassphrase: false,
+      systemSshConnectionReuse: true,
+      remotePlatform: "linux",
+      source: "wsl",
+      createdAt: now,
+      updatedAt: now,
+    }));
+  }
+
   private find(id: string) {
     const row = this.db.prepare("SELECT * FROM remote_hosts WHERE id = ?").get(id);
     if (!row) throw new SshError("config", "未找到远程主机");
@@ -83,6 +134,12 @@ export class RemoteHostStore {
   }
 
   private summary(host: RemoteHost): RemoteHostSummary {
+    if (host.kind === "wsl") {
+      const resolved = host.wslDistro && this.wslStateResolver
+        ? this.wslStateResolver(host.wslDistro)
+        : { state: "connected" as const };
+      return { ...host, state: resolved.state, error: resolved.error };
+    }
     const connection = this.connections.get(host.id);
     return { ...host, state: connection?.state ?? "disconnected", error: connection?.error };
   }
@@ -90,8 +147,12 @@ export class RemoteHostStore {
   state(id: string) { return this.summary(this.find(id)); }
 
   private save(host: RemoteHost) {
-    if (host.authMethod === "key" && !host.identityFile) invalid("请选择私钥文件");
-    if (host.authMethod === "agent" && host.identitiesOnly && !host.identityFile) invalid("仅使用指定密钥时，请选择私钥文件");
+    const consistencyError = isValidRemoteHostConsistency(host);
+    if (consistencyError) invalid(consistencyError);
+    if (host.kind !== "wsl") {
+      if (host.authMethod === "key" && !host.identityFile) invalid("请选择私钥文件");
+      if (host.authMethod === "agent" && host.identitiesOnly && !host.identityFile) invalid("仅使用指定密钥时，请选择私钥文件");
+    }
     const values = names.map(key => {
       const value = host[key];
       return typeof value === "boolean" ? Number(value) : value ?? null;
@@ -115,14 +176,18 @@ export class RemoteHostStore {
     const patch = UpdateRemoteHostInputSchema.safeParse(input);
     if (!patch.success) invalid("主机配置无效，请检查端口和高级设置");
     const merged = { ...existing, ...patch.data };
-    for (const key of ["configHost", "identityFile", "identityAgent", "proxyCommand", "jumpHost"] as const)
+    for (const key of ["configHost", "identityFile", "identityAgent", "proxyCommand", "jumpHost", "wslDistro", "wslVersion"] as const)
       if (merged[key] === null) delete merged[key];
     merged.updatedAt = new Date(Math.max(Date.now(), Date.parse(existing.updatedAt) + 1)).toISOString();
     const host = RemoteHostSchema.parse(merged);
+    const consistencyError = isValidRemoteHostConsistency(host);
+    if (consistencyError) invalid(consistencyError);
     const affectsConnection = names.some(key => key !== "updatedAt" && key !== "label" && host[key] !== existing[key]);
-    if (host.authMethod === "key" && !host.identityFile) invalid("请选择私钥文件");
-    if (host.authMethod === "agent" && host.identitiesOnly && !host.identityFile) invalid("仅使用指定密钥时，请选择私钥文件");
-    if (affectsConnection) {
+    if (host.kind !== "wsl") {
+      if (host.authMethod === "key" && !host.identityFile) invalid("请选择私钥文件");
+      if (host.authMethod === "agent" && host.identitiesOnly && !host.identityFile) invalid("仅使用指定密钥时，请选择私钥文件");
+    }
+    if (affectsConnection && host.kind !== "wsl") {
       this.release(id);
       if (existing.host !== host.host || existing.port !== host.port || existing.configHost !== host.configHost)
         this.keys.forget(existing);
@@ -138,7 +203,7 @@ export class RemoteHostStore {
     if (count > 0) invalid(`仍有 ${count} 个远程项目引用此主机，请先移除项目`);
     this.release(id);
     this.manuallyDisconnected.delete(id);
-    this.keys.forget(host);
+    if (host.kind !== "wsl") this.keys.forget(host);
     this.db.prepare("DELETE FROM remote_hosts WHERE id = ?").run(id);
   }
 
@@ -313,7 +378,7 @@ export class RemoteHostStore {
   connectReferencedHosts(): void {
     // Projects have no archive state. Standalone session references only count while active.
     const hosts = this.db.prepare(`
-      SELECT id FROM remote_hosts WHERE id IN (
+      SELECT id FROM remote_hosts WHERE kind != 'wsl' AND id IN (
         SELECT host_id FROM projects WHERE host_id IS NOT NULL
         UNION
         SELECT host_id FROM channels WHERE host_id IS NOT NULL AND archived = 0
@@ -541,6 +606,9 @@ export class RemoteHostStore {
   getHostLabel(id: string): string {
     try {
       const host = this.find(id);
+      if (host.kind === "wsl") {
+        return `${host.label} (WSL: ${host.wslDistro})`;
+      }
       return `${host.label} (${host.username}@${host.host}:${host.port})`;
     } catch {
       return id;

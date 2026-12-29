@@ -1480,8 +1480,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     };
   };
   const readRemotePreview = (hostId: string, root: string, file: string, readBytes: boolean) =>
-    ssh.withSftp(hostId, async (sftp) => {
-      const rfs = createRemoteWorkspaceFs(sftp);
+    ssh.withWorkspaceFs(hostId, async (rfs) => {
       await assertRemotePathWithinRoot(rfs, root, file);
       const stat = await rfs.stat(file);
       if (!stat.isFile) throw new CodedError("server.previewNotAFile", undefined, 400);
@@ -3324,8 +3323,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             }
             const root = remoteProjectRoot(body.root);
             const createIfMissing = body.createIfMissing === true;
-            const st = await ssh.withSftp(hostId, async (sftp) => {
-              const rfs = createRemoteWorkspaceFs(sftp);
+            const st = await ssh.withWorkspaceFs(hostId, async (rfs) => {
               try {
                 return await rfs.stat(root);
               } catch (err) {
@@ -3421,12 +3419,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (!ssh.authorized(req)) return sendError(res, req, 403, "server.remoteWorktreeDesktopOnly", undefined, resolveRequestLocale(req));
           const input = await readJsonBody(req) as { branch?: unknown } | null;
           if (typeof input?.branch !== "string" || !input.branch.trim()) throw new Error("请输入分支名称");
-          const created = await ssh.withSftp(project.host_id, (sftp) =>
+          const created = await ssh.withWorkspaceFs(project.host_id, (rfs) =>
             remoteAddWorktree(
               (args, options) => ssh.execGit(project.host_id!, project.root!, args, options),
               project.root!,
               input.branch as string,
-              createRemoteWorkspaceFs(sftp)
+              rfs
             )
           );
           return sendJson(res, 201, { worktree: created });
@@ -3454,13 +3452,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             })) {
               throw new Error("此 Worktree 仍是已添加项目的目录，请先从项目列表移除该项目");
             }
-            await ssh.withSftp(hostId, (sftp) =>
+            await ssh.withWorkspaceFs(hostId, (rfs) =>
               remoteRemoveWorktree(
                 (args, options) => ssh.execGit(hostId, root, args, options),
                 root,
                 input.path as string,
                 input.missing as boolean,
-                createRemoteWorkspaceFs(sftp)
+                rfs
               )
             );
             return sendJson(res, 200, { removed: true });
@@ -3512,7 +3510,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const runGit = (args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }) =>
             ssh.execGit(remoteGitTarget.hostId, remoteGitTarget.root, args, options);
           const withRemoteFs = <T>(fn: (fsImpl: ReturnType<typeof createRemoteWorkspaceFs>) => Promise<T>): Promise<T> =>
-            ssh.withSftp(remoteGitTarget.hostId, (sftp) => fn(createRemoteWorkspaceFs(sftp)));
+            ssh.withWorkspaceFs(remoteGitTarget.hostId, fn);
           const loadWorkspace = (includeRegistered = false) =>
             withRemoteFs((fsImpl) => remoteGitWorkspace(runGit, remoteGitTarget.root, { includeRegistered, fs: fsImpl }));
           try {
@@ -3680,12 +3678,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           let createdWorktree = false;
           if (input.worktree) {
             if ("branch" in input.worktree) {
-              const created = await ssh.withSftp(hostId, (sftp) =>
+              const created = await ssh.withWorkspaceFs(hostId, (rfs) =>
                 remoteAddWorktree(
                   (args, options) => ssh.execGit(hostId, remoteRoot, args, options),
                   remoteRoot,
                   input.worktree && "branch" in input.worktree ? input.worktree.branch : "",
-                  createRemoteWorkspaceFs(sftp)
+                  rfs
                 )
               );
               workspaceRoot = created.path;
@@ -3693,12 +3691,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               createdWorktree = true;
             } else {
               const existingTree = remoteProjectRoot(input.worktree.path);
-              const st = await ssh.withSftp(hostId, (sftp) => createRemoteWorkspaceFs(sftp).stat(existingTree));
+              const st = await ssh.withWorkspaceFs(hostId, (rfs) => rfs.stat(existingTree));
               if (!st.isDirectory) throw new Error("所选远程 Worktree 目录不存在");
               workspaceRoot = existingTree;
             }
           } else {
-            const st = await ssh.withSftp(hostId, (sftp) => createRemoteWorkspaceFs(sftp).stat(workspaceRoot));
+            const st = await ssh.withWorkspaceFs(hostId, (rfs) => rfs.stat(workspaceRoot));
             if (!st.isDirectory) throw new Error("远程项目目录不存在");
           }
           const binding = input.parentSessionId ? undefined : { projectId, workspaceRoot, worktreeBranch };
@@ -4160,11 +4158,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             try {
               const result =
                 body && typeof body === "object" && Array.isArray((body as { paths?: unknown }).paths)
-                  ? await ssh.withSftp(channel.hostId, (sftp) =>
-                      applyRemoteFileTreeBatchAction(createRemoteWorkspaceFs(sftp), channel.workspaceRoot, body)
+                  ? await ssh.withWorkspaceFs(channel.hostId, (rfs) =>
+                      applyRemoteFileTreeBatchAction(rfs, channel.workspaceRoot, body)
                     )
-                  : await ssh.withSftp(channel.hostId, (sftp) =>
-                      applyRemoteFileTreeAction(createRemoteWorkspaceFs(sftp), channel.workspaceRoot, body)
+                  : await ssh.withWorkspaceFs(channel.hostId, (rfs) =>
+                      applyRemoteFileTreeAction(rfs, channel.workspaceRoot, body)
                     );
               return sendJson(res, 200, result);
             } catch (error) {
@@ -4239,8 +4237,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             }
             try {
               const uploaded: string[] = [];
-              await ssh.withSftp(channel.hostId, async (sftp) => {
-                const fsImpl = createRemoteWorkspaceFs(sftp);
+              await ssh.withWorkspaceFs(channel.hostId, async (fsImpl) => {
                 for (const item of rawFiles) {
                   const name = sanitizeName(item.name);
                   const buf = Buffer.from(String(item.dataBase64 ?? ""), "base64");
@@ -4576,8 +4573,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           const lazyDir = url.searchParams.get("dir") || "";
           try {
-            const tree = await ssh.withSftp(channel.hostId, (sftp) =>
-              buildRemoteFileTree(createRemoteWorkspaceFs(sftp), channel.workspaceRoot, lazyDir)
+            const tree = await ssh.withWorkspaceFs(channel.hostId, (rfs) =>
+              buildRemoteFileTree(rfs, channel.workspaceRoot, lazyDir)
             );
             if (lazyDir) {
               const cleaned = lazyDir.replace(/^\/+/, "").replace(/\/+$/, "");
@@ -4644,37 +4641,55 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendError(res, req, 400, "server.remoteDownloadNameInvalid", undefined, resolveRequestLocale(req));
         }
         try {
-          await ssh.withSftp(channel.hostId, async (sftp) => {
-            const rfs = createRemoteWorkspaceFs(sftp);
-            // 与预览一致：真实路径必须留在远程工作区根内，拒绝符号链接逃逸。
-            await assertRemotePathWithinRoot(rfs, channel.workspaceRoot, remotePath);
-            const stat = await rfs.lstat(remotePath);
-            if (stat.isSymbolicLink) throw new SshError("config", "无法直接下载符号链接");
-            if (!stat.isFile) throw new CodedError("server.previewNotAFile", undefined, 400);
-            res.writeHead(200, {
-              "Content-Type": "application/octet-stream",
-              "Content-Length": String(stat.size),
-              "X-Content-Type-Options": "nosniff",
-              "Cache-Control": "no-store",
-              "Content-Disposition": contentDispositionAttachment(downloadName),
+          if (ssh.isWslHost(channel.hostId)) {
+            await ssh.withWorkspaceFs(channel.hostId, async (rfs) => {
+              await assertRemotePathWithinRoot(rfs, channel.workspaceRoot, remotePath);
+              const stat = await rfs.lstat(remotePath);
+              if (stat.isSymbolicLink) throw new SshError("config", "WSL symlink download is not allowed", "wsl.operationFailed");
+              if (!stat.isFile) throw new CodedError("server.previewNotAFile", undefined, 400);
+              const buf = await rfs.readFile(remotePath);
+              res.writeHead(200, {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": String(buf.length),
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+                "Content-Disposition": contentDispositionAttachment(downloadName),
+              });
+              res.end(buf);
             });
-            // 客户端提前断开时立刻中止远端读取，避免悬挂的 SFTP 流。
-            let upstream: import("node:stream").Readable | undefined;
-            const abort = () => upstream?.destroy();
-            res.on("close", abort);
-            await new Promise<void>((resolve, reject) => {
-              const fail = (error: unknown) => {
-                res.off("close", abort);
-                if (!res.headersSent) reject(error);
-                else { res.destroy(); resolve(); }
-              };
-              const stream = sftp.createReadStream(remotePath, { autoClose: true });
-              upstream = stream;
-              stream.on("error", fail);
-              stream.on("end", () => { res.off("close", abort); resolve(); });
-              stream.pipe(res);
+          } else {
+            await ssh.withSftp(channel.hostId, async (sftp) => {
+              const rfs = createRemoteWorkspaceFs(sftp);
+              // 与预览一致：真实路径必须留在远程工作区根内，拒绝符号链接逃逸。
+              await assertRemotePathWithinRoot(rfs, channel.workspaceRoot, remotePath);
+              const stat = await rfs.lstat(remotePath);
+              if (stat.isSymbolicLink) throw new SshError("config", "无法直接下载符号链接");
+              if (!stat.isFile) throw new CodedError("server.previewNotAFile", undefined, 400);
+              res.writeHead(200, {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": String(stat.size),
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+                "Content-Disposition": contentDispositionAttachment(downloadName),
+              });
+              // 客户端提前断开时立刻中止远端读取，避免悬挂的 SFTP 流。
+              let upstream: import("node:stream").Readable | undefined;
+              const abort = () => upstream?.destroy();
+              res.on("close", abort);
+              await new Promise<void>((resolve, reject) => {
+                const fail = (error: unknown) => {
+                  res.off("close", abort);
+                  if (!res.headersSent) reject(error);
+                  else { res.destroy(); resolve(); }
+                };
+                const stream = sftp.createReadStream(remotePath, { autoClose: true });
+                upstream = stream;
+                stream.on("error", fail);
+                stream.on("end", () => { res.off("close", abort); resolve(); });
+                stream.pipe(res);
+              });
             });
-          });
+          }
           return;
         } catch (error) {
           if (res.headersSent) { res.destroy(); return; }
@@ -4850,8 +4865,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               return sendError(res, req, 413, "server.fileSaveTooLarge", undefined, resolveRequestLocale(req));
             }
             try {
-              const result = await ssh.withSftp(channel.hostId, async (sftp) => {
-                const rfs = createRemoteWorkspaceFs(sftp);
+              const result = await ssh.withWorkspaceFs(channel.hostId, async (rfs) => {
                 const lstat = await rfs.lstat(remotePath);
                 if (lstat.isSymbolicLink) throw new SshError("config", "无法直接修改符号链接");
                 if (lstat.isDirectory) throw new SshError("config", "Target path is a directory");

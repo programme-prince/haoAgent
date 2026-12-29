@@ -381,6 +381,9 @@ CREATE TABLE IF NOT EXISTS gateway_bindings (
 -- SSH credentials are connection-scoped. Keep only editable, non-secret fields here.
 CREATE TABLE IF NOT EXISTS remote_hosts (
     id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'ssh',
+    wsl_distro TEXT,
+    wsl_version INTEGER,
     label TEXT NOT NULL,
     config_host TEXT,
     host TEXT NOT NULL,
@@ -623,6 +626,17 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   if (!remoteHostCols.some(column => column.name === "persist_terminals")) {
     db.exec("ALTER TABLE remote_hosts ADD COLUMN persist_terminals INTEGER");
   }
+  if (!remoteHostCols.some(column => column.name === "kind")) {
+    db.exec("ALTER TABLE remote_hosts ADD COLUMN kind TEXT NOT NULL DEFAULT 'ssh'");
+  }
+  if (!remoteHostCols.some(column => column.name === "wsl_distro")) {
+    db.exec("ALTER TABLE remote_hosts ADD COLUMN wsl_distro TEXT");
+  }
+  if (!remoteHostCols.some(column => column.name === "wsl_version")) {
+    db.exec("ALTER TABLE remote_hosts ADD COLUMN wsl_version INTEGER");
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_remote_hosts_wsl_distro
+    ON remote_hosts(wsl_distro) WHERE kind = 'wsl' AND wsl_distro IS NOT NULL`);
   const dmSettingsCols = db.prepare("PRAGMA table_info(dm_session_settings)").all();
   if (!dmSettingsCols.some(column => column.name === "remote_execution_mode")) {
     db.exec("ALTER TABLE dm_session_settings ADD COLUMN remote_execution_mode TEXT");

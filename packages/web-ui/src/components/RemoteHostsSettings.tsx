@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import {
   CreateRemoteHostInputSchema, unsafeProxyCommand,
   type CreateRemoteHostInput, type RemoteHost, type RemoteHostAuthMethod,
-  type RemoteHostSummary, type SshConfigHost, type UpdateRemoteHostInput,
+  type RemoteHostSummary, type RuntimeHealthInfo, type SshConfigHost,
+  type UpdateRemoteHostInput, type WslDistroInfo,
 } from "@haoagent/shared";
 import { api } from "../api.js";
 import { localizeDaemonError } from "../i18n/daemon-compat.js";
@@ -329,7 +330,7 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
   const [busy, setBusy] = useState<"reading" | "importing" | undefined>("reading");
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
-  const imported = new Set(remoteHosts.map(h => h.configHost?.toLowerCase()));
+  const imported = new Set(remoteHosts.filter(h => h.kind !== "wsl").map(h => h.configHost?.toLowerCase()));
   const available = (row: SshConfigHost) => !importWarning(row, t as (k: string) => string) && !imported.has(row.configHost.toLowerCase());
   const pending = rows.filter(row => available(row) && selected.includes(row.configHost));
   useEffect(() => {
@@ -412,8 +413,121 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
   </section>;
 }
 
+function WslDistrosSection({ remoteHosts, onRemoteHostsChange, onOpenTerminal, onAddProject }: Pick<Props, "remoteHosts" | "onRemoteHostsChange" | "onOpenTerminal" | "onAddProject">) {
+  const { t } = useTranslation("accounts");
+  const [supported, setSupported] = useState(false);
+  const [distros, setDistros] = useState<WslDistroInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [cliByDistro, setCliByDistro] = useState<Record<string, RuntimeHealthInfo[]>>({});
+  const [probing, setProbing] = useState<Record<string, boolean>>({});
+  const [syncingDistro, setSyncingDistro] = useState("");
+
+  async function load(refresh = false) {
+    setLoading(true);
+    try {
+      const res = await api.listWslDistros(refresh);
+      setSupported(res.supported);
+      setDistros(res.distros);
+    } catch {
+      setSupported(false);
+      setDistros([]);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { void load(false); }, []);
+
+  useEffect(() => {
+    for (const d of distros) {
+      const hostId = d.registeredHostId ?? remoteHosts.find(h => h.kind === "wsl" && h.wslDistro === d.name)?.id;
+      if (!hostId || cliByDistro[d.name] || probing[d.name]) continue;
+      setProbing(prev => ({ ...prev, [d.name]: true }));
+      api.listRemoteHostRuntimes(hostId)
+        .then(res => setCliByDistro(prev => ({ ...prev, [d.name]: res.runtimes.filter(r => r.available) })))
+        .catch(() => setCliByDistro(prev => ({ ...prev, [d.name]: [] })))
+        .finally(() => setProbing(prev => ({ ...prev, [d.name]: false })));
+    }
+  }, [distros, remoteHosts]);
+
+  async function ensureHost(distro: WslDistroInfo): Promise<RemoteHostSummary | undefined> {
+    const existing = remoteHosts.find(h => h.kind === "wsl" && h.wslDistro === distro.name);
+    if (existing) return existing;
+    setSyncingDistro(distro.name);
+    try {
+      const res = await api.syncWslHosts();
+      setDistros(res.distros);
+      await onRemoteHostsChange();
+      return res.hosts.find(h => h.kind === "wsl" && h.wslDistro === distro.name);
+    } finally {
+      setSyncingDistro("");
+    }
+  }
+
+  if (!supported) return null;
+
+  return <section className="settings-card rh-wsl-section">
+    <header className="settings-card-head rh-heading">
+      <div>
+        <div className="settings-card-title-row">
+          <span className="settings-card-title">{t("remoteHosts.wsl.title")}</span>
+        </div>
+        <p className="settings-card-desc">{t("remoteHosts.wsl.subtitle")}</p>
+      </div>
+      <div className="settings-card-actions">
+        <button type="button" className="btn-ghost sm" disabled={loading} onClick={() => void load(true)}>
+          <IconRefresh size={13} />{t("remoteHosts.wsl.refresh")}
+        </button>
+      </div>
+    </header>
+    {distros.length === 0 ? (
+      <div className="rh-hint">{t("remoteHosts.wsl.empty")}</div>
+    ) : (
+      <div className="settings-row-stack">
+        {distros.map(distro => {
+          const stateKey = distro.state ?? "unknown";
+          const runtimes = cliByDistro[distro.name];
+          const isProbing = probing[distro.name];
+          const busy = syncingDistro === distro.name;
+          return <article key={distro.name} className="mcp-row-card rh-card" aria-label={distro.name}>
+            <span className="mcp-row-icon"><IconTerminal size={18} /></span>
+            <div className="mcp-row-main">
+              <div className="mcp-row-name-line">
+                <strong className="mcp-row-name">{distro.name}</strong>
+                <span className="status-pill rh-status" data-state={stateKey === "running" ? "connected" : "disconnected"}>
+                  {t(`remoteHosts.wsl.${stateKey}`)}
+                </span>
+                <span className="rh-wsl-pill">{t("remoteHosts.wsl.version", { version: distro.version })}</span>
+                {distro.isDefault && <span className="rh-wsl-pill">{t("remoteHosts.wsl.defaultTag")}</span>}
+              </div>
+              <div className="rh-meta rh-wsl-clis">
+                {isProbing ? (
+                  <span>{t("remoteHosts.wsl.probing")}</span>
+                ) : runtimes && runtimes.length > 0 ? (
+                  runtimes.map(rt => <span key={rt.type} className="rh-wsl-pill">{rt.displayName}</span>)
+                ) : runtimes ? (
+                  <span>{t("remoteHosts.wsl.noAgents")}</span>
+                ) : null}
+              </div>
+            </div>
+            <div className="mcp-row-actions">
+              {onAddProject && <button type="button" className="btn sm" disabled={busy} onClick={() => {
+                void ensureHost(distro).then(h => { if (h) onAddProject(h); });
+              }}><IconFolder size={13} />{t("remoteHosts.wsl.addProject")}</button>}
+              {onOpenTerminal && <button type="button" className="btn sm rh-open" disabled={busy} onClick={() => {
+                void ensureHost(distro).then(h => { if (h) onOpenTerminal(h); });
+              }}><IconTerminal />{t("remoteHosts.wsl.openTerminal")}</button>}
+            </div>
+          </article>;
+        })}
+      </div>
+    )}
+  </section>;
+}
+
 export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, error, onRetry, onOpenTerminal, onAddProject }: Props) {
   const { t } = useTranslation("accounts");
+  const sshHosts = remoteHosts.filter(h => h.kind !== "wsl");
   const [editor, setEditor] = useState<RemoteHostSummary | "new">();
   const [notice, setNotice] = useState<{ text: string; tone: "error" | "success" }>({ text: "", tone: "error" });
   const [busyId, setBusyId] = useState("");
@@ -455,7 +569,7 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
         <h3>{t("remoteHosts.title")}</h3>
         <p>{t("remoteHosts.subtitle")}</p>
       </div>
-      {ready && remoteHosts.length > 0 && add}
+      {ready && sshHosts.length > 0 && add}
     </header>
     {(!ready || error) && <div className="rh-heading rh-unavailable">
       <span role="status">{error || t("remoteHosts.list.connectingDesktop")}</span>
@@ -464,13 +578,15 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
     {notice.text && <div role={notice.tone === "success" ? "status" : "alert"}
       className={notice.tone === "success" ? "rh-success" : "rh-error"}>{notice.text}</div>}
     {ready && <>
-      {remoteHosts.length === 0 ? <div className="rh-empty">
+      <WslDistrosSection remoteHosts={remoteHosts} onRemoteHostsChange={onRemoteHostsChange}
+        onOpenTerminal={onOpenTerminal} onAddProject={onAddProject} />
+      {sshHosts.length === 0 ? <div className="rh-empty">
         <span className="mcp-row-icon"><IconTerminal size={19} /></span>
         <strong>{t("remoteHosts.list.emptyTitle")}</strong>
         <span className="rh-hint">{t("remoteHosts.list.emptyHint")}</span>
         {add}
       </div> : <section className="settings-row-stack" aria-label={t("remoteHosts.list.sectionAria")}>
-        {remoteHosts.map(host => {
+        {sshHosts.map(host => {
           const connected = host.state === "connected";
           const connecting = host.state === "connecting" || host.state === "reconnecting";
           return <article key={host.id} className="mcp-row-card rh-card" aria-label={host.label}>

@@ -614,7 +614,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcut
       if (!image) return;
       e.preventDefault();
       e.stopPropagation();
-      if (tab.hostId) {
+      if (tab.hostId && !tab.wslDistro) {
         void alertDialog(tRef.current("dock.dialogs.sshPasteBody"), { title: tRef.current("dock.dialogs.sshPasteTitle") });
         return;
       }
@@ -623,9 +623,12 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcut
       reader.onerror = () => void alertDialog(tRef.current("dock.dialogs.pasteReadError"), { title: tRef.current("dock.dialogs.pasteFailedTitle") });
       reader.onload = () => {
         if (disposed || exited) return;
-        void api.saveClipboardImage(String(reader.result)).then(path => {
+        void api.saveClipboardImage(String(reader.result)).then(async path => {
           if (disposed || exited || controlOwnerRef.current === "agent") return;
-          const quoted = quotedPath(path, shell);
+          const mountRoot = tab.wslDistro && api.resolveWslAutomountRoot
+            ? (await api.resolveWslAutomountRoot(tab.wslDistro).catch(() => null)) ?? "/mnt/"
+            : "/mnt/";
+          const quoted = quotedPath(path, shell, mountRoot);
           if (!quoted) {
             void alertDialog(tRef.current("dock.dialogs.unsafePathBody"), { title: tRef.current("dock.dialogs.unsafePathTitle") });
             return;
@@ -864,7 +867,9 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcut
           : undefined;
         const startSize = { width: node.clientWidth, height: node.clientHeight };
         if (!disposed) await api.start({
-          id, channelId: tab.channelId, hostId: tab.hostId, cwd, shell, cols: term.cols, rows: term.rows, agentLaunch,
+          id, channelId: tab.channelId, hostId: tab.hostId,
+          ...(tab.wslDistro ? { wslDistro: tab.wslDistro } : {}),
+          cwd, shell, cols: term.cols, rows: term.rows, agentLaunch,
           ...(tab.persist ? { persist: true } : {}),
           ...(tab.leaseId ? { leaseId: tab.leaseId } : {}),
         });
@@ -1029,20 +1034,27 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcut
     onDragOver={e => { e.preventDefault(); e.stopPropagation(); }}
     onDrop={e => {
       e.preventDefault(); e.stopPropagation();
-      if (tab.hostId) {
+      if (tab.hostId && !tab.wslDistro) {
         void alertDialog(t("dock.dialogs.sshDropBody"), { title: t("dock.dialogs.sshDropTitle") });
         return;
       }
       if (tab.status !== "running" || tab.controlOwner === "agent") return;
       const paths = e.dataTransfer.files.length ? Array.from(e.dataTransfer.files, f => window.__HAOAGENT_TERMINAL__!.filePath(f)) : parseDraggedFilePaths(e.dataTransfer);
       if (paths.length === 0) return;
-      const quoted = paths.map(path => quotedPath(path, tab.shell));
-      if (quoted.some(s => !s)) {
-        void alertDialog(t("dock.dialogs.unsafePathBody"), { title: t("dock.dialogs.unsafePathTitle") });
-        return;
+      const applyDrop = (mountRoot: string) => {
+        const quoted = paths.map(path => quotedPath(path, tab.shell, mountRoot));
+        if (quoted.some(s => !s)) {
+          void alertDialog(t("dock.dialogs.unsafePathBody"), { title: t("dock.dialogs.unsafePathTitle") });
+          return;
+        }
+        instance.current?.term.focus();
+        instance.current?.term.paste(quoted.join(" "));
+      };
+      if (tab.wslDistro && window.__HAOAGENT_TERMINAL__?.resolveWslAutomountRoot) {
+        void window.__HAOAGENT_TERMINAL__.resolveWslAutomountRoot(tab.wslDistro).catch(() => null).then(root => applyDrop(root ?? "/mnt/"));
+      } else {
+        applyDrop("/mnt/");
       }
-      instance.current?.term.focus();
-      instance.current?.term.paste(quoted.join(" "));
     }}
     onPointerEnter={() => {
       if (terminalConfig?.focusFollowsMouse && !document.querySelector('[aria-modal="true"]')) {

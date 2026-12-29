@@ -293,7 +293,8 @@
       "key": "Key",
       "agent": "SSH Agent",
       "password": "Password",
-      "keyboard-interactive": "Interactive"
+      "keyboard-interactive": "Interactive",
+      "none": "None"
     },
     "states": {
       "disconnected": "Disconnected",
@@ -404,6 +405,21 @@
       "deleteMessage": "Deleting \"{{label}}\" will also remove its host key record. Open terminals will disconnect.",
       "deleteTitle": "Delete remote host",
       "deleteConfirm": "Delete host"
+    },
+    "wsl": {
+      "title": "Local WSL Distributions",
+      "subtitle": "Automatically discovers local Linux distros without sshd, supporting native filesystem, Git, Worktrees, and remote Agent CLIs.",
+      "refresh": "Refresh",
+      "empty": "No available WSL distributions detected.",
+      "defaultTag": "Default",
+      "version": "WSL {{version}}",
+      "running": "Running",
+      "stopped": "Stopped",
+      "unknown": "Ready",
+      "probing": "Probing CLIs…",
+      "addProject": "Create project",
+      "openTerminal": "Open terminal",
+      "noAgents": "No native Linux CLIs detected"
     }
   },
   "routing": {
