@@ -8,13 +8,18 @@ import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
 import { TelegramGatewayAdapter } from "./gateways/telegram-adapter.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
-async function waitUntil(predicate: () => boolean, timeoutMs = 6_000, intervalMs = 15): Promise<void> {
+async function waitUntil(
+  predicate: () => boolean,
+  timeoutMs = 6_000,
+  intervalMs = 15,
+  label?: () => string
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
-  throw new Error("Timed out waiting for condition");
+  throw new Error(label ? `Timed out waiting for condition: ${label()}` : "Timed out waiting for condition");
 }
 
 function registerControlledAdapter(
@@ -152,6 +157,7 @@ describe("Offer decision delivery while bot is busy", () => {
     expect(botMsgs[0].status).toBe("done");
     const steeringBlocks = (botMsgs[0].blocks ?? []).filter((b) => b.type === "steering" && b.content.includes(offer.id));
     expect(steeringBlocks).toHaveLength(1);
+    expect(steeringBlocks[0].content).not.toContain("NO_REPLY");
     expect(botMsgs[0].content).toContain("【插话响应】");
   });
 
@@ -683,5 +689,310 @@ describe("Offer decision delivery while bot is busy", () => {
     (engine as unknown as { wakeBotForOfferDecision: (o: typeof resolved2, s?: string) => void }).wakeBotForOfferDecision(resolved2, "desktop");
     await new Promise((r) => setTimeout(r, 30));
     expect(runSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("delivers multiple queued offer decisions in FIFO order strictly once", async () => {
+    const release = Promise.withResolvers<void>();
+    const receivedPrompts: string[] = [];
+    registerControlledAdapter(daemon, {
+      supportsSteer: false,
+      releaseFirstTurn: release.promise,
+      receivedPrompts,
+    });
+
+    const bot = daemon.botRegistry.createBot({
+      id: "offer-fifo-bot",
+      name: "OfferFifoBot",
+      role: "Test",
+      persona: "Test",
+      avatar: "",
+      runtimeType: "pi",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      isMaster: false,
+      extraMcpServers: [],
+      approvalPolicy: "ask-all",
+    });
+    const channelId = `ch_dm_${bot.id}`;
+    const engine = daemon.collabEngine;
+
+    await engine.handleUserMessage(channelId, {
+      content: "FIRST_HOLD_TURN",
+      attachments: [],
+      sourceGateway: "desktop",
+      mode: "normal",
+    });
+    await waitUntil(() =>
+      engine.listMessages(channelId).some((m) => m.senderType === "bot" && m.status === "streaming" && m.content.includes("First turn"))
+    );
+
+    const first = daemon.offerHub.createOffer({ channelId, botId: bot.id, kind: "human_decision", title: "First", payload: {} });
+    const second = daemon.offerHub.createOffer({ channelId, botId: bot.id, kind: "human_decision", title: "Second", payload: {} });
+    engine.decideOffer(first.id, { decision: "accept" }, "desktop");
+    engine.decideOffer(second.id, { decision: "reject", note: "nope" }, "desktop");
+
+    release.resolve();
+
+    await waitUntil(() =>
+      receivedPrompts.some((p) => p.includes(first.id)) &&
+      receivedPrompts.some((p) => p.includes(second.id)) &&
+      engine.listMessages(channelId).filter((m) => m.senderType === "bot").length === 3 &&
+      engine.listMessages(channelId).filter((m) => m.senderType === "bot").every((m) => m.status === "done")
+    );
+
+    const followUps = receivedPrompts.slice(1);
+    expect(followUps).toHaveLength(2);
+    expect(followUps[0]).toContain(first.id);
+    expect(followUps[1]).toContain(second.id);
+  });
+
+  it("does not double-deliver when post-steerTurn UI bookkeeping throws", async () => {
+    const release = Promise.withResolvers<void>();
+    const receivedPrompts: string[] = [];
+    const steeredPrompts: string[] = [];
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    registerControlledAdapter(daemon, {
+      supportsSteer: true,
+      releaseFirstTurn: release.promise,
+      receivedPrompts,
+      steeredPrompts,
+      onSteer: async () => {
+        // Complete turn shortly after steer succeeds to catch any bogus fallback enqueue.
+        setTimeout(() => release.resolve(), 10);
+      },
+    });
+
+    const bot = daemon.botRegistry.createBot({
+      id: "offer-post-steer-err",
+      name: "OfferPostSteerErr",
+      role: "Test",
+      persona: "Test",
+      avatar: "",
+      runtimeType: "pi",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      isMaster: false,
+      extraMcpServers: [],
+      approvalPolicy: "ask-all",
+    });
+    const channelId = `ch_dm_${bot.id}`;
+    const engine = daemon.collabEngine;
+
+    await engine.handleUserMessage(channelId, {
+      content: "FIRST_HOLD_TURN",
+      attachments: [],
+      sourceGateway: "desktop",
+      mode: "normal",
+    });
+    await waitUntil(() =>
+      engine.listMessages(channelId).some((m) => m.senderType === "bot" && m.status === "streaming" && m.content.includes("First turn"))
+    );
+
+    const origEmit = daemon.eventBus.emit.bind(daemon.eventBus);
+    vi.spyOn(daemon.eventBus, "emit").mockImplementation((ch, tr, ev) => {
+      if (ev.type === "message.block") {
+        throw new Error("simulated eventBus failure after steerTurn");
+      }
+      return origEmit(ch, tr, ev);
+    });
+
+    const offer = daemon.offerHub.createOffer({ channelId, botId: bot.id, kind: "human_decision", title: "Post steer", payload: {} });
+    engine.decideOffer(offer.id, { decision: "accept" }, "desktop");
+
+    await waitUntil(() =>
+      steeredPrompts.length === 1 &&
+      engine.listMessages(channelId).filter((m) => m.senderType === "bot").every((m) => m.status === "done")
+    );
+    await new Promise((r) => setTimeout(r, 60));
+
+    expect(steeredPrompts).toHaveLength(1);
+    expect(receivedPrompts.filter((p) => p.includes(offer.id))).toHaveLength(0);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("[steer] post-steer bookkeeping failed"),
+      expect.objectContaining({ channelId })
+    );
+  });
+
+  it("keeps another bot's turn completion from dropping a busy bot's queued group offer decision", async () => {
+    const releaseA = Promise.withResolvers<void>();
+    const releaseB = Promise.withResolvers<void>();
+    const receivedPrompts: string[] = [];
+
+    const adapter: AgentRuntimeAdapter = {
+      type: "pi",
+      capabilities: RUNTIME_METADATA.pi.capabilities,
+      async checkHealth(): Promise<RuntimeHealthInfo> {
+        return { type: "pi", displayName: "Per-Bot Controlled", available: true };
+      },
+      async createSession(startOpts: StartSessionOptions): Promise<RuntimeSession> {
+        return {
+          id: `pb_${startOpts.channelId}_${Math.random()}`,
+          externalSessionId: `ext_${startOpts.channelId}`,
+          async *sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
+            receivedPrompts.push(prompt);
+            yield { type: "session_ready", externalSessionId: `ext_${startOpts.channelId}` };
+            if (startOpts.botId === "grp-ind-a" && prompt.includes("HOLD_A") && !prompt.includes("ofr_")) {
+              yield { type: "text_delta", text: "A running" };
+              await releaseA.promise;
+              yield { type: "turn_complete", stopReason: "end_turn", finalText: "A done" };
+              return;
+            }
+            if (startOpts.botId === "grp-ind-b" && prompt.includes("HOLD_B") && !prompt.includes("ofr_")) {
+              yield { type: "text_delta", text: "B running" };
+              await releaseB.promise;
+              yield { type: "turn_complete", stopReason: "end_turn", finalText: "B done" };
+              return;
+            }
+            yield { type: "text_delta", text: `ok ${prompt}` };
+            yield { type: "turn_complete", stopReason: "end_turn", finalText: `ok ${prompt}` };
+          },
+          async resolveApproval(): Promise<void> {},
+          async cancelTurn(): Promise<void> {},
+          async close(): Promise<void> {},
+        };
+      },
+    };
+    daemon.runtimeManager.register(adapter);
+
+    const botA = daemon.botRegistry.createBot({ id: "grp-ind-a", name: "IndA", role: "Lead", persona: "Lead", avatar: "", runtimeType: "pi", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: true, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const botB = daemon.botRegistry.createBot({ id: "grp-ind-b", name: "IndB", role: "Helper", persona: "Helper", avatar: "", runtimeType: "pi", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const group = daemon.collabEngine.createChannel({ type: "group", name: "Ind Group", masterBotId: botA.id, memberBotIds: [botA.id, botB.id], workspaceRoot: tmpDir, maxHops: 4 });
+    const engine = daemon.collabEngine;
+
+    // Launch two independent single-bot turns in the same group.
+    await engine.handleUserMessage(group.id, { content: "HOLD_A @IndA", mentions: [botA.id], attachments: [], sourceGateway: "desktop", mode: "normal" });
+    await waitUntil(() => engine.listMessages(group.id).some((m) => m.senderBotId === botA.id && m.status === "streaming"));
+    await engine.handleUserMessage(group.id, { content: "HOLD_B @IndB", mentions: [botB.id], attachments: [], sourceGateway: "desktop", mode: "normal" });
+    await waitUntil(() => engine.listMessages(group.id).some((m) => m.senderBotId === botB.id && m.status === "streaming"));
+
+    const offerA = daemon.offerHub.createOffer({ channelId: group.id, botId: botA.id, kind: "human_decision", title: "For A", payload: {} });
+    engine.decideOffer(offerA.id, { decision: "accept" }, "desktop");
+
+    // Bot B finishes while Bot A is still busy; offerA must NOT fire yet or be dropped.
+    releaseB.resolve();
+    await waitUntil(() => engine.listMessages(group.id).some((m) => m.senderBotId === botB.id && m.status === "done"));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(receivedPrompts.filter((p) => p.includes(offerA.id))).toHaveLength(0);
+
+    // Once Bot A finishes, offerA must drain exactly once to Bot A.
+    releaseA.resolve();
+    await waitUntil(() =>
+      receivedPrompts.filter((p) => p.includes(offerA.id)).length === 1 &&
+      engine.listMessages(group.id).filter((m) => m.senderType === "bot").every((m) => m.status === "done")
+    );
+    expect(receivedPrompts.filter((p) => p.includes(offerA.id))).toHaveLength(1);
+    const followUp = engine.listMessages(group.id).find((m) => m.senderType === "bot" && m.content.includes(offerA.id));
+    expect(followUp?.senderBotId).toBe(botA.id);
+  });
+
+  it("drains queued offer decisions after channel cancellation and clears them on deleteChannel", async () => {
+    const release = Promise.withResolvers<void>();
+    const receivedPrompts: string[] = [];
+    const adapter: AgentRuntimeAdapter = {
+      type: "pi",
+      capabilities: RUNTIME_METADATA.pi.capabilities,
+      async checkHealth(): Promise<RuntimeHealthInfo> {
+        return { type: "pi", displayName: "Cancel Controlled", available: true };
+      },
+      async createSession(startOpts: StartSessionOptions): Promise<RuntimeSession> {
+        return {
+          id: `cxl_${startOpts.channelId}`,
+          externalSessionId: `ext_${startOpts.channelId}`,
+          async *sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
+            receivedPrompts.push(prompt);
+            yield { type: "session_ready", externalSessionId: `ext_${startOpts.channelId}` };
+            if (prompt.includes("FIRST_HOLD_TURN") && !prompt.includes("ofr_")) {
+              yield { type: "text_delta", text: "holding" };
+              await release.promise;
+              yield { type: "turn_complete", stopReason: "cancelled", finalText: "" };
+              return;
+            }
+            yield { type: "text_delta", text: `after-cancel ${prompt}` };
+            yield { type: "turn_complete", stopReason: "end_turn", finalText: `after-cancel ${prompt}` };
+          },
+          async resolveApproval(): Promise<void> {},
+          async cancelTurn(): Promise<void> {
+            release.resolve();
+          },
+          async close(): Promise<void> {},
+        };
+      },
+    };
+    daemon.runtimeManager.register(adapter);
+
+    const bot = daemon.botRegistry.createBot({ id: "offer-cancel-bot", name: "OfferCancelBot", role: "Test", persona: "Test", avatar: "", runtimeType: "pi", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const channelId = `ch_dm_${bot.id}`;
+    const engine = daemon.collabEngine;
+
+    await engine.handleUserMessage(channelId, { content: "FIRST_HOLD_TURN", attachments: [], sourceGateway: "desktop", mode: "normal" });
+    await waitUntil(() => engine.listMessages(channelId).some((m) => m.senderType === "bot" && m.status === "streaming"));
+
+    const offer = daemon.offerHub.createOffer({ channelId, botId: bot.id, kind: "human_decision", title: "After cancel", payload: {} });
+    engine.decideOffer(offer.id, { decision: "accept" }, "desktop");
+
+    await engine.cancelChannel(channelId);
+
+    await waitUntil(
+      () =>
+        receivedPrompts.filter((p) => p.includes(offer.id)).length === 1 &&
+        engine.listMessages(channelId).filter((m) => m.senderType === "bot").every((m) => m.status !== "streaming"),
+      6_000,
+      15,
+      () =>
+        JSON.stringify({
+          prompts: receivedPrompts,
+          msgs: engine.listMessages(channelId).map((m) => ({ sender: m.senderType, status: m.status, content: m.content.slice(0, 80) })),
+        })
+    );
+    expect(receivedPrompts.filter((p) => p.includes(offer.id))).toHaveLength(1);
+    const botMsgs = engine.listMessages(channelId).filter((m) => m.senderType === "bot");
+    expect(botMsgs.some((m) => m.status === "cancelled")).toBe(true);
+    expect(botMsgs.some((m) => m.status === "done" && m.content.includes(offer.id))).toBe(true);
+
+    // Deleting a channel with a queued offer decision must clear pending state so hasActiveWork() resets.
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const tempChannel = engine.createChannel({ type: "dm", name: "Temp", masterBotId: bot.id, memberBotIds: [bot.id], workspaceRoot: tmpDir, maxHops: 2 });
+    const offer2 = daemon.offerHub.createOffer({ channelId: tempChannel.id, botId: bot.id, kind: "human_decision", title: "Dropped on delete", payload: {} });
+    const resolved2 = daemon.offerHub.resolveOffer(offer2.id, { status: "accepted", decisionNote: "ok", result: {} });
+    const internal = engine as unknown as {
+      pendingOfferDecisions: Map<string, Array<{ offer: typeof resolved2; channelId: string; botId: string; prompt: string; traceId: string; source: "desktop" }>>;
+      activeOfferDecisionIds: Set<string>;
+    };
+    internal.pendingOfferDecisions.set(tempChannel.id, [{ offer: resolved2, channelId: tempChannel.id, botId: bot.id, prompt: "p", traceId: "trc_del", source: "desktop" }]);
+    internal.activeOfferDecisionIds.add(offer2.id);
+    expect(engine.hasActiveWork()).toBe(true);
+    expect(engine.deleteChannel(tempChannel.id)).toBe(true);
+    expect(internal.pendingOfferDecisions.has(tempChannel.id)).toBe(false);
+    expect(internal.activeOfferDecisionIds.has(offer2.id)).toBe(false);
+    expect(engine.hasActiveWork()).toBe(false);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining("[offer] dropping queued offer decisions (channel deleted)"),
+      expect.objectContaining({ channelId: tempChannel.id, count: 1 })
+    );
+  });
+
+  it("drains offer decisions queued during waitingForInitialization once releaseInitialization runs", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "offer-init-bot", name: "OfferInitBot", role: "Test", persona: "Test", avatar: "", runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const channelId = `ch_dm_${bot.id}`;
+    const engine = daemon.collabEngine;
+    const runSpy = vi.spyOn(engine, "runBotTurn");
+    const initWaitSpy = vi.spyOn(
+      engine as unknown as { waitingForInitialization: (id: string) => boolean },
+      "waitingForInitialization"
+    ).mockReturnValue(true);
+
+    const offer = daemon.offerHub.createOffer({ channelId, botId: bot.id, kind: "human_decision", title: "Wait init", payload: {} });
+    engine.decideOffer(offer.id, { decision: "accept" }, "desktop");
+
+    await new Promise((r) => setTimeout(r, 30));
+    expect(runSpy).not.toHaveBeenCalled();
+
+    initWaitSpy.mockReturnValue(false);
+    engine.releaseInitialization(tmpDir);
+
+    await waitUntil(() => runSpy.mock.calls.length === 1);
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(runSpy.mock.calls[0][0].prompt).toContain(offer.id);
   });
 });

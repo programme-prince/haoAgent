@@ -789,6 +789,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly activeOfferDecisionIds = new Set<string>();
   private readonly deliveredOfferDecisionIds = new Set<string>();
   private readonly inFlightOfferDrainChannels = new Set<string>();
+  private readonly pendingDrainAfterCancel = new Set<string>();
   private readonly steeringQueueChannels = new Map<string, number>();
   private readonly channelIdleWaiters = new Map<string, Set<() => void>>();
   private readonly activeTurnSteerHandlers = new Map<
@@ -2030,12 +2031,25 @@ export class CollabEngine implements HubBackendBridge {
     return Number(result.changes) > 0;
   }
 
+  private clearPendingOfferDecisions(channelId: string, reason: string): void {
+    const queue = this.pendingOfferDecisions.get(channelId);
+    if (!queue || queue.length === 0) return;
+    for (const item of queue) this.activeOfferDecisionIds.delete(item.offer.id);
+    this.pendingOfferDecisions.delete(channelId);
+    console.warn(`[offer] dropping queued offer decisions (${reason})`, {
+      channelId,
+      count: queue.length,
+    });
+  }
+
   deleteChannel(channelId: string): boolean {
     if (this.projectRuns.protectsChannel(channelId)) throw new CodedError("collab.finishProjectActionFirst", undefined, 409);
     if (this.isSessionBusy(channelId)) void this.cancelChannel(channelId, { drainQueue: false });
     const children = this.db.prepare("SELECT id FROM channels WHERE parent_session_id = ?").all(channelId) as { id: string }[];
     const deleted = this.db.prepare("DELETE FROM channels WHERE id = ? RETURNING parent_session_id").get(channelId);
     if (!deleted) return false;
+    this.pendingDrainAfterCancel.delete(channelId);
+    this.clearPendingOfferDecisions(channelId, "channel deleted");
     this.conversationSearch.removeChannel(channelId);
     if (typeof deleted.parent_session_id === "string") {
       this.publishTaskChannels(deleted.parent_session_id);
@@ -3040,7 +3054,11 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   releaseInitialization(cwd: string) {
-    for (const id of this.channelQueues.keys()) {
+    const candidateIds = new Set([
+      ...this.channelQueues.keys(),
+      ...this.pendingOfferDecisions.keys(),
+    ]);
+    for (const id of candidateIds) {
       const channel = this.getChannel(id);
       if (!channel || path.relative(cwd, channel.workspaceRoot)) continue;
       this.db.prepare("DELETE FROM initialization_queues WHERE channel_id=?").run(id);
@@ -3209,6 +3227,7 @@ export class CollabEngine implements HubBackendBridge {
           await this.cancelChannel(channelId, { drainQueue: false });
           const becameIdle = await this.waitForChannelIdle(channelId, 8_000);
           if (!becameIdle) {
+            this.pendingDrainAfterCancel.add(channelId);
             throw new CodedError("collab.turnStillStopping", undefined, 409);
           }
         }
@@ -3422,7 +3441,8 @@ export class CollabEngine implements HubBackendBridge {
         this.activeGroupReplies.delete(channel.id);
         this.notifyChannelIdleIfReady(channel.id);
         this.eventBus.emit(channel.id, userMessage.traceId, { type: "session.busy", busy: this.isSessionBusy(channel.id) });
-        if (!signal.aborted && !this.deliveryStopped) this.drainChannelQueue(channel.id);
+        const drainAfterCancel = !this.isSessionBusy(channel.id) && this.pendingDrainAfterCancel.delete(channel.id);
+        if ((!signal.aborted || drainAfterCancel) && !this.deliveryStopped) this.drainChannelQueue(channel.id);
         this.scheduleDispatchCallbacks(channel.id);
       }
     }
@@ -3452,9 +3472,15 @@ export class CollabEngine implements HubBackendBridge {
       }
     }
     // 手动停止后，排队中的消息仍应继续执行；steer 内部取消则交由调用方接管顺序
-    if (options?.drainQueue !== false && (turns.length > 0 || groupReplies)) {
+    if (options?.drainQueue === false) {
+      this.pendingDrainAfterCancel.delete(channelId);
+    } else if (turns.length > 0 || groupReplies) {
+      this.pendingDrainAfterCancel.add(channelId);
       const becameIdle = await this.waitForChannelIdle(channelId, 5_000);
-      if (becameIdle) this.drainChannelQueue(channelId);
+      if (becameIdle) {
+        this.pendingDrainAfterCancel.delete(channelId);
+        this.drainChannelQueue(channelId);
+      }
     }
     return { cancelled: Math.max(cancelled, turns.length, groupReplies ? 1 : 0) };
   }
@@ -3835,17 +3861,26 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
-  private buildOfferDecisionPrompt(offer: OfferRecord): string {
+  private buildOfferDecisionPrompt(offer: OfferRecord, options?: { steered?: boolean }): string {
     const isOfferEn = this.currentAgentLanguage() === "en-US";
+    const statusTextEn = offer.status === "accepted" ? "confirmed and executed" : "declined";
+    const statusTextZh = offer.status === "accepted" ? "确认执行" : "拒绝";
+    const tail = options?.steered
+      ? isOfferEn
+        ? `Take this decision into account as you continue the current reply.`
+        : `请结合该结果继续当前回复。`
+      : isOfferEn
+        ? `Follow up as needed. If no user-facing message is necessary, reply only ${NO_REPLY_TOKEN}.`
+        : `请按需跟进后续步骤；如果只需知晓、无需重复打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
     return isOfferEn
-      ? `[Offer card decision] Proposal "${offer.title}" (${offer.kind}, ${offer.id}) was ${offer.status === "accepted" ? "confirmed and executed" : "declined"} by the user.\n` +
+      ? `[Offer card decision] Proposal "${offer.title}" (${offer.kind}, ${offer.id}) was ${statusTextEn} by the user.\n` +
         (offer.decisionNote ? `User note: ${offer.decisionNote}\n` : "") +
         (Object.keys(offer.result).length > 0 ? `Result: ${JSON.stringify(offer.result)}\n` : "") +
-        `Follow up as needed. If no user-facing message is necessary, reply only ${NO_REPLY_TOKEN}.`
-      : `[确认卡片处理结果] 提议「${offer.title}」(${offer.kind}, ${offer.id}) 已被用户「${offer.status === "accepted" ? "确认执行" : "拒绝"}」。\n` +
+        tail
+      : `[确认卡片处理结果] 提议「${offer.title}」(${offer.kind}, ${offer.id}) 已被用户「${statusTextZh}」。\n` +
         (offer.decisionNote ? `用户备注：${offer.decisionNote}\n` : "") +
         (Object.keys(offer.result).length > 0 ? `执行结果：${JSON.stringify(offer.result)}\n` : "") +
-        `请按需跟进后续步骤；如果只需知晓、无需重复打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
+        tail;
   }
 
   private markOfferDecisionDelivered(offerId: string): void {
@@ -3878,12 +3913,7 @@ export class CollabEngine implements HubBackendBridge {
     if (this.inFlightOfferDrainChannels.has(channelId)) return true;
     const channel = this.getChannel(channelId);
     if (!channel) {
-      for (const item of queue) this.activeOfferDecisionIds.delete(item.offer.id);
-      this.pendingOfferDecisions.delete(channelId);
-      console.warn("[offer] dropping queued offer decisions because channel no longer exists", {
-        channelId,
-        count: queue.length,
-      });
+      this.clearPendingOfferDecisions(channelId, "channel no longer exists");
       return false;
     }
     if (channel.type === "group") {
@@ -4004,7 +4034,15 @@ export class CollabEngine implements HubBackendBridge {
     }
     const channel = this.getChannel(offer.channelId);
     const bot = this.botRegistry.getBot(offer.botId);
-    if (!channel || !bot || !bot.enabled) return;
+    if (!channel || !bot || !bot.enabled) {
+      console.warn("[offer] skipping offer decision wake because channel or bot is unavailable", {
+        offerId: offer.id,
+        channelId: offer.channelId,
+        botId: offer.botId,
+        source,
+      });
+      return;
+    }
 
     const entry: PendingOfferDecision = {
       offer,
@@ -4036,7 +4074,7 @@ export class CollabEngine implements HubBackendBridge {
     if (nativeSteer && nativeSteer.botId === bot.id) {
       void nativeSteer
         .steer({
-          content: entry.prompt,
+          content: this.buildOfferDecisionPrompt(offer, { steered: true }),
           attachments: [],
           sourceGateway: "api",
           mode: "steer",
@@ -4089,7 +4127,8 @@ export class CollabEngine implements HubBackendBridge {
       this.notifyChannelIdleIfReady(channel.id);
       this.botRegistry.setBusy(params.botId, [...this.activeTurns.values()].some((turn) => turn.botId === params.botId));
       this.emitTurnState(channel.id, params.botId, params.traceId, false);
-      if (!this.deliveryStopped && !controller.signal.aborted && (channel.type === "group" || !this.isSessionBusy(channel.id))) {
+      const drainAfterCancel = !this.isSessionBusy(channel.id) && this.pendingDrainAfterCancel.delete(channel.id);
+      if (!this.deliveryStopped && (!controller.signal.aborted || drainAfterCancel) && (channel.type === "group" || !this.isSessionBusy(channel.id))) {
         this.drainChannelQueue(channel.id);
       }
       // The receipt handler schedules the next wake after a successful delivery.
@@ -5150,16 +5189,27 @@ export class CollabEngine implements HubBackendBridge {
                     : {}),
                   createdAt: new Date().toISOString(),
                 };
-                blocks.push(steeringBlock);
-                syncLiveSnapshot("force");
-                this.eventBus.emit(params.channel.id, params.traceId, {
-                  type: "message.block",
-                  messageId: botMessage.id,
-                  botId: bot.id,
-                  block: steeringBlock,
-                });
-                setLiveActivityPhase("thinking", "已收到插话，等待下一步响应");
-                scheduleStallWatchdog();
+                // Once session.steerTurn() resolves, the runtime has already accepted the input.
+                // Never throw post-steer UI/bookkeeping errors back to callers (would trigger double delivery).
+                try {
+                  blocks.push(steeringBlock);
+                  syncLiveSnapshot("force");
+                  this.eventBus.emit(params.channel.id, params.traceId, {
+                    type: "message.block",
+                    messageId: botMessage.id,
+                    botId: bot.id,
+                    block: steeringBlock,
+                  });
+                  setLiveActivityPhase("thinking", "已收到插话，等待下一步响应");
+                  scheduleStallWatchdog();
+                } catch (postSteerError) {
+                  console.warn("[steer] post-steer bookkeeping failed after runtime accepted input", {
+                    channelId: params.channel.id,
+                    botId: bot.id,
+                    traceId: params.traceId,
+                    error: postSteerError,
+                  });
+                }
                 return {
                   steeringBlock,
                   botMessageId: botMessage.id,
@@ -8708,6 +8758,10 @@ export class CollabEngine implements HubBackendBridge {
       await this.waitForChannelIdle(channelId, 5000);
     }));
     // Force-settle any turns that missed the shutdown deadline so SQLite never retains stale streaming rows.
+    this.pendingDrainAfterCancel.clear();
+    for (const channelId of [...this.pendingOfferDecisions.keys()]) {
+      this.clearPendingOfferDecisions(channelId, "service stopping");
+    }
     this.conversationSearch.stop();
     this.toolOutputStore.dispose();
     this.liveStreamingMessages.clear();
