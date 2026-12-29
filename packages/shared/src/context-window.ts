@@ -35,8 +35,14 @@ function unwrapModelTuple(raw?: string): string {
   return trimmed;
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
+  return value.slice(0, end);
+}
+
 function extractModelSegment(unwrapped: string): string {
-  const normalized = unwrapped.replace(/\/+$/, "");
+  const normalized = stripTrailingSlashes(unwrapped);
   const slashIdx = normalized.lastIndexOf("/");
   return slashIdx >= 0 ? normalized.slice(slashIdx + 1).trim() : normalized;
 }
@@ -90,7 +96,7 @@ function shouldOverrideDefaultWindow(
   const explicit = inferExplicitContextWindow(modelId, modelLabel);
   if (explicit !== null) return explicit === ONE_MILLION_CONTEXT_WINDOW;
 
-  const normalizedUnwrapped = unwrapped.replace(/\/+$/, "");
+  const normalizedUnwrapped = stripTrailingSlashes(unwrapped);
   const segment = extractModelSegment(normalizedUnwrapped);
   const modelKey = `${segment} ${label}`.toLowerCase();
   return isDeepSeek1MModel(normalizedUnwrapped, modelKey);
@@ -109,7 +115,7 @@ export function inferModelContextWindow(modelId?: string, modelLabel?: string): 
   const explicit = inferExplicitContextWindow(modelId, modelLabel);
   if (explicit !== null) return explicit;
 
-  const normalizedUnwrapped = unwrapped.replace(/\/+$/, "");
+  const normalizedUnwrapped = stripTrailingSlashes(unwrapped);
   const segment = extractModelSegment(normalizedUnwrapped);
   const modelKey = `${segment} ${label}`.toLowerCase();
 
