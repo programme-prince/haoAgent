@@ -39,7 +39,7 @@ describe("git-workspace actions, stats, compare, and log", () => {
   });
 
   afterEach(() => {
-    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
   });
 
   it("computes per-file and total numstat for modified and untracked files", async () => {

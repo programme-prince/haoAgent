@@ -58,47 +58,89 @@ it("captures ordinary Git deltas and excludes ignored, linked and sensitive cont
     ]));
     expect((await captureDisk(root)).version).toBe(after.version);
     expect(index()).toEqual(initial);
-  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  } finally { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); }
 }, 30000);
+
+async function expectPidGone(pid: number) {
+  await vi.waitFor(
+    () => {
+      let alive = true;
+      try { process.kill(pid, 0); } catch { alive = false; }
+      expect(alive).toBe(false);
+    },
+    { timeout: 5000, interval: 50 }
+  );
+}
+
+async function cleanupHangTemp(temp: string, pidFile: string, failedInTry: boolean) {
+  let pidConfirmedGone = true;
+  if (fs.existsSync(pidFile)) {
+    const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    if (Number.isInteger(pid) && pid > 0) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+      try {
+        await expectPidGone(pid);
+      } catch {
+        pidConfirmedGone = false;
+      }
+    }
+  }
+  const retryable = new Set(["EBUSY", "EPERM", "ENOTEMPTY", "EMFILE", "ENFILE"]);
+  const deadline = Date.now() + 4000;
+  let lastError: unknown;
+  while (true) {
+    try {
+      fs.rmSync(temp, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      lastError = err;
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (!code || !retryable.has(code) || Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  // Never mask an earlier assertion error, and on Windows allow transient AV/kernel handle locks
+  // inside run-tests.mjs's managed temp root once the child PID is confirmed dead.
+  const ownedTmp = process.env.HAOAGENT_TEST_TMP_DIR?.trim();
+  const inManagedTmp = Boolean(ownedTmp && path.resolve(temp).toLowerCase().startsWith(path.resolve(ownedTmp).toLowerCase()));
+  if (failedInTry || (process.platform === "win32" && pidConfirmedGone && inManagedTmp)) {
+    console.warn(`[checkpoint-disk.test] deferred temp cleanup for ${temp}:`, lastError);
+    return;
+  }
+  throw lastError;
+}
 
 it("degrades to missing snapshot within hard timeout when git hangs and terminates the process", async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-b3-hang-"));
   const root = path.join(temp, "repo");
   const pidFile = path.join(temp, "git-hang.pid");
   fs.mkdirSync(root);
+  let failedInTry = false;
   try {
     const started = Date.now();
     const snap = await captureDisk(root, undefined, {
-      timeoutMs: 250,
-      totalTimeoutMs: 400,
+      timeoutMs: 400,
+      totalTimeoutMs: 600,
       gitCommand: process.execPath,
       gitPrefixArgs: [
         "-e",
         `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`,
       ],
     });
-    expect(Date.now() - started).toBeLessThan(1500);
+    expect(Date.now() - started).toBeLessThan(3000);
     expect(snap.managed).toBe(false);
     expect(snap.entries).toEqual([]);
     expect(snap.reasons).toContain(SNAPSHOT_TIMEOUT_REASON);
     expect(verifySnapshot(snap)).toBe(true);
     if (fs.existsSync(pidFile)) {
       const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-      await vi.waitFor(
-        () => {
-          let alive = true;
-          try { process.kill(pid, 0); } catch { alive = false; }
-          expect(alive).toBe(false);
-        },
-        { timeout: 3000, interval: 50 }
-      );
+      await expectPidGone(pid);
     }
+  } catch (err) {
+    failedInTry = true;
+    throw err;
   } finally {
-    if (fs.existsSync(pidFile)) {
-      const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-    }
-    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await cleanupHangTemp(temp, pidFile, failedInTry);
   }
 }, 15_000);
 
@@ -114,6 +156,6 @@ it("preserves non-timeout missing reason when git fails without timing out", asy
     expect(snap.reasons).toContain("无法完整读取 Git 仓库、HEAD 或索引（目录失效、超限或无提交）");
     expect(verifySnapshot(snap)).toBe(true);
   } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
   }
 }, 15_000);

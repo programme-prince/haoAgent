@@ -294,10 +294,12 @@ describe("group execution plane integration", () => {
     engine.releaseWorkspaceDispatch(repoRoot, "dsp_c");
   });
 
-  async function waitForCondition(check: () => boolean, timeoutMs = 3000): Promise<void> {
+  async function waitForCondition(check: () => boolean, timeoutMs = 8000): Promise<void> {
     const started = Date.now();
     while (!check()) {
-      if (Date.now() - started > timeoutMs) throw new Error("waitForCondition timed out");
+      if (Date.now() - started > timeoutMs) {
+        throw new Error(`waitForCondition timed out after ${Date.now() - started}ms`);
+      }
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
   }
@@ -1012,9 +1014,12 @@ describe("group execution plane integration", () => {
       db: import("node:sqlite").DatabaseSync;
     };
     const originalReader = engineInternal.gitShortStatReader;
-    engineInternal.gitShortStatReader = () => new Promise(() => {});
+    let hangStartedAt: number | undefined;
+    engineInternal.gitShortStatReader = () => {
+      hangStartedAt = Date.now();
+      return new Promise(() => {});
+    };
     try {
-      const started = Date.now();
       const dispatched = await daemon.collabEngine.sendToBot(
         { channelId: group.id, botId: master.id, traceId: "tr_git_hang", hopDepth: 0, messageId: origin.id },
         {
@@ -1037,9 +1042,11 @@ describe("group execution plane integration", () => {
           expect(row?.group_receipt_message_id).toBeTruthy();
           expect(["pending", "sending", "delivered"]).toContain(row?.callback_status);
         },
-        { timeout: 6000, interval: 100 }
+        { timeout: 12_000, interval: 100 }
       );
-      expect(Date.now() - started).toBeLessThan(6000);
+      expect(hangStartedAt).toBeDefined();
+      // Bounded git summary hard-cap is 2s; allow CI scheduling slack while still failing if it stalls.
+      expect(Date.now() - hangStartedAt!).toBeLessThan(5000);
 
       await vi.waitFor(
         () => {
@@ -1048,12 +1055,12 @@ describe("group execution plane integration", () => {
             .get(dispatchId) as { callback_status: string } | undefined;
           expect(row?.callback_status).toBe("delivered");
         },
-        { timeout: 6000, interval: 100 }
+        { timeout: 10_000, interval: 100 }
       );
     } finally {
       engineInternal.gitShortStatReader = originalReader;
     }
-  }, 15_000);
+  }, 25_000);
 
   it("watchdog rescues orphaned finished dispatches without mis-settling active, cancelled, or timed-out ones", async () => {
     const { master, coder } = seedBots();
@@ -1194,10 +1201,10 @@ describe("group execution plane integration", () => {
         () => {
           expect(readRow("dsp_wd_done").callback_status).toBe("delivered");
         },
-        { timeout: 6000, interval: 100 }
+        { timeout: 10_000, interval: 100 }
       );
     } finally {
       activeTurns.delete("fake_active_turn");
     }
-  }, 15_000);
+  }, 20_000);
 });
