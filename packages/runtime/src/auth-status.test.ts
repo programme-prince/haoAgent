@@ -14,6 +14,7 @@ import {
   probeClaudeAuthStatus,
   probeCodexAuthStatus,
   probeOpenCodeAuthStatus,
+  probePiAuthStatus,
   readOpenCodeLocalAuthEntries,
 } from "./auth-status.js";
 
@@ -572,5 +573,100 @@ requires_openai_auth = true
     expect(r2).toEqual({ authStatus: "unknown" });
     expect(fs.readFileSync(countFile, "utf8")).toBe("1");
     clearAntigravityAuthProbeCache();
+  });
+
+  describe("probePiAuthStatus", () => {
+    function makePiDir(): { home: string; piDir: string } {
+      const home = makeTempHome();
+      const piDir = path.join(home, "pi-agent");
+      fs.mkdirSync(piDir, { recursive: true });
+      return { home, piDir };
+    }
+
+    it("returns unknown when no auth.json, env key, or local models exist", () => {
+      const { home, piDir } = makePiDir();
+      const res = probePiAuthStatus(home, { PI_CODING_AGENT_DIR: piDir });
+      expect(res).toEqual({ authStatus: "unknown" });
+    });
+
+    it("detects auth.json provider keys and keeps existing label/detail behavior", () => {
+      const { home, piDir } = makePiDir();
+      fs.writeFileSync(
+        path.join(piDir, "auth.json"),
+        JSON.stringify({ deepseek: { type: "api", key: "secret-auth-json-value" } })
+      );
+      const res = probePiAuthStatus(home, { PI_CODING_AGENT_DIR: piDir });
+      expect(res).toEqual({
+        authStatus: "configured",
+        authLabel: "已配置凭证",
+        authLabelCode: "runtime.auth.credentialsConfigured",
+        authDetail: "已配置供应商凭证：deepseek",
+        authDetailCode: "runtime.auth.detail.providersConfigured",
+        authDetailParams: { preview: "deepseek" },
+      });
+      expect(JSON.stringify(res)).not.toContain("secret-auth-json-value");
+    });
+
+    it("detects env key candidates shared with the AI accounts panel without leaking values", () => {
+      const { home, piDir } = makePiDir();
+      const res = probePiAuthStatus(home, {
+        PI_CODING_AGENT_DIR: piDir,
+        ANTHROPIC_AUTH_TOKEN: "secret-token-value",
+        DEEPSEEK_API_KEY: "secret-deepseek-value",
+      });
+      expect(res).toEqual({
+        authStatus: "configured",
+        authLabel: "API Key",
+        authLabelCode: "runtime.auth.apiKey",
+        authDetail: "已检测到环境变量 API Key：ANTHROPIC_AUTH_TOKEN、DEEPSEEK_API_KEY",
+        authDetailCode: "runtime.auth.detail.envApiKeyNames",
+        authDetailParams: { preview: "ANTHROPIC_AUTH_TOKEN、DEEPSEEK_API_KEY" },
+      });
+      const serialized = JSON.stringify(res);
+      expect(serialized).not.toContain("secret-token-value");
+      expect(serialized).not.toContain("secret-deepseek-value");
+    });
+
+    it("truncates more than three env key matches in detail", () => {
+      const { home, piDir } = makePiDir();
+      const res = probePiAuthStatus(home, {
+        PI_CODING_AGENT_DIR: piDir,
+        ANTHROPIC_API_KEY: "k1",
+        ANTHROPIC_AUTH_TOKEN: "k2",
+        OPENAI_API_KEY: "k3",
+        GEMINI_API_KEY: "k4",
+        DEEPSEEK_API_KEY: "k5",
+      });
+      expect(res.authStatus).toBe("configured");
+      expect(res.authDetailCode).toBe("runtime.auth.detail.envApiKeyNamesMore");
+      expect(res.authDetailParams).toEqual({
+        preview: "ANTHROPIC_API_KEY、ANTHROPIC_AUTH_TOKEN、OPENAI_API_KEY",
+        count: 5,
+      });
+      expect(res.authDetail).toBe(
+        "已检测到环境变量 API Key：ANTHROPIC_API_KEY、ANTHROPIC_AUTH_TOKEN、OPENAI_API_KEY 等 5 项"
+      );
+    });
+
+    it("treats local models configuration alone as configured, matching the AI accounts panel", () => {
+      const { home, piDir } = makePiDir();
+      fs.writeFileSync(
+        path.join(piDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            demo: { name: "Demo", models: [{ id: "demo-1", type: "chat" }] },
+          },
+        })
+      );
+      const res = probePiAuthStatus(home, { PI_CODING_AGENT_DIR: piDir });
+      expect(res).toEqual({
+        authStatus: "configured",
+        authLabel: "已配置凭证",
+        authLabelCode: "runtime.auth.credentialsConfigured",
+        authDetail: "已配置本地模型：demo",
+        authDetailCode: "runtime.auth.detail.piModelsConfigured",
+        authDetailParams: { preview: "demo" },
+      });
+    });
   });
 });

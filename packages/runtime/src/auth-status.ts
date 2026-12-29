@@ -2,8 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { resolveAgentHome } from "@haoagent/shared";
 import { execCli } from "./shared/process.js";
+import { readPiLocalAccountSummary } from "./adapters/pi-models.js";
 import type { RuntimeAuthStatus } from "@haoagent/shared";
 
 export interface RuntimeAuthProbeResult {
@@ -54,6 +54,9 @@ export const AuthDetailCodes = {
   configuredPreview: "runtime.auth.detail.configuredPreview",
   configuredPreviewMore: "runtime.auth.detail.configuredPreviewMore",
   envApiKey: "runtime.auth.detail.envApiKey",
+  envApiKeyNames: "runtime.auth.detail.envApiKeyNames",
+  envApiKeyNamesMore: "runtime.auth.detail.envApiKeyNamesMore",
+  piModelsConfigured: "runtime.auth.detail.piModelsConfigured",
   noCredentials: "runtime.auth.detail.noCredentials",
   openCodeFreeOnly: "runtime.auth.detail.openCodeFreeOnly",
   withBuiltInFreeModels: "runtime.auth.detail.withBuiltInFreeModels",
@@ -1084,7 +1087,8 @@ export function probePiAuthStatus(
   homeDir = os.homedir(),
   env: NodeJS.ProcessEnv = process.env
 ): RuntimeAuthProbeResult {
-  const keys = readJsonObjectKeys(path.join(resolveAgentHome("pi", { env, home: homeDir }), "auth.json"));
+  const summary = readPiLocalAccountSummary({ homeDir, env });
+  const keys = summary.authProviders;
   if (keys.length > 0) {
     const preview = keys.slice(0, 3).join("、");
     const hasMore = keys.length > 3;
@@ -1101,13 +1105,34 @@ export function probePiAuthStatus(
         : { preview },
     };
   }
-  if (env.ANTHROPIC_API_KEY?.trim() || env.OPENAI_API_KEY?.trim() || env.GEMINI_API_KEY?.trim()) {
+  if (summary.envApiKeys.length > 0) {
+    const envPreview = summary.envApiKeys.slice(0, 3).join("、");
+    const envCount = summary.envApiKeys.length;
+    const hasMoreEnv = envCount > 3;
     return {
       authStatus: "configured",
       authLabel: "API Key",
       authLabelCode: AuthLabelCodes.apiKey,
-      authDetail: "已检测到环境变量 API Key",
-      authDetailCode: AuthDetailCodes.envApiKey,
+      authDetail: hasMoreEnv
+        ? `已检测到环境变量 API Key：${envPreview} 等 ${envCount} 项`
+        : `已检测到环境变量 API Key：${envPreview}`,
+      authDetailCode: hasMoreEnv
+        ? AuthDetailCodes.envApiKeyNamesMore
+        : AuthDetailCodes.envApiKeyNames,
+      authDetailParams: hasMoreEnv
+        ? { preview: envPreview, count: envCount }
+        : { preview: envPreview },
+    };
+  }
+  if (summary.modelCount > 0) {
+    const catalogPreview = summary.catalogProviders.slice(0, 3).join("、");
+    return {
+      authStatus: "configured",
+      authLabel: "已配置凭证",
+      authLabelCode: AuthLabelCodes.credentialsConfigured,
+      authDetail: `已配置本地模型：${catalogPreview}`,
+      authDetailCode: AuthDetailCodes.piModelsConfigured,
+      authDetailParams: { preview: catalogPreview },
     };
   }
   return { authStatus: "unknown" };
