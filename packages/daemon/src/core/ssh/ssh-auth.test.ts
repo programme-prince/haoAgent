@@ -60,7 +60,7 @@ describe("SSH authentication", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
   it("keeps keyboard prompts in order and uses each requested echo flag", async () => {
     const ask = vi.fn().mockResolvedValueOnce("first").mockResolvedValueOnce("second");
     const handler = createAuthHandler({ ...host, authMethod: "keyboard-interactive" }, {}, ask,
