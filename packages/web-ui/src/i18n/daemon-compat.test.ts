@@ -59,6 +59,9 @@ describe("daemon compat localization", () => {
     expect(localizeAuthDetail("已配置供应商凭证：DeepSeek、OpenAI 等 4 项")).toBe(
       "已配置供应商凭证：DeepSeek、OpenAI 等 4 项"
     );
+    expect(
+      localizeAuthDetail("自定义接口（magpie · http://127.0.0.1:3425/v1 · deepseek/deepseek-flash）")
+    ).toBe("自定义接口（magpie · http://127.0.0.1:3425/v1 · deepseek/deepseek-flash）");
     await i18n.changeLanguage("en-US");
     expect(localizeAuthLabel("已登录（me@example.com）")).toBe("Signed in (me@example.com)");
     expect(localizeAuthLabel("自定义接口")).toBe("Custom API");
@@ -68,6 +71,12 @@ describe("daemon compat localization", () => {
     );
     expect(localizeAuthDetail("已配置供应商凭证：DeepSeek、OpenAI 等 4 项")).toBe(
       "Configured provider credentials: DeepSeek, OpenAI (+4 total)"
+    );
+    expect(
+      localizeAuthDetail("自定义接口（magpie · http://127.0.0.1:3425/v1 · deepseek/deepseek-flash）")
+    ).toBe("Custom API (magpie · http://127.0.0.1:3425/v1 · deepseek/deepseek-flash)");
+    expect(localizeAuthDetail("自定义接口（magpie · http://127.0.0.1:3425/v1）")).toBe(
+      "Custom API (magpie · http://127.0.0.1:3425/v1)"
     );
   });
 

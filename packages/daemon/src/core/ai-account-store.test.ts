@@ -372,4 +372,109 @@ describe("AiAccountStore (read-only mode)", () => {
     const refreshed = await store.refreshQuota("pi", { force: true });
     expect(refreshed.providers.find((p) => p.provider === "pi")?.systemDefaultStatus?.quota).toBeUndefined();
   });
+
+  it("reconciles Pi models.json custom provider with Magpie routing without leaking api keys", async () => {
+    const magpieDir = path.join(homeDir, ".config", "magpie");
+    fs.mkdirSync(magpieDir, { recursive: true });
+    fs.writeFileSync(path.join(magpieDir, "gateway.json"), '{"addr":"127.0.0.1:3425"}');
+    fs.writeFileSync(
+      path.join(magpieDir, "providers.json"),
+      JSON.stringify({
+        providers: [{ id: "deepseek" }],
+        groups: [],
+      })
+    );
+    const piDir = path.join(homeDir, ".pi", "agent");
+    fs.mkdirSync(piDir, { recursive: true });
+    const piSecret = "{{SECRET_mvl4kq2x}}";
+    fs.writeFileSync(
+      path.join(piDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "magpie", defaultModel: "deepseek/deepseek-flash" })
+    );
+    fs.writeFileSync(path.join(piDir, "auth.json"), "{}");
+    fs.writeFileSync(
+      path.join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          magpie: {
+            api: "openai-completions",
+            apiKey: piSecret,
+            baseUrl: "http://127.0.0.1:3425/v1",
+            models: [{ id: "deepseek/deepseek-flash", name: "DeepSeek via Magpie" }],
+          },
+        },
+      })
+    );
+
+    const store = new AiAccountStore({
+      dataDir,
+      homeDir,
+      env: { ANTHROPIC_AUTH_TOKEN: "secret-token-value" },
+    });
+    const snap = await store.getSnapshot();
+    const pi = snap.providers.find((p) => p.provider === "pi")!;
+    expect(pi.effectiveSource).toBe("magpie");
+    expect(pi.systemDefaultConnection).toMatchObject({
+      endpointOrigin: "http://127.0.0.1:3425",
+      model: "deepseek/deepseek-flash",
+      magpieRoute: {
+        gatewayOrigin: "http://127.0.0.1:3425",
+        route: "deepseek/deepseek-flash",
+        upstreams: ["deepseek/deepseek-flash"],
+      },
+    });
+    expect(pi.systemDefaultStatus?.authState).toBe("configured");
+    expect(pi.systemDefaultStatus?.planLabel).toBe("自定义接口");
+    expect(pi.systemDefaultStatus?.authMethod).toBe("custom-endpoint");
+    expect(pi.systemDefaultStatus?.detail).toBe(
+      "自定义接口（magpie · http://127.0.0.1:3425/v1 · deepseek/deepseek-flash）"
+    );
+
+    const serialized = JSON.stringify(snap);
+    expect(serialized).not.toContain(piSecret);
+    expect(serialized).not.toContain("secret-token-value");
+
+    const hint = store.getActiveAccountModelHint("pi");
+    expect(hint.isCustomApi).toBe(true);
+    expect(hint.endpointHost).toBe("127.0.0.1:3425");
+    expect(JSON.stringify(hint)).not.toContain(piSecret);
+  });
+
+  it("labels Pi inline credentials on an official endpoint as provider credentials", async () => {
+    const piDir = path.join(homeDir, ".pi", "agent");
+    fs.mkdirSync(piDir, { recursive: true });
+    const piSecret = "{{SECRET_p9w3nt7c}}";
+    fs.writeFileSync(
+      path.join(piDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-chat" })
+    );
+    fs.writeFileSync(path.join(piDir, "auth.json"), "{}");
+    fs.writeFileSync(
+      path.join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          deepseek: {
+            apiKey: piSecret,
+            baseUrl: "https://api.deepseek.com/v1",
+            models: [{ id: "deepseek-chat", name: "DeepSeek Chat" }],
+          },
+        },
+      })
+    );
+
+    const store = new AiAccountStore({
+      dataDir,
+      homeDir,
+      env: { ANTHROPIC_AUTH_TOKEN: "secret-token-value" },
+    });
+    const snap = await store.getSnapshot();
+    const pi = snap.providers.find((p) => p.provider === "pi")!;
+    expect(pi.effectiveSource).toBe("system-default");
+    expect(pi.systemDefaultConnection?.endpointOrigin).toBe("https://api.deepseek.com");
+    expect(pi.systemDefaultConnection?.magpieRoute).toBeUndefined();
+    expect(pi.systemDefaultStatus?.planLabel).toBe("1 项凭证");
+    expect(pi.systemDefaultStatus?.authMethod).toBe("provider-keys");
+    expect(pi.systemDefaultStatus?.detail).toContain("deepseek");
+    expect(JSON.stringify(snap)).not.toContain(piSecret);
+  });
 });

@@ -66,16 +66,42 @@ export interface PiLocalAccountSummary {
   configDir: string;
   /** Provider IDs with stored credentials in auth.json (keys only, never values). */
   authProviders: string[];
+  /**
+   * Provider IDs declared in models.json with a literal inline
+   * `apiKey` (IDs only, never key values). Dynamic values (`!command`, `$ENV`
+   * interpolation, non-strings) are intentionally excluded.
+   */
+  modelCredentialProviders: string[];
   /** Provider IDs declared in models-store.json / models.json. */
   catalogProviders: string[];
   /** Environment variable names that appear configured (names only, never values). */
   envApiKeys: string[];
   defaultProvider: string | null;
   defaultModel: string | null;
+  /** Endpoint base URL configured for the default provider (never a secret). */
+  defaultProviderBaseUrl: string | null;
+  /** True when the default provider points at a custom / local relay endpoint. */
+  defaultProviderIsCustomEndpoint: boolean;
   modelCount: number;
   models: RuntimeModelOption[];
   /** Non-secret fingerprint representing the current local Pi configuration state. */
   fingerprint: string;
+}
+
+/**
+ * Server-side connection details for Pi's default provider.
+ * `apiKey` is a literal inline credential that must only be used for internal
+ * comparisons — never return, persist, log, or serialize it.
+ */
+export interface PiDefaultProviderConnection {
+  provider: string | null;
+  baseUrl: string | null;
+  /** Literal inline apiKey (internal comparison only; never expose). */
+  apiKey: string | null;
+  /** Raw default model id from settings.json (as Pi expects it). */
+  model: string | null;
+  isCustomEndpoint: boolean;
+  hasInlineCredential: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -270,11 +296,182 @@ function modelOptionFromEntry(
   };
 }
 
+/** Official provider endpoints that should not be treated as custom relays. */
+const OFFICIAL_PI_HOSTS = new Set([
+  "api.anthropic.com",
+  "api.openai.com",
+  "chatgpt.com",
+  "api.deepseek.com",
+  "generativelanguage.googleapis.com",
+  "aiplatform.googleapis.com",
+  "api.openrouter.ai",
+  "openrouter.ai",
+  "api.groq.com",
+  "api.mistral.ai",
+  "api.x.ai",
+  "api.moonshot.cn",
+  "api.moonshot.ai",
+  "api.z.ai",
+  "open.bigmodel.cn",
+  "api.minimax.io",
+  "api.minimaxi.com",
+  "api.together.xyz",
+  "api.fireworks.ai",
+  "api.cerebras.ai",
+  "api.baseten.co",
+  "integrate.api.nvidia.com",
+  "api.siliconflow.cn",
+  "dashscope.aliyuncs.com",
+  "api.githubcopilot.com",
+]);
+
+const OFFICIAL_PI_HOST_SUFFIXES = [
+  ".anthropic.com",
+  ".openai.com",
+  ".deepseek.com",
+  ".openrouter.ai",
+  ".googleapis.com",
+];
+
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === "localhost" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host === "0.0.0.0" ||
+    host === "[::]" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
+}
+
+/** Accepts only credential-free http(s) URLs so malformed values never leak into UI output. */
+function sanitizePiBaseUrl(value: unknown): string | null {
+  const trimmed = nonEmptyString(value);
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    // Query/hash fragments are not part of a provider endpoint and may carry
+    // credentials or other private values. Keep only the origin and path.
+    if (url.username || url.password || url.search || url.hash) return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+function isOfficialPiProviderBaseUrl(baseUrl: string | null): boolean {
+  if (!baseUrl) return false;
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    const host = url.hostname.toLowerCase();
+    if (isLoopbackHostname(host)) return false;
+    if (OFFICIAL_PI_HOSTS.has(host)) return true;
+    return OFFICIAL_PI_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Reads local Pi configuration (`settings.json`, `auth.json`, `models-store.json`, `models.json`)
- * in read-only mode via `resolveAgentHome("pi")`. Never returns API keys, tokens, or header values.
+ * Classifies Pi `apiKey` values following Pi's models.json semantics:
+ * literal key, `$ENV` / `${ENV}` interpolation, or leading `!command`.
+ * Returns the literal key only (for internal comparison); dynamic or non-string
+ * values are never treated as an inline credential.
  */
-export function readPiLocalAccountSummary(options: PiDiscoveryOptions = {}): PiLocalAccountSummary {
+function extractInlinePiApiKey(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  // `$!` and `$$` are Pi's escapes for literal leading `!` / `$`.
+  if (trimmed.startsWith("$!")) return trimmed.length > 2 ? trimmed : null;
+  if (trimmed.startsWith("$$")) return trimmed.length > 2 ? trimmed : null;
+  if (trimmed.startsWith("!")) return null;
+  if (/\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)/.test(trimmed)) return null;
+  return trimmed;
+}
+
+interface PiProviderRecord {
+  id: string;
+  baseUrl: string | null;
+  apiKey: string | null;
+  models: unknown[];
+}
+
+function extractProviderRecords(
+  doc: Record<string, unknown> | null,
+  source: "store" | "config"
+): PiProviderRecord[] {
+  if (!doc) return [];
+  const root = source === "config"
+    ? (isRecord(doc.providers) ? doc.providers : null)
+    : (isRecord(doc.providers) ? doc.providers : doc);
+  if (!root) return [];
+  const out: PiProviderRecord[] = [];
+  for (const [key, val] of Object.entries(root)) {
+    const id = key.trim();
+    if (!id || !isRecord(val)) continue;
+    const apiKey = source === "config" ? extractInlinePiApiKey(val.apiKey) : null;
+    const baseUrl = sanitizePiBaseUrl(val.baseUrl);
+    out.push({
+      id,
+      // models-store.json is a model catalog cache. Only explicit models.json
+      // providers are allowed to contribute inline credentials.
+      baseUrl: baseUrl && apiKey && baseUrl.includes(apiKey) ? null : baseUrl,
+      apiKey,
+      models: Array.isArray(val.models) ? val.models : [],
+    });
+  }
+  return out;
+}
+
+function resolveProviderBaseUrl(record: PiProviderRecord, defaultModel: string | null): string | null {
+  if (record.baseUrl) return record.baseUrl;
+  for (const raw of record.models) {
+    if (!isRecord(raw)) continue;
+    const rawId = nonEmptyString(raw.id);
+    if (!rawId) continue;
+    if (defaultModel) {
+      const matches =
+        rawId === defaultModel ||
+        qualifyModelId(record.id, rawId) === defaultModel ||
+        rawId === qualifyModelId(record.id, defaultModel);
+      if (!matches) continue;
+    }
+    const entryBaseUrl = sanitizePiBaseUrl(raw.baseUrl);
+    if (entryBaseUrl) return entryBaseUrl;
+  }
+  if (!defaultModel) {
+    for (const raw of record.models) {
+      if (!isRecord(raw)) continue;
+      const entryBaseUrl = sanitizePiBaseUrl(raw.baseUrl);
+      if (entryBaseUrl) return entryBaseUrl;
+    }
+  }
+  return null;
+}
+
+interface LoadedPiConfig {
+  configDir: string;
+  settingsRead: { data: Record<string, unknown> | null; stamp: string };
+  authRead: { data: Record<string, unknown> | null; stamp: string };
+  storeRead: { data: Record<string, unknown> | null; stamp: string };
+  modelsRead: { data: Record<string, unknown> | null; stamp: string };
+  defaultProvider: string | null;
+  defaultModel: string | null;
+  authProviders: string[];
+  envApiKeys: string[];
+  /** Merged providers, with models.json entries overriding store cache entries. */
+  providerRecords: PiProviderRecord[];
+  defaultProviderRecord: PiProviderRecord | null;
+  modelCredentialProviders: string[];
+  defaultProviderBaseUrl: string | null;
+  defaultProviderIsCustomEndpoint: boolean;
+}
+
+function loadPiConfig(options: PiDiscoveryOptions): LoadedPiConfig {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? os.homedir();
   const platform = options.platform ?? process.platform;
@@ -288,10 +485,74 @@ export function readPiLocalAccountSummary(options: PiDiscoveryOptions = {}): PiL
 
   const defaultProvider = nonEmptyString(settingsRead.data?.defaultProvider);
   const defaultModel = nonEmptyString(settingsRead.data?.defaultModel);
-  const defaultMatch = normalizeDefaultModelId(defaultModel, defaultProvider);
-
   const authProviders = readConfiguredObjectKeys(authRead.data);
   const envApiKeys = ENV_KEY_CANDIDATES.filter((key) => Boolean(nonEmptyString(env[key])));
+
+  const storeRecords = extractProviderRecords(storeRead.data, "store");
+  const configRecords = extractProviderRecords(modelsRead.data, "config");
+  const merged = new Map<string, PiProviderRecord>();
+  for (const record of storeRecords) merged.set(record.id, record);
+  for (const record of configRecords) merged.set(record.id, record);
+  // Explicit models.json providers first, then store-only providers.
+  const ordered: PiProviderRecord[] = [];
+  const seen = new Set<string>();
+  for (const record of [...configRecords, ...storeRecords]) {
+    if (seen.has(record.id)) continue;
+    const chosen = merged.get(record.id)!;
+    seen.add(record.id);
+    ordered.push(chosen);
+  }
+  const modelCredentialProviders = ordered
+    .filter((record) => record.apiKey !== null)
+    .map((record) => record.id);
+  const defaultProviderRecord = defaultProvider ? merged.get(defaultProvider) ?? null : null;
+  const defaultProviderBaseUrl = defaultProviderRecord
+    ? resolveProviderBaseUrl(defaultProviderRecord, defaultModel)
+    : null;
+  const defaultProviderIsCustomEndpoint =
+    defaultProviderRecord !== null &&
+    defaultProviderBaseUrl !== null &&
+    !isOfficialPiProviderBaseUrl(defaultProviderBaseUrl);
+
+  return {
+    configDir,
+    settingsRead,
+    authRead,
+    storeRead,
+    modelsRead,
+    defaultProvider,
+    defaultModel,
+    authProviders,
+    envApiKeys,
+    providerRecords: ordered,
+    defaultProviderRecord,
+    modelCredentialProviders,
+    defaultProviderBaseUrl,
+    defaultProviderIsCustomEndpoint,
+  };
+}
+
+/**
+ * Reads local Pi configuration (`settings.json`, `auth.json`, `models-store.json`, `models.json`)
+ * in read-only mode via `resolveAgentHome("pi")`. Never returns API keys, tokens, or header values.
+ */
+export function readPiLocalAccountSummary(options: PiDiscoveryOptions = {}): PiLocalAccountSummary {
+  const loaded = loadPiConfig(options);
+  const {
+    configDir,
+    settingsRead,
+    authRead,
+    storeRead,
+    modelsRead,
+    defaultProvider,
+    defaultModel,
+    authProviders,
+    envApiKeys,
+    modelCredentialProviders,
+    defaultProviderBaseUrl,
+    defaultProviderIsCustomEndpoint,
+  } = loaded;
+  const defaultMatch = normalizeDefaultModelId(defaultModel, defaultProvider);
 
   const catalogProvidersSet = new Set<string>();
   const modelMap = new Map<string, RuntimeModelOption>();
@@ -328,18 +589,47 @@ export function readPiLocalAccountSummary(options: PiDiscoveryOptions = {}): PiL
     storeRead.stamp,
     modelsRead.stamp,
     envApiKeys,
+    modelCredentialProviders,
+    defaultProviderBaseUrl,
+    defaultProviderIsCustomEndpoint,
   ]);
 
   return {
     configDir,
     authProviders,
+    modelCredentialProviders,
     catalogProviders: [...catalogProvidersSet],
     envApiKeys,
     defaultProvider,
     defaultModel,
+    defaultProviderBaseUrl,
+    defaultProviderIsCustomEndpoint,
     modelCount: models.length,
     models,
     fingerprint,
+  };
+}
+
+/**
+ * Reads connection details for Pi's default provider (for auth probing and
+ * AI-account reconciliation). The returned `apiKey` is for internal comparison
+ * only and must never be exposed to clients or logs.
+ */
+export function readPiDefaultProviderConnection(
+  options: PiDiscoveryOptions = {}
+): PiDefaultProviderConnection {
+  const loaded = loadPiConfig(options);
+  const record = loaded.defaultProviderRecord;
+  const provider = record?.id ?? loaded.defaultProvider;
+  const baseUrl = record ? loaded.defaultProviderBaseUrl : null;
+  const apiKey = record?.apiKey ?? null;
+  return {
+    provider,
+    baseUrl,
+    apiKey,
+    model: loaded.defaultModel,
+    isCustomEndpoint: Boolean(baseUrl && !isOfficialPiProviderBaseUrl(baseUrl)),
+    hasInlineCredential: Boolean(record?.apiKey),
   };
 }
 

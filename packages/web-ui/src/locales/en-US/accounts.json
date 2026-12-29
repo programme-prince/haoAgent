@@ -928,6 +928,8 @@
       "customProviderWithHost": "Custom provider ({{provider}} · {{host}})",
       "customProvider": "Custom provider ({{provider}})",
       "customApiWithUrl": "Custom API ({{url}})",
+      "piCustomEndpoint": "Custom API ({{provider}} · {{url}})",
+      "piCustomEndpointWithModel": "Custom API ({{provider}} · {{url}} · {{model}})",
       "openaiApiKey": "OpenAI API Key configured",
       "openaiApiKeyWithSuffix": "OpenAI API Key configured ({{suffix}})",
       "openaiApiKeyAuthJson": "API Key configured (auth.json)",

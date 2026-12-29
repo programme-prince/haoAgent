@@ -668,5 +668,126 @@ requires_openai_auth = true
         authDetailParams: { preview: "demo" },
       });
     });
+
+    it("reports a custom endpoint when the default provider has an inline key and local baseUrl", () => {
+      const { home, piDir } = makePiDir();
+      const secretKey = "{{SECRET_h4zwkfqf}}";
+      fs.writeFileSync(
+        path.join(piDir, "settings.json"),
+        JSON.stringify({ defaultProvider: "magpie", defaultModel: "deepseek/deepseek-flash" })
+      );
+      fs.writeFileSync(
+        path.join(piDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            magpie: {
+              apiKey: secretKey,
+              baseUrl: "http://127.0.0.1:3425/v1",
+              models: [{ id: "deepseek/deepseek-flash" }],
+            },
+          },
+        })
+      );
+      // Ambient env keys must not override Pi's explicit provider configuration.
+      const res = probePiAuthStatus(home, {
+        PI_CODING_AGENT_DIR: piDir,
+        ANTHROPIC_AUTH_TOKEN: "secret-token-value",
+        DEEPSEEK_API_KEY: "secret-deepseek-value",
+      });
+      expect(res).toEqual({
+        authStatus: "configured",
+        authLabel: "自定义接口",
+        authLabelCode: "runtime.auth.customApi",
+        authDetail: "第三方接口（127.0.0.1:3425），非官方账号",
+        authDetailCode: "runtime.auth.detail.thirdParty",
+        authDetailParams: { host: "127.0.0.1:3425" },
+      });
+      const serialized = JSON.stringify(res);
+      expect(serialized).not.toContain(secretKey);
+      expect(serialized).not.toContain("secret-token-value");
+      expect(serialized).not.toContain("secret-deepseek-value");
+    });
+
+    it("reports configured credentials for an inline-key provider on an official endpoint", () => {
+      const { home, piDir } = makePiDir();
+      const inlineKey = "{{SECRET_7z2kq5wm}}";
+      fs.writeFileSync(
+        path.join(piDir, "settings.json"),
+        JSON.stringify({ defaultProvider: "deepseek", defaultModel: "deepseek-chat" })
+      );
+      fs.writeFileSync(
+        path.join(piDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            deepseek: {
+              apiKey: inlineKey,
+              baseUrl: "https://api.deepseek.com/v1",
+              models: [{ id: "deepseek-chat" }],
+            },
+          },
+        })
+      );
+      const res = probePiAuthStatus(home, {
+        PI_CODING_AGENT_DIR: piDir,
+        ANTHROPIC_AUTH_TOKEN: "secret-token-value",
+      });
+      expect(res).toEqual({
+        authStatus: "configured",
+        authLabel: "已配置凭证",
+        authLabelCode: "runtime.auth.credentialsConfigured",
+        authDetail: "已配置供应商凭证：deepseek",
+        authDetailCode: "runtime.auth.detail.providersConfigured",
+        authDetailParams: { preview: "deepseek" },
+      });
+      expect(JSON.stringify(res)).not.toContain(inlineKey);
+    });
+
+    it("ignores command/env-based apiKey values and keeps auth.json ahead of models.json", () => {
+      const { home, piDir } = makePiDir();
+      fs.writeFileSync(
+        path.join(piDir, "settings.json"),
+        JSON.stringify({ defaultProvider: "magpie", defaultModel: "m1" })
+      );
+      fs.writeFileSync(
+        path.join(piDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            magpie: {
+              apiKey: "!echo should-not-run",
+              baseUrl: "http://127.0.0.1:3425/v1",
+              models: [{ id: "m1" }],
+            },
+          },
+        })
+      );
+      // Dynamic apiKey is not an inline credential -> falls back to env keys; no command output leaked.
+      const envRes = probePiAuthStatus(home, {
+        PI_CODING_AGENT_DIR: piDir,
+        DEEPSEEK_API_KEY: "secret-deepseek-value",
+      });
+      expect(envRes.authLabelCode).toBe("runtime.auth.apiKey");
+      expect(JSON.stringify(envRes)).not.toContain("should-not-run");
+
+      // auth.json credentials keep their existing label/behavior.
+      fs.writeFileSync(
+        path.join(piDir, "auth.json"),
+        JSON.stringify({ deepseek: { type: "api", key: "secret-auth-json-value" } })
+      );
+      fs.writeFileSync(
+        path.join(piDir, "models.json"),
+        JSON.stringify({
+          providers: {
+            magpie: {
+              apiKey: "{{SECRET_7z2kq5wm}}",
+              baseUrl: "http://127.0.0.1:3425/v1",
+              models: [{ id: "m1" }],
+            },
+          },
+        })
+      );
+      const authRes = probePiAuthStatus(home, { PI_CODING_AGENT_DIR: piDir });
+      expect(authRes.authLabelCode).toBe("runtime.auth.credentialsConfigured");
+      expect(authRes.authDetailParams).toEqual({ preview: "deepseek" });
+    });
   });
 });

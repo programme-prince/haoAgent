@@ -30,6 +30,8 @@
     { "pattern": "^自定义供应商（(.+) · (.+)）$", "key": "accounts:daemon.detail.customProviderWithHost", "captures": ["provider", "host"] },
     { "pattern": "^自定义供应商（(.+)）$", "key": "accounts:daemon.detail.customProvider", "captures": ["provider"] },
     { "pattern": "^自定义接口 \\((.+)\\)$", "key": "accounts:daemon.detail.customApiWithUrl", "captures": ["url"] },
+    { "pattern": "^自定义接口（(.+) · (.+) · (.+)）$", "key": "accounts:daemon.detail.piCustomEndpointWithModel", "captures": ["provider", "url", "model"] },
+    { "pattern": "^自定义接口（(.+) · (.+)）$", "key": "accounts:daemon.detail.piCustomEndpoint", "captures": ["provider", "url"] },
     { "pattern": "^已配置 OpenAI API Key \\((.+)\\)$", "key": "accounts:daemon.detail.openaiApiKeyWithSuffix", "captures": ["suffix"] },
     { "match": "已配置 OpenAI API Key", "key": "accounts:daemon.detail.openaiApiKey" },
     { "match": "已配置 Anthropic API Key / Token", "key": "accounts:daemon.detail.anthropicKeyToken" },
