@@ -1343,8 +1343,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   }
   collabEngine.conversationSearch.startBackgroundBackfill();
   externalUsage.warmInBackground();
+  const isPreviewOrigin = (originHeader: string): boolean => {
+    if (!previewPort) return false;
+    return (
+      originHeader === getPreviewOrigin() ||
+      originHeader === `http://127.0.0.1:${previewPort}` ||
+      originHeader === `http://localhost:${previewPort}`
+    );
+  };
   const isAllowedGitOrigin = (originHeader?: string): boolean => {
-    if (!originHeader || originHeader === "null" || originHeader === getPreviewOrigin()) return true;
+    if (!originHeader || originHeader === "file://") return true;
+    if (originHeader === "null" || isPreviewOrigin(originHeader)) return false;
     return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader);
   };
   const getCurrentUiLocale = () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
@@ -4336,17 +4345,28 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         if (pathname === "/api/v1/code-hosts/gitee/credential" && req.method === "PUT") {
           const locale = resolveRequestLocale(req);
+          if (!isLoopbackRemote(req)) {
+            return sendError(res, req, 403, "server.gitHostsDesktopOnly", undefined, locale);
+          }
           if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
             return sendError(res, req, 415, "server.jsonRequestRequired", undefined, locale);
           }
-          const body = (await readJsonBody(req)) as { host?: unknown; token?: unknown } | null;
-          const rawHost = typeof body?.host === "string" ? body.host.trim().toLowerCase() : GITEE_HOST;
+          const body = (await readJsonBody(req, 16 * 1024)) as { host?: unknown; token?: unknown } | null;
+          const rawHost =
+            body?.host === undefined
+              ? GITEE_HOST
+              : typeof body.host === "string"
+                ? body.host.trim().toLowerCase()
+                : "";
           if (!rawHost || rawHost !== GITEE_HOST) {
             return sendError(res, req, 400, "codeHost.giteeInvalidHost", undefined, locale);
           }
           const rawToken = typeof body?.token === "string" ? body.token.trim() : "";
           if (!rawToken) {
             return sendError(res, req, 400, "codeHost.tokenRequired", undefined, locale);
+          }
+          if (rawToken.length > 512 || /[\s\u0000-\u001f\u007f]/.test(rawToken)) {
+            return sendError(res, req, 400, "codeHost.tokenInvalid", undefined, locale);
           }
           if (!credentialStore.isKeyReady()) {
             return sendError(res, req, 503, "codeHost.credentialKeyNotReady", undefined, locale);
@@ -4376,6 +4396,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         if (pathname === "/api/v1/code-hosts/gitee/credential" && req.method === "DELETE") {
           const locale = resolveRequestLocale(req);
+          if (!isLoopbackRemote(req)) {
+            return sendError(res, req, 403, "server.gitHostsDesktopOnly", undefined, locale);
+          }
           if (!giteeProvider) {
             return sendError(res, req, 501, "codeHost.notImplemented", undefined, locale);
           }

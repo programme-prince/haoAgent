@@ -5,7 +5,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openDaemonDatabase } from "../db/schema.js";
-import { CredentialKeyNotReadyError, CredentialStore } from "./credential-store.js";
+import {
+  CREDENTIAL_HKDF_INFO,
+  CREDENTIAL_HKDF_SALT,
+  CredentialKeyNotReadyError,
+  CredentialStore,
+} from "./credential-store.js";
 
 function randomKey(): Buffer {
   return crypto.randomBytes(32);
@@ -177,5 +182,26 @@ describe("CredentialStore", () => {
       buf.toString("base64")
     );
     expect(() => store.getDecryptedToken("gitee", "gitee.com")).toThrow();
+  });
+
+  it("uses deterministic HKDF constants, rejects invalid key lengths, and rotates keys cleanly", () => {
+    expect(CREDENTIAL_HKDF_INFO).toBe("haoagent/code-host-credentials/v1");
+    expect(CREDENTIAL_HKDF_SALT.length).toBeGreaterThan(0);
+
+    const store = new CredentialStore(db);
+    expect(() => store.setKey(Buffer.alloc(16), "safeStorage")).toThrow();
+
+    const firstKey = randomKey();
+    const secondKey = randomKey();
+    store.setKey(firstKey, "safeStorage");
+    store.saveCredential("gitee", "gitee.com", "alice", "fake_token_before_rotation");
+
+    // Rotating to a different master key discards the previous derived key.
+    store.setKey(secondKey, "safeStorage");
+    expect(() => store.getDecryptedToken("gitee", "gitee.com")).toThrow();
+
+    // Switching back to the original master key decrypts deterministically.
+    store.setKey(firstKey, "safeStorage");
+    expect(store.getDecryptedToken("gitee", "gitee.com")?.token).toBe("fake_token_before_rotation");
   });
 });

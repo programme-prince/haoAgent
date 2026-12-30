@@ -11,8 +11,10 @@ export const GITEE_USER_AGENT = "haoAgent/0.1.0";
 
 const MAX_ERROR_MESSAGE_LENGTH = 500;
 const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
-const AUTH_HEADER_RE = /(Authorization\s*:\s*(?:token|Bearer)\s+)\S+/gi;
-const ACCESS_TOKEN_QUERY_RE = /([?&])access_token=[^&\s#]+/gi;
+const AUTH_HEADER_RE = /(Authorization\s*:\s*(?:token|Bearer)\s+)[^\s"',}]+/gi;
+const JSON_AUTH_HEADER_RE = /("authorization"\s*:\s*"(?:token|Bearer)\s+)[^"]+"/gi;
+const ACCESS_TOKEN_QUERY_RE = /([?&]|\\u0026)access_token=[^&\s#"',}\\]+/gi;
+const JSON_ACCESS_TOKEN_RE = /("access_token"\s*:\s*")[^"]*"/gi;
 // Unicode escapes keep source ASCII-only for i18n-check while matching Gitee Chinese rate-limit wording.
 const RATE_LIMIT_TEXT_RE =
   /rate.?limit|too many requests|frequency|\u8d85\u8fc7\u9650\u5236|\u8c03\u7528\u6b21\u6570|\u9891\u7e41/i;
@@ -38,6 +40,8 @@ export function redactGiteeSecrets(
       candidates.add(trimmed);
       const encoded = encodeURIComponent(trimmed);
       if (encoded !== trimmed) candidates.add(encoded);
+      const jsonEscaped = JSON.stringify(trimmed).slice(1, -1);
+      if (jsonEscaped !== trimmed) candidates.add(jsonEscaped);
     }
     const sorted = Array.from(candidates).sort((a, b) => b.length - a.length);
     for (const candidate of sorted) {
@@ -46,7 +50,9 @@ export function redactGiteeSecrets(
   }
 
   text = text
+    .replace(JSON_AUTH_HEADER_RE, '$1[REDACTED]"')
     .replace(AUTH_HEADER_RE, "$1[REDACTED]")
+    .replace(JSON_ACCESS_TOKEN_RE, '$1[REDACTED]"')
     .replace(ACCESS_TOKEN_QUERY_RE, "$1access_token=[REDACTED]");
 
   return text;
@@ -169,14 +175,19 @@ class HostSemaphore {
       await new Promise<void>((resolve) => {
         this.queue.push(resolve);
       });
+      // Permit is handed off directly by the releasing caller (`active` stays incremented).
+    } else {
+      this.active += 1;
     }
-    this.active += 1;
     try {
       return await task();
     } finally {
-      this.active -= 1;
       const next = this.queue.shift();
-      if (next) next();
+      if (next) {
+        next();
+      } else {
+        this.active -= 1;
+      }
     }
   }
 }

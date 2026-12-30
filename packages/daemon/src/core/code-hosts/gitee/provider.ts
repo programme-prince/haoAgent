@@ -69,7 +69,9 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
 
   let cachedStatus: GitHostStatus | null = null;
   let cachedAtMs = 0;
+  let cacheGeneration = 0;
   let inFlight: Promise<GitHostStatus> | null = null;
+  let inFlightGeneration = -1;
 
   const getTokenSource = (host: string = GITEE_HOST): GiteeTokenSource => {
     if (deps.credentialStore.hasStoredCredential("gitee", host)) {
@@ -136,6 +138,7 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
   const clearCache = (): void => {
     cachedStatus = null;
     cachedAtMs = 0;
+    cacheGeneration += 1;
   };
 
   const unsubscribeKey = deps.credentialStore.onKeyChange(() => {
@@ -304,22 +307,28 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     if (!force && cachedStatus && now() - cachedAtMs < cacheTtlMs) {
       return Promise.resolve(cachedStatus);
     }
-    if (inFlight) {
+    if (!force && inFlight && inFlightGeneration === cacheGeneration) {
       return inFlight;
     }
-    inFlight = runDetection()
+    const gen = cacheGeneration;
+    const promise = runDetection()
       .then((nextStatus) => {
-        // Never cache transient key-locked `checking` state.
-        if (nextStatus.state !== "checking") {
+        // Never cache transient key-locked `checking` state or stale results after clearCache().
+        if (gen === cacheGeneration && nextStatus.state !== "checking") {
           cachedStatus = nextStatus;
           cachedAtMs = now();
         }
         return nextStatus;
       })
       .finally(() => {
-        inFlight = null;
+        if (inFlight === promise && inFlightGeneration === gen) {
+          inFlight = null;
+          inFlightGeneration = -1;
+        }
       });
-    return inFlight;
+    inFlight = promise;
+    inFlightGeneration = gen;
+    return promise;
   };
 
   const notImplemented = (): never => {
