@@ -468,19 +468,22 @@ export function Inspector(props: {
   const projectBot = historyProject?.preferences?.botId;
   const historyBotId = [botMap.get(channelBot ?? ""), botMap.get(projectBot ?? ""), !props.historyProjectId ? bot : null, ...props.bots]
     .find((candidate) => candidate?.enabled)?.id;
-  const gitChannel = dm ?? (projectSession ? props.activeChannel : null);
+  const { git } = props;
+  const hasNoGit = git.git?.hasGit === false;
+  const gitChannel = !hasNoGit ? dm ?? (projectSession ? props.activeChannel : null) : null;
   // 记录用户在哪个会话里显式点过「主页」；切换会话后重置，项目会话重新默认到「文件」。
   const [homeRequestedChannelId, setHomeRequestedChannelId] = useState<string | null>(null);
   useEffect(() => {
     setHomeRequestedChannelId(null);
   }, [props.activeChannel?.id]);
-  const effectiveTab: InspectorTab = resolveInspectorTab(props.activeTab, {
-    isDm: Boolean(dm),
-    projectSession,
-    historyProject: Boolean(historyProject),
-    homeRequested: Boolean(props.activeChannel) && homeRequestedChannelId === props.activeChannel?.id,
-  });
-  const { git } = props;
+  const effectiveTab: InspectorTab = hasNoGit && (props.activeTab === "git" || props.activeTab === "pr")
+    ? (projectSession ? "files" : "overview")
+    : resolveInspectorTab(props.activeTab, {
+      isDm: Boolean(dm),
+      projectSession,
+      historyProject: Boolean(historyProject),
+      homeRequested: Boolean(props.activeChannel) && homeRequestedChannelId === props.activeChannel?.id,
+    });
   const isFilesTab = !subview && effectiveTab === "files";
   const showingTimeline = !subview && effectiveTab === "timeline";
   const scrollViewKey = showingTimeline || isFilesTab

@@ -315,7 +315,11 @@ describe("M3 remote file actions and M4 safe execGit", () => {
     });
     expect(actionRes.status).toBe(403);
 
-    expect((await fetch(`${daemon.baseUrl}/api/v1/projects/rp3/git`)).status).toBe(403);
+    // Read-only status fails closed with 200 hasGit:false; diffs and writes remain desktop-only (403).
+    const statusRes = await fetch(`${daemon.baseUrl}/api/v1/projects/rp3/git`);
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toMatchObject({ hasGit: false });
+    expect((await fetch(`${daemon.baseUrl}/api/v1/projects/rp3/git/diff`)).status).toBe(403);
     expect(
       (
         await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/git/stage`, {

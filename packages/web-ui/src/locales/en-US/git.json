@@ -216,6 +216,7 @@
     "readProgress": "{{read}}/{{total}} read",
     "thisSessionOnly": "this session only",
     "empty": "No changed files in this scope",
+    "notGitRepository": "This directory is not a Git repository",
     "stageFile": "Stage file",
     "collapseDiff": "Collapse diff",
     "expandDiff": "Expand diff",

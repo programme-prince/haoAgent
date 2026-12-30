@@ -23,6 +23,7 @@ import {
   remoteGitStage,
   remoteGitSuggestCommitMessage,
   remoteGitSync,
+  isRemoteNotGitRepositoryError,
   remoteGitUnstage,
   remoteGitWorkspace,
   remoteRemoveWorktree,
@@ -130,6 +131,7 @@ import {
   type SharedMessageKey,
   buildGitAiAuthorTrailer,
   resolveUiLocale,
+  type GitWorkspace,
   type WsClientMessage,
 } from "@haoagent/shared";
 import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoagent/hub-mcp";
@@ -3497,27 +3499,62 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             remoteGitTarget = { hostId: proj.host_id, root: proj.root || "" };
             directory = proj.root || "";
           } else {
-            directory = localDirectory(proj?.root);
+            try {
+              directory = localDirectory(proj?.root);
+            } catch (error) {
+              if (req.method === "GET" && !action) {
+                return sendJson(res, 200, {
+                  hasGit: false, directory: proj?.root || "", branch: "", ahead: 0, behind: 0, worktrees: [], changes: [],
+                });
+              }
+              throw error;
+            }
           }
         } else {
           const bot = botRegistry.getBot(id);
           if (!bot) throw new Error("Bot 不存在");
           directory = bot.workspaceRoot || expandHomePath(settingsStore.getSettings().defaultWorkspaceRoot) || getBotWorkspaceDir(id, dataDir);
         }
+        const emptyGitWorkspace = (dir: string): GitWorkspace => ({
+          hasGit: false,
+          directory: dir,
+          branch: "",
+          ahead: 0,
+          behind: 0,
+          worktrees: [],
+          changes: [],
+        });
+        const isLocalNonGitError = (error: unknown): boolean => {
+          const code = error && typeof error === "object" && "code" in error
+            ? (error as { code?: unknown }).code
+            : undefined;
+          return error instanceof CodedError
+            ? error.code === "remote.localNotGitRepository" ||
+              (error.code === "core.gitOrDirNotFound" && !fs.existsSync(directory))
+            : code === "ENOENT";
+        };
+        const isRemoteNonGitError = isRemoteNotGitRepositoryError;
         if (remoteGitTarget) {
+          const isReadStatus = req.method === "GET" && !action;
           if (!ssh.authorized(req)) {
+            if (isReadStatus) return sendJson(res, 200, emptyGitWorkspace(""));
             return sendError(res, req, 403, "server.remoteGitDesktopOnly", undefined, resolveRequestLocale(req));
           }
           const runGit = (args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }) =>
-            ssh.execGit(remoteGitTarget.hostId, remoteGitTarget.root, args, options);
+            ssh.execGit(remoteGitTarget!.hostId, remoteGitTarget!.root, args, options);
           const withRemoteFs = <T>(fn: (fsImpl: ReturnType<typeof createRemoteWorkspaceFs>) => Promise<T>): Promise<T> =>
-            ssh.withWorkspaceFs(remoteGitTarget.hostId, fn);
+            ssh.withWorkspaceFs(remoteGitTarget!.hostId, fn);
           const loadWorkspace = (includeRegistered = false) =>
-            withRemoteFs((fsImpl) => remoteGitWorkspace(runGit, remoteGitTarget.root, { includeRegistered, fs: fsImpl }));
+            withRemoteFs((fsImpl) => remoteGitWorkspace(runGit, remoteGitTarget!.root, { includeRegistered, fs: fsImpl }));
           try {
             if (req.method === "GET") {
               if (!action) {
-                return sendJson(res, 200, await loadWorkspace(scope === "projects"));
+                try {
+                  return sendJson(res, 200, await loadWorkspace(scope === "projects"));
+                } catch (error) {
+                  if (isRemoteNonGitError(error)) return sendJson(res, 200, emptyGitWorkspace(remoteGitTarget.root));
+                  throw error;
+                }
               }
               if (action === "diff") {
                 const sectionParam = url.searchParams.get("section");
@@ -3586,7 +3623,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         try {
           if (req.method === "GET") {
-            if (!action) return sendJson(res, 200, await gitWorkspace(directory, scope === "projects"));
+            if (!action) {
+              try {
+                return sendJson(res, 200, await gitWorkspace(directory, scope === "projects"));
+              } catch (error) {
+                if (isLocalNonGitError(error)) return sendJson(res, 200, emptyGitWorkspace(directory));
+                throw error;
+              }
+            }
             if (action === "diff") {
               const sectionParam = url.searchParams.get("section");
               const section = sectionParam === "staged" || sectionParam === "unstaged" ? sectionParam : "all";

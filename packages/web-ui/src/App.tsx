@@ -5195,10 +5195,13 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   // Only a finished bot message can change the project tree; user edits and streaming do not.
   const lastDone = [...messages].reverse().find(m => m.senderType === "bot" && m.status !== "streaming")?.id;
   // The Git changes tab renders from this shared fetch, so keep it alive while that tab is open.
+  const gitEnabled =
+    activeChannel?.type !== "group" &&
+    (!activeChannel?.hostId || activeChannelRemoteHost?.state === "connected");
   const git = useGitWorkspace(
     isChatWorkspace && (showInspector || !activeFileTab || activeFileTab.scope === "git-changes")
       ? activeChannel?.id : undefined,
-    workspaceDir, `${lastDone ?? ""}|${projectRefresh}`);
+    workspaceDir, `${lastDone ?? ""}|${projectRefresh}`, gitEnabled);
   const canReadProjectTree = !child || !activeChannel?.hostId || activeChannelRemoteHost?.state === "connected";
   useEffect(() => {
     if (!dmId || !canReadProjectTree) return;

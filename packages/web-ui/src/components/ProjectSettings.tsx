@@ -48,7 +48,10 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
     let live = true;
     setGit(undefined);
     setGitError("");
-    api.gitWorkspace("projects", project.id).then(data => { if (live) setGit(data); }, e => { if (live) setGitError(e.message); });
+    api.gitWorkspace("projects", project.id).then(
+      data => { if (live) setGit(data); },
+      e => { if (live) setGitError(e.message); }
+    );
     return () => { live = false; };
   }, [project.id]);
   const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, busy);
@@ -154,7 +157,7 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
               options={[{ value: "", label: t("settings.followBot") }, ...runtimes.map(r => ({ value: r.type, label: r.label, icon: <RuntimeBrandIcon type={r.type} /> }))]}
               onChange={value => update({ runtime: runtimes.find(r => r.type === value)?.type })} />
             <InspectorSelectRow label={t("settings.workdirLabel")} icon={<IconFolder />} value={prefs.directory ?? "current"}
-              options={[{ value: "current", label: t("settings.currentDir") }, { value: "new", label: t("settings.newWorktree"), disabled: !git }]}
+              options={[{ value: "current", label: t("settings.currentDir") }, { value: "new", label: t("settings.newWorktree"), disabled: !git || git.hasGit === false }]}
               onChange={value => update({ directory: value === "new" ? "new" : "current" })} />
             <InspectorSelectRow label={t("settings.sessionGroupingLabel")} icon={<IconGitFork />} value={prefs.sessionGrouping === "worktree" ? "worktree" : "flat"}
               displayValue={prefs.sessionGrouping === "worktree" ? t("settings.groupByWorktree") : t("settings.groupByFlat")}
@@ -166,7 +169,13 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
           </div>
         </div>
         {!project.hostId && <ProjectActionEditor actions={prefs.actions ?? []} onChange={actions => update({ actions })} />}
-        {git ? <details className="project-trees">
+        {!git && !gitError ? (
+          <div className="project-location project-path"><IconFolder />{t("settings.readingRepo")}</div>
+        ) : null}
+        {git && git.hasGit === false ? (
+          <div className="project-location project-path"><IconFolder />{t("settings.notGitRepository")}</div>
+        ) : null}
+        {git && git.hasGit !== false ? <details className="project-trees">
           <summary><IconGitFork /><span>{t("settings.repoAndWorktrees")}</span><small className="project-text">{t("settings.worktreeCount", { branch: git.branch, count: git.registeredWorktrees?.length ?? git.worktrees.length })}</small><IconChevronRight size={13} /></summary>
           {git.registeredWorktrees?.map(tree => <div key={tree.path} className="project-location project-worktree">
             <div className="project-worktree-info">
@@ -208,7 +217,7 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
             </div>
           )}
           {worktreeError && <div role="alert" className="project-error">{worktreeError}</div>}
-        </details> : <div className="project-location project-path"><IconFolder />{gitError || t("settings.readingRepo")}</div>}
+        </details> : !git && gitError ? <div className="project-location project-path"><IconFolder />{gitError}</div> : null}
         <label className="project-visibility">{t("settings.showInSidebar")}<input type="checkbox" role="switch" checked={!prefs.hidden} onChange={e => update({ hidden: !e.target.checked })} /></label>
         {error && <div role="alert" className="project-error">{error}</div>}
       </div>

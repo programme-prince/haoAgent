@@ -482,6 +482,7 @@ export async function gitWorkspace(directory: string, includeRegistered = false)
   const compareUrl = repo && baseBranch !== state.branch && state.branch !== "(detached)"
     ? `https://github.com/${repo}/compare/${baseBranch ? encodeURIComponent(baseBranch) + "..." : ""}${encodeURIComponent(state.branch)}?expand=1` : undefined;
   return {
+    hasGit: true,
     directory, ...state, changes: enrichedChanges, totalAdditions, totalDeletions, worktrees, baseBranch, compareUrl, githubRepo: repo,
     mainWorktree: registered.find(tree => !path.relative(root, tree.path))?.main,
     registeredWorktrees: includeRegistered ? registered.map(tree => ({ ...tree, current: !path.relative(root, tree.path) })) : undefined,

@@ -838,7 +838,12 @@ export function WorkspaceDialog(props: {
     let live = true;
     setGit(undefined);
     setGitError("");
-    api.gitWorkspace(scope, id).then(g => { if (live) setGit(g); }).catch(e => { if (live) { setGitError(e.message); setMode("current"); } });
+    api.gitWorkspace(scope, id).then(g => { if (live) setGit(g); }).catch(e => {
+      if (!live) return;
+      // Remote Git status fails closed for non-desktop callers without surfacing an error banner.
+      if (e && typeof e === "object" && "status" in e && (e as { status?: number }).status === 403) return;
+      setGitError(e.message); setMode("current");
+    });
     return () => { live = false; };
   }, [id, scope, isRemoteProject, projectRemoteHost?.state]);
 
@@ -907,7 +912,7 @@ export function WorkspaceDialog(props: {
   );
   const disabled = addingProject
     ? (isRemoteLikeSource ? !selectedHostId || !remoteAddReady : !root.trim())
-    : (isRemoteProject && projectRemoteHost?.state !== "connected") || !bot || !runtime || (mode !== "current" && !git) || (mode === "new" && !branch.trim());
+    : (isRemoteProject && projectRemoteHost?.state !== "connected") || !bot || !runtime || (mode !== "current" && (!git || git.hasGit === false)) || (mode === "new" && !branch.trim());
   const actions = project?.preferences?.actions ?? [];
   const selectedAction = actions.find(item => item.id === initialization);
   const directory = git?.directory || (target.kind === "channel" ? target.channel.workspaceRoot : project?.root || bot?.workspaceRoot);
@@ -1268,9 +1273,9 @@ export function WorkspaceDialog(props: {
             <label>{t("workspace.workdirLabel")}</label>
             <div className="project-modes" role="group" aria-label={t("workspace.workdirLabel")}>
               <button type="button" aria-pressed={mode === "current"} onClick={() => { setMode("current"); setError(""); }}>
-                <IconFolder /><span>{t("workspace.currentDir")}</span>{git && <small className="project-text" title={git.branch}>{git.branch}</small>}{mode === "current" && <IconCheck />}
+                <IconFolder /><span>{t("workspace.currentDir")}</span>{git && git.hasGit !== false && <small className="project-text" title={git.branch}>{git.branch}</small>}{mode === "current" && <IconCheck />}
               </button>
-              <button type="button" aria-pressed={mode === "new"} disabled={!git} onClick={() => { setMode("new"); setError(""); }}>
+              <button type="button" aria-pressed={mode === "new"} disabled={!git || git.hasGit === false} onClick={() => { setMode("new"); setError(""); }}>
                 <IconGitFork /><span>{t("workspace.newWorktree")}</span>{mode === "new" && <IconCheck />}
               </button>
             </div>
@@ -1300,6 +1305,7 @@ export function WorkspaceDialog(props: {
             />
             {selectedAction && <div className="project-location">{selectedAction.command}<div>{t("workspace.initConfirmHint")}</div></div>}
           </div>}
+          {git?.hasGit === false && <div className="project-location">{t("settings.notGitRepository")}</div>}
           {gitError && <div className="project-location">{gitError}</div>}
           {isRemoteProject && project && props.onOpenRemoteTerminal && (
             <div className="field">

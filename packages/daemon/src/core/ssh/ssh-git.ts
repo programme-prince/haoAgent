@@ -141,7 +141,7 @@ export function execRemoteGit(
           if (code === 0) {
             finish(undefined, out);
           } else if (errText.includes("not a git repository")) {
-            finish(new SshError("config", "当前远程目录不是 Git 仓库"));
+            finish(new SshError("config", REMOTE_NOT_GIT_REPOSITORY_MESSAGE));
           } else {
             finish(new SshError("channel", errText.slice(0, 500) || `远程 Git 命令失败 (exit ${code})`));
           }
@@ -388,6 +388,13 @@ async function countRemoteUntrackedLines(fsImpl: WorkspaceFs | undefined, direct
   }
 }
 
+export const REMOTE_NOT_GIT_REPOSITORY_MESSAGE = "当前远程目录不是 Git 仓库";
+
+export function isRemoteNotGitRepositoryError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : "";
+  return msg.includes("not a git repository") || msg.includes(REMOTE_NOT_GIT_REPOSITORY_MESSAGE) || /not a git repository/i.test(msg);
+}
+
 export async function remoteGitWorkspace(
   run: RemoteGitRunner,
   directory: string,
@@ -438,6 +445,7 @@ export async function remoteGitWorkspace(
     : undefined;
   const normDir = directory.replace(/\/+$/, "") || "/";
   return {
+    hasGit: true,
     directory,
     branch: parsed.branch,
     ahead: parsed.ahead,

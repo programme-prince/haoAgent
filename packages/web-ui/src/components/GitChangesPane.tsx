@@ -68,7 +68,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
 
   useEffect(() => {
-    if (scope !== "compare" || !baseRef) {
+    if (scope !== "compare" || !baseRef || git.git?.hasGit === false) {
       setCompareData(null);
       setCompareError("");
       return;
@@ -330,7 +330,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
           </div>
         )}
         {!compareError && changes.length === 0 && (
-          <div className="git-empty-state">{t("changesPane.empty")}</div>
+          <div className="git-empty-state">{git.git?.hasGit === false ? t("changesPane.notGitRepository") : t("changesPane.empty")}</div>
         )}
         {changes.map((change) => {
           const isOpen = expanded.has(change.path);
