@@ -1,14 +1,17 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type {
-  GitHubCheckItem,
-  GitHubChecksSummary,
-  GitHubDetails,
-  GitHubFailure,
-  GitHubLinkedIssue,
-  GitHubMergeMethod,
-  GitHubResource,
-  GitHubReviewComment,
+import {
+  formatMessage,
+  type GitHubCheckItem,
+  type GitHubChecksSummary,
+  type GitHubDetails,
+  type GitHubFailure,
+  type GitHubLinkedIssue,
+  type GitHubMergeMethod,
+  type GitHubResource,
+  type GitHubReviewComment,
+  type ResolvedUiLocale,
+  type SharedMessageKey,
 } from "@haoagent/shared";
 
 const run = promisify(execFile);
@@ -20,36 +23,56 @@ export function githubRepository(remote: string) {
   return repo && slug.test(repo) && !/\/(?:\.|\.\.)$/.test(repo) ? repo : undefined;
 }
 
-export function assertValidGitHubRepo(raw: string): string {
+export function assertValidGitHubRepo(raw: string, locale: ResolvedUiLocale = "zh-CN"): string {
   const trimmed = raw.trim().toLowerCase();
   if (!slug.test(trimmed) || /\/(?:\.|\.\.)$/.test(trimmed)) {
-    throw new GitHubError("invalid", "无效的 GitHub 仓库标识");
+    throw new GitHubError("invalid", formatMessage("codeHost.invalidRepo", locale), "codeHost.invalidRepo");
   }
   return trimmed;
 }
 
-export function parseGitHub(raw: string, kind: GitHubResource["kind"]): GitHubResource {
+export function parseGitHub(
+  raw: string,
+  kind: GitHubResource["kind"],
+  locale: ResolvedUiLocale = "zh-CN"
+): GitHubResource {
   const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(pull|issues)\/([1-9]\d*)\/?(?:[?#][^\s]*)?$/i.exec(raw.trim());
   if (!m || !slug.test(m[1]) || /\/(?:\.|\.\.)$/.test(m[1]) || m[2].toLowerCase() !== kind || !Number.isSafeInteger(Number(m[3]))) {
-    throw new GitHubError("invalid", kind === "pull" ? "请输入完整的 GitHub PR 链接" : "请输入完整的 GitHub Issue 链接");
+    const key: SharedMessageKey = kind === "pull" ? "codeHost.invalidPullUrl" : "codeHost.invalidIssueUrl";
+    throw new GitHubError("invalid", formatMessage(key, locale), key);
   }
   const repo = m[1].toLowerCase();
-  return { repo, kind, number: Number(m[3]), url: `https://github.com/${repo}/${kind}/${m[3]}` };
+  return {
+    provider: "github",
+    host: "github.com",
+    repo,
+    kind,
+    key: m[3],
+    number: Number(m[3]),
+    url: `https://github.com/${repo}/${kind}/${m[3]}`,
+  };
 }
 
 export class GitHubError extends Error {
-  constructor(readonly code: GitHubFailure, message: string) { super(message); }
+  constructor(
+    readonly code: GitHubFailure,
+    message: string,
+    readonly messageKey?: SharedMessageKey
+  ) {
+    super(message);
+  }
 }
 
-export function readFailure(reason: string): GitHubError {
-  if (/rate.?limit|429|abuse detection/i.test(reason)) return new GitHubError("rate", "GitHub 已限流，请稍后刷新");
+export function readFailure(reason: string, locale: ResolvedUiLocale = "zh-CN"): GitHubError {
+  if (/rate.?limit|429|abuse detection/i.test(reason))
+    return new GitHubError("rate", formatMessage("codeHost.rateLimited", locale), "codeHost.rateLimited");
   if (/401|auth login|not logged|bad credentials|authentication required|ENOENT/i.test(reason))
-    return new GitHubError("login", "请确认已安装 GitHub CLI 并登录 github.com");
+    return new GitHubError("login", formatMessage("codeHost.loginRequired", locale), "codeHost.loginRequired");
   if (/403|404|forbidden|not.found|could not resolve to|not accessible|permission/i.test(reason))
-    return new GitHubError("forbidden", "无法读取，资源不存在或当前账号无权限");
+    return new GitHubError("forbidden", formatMessage("codeHost.forbidden", locale), "codeHost.forbidden");
   if (/connect|network|timeout|timed out|no such host|dial tcp|ENOTFOUND|offline|TLS handshake|EOF/i.test(reason))
-    return new GitHubError("offline", "无法连接 GitHub，请检查网络后重试");
-  return new GitHubError("unknown", "GitHub 读取失败，请稍后重试");
+    return new GitHubError("offline", formatMessage("codeHost.offline", locale), "codeHost.offline");
+  return new GitHubError("unknown", formatMessage("codeHost.readFailed", locale), "codeHost.readFailed");
 }
 
 export async function runGh(args: string[], timeout = 15_000, maxBuffer = 1024 * 1024): Promise<string> {
@@ -421,14 +444,18 @@ export function trimCheckLogOutput(raw: string): { log: string; truncated: boole
 
 export async function readGitHubCheckLog(
   repoRaw: string,
-  params: { jobId?: string; runId?: string }
+  params: { jobId?: string; runId?: string },
+  locale: ResolvedUiLocale = "zh-CN"
 ): Promise<{ log: string; truncated: boolean }> {
-  const repo = assertValidGitHubRepo(repoRaw);
+  const repo = assertValidGitHubRepo(repoRaw, locale);
   const jobId = params.jobId?.trim();
   const runId = params.runId?.trim();
-  if (jobId && !/^\d+$/.test(jobId)) throw new GitHubError("invalid", "无效的 Job ID");
-  if (runId && !/^\d+$/.test(runId)) throw new GitHubError("invalid", "无效的 Run ID");
-  if (!jobId && !runId) throw new GitHubError("invalid", "缺少检查任务 ID");
+  if (jobId && !/^\d+$/.test(jobId))
+    throw new GitHubError("invalid", formatMessage("codeHost.invalidJobId", locale), "codeHost.invalidJobId");
+  if (runId && !/^\d+$/.test(runId))
+    throw new GitHubError("invalid", formatMessage("codeHost.invalidRunId", locale), "codeHost.invalidRunId");
+  if (!jobId && !runId)
+    throw new GitHubError("invalid", formatMessage("codeHost.missingCheckId", locale), "codeHost.missingCheckId");
 
   if (jobId) {
     try {
@@ -453,11 +480,12 @@ export async function readGitHubCheckLog(
 export async function mergeGitHubPull(
   repoRaw: string,
   prNumber: number,
-  method: GitHubMergeMethod
+  method: GitHubMergeMethod,
+  locale: ResolvedUiLocale = "zh-CN"
 ): Promise<{ ok: boolean; output: string }> {
-  const repo = assertValidGitHubRepo(repoRaw);
+  const repo = assertValidGitHubRepo(repoRaw, locale);
   if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new GitHubError("invalid", "无效的 PR 编号");
+    throw new GitHubError("invalid", formatMessage("codeHost.invalidPullNumber", locale), "codeHost.invalidPullNumber");
   }
   const flag = method === "squash" ? "--squash" : method === "rebase" ? "--rebase" : "--merge";
   const stdout = await runGh(["pr", "merge", String(prNumber), flag, "-R", repo], 25_000);
@@ -467,14 +495,16 @@ export async function mergeGitHubPull(
 export async function postGitHubPullComment(
   repoRaw: string,
   prNumber: number,
-  body: string
+  body: string,
+  locale: ResolvedUiLocale = "zh-CN"
 ): Promise<{ ok: boolean; output: string }> {
-  const repo = assertValidGitHubRepo(repoRaw);
+  const repo = assertValidGitHubRepo(repoRaw, locale);
   if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new GitHubError("invalid", "无效的 PR 编号");
+    throw new GitHubError("invalid", formatMessage("codeHost.invalidPullNumber", locale), "codeHost.invalidPullNumber");
   }
   const trimmed = body.trim();
-  if (!trimmed) throw new GitHubError("invalid", "评论内容不能为空");
+  if (!trimmed)
+    throw new GitHubError("invalid", formatMessage("codeHost.emptyComment", locale), "codeHost.emptyComment");
   const stdout = await runGh(["pr", "comment", String(prNumber), "-R", repo, "--body", trimmed], 20_000);
   return { ok: true, output: stdout.trim() };
 }

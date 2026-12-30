@@ -1,6 +1,12 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { GitHubCheckItem, GitHubDetails, GitPreferences } from "@haoagent/shared";
+import {
+  formatMessage,
+  type GitHubCheckItem,
+  type GitHubDetails,
+  type GitPreferences,
+  type ResolvedUiLocale,
+} from "@haoagent/shared";
 import { parseGitHub, type GitHubReader } from "./github-read.js";
 import type { NeedsYouHub } from "./needs-you-hub.js";
 
@@ -35,6 +41,8 @@ export interface PrCiWatcherDeps {
   isChannelBusy: (channelId: string) => boolean;
   sendFixPrompt: (channelId: string, prompt: string) => Promise<void>;
   needsYouHub: Pick<NeedsYouHub, "upsertCiFailure" | "clearCiFailure">;
+  getLocale?: () => ResolvedUiLocale;
+  getAgentLocale?: () => ResolvedUiLocale;
   now?: () => number;
 }
 
@@ -60,7 +68,13 @@ function fingerprintChecks(url: string, failed: GitHubCheckItem[]): string {
   return crypto.createHash("sha256").update(`${url}\n${key}`).digest("hex");
 }
 
-function buildCiFixPrompt(details: GitHubDetails, failed: GitHubCheckItem[], attempt: number, maxRetries: number): string {
+function buildCiFixPrompt(
+  details: GitHubDetails,
+  failed: GitHubCheckItem[],
+  attempt: number,
+  maxRetries: number,
+  locale: ResolvedUiLocale
+): string {
   const lines = failed.map((check) => {
     const parts = [`- **${check.name}** (${check.conclusion || check.status})`];
     if (check.title) parts.push(`: ${check.title}`);
@@ -69,9 +83,9 @@ function buildCiFixPrompt(details: GitHubDetails, failed: GitHubCheckItem[], att
     return parts.join("");
   });
   return [
-    `[PR CI 自动修复 ${attempt}/${maxRetries}]`,
+    formatMessage("codeHost.ciFixPromptHeader", locale, { attempt, maxRetries }),
     `PR: ${details.title || details.url} (${details.url})`,
-    "以下 CI Check 已全部结束且失败，请排查原因、修复代码并运行相关验证后提交更新：",
+    formatMessage("codeHost.ciFixPromptBody", locale),
     "",
     ...lines,
   ].join("\n");
@@ -120,7 +134,7 @@ export class PrCiWatcher {
           `SELECT p.channel_id, p.url, COALESCE(c.master_bot_id, '') AS bot_id
            FROM github_pulls p
            JOIN channels c ON p.channel_id = c.id
-           WHERE p.watching = 1 AND c.archived = 0 AND coalesce(c.archived_at, '') = ''`
+           WHERE p.provider = 'github' AND p.watching = 1 AND c.archived = 0 AND coalesce(c.archived_at, '') = ''`
         )
         .all() as unknown as TrackedPullRow[];
     } catch (err) {
@@ -185,11 +199,18 @@ export class PrCiWatcher {
 
         if (state.lastDispatchedFingerprint === fp) continue;
 
+        const uiLocale = this.deps.getLocale?.() ?? "zh-CN";
+        const agentLocale = this.deps.getAgentLocale?.() ?? uiLocale;
+
         if (state.attempts >= maxRetries) {
           this.deps.needsYouHub.upsertCiFailure({
             channelId: row.channel_id,
             botId: row.bot_id,
-            title: `PR #${details.number} CI 失败（已自动修复 ${state.attempts}/${maxRetries} 次）`,
+            title: formatMessage("codeHost.ciFailureTitle", uiLocale, {
+              number: details.number,
+              attempts: state.attempts,
+              maxRetries,
+            }),
             summary: failed.map((c) => c.name).join(", "),
             prUrl: row.url,
             attempts: state.attempts,
@@ -203,7 +224,7 @@ export class PrCiWatcher {
         const nextAttempt = state.attempts + 1;
         state.attempts = nextAttempt;
         state.lastDispatchedFingerprint = fp;
-        const prompt = buildCiFixPrompt(details, failed, nextAttempt, maxRetries);
+        const prompt = buildCiFixPrompt(details, failed, nextAttempt, maxRetries, agentLocale);
         try {
           await this.deps.sendFixPrompt(row.channel_id, prompt);
         } catch {

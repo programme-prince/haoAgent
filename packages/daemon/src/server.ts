@@ -190,6 +190,7 @@ import {
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { GitHubPulls } from "./core/github-pulls.js";
 import { createGitHostService, redactGitHubTokens, type GitHostService } from "./core/git-hosts.js";
+import { createDefaultCodeHostRegistry, type CodeHostRegistry } from "./core/code-hosts/index.js";
 import { NeedsYouHub } from "./core/needs-you-hub.js";
 import { PrCiWatcher } from "./core/pr-ci-watcher.js";
 import { BoardEngine } from "./core/board-engine.js";
@@ -440,6 +441,7 @@ export interface DaemonInstance {
   readonly notificationService: NotificationService;
   readonly externalUsage: ExternalUsageService;
   readonly gitHosts: GitHostService;
+  readonly codeHostRegistry: CodeHostRegistry;
   close(): Promise<void>;
 }
 
@@ -1335,7 +1337,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   };
   const githubReader = options.githubReader ?? readGitHub;
   const gitHosts = options.gitHostService ?? createGitHostService();
-  const pulls = new GitHubPulls(db, githubReader, notificationService);
+  const codeHostRegistry = createDefaultCodeHostRegistry({ gitHosts, githubReader });
+  const getCurrentUiLocale = () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
+  const pulls = new GitHubPulls(db, githubReader, notificationService, getCurrentUiLocale);
   const needsYouHub = new NeedsYouHub(db, approvalHub);
   const initialSettings = settingsStore.getSettings();
   const outboundSecretGuard = new OutboundSecretGuard({
@@ -1838,6 +1842,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       });
     },
     needsYouHub,
+    getLocale: getCurrentUiLocale,
+    getAgentLocale: () => collabEngine.currentAgentLanguage(),
   });
   const { projectRuns, checkpoints } = collabEngine;
   const windowOccupancy = new WindowOccupancy(
@@ -4233,17 +4239,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 200, identity);
       }
 
-      if (pathname.startsWith("/api/v1/git-hosts/")) {
+      if (pathname.startsWith("/api/v1/git-hosts/") || pathname.startsWith("/api/v1/code-hosts/")) {
         if (!isAllowedGitOrigin(req.headers.origin)) {
           return sendError(res, req, 403, "server.gitHostsDesktopOnly", undefined, resolveRequestLocale(req));
         }
-        if (pathname === "/api/v1/git-hosts/status" && req.method === "GET") {
-          const github = await gitHosts.detectGitHubStatus();
-          return sendJson(res, 200, { hosts: [github] });
+        if ((pathname === "/api/v1/git-hosts/status" || pathname === "/api/v1/code-hosts/status") && req.method === "GET") {
+          const hosts = await Promise.all(codeHostRegistry.list().map((provider) => provider.status(false)));
+          return sendJson(res, 200, { hosts });
         }
-        if (pathname === "/api/v1/git-hosts/refresh" && req.method === "POST") {
-          const github = await gitHosts.detectGitHubStatus({ refresh: true });
-          return sendJson(res, 200, { hosts: [github] });
+        if ((pathname === "/api/v1/git-hosts/refresh" || pathname === "/api/v1/code-hosts/refresh") && req.method === "POST") {
+          const hosts = await Promise.all(codeHostRegistry.list().map((provider) => provider.status(true)));
+          return sendJson(res, 200, { hosts });
         }
         if (pathname === "/api/v1/git-hosts/github/login" && req.method === "POST") {
           if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
@@ -6654,6 +6660,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     notificationService,
     externalUsage,
     gitHosts,
+    codeHostRegistry,
     async close() {
       daemonClosing = true;
       gitHosts.dispose();
