@@ -12,11 +12,15 @@ import {
   getModelReasoningEfforts,
   getReasoningEffortMeta,
   mergeNotificationPreferences,
+  mergeOnboardingState,
   mergeSubsessionRouting,
   modelGovernanceKey,
   normalizeMcpServerPayload,
   normalizeNotificationPreferences,
+  normalizeOnboardingState,
   normalizeSubsessionRouting,
+  ONBOARDING_SCHEMA_VERSION,
+  ONBOARDING_STEP_IDS,
   parseMcpServerInput,
   ReasoningEffortSchema,
   resolveReasoningEffortForModel,
@@ -99,6 +103,67 @@ describe("shared Zod v4 schemas", () => {
     expect(settings.runtimeBinaryOverrides).toEqual({ codex: "/usr/local/bin/codex" });
     expect(settings.onboardingCompletedAt).toBe("2026-12-30T06:00:00.000Z");
     expect(settings.onboardingDismissed).toBe(true);
+  });
+
+  it("validates, normalizes, and merges structured onboarding state", () => {
+    expect(ONBOARDING_SCHEMA_VERSION).toBe(2);
+    expect(ONBOARDING_STEP_IDS).toEqual(["showcase", "engines", "teamSetup"]);
+
+    const patch = UpdateAppSettingsInputSchema.parse({
+      onboarding: {
+        version: 2,
+        lastStep: "engines",
+        selectedScenario: "browser",
+        dismissedHints: ["hint:browser_intro", "hint:browser_intro"],
+        checklist: { teamCreated: true },
+      },
+    });
+    expect(patch.onboarding?.lastStep).toBe("engines");
+
+    expect(
+      UpdateAppSettingsInputSchema.safeParse({
+        onboarding: { lastStep: "nonexistent" },
+      }).success
+    ).toBe(false);
+
+    const normalized = normalizeOnboardingState({
+      version: 0,
+      lastStep: "invalid",
+      selectedScenario: "  coding  ",
+      dismissedHints: ["hint:a", " ", 42, "hint:a", "hint:b"],
+      checklist: { teamCreated: true, exploredFeature: "yes" },
+    });
+    expect(normalized).toEqual({
+      selectedScenario: "coding",
+      dismissedHints: ["hint:a", "hint:b"],
+      checklist: { teamCreated: true },
+    });
+
+    const merged = mergeOnboardingState(
+      {
+        version: 2,
+        lastStep: "showcase",
+        selectedScenario: "coding",
+        dismissedHints: ["hint:a"],
+        checklist: { teamCreated: true },
+      },
+      {
+        lastStep: "engines",
+        dismissedHints: ["hint:a", "hint:b"],
+        checklist: { firstDispatchSeen: true },
+      }
+    );
+    expect(merged).toEqual({
+      version: 2,
+      lastStep: "engines",
+      selectedScenario: "coding",
+      dismissedHints: ["hint:a", "hint:b"],
+      checklist: { teamCreated: true, firstDispatchSeen: true },
+    });
+
+    const clearedScenario = mergeOnboardingState(merged, { selectedScenario: "" });
+    expect(clearedScenario?.selectedScenario).toBeUndefined();
+    expect(clearedScenario?.lastStep).toBe("engines");
   });
 
   it("validates, merges, and normalizes notification preferences", () => {

@@ -147,4 +147,84 @@ describe("onboarding settings persistence", () => {
     });
     expect(daemon.settingsStore.getSettings().onboardingDismissed).toBe(false);
   });
+
+  it("deep-merges nested onboarding state without clobbering sibling fields", async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-onboarding-nested-"));
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath: path.join(tmpDir, "haoagent.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+
+    const firstRes = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        onboardingDismissed: true,
+        onboarding: {
+          version: 2,
+          lastStep: "engines",
+          selectedScenario: "browser",
+          dismissedHints: ["hint:browser_intro"],
+          checklist: { teamCreated: true },
+        },
+      }),
+    });
+    expect(firstRes.status).toBe(200);
+
+    // Partial update must preserve lastStep/selectedScenario/teamCreated and dedupe hints
+    const secondRes = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        onboarding: {
+          dismissedHints: ["hint:browser_intro", "hint:git_worktree"],
+          checklist: { firstDispatchSeen: true },
+        },
+      }),
+    });
+    expect(secondRes.status).toBe(200);
+    const secondJson = (await secondRes.json()) as {
+      settings: {
+        onboardingDismissed?: boolean;
+        onboarding?: {
+          version?: number;
+          lastStep?: string;
+          selectedScenario?: string;
+          dismissedHints?: string[];
+          checklist?: { teamCreated?: boolean; firstDispatchSeen?: boolean };
+        };
+      };
+    };
+    expect(secondJson.settings.onboardingDismissed).toBe(true);
+    expect(secondJson.settings.onboarding).toEqual({
+      version: 2,
+      lastStep: "engines",
+      selectedScenario: "browser",
+      dismissedHints: ["hint:browser_intro", "hint:git_worktree"],
+      checklist: { teamCreated: true, firstDispatchSeen: true },
+    });
+
+    // Verify persistence across daemon restart
+    const dbPath = path.join(tmpDir, "haoagent.db");
+    await daemon.close();
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath,
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+    expect(daemon.settingsStore.getSettings().onboarding).toEqual({
+      version: 2,
+      lastStep: "engines",
+      selectedScenario: "browser",
+      dismissedHints: ["hint:browser_intro", "hint:git_worktree"],
+      checklist: { teamCreated: true, firstDispatchSeen: true },
+    });
+  });
 });

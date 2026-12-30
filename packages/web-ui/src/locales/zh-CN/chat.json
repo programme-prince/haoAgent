@@ -327,7 +327,8 @@
     "openSkills": "打开本机技能库",
     "toggleSidebar": "切换左侧栏",
     "openGithub": "打开 GitHub",
-    "openOnboarding": "打开新手引导"
+    "openOnboarding": "打开新手引导",
+    "resumeOnboarding": "继续新手引导（停在第 {{current}}/{{total}} 步）"
   },
   "ws": {
     "reconnectingBanner": "连接已断开，正在重连（第 {{attempt}}/{{max}} 次）…",
@@ -636,5 +637,45 @@
     "closePaneConfirm": "结束窗格",
     "closeTitle": "结束终端",
     "closeConfirm": "结束终端"
+  },
+  "starterMissions": {
+    "aria": "首单破冰任务建议",
+    "groupHeading": "发出第一句话，亲眼看一次多 Bot 接力",
+    "dmHeading": "试试你的第一条任务",
+    "fillOnlyHint": "点击只填入输入框，按 Enter 发送",
+    "group": {
+      "relayDemo": {
+        "title": "30 秒团队分工首秀",
+        "tag": "安全只读",
+        "prompt": "各位先演示一次团队协作：请主控把「介绍各自擅长做什么，并给我一份简短的日常配合建议」拆成子任务派给群里其他成员，通过派活胶囊回报后帮我汇总。"
+      },
+      "projectScan": {
+        "title": "只读摸底当前项目",
+        "tag": "不改文件",
+        "prompt": "请主控分工扫描当前项目（不要修改任何文件）：一位成员梳理目录结构与技术栈，一位成员挑出 3 个最值得优先优化的点，完成后汇总给我。"
+      },
+      "browserTry": {
+        "title": "体验内置浏览器",
+        "tag": "可控接管",
+        "prompt": "请用内置浏览器帮我打开一个技术主页并提炼 3 条核心要点；如果遇到登录或验证提示，请交给我人工接管。"
+      }
+    },
+    "dm": {
+      "intro": {
+        "title": "认识能力并记住偏好",
+        "tag": "快速破冰",
+        "prompt": "请简短介绍你擅长的 3 件事，并记住我的偏好：回答优先简洁直接、给结论再给步骤。"
+      },
+      "projectScan": {
+        "title": "只读梳理当前项目",
+        "tag": "不改文件",
+        "prompt": "请只读扫描当前项目目录（不要修改任何文件），给我一份技术栈、核心模块和 3 个优先改进建议的简洁报告。"
+      },
+      "browserTry": {
+        "title": "用内置浏览器查网页",
+        "tag": "可控接管",
+        "prompt": "请用内置浏览器帮我查阅一个技术主页并整理 3 条要点；如遇到登录或验证提示，请弹卡片交给我接管。"
+      }
+    }
   }
 }

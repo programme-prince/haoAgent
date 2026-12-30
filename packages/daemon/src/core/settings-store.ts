@@ -5,6 +5,7 @@ import {
   cloneDefaultNotificationPreferences,
   cloneDefaultSubsessionRouting,
   mergeNotificationPreferences,
+  mergeOnboardingState,
   mergeSubsessionRouting,
   cloneDefaultComposerAssist,
   cloneDefaultBrowserPreferences,
@@ -36,6 +37,7 @@ import {
   normalizeStartupAnimationPreferences,
   normalizeKeyboardShortcuts,
   normalizeNotificationPreferences,
+  normalizeOnboardingState,
   normalizeSubsessionRouting,
   normalizeTerminalPreferences,
   normalizeAgentLanguagePref,
@@ -200,6 +202,7 @@ export class SettingsStore {
       const hasOnboardingField =
         Object.prototype.hasOwnProperty.call(parsed, "onboardingDismissed") ||
         Object.prototype.hasOwnProperty.call(parsed, "onboardingCompletedAt");
+      const onboarding = normalizeOnboardingState(parsed.onboarding);
       return {
         developerMode: Boolean(parsed.developerMode),
         defaultWorkspaceRoot: typeof parsed.defaultWorkspaceRoot === "string" ? parsed.defaultWorkspaceRoot : "",
@@ -226,6 +229,7 @@ export class SettingsStore {
         // Legacy persisted settings written before onboarding existed must not
         // interrupt upgrading users with the first-run wizard.
         onboardingDismissed: hasOnboardingField ? Boolean(parsed.onboardingDismissed) : true,
+        ...(onboarding ? { onboarding } : {}),
         uiLocale: normalizeUiLocalePref(parsed.uiLocale),
         agentLanguage: normalizeAgentLanguagePref(parsed.agentLanguage),
       };
@@ -305,6 +309,13 @@ export class SettingsStore {
         patch.onboardingDismissed !== undefined
           ? patch.onboardingDismissed
           : Boolean(current.onboardingDismissed),
+      ...(() => {
+        const mergedOnboarding =
+          patch.onboarding !== undefined
+            ? mergeOnboardingState(current.onboarding, patch.onboarding)
+            : normalizeOnboardingState(current.onboarding);
+        return mergedOnboarding ? { onboarding: mergedOnboarding } : {};
+      })(),
       uiLocale:
         patch.uiLocale !== undefined
           ? normalizeUiLocalePref(patch.uiLocale)
