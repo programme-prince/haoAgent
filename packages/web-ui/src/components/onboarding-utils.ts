@@ -61,6 +61,39 @@ export function shouldShowOnboardingChecklist(params: {
   return true;
 }
 
+export function shouldShowResumeOnboardingBanner(params: {
+  hasReturnHandler: boolean;
+  onboardingReturnStep?: OnboardingStepId | null;
+  onboardingCompletedAt?: string | null;
+  onboarding?: OnboardingState | null;
+}): boolean {
+  if (!params.hasReturnHandler) return false;
+  if (params.onboardingReturnStep) return true;
+  if (typeof params.onboardingCompletedAt === "string" && params.onboardingCompletedAt.trim()) {
+    return false;
+  }
+  if (!params.onboarding?.lastStep) return false;
+  return !isOnboardingHintDismissed(params.onboarding, ONBOARDING_HINT_IDS.resumeSettings);
+}
+
+export function shouldShowMemoryIntroHint(params: {
+  scopeMode: "user" | "bot";
+  loading: boolean;
+  snapshotScope?: string | null;
+  expectedScope: string;
+  factCount: number;
+  hasDshMigration?: boolean;
+  hasDismissHandler: boolean;
+}): boolean {
+  if (!params.hasDismissHandler) return false;
+  if (params.scopeMode !== "user") return false;
+  if (params.loading) return false;
+  if (!params.snapshotScope || params.snapshotScope !== params.expectedScope) return false;
+  if (params.factCount > 0) return false;
+  if (params.hasDshMigration) return false;
+  return true;
+}
+
 export const AUTOMATION_STARTER_TEMPLATES = [
   {
     id: "dailyGitSummary",
