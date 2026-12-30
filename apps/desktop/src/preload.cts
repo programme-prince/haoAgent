@@ -232,6 +232,7 @@ contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
   // Module A: Headless guest fallback
   execHeadlessOp: (payload: {
     channelId: string;
+    spaceId?: string;
     partition?: string;
     op: import("@haoagent/shared").BrowserAgentOpPayload;
   }) => ipcRenderer.invoke("haoagent:browser-headless-op", payload),

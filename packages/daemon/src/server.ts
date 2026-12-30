@@ -5866,6 +5866,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const resolution = await promise;
         return sendJson(res, 200, { allowed: resolution.status === "allowed", status: resolution.status });
       }
+      const browserOpClaimMatch = pathname.match(/^\/api\/v1\/browser\/ops\/([^/]+)\/claim$/);
+      if (browserOpClaimMatch && req.method === "POST") {
+        const opId = decodeURIComponent(browserOpClaimMatch[1]);
+        const status = collabEngine.getBrowserControlStore().claimOperationStatus(opId);
+        if (status === "claimed") {
+          return sendJson(res, 200, { claimed: true });
+        }
+        return sendJson(res, status === "fallback_dispatched" ? 409 : 404, {
+          claimed: false,
+          reason: status,
+        });
+      }
       const browserOpResultMatch = pathname.match(/^\/api\/v1\/browser\/ops\/([^/]+)\/result$/);
       if (browserOpResultMatch && req.method === "POST") {
         const opId = decodeURIComponent(browserOpResultMatch[1]);

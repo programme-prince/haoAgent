@@ -2275,7 +2275,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       profileId: BrowserProfileId = "default",
       channelIdOverride?: string,
       preferredMode: "full" | "split" | "pip" = "full",
-      options?: { background?: boolean; applyHomepage?: boolean }
+      options?: {
+        background?: boolean;
+        applyHomepage?: boolean;
+        spaceId?: string;
+        ownerBotId?: string;
+        openedBy?: "user" | "agent";
+      }
     ): string => {
       const targetChannelId = channelIdOverride || activeChannelRef.current || "";
       const bPrefs = browserSettingsConfigRef.current;
@@ -2306,6 +2312,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         worktreeBranch: targetChannel?.worktreeBranch,
         controlOwner: "user",
         agentControlled: false,
+        ...(options?.spaceId ? { spaceId: options.spaceId } : {}),
+        ...(options?.ownerBotId ? { ownerBotId: options.ownerBotId } : {}),
+        openedBy: options?.openedBy ?? "user",
       };
       setOpenBrowserTabs((prev) => [...prev, nextTab]);
       if (!options?.background) {
@@ -2470,8 +2479,17 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   // Phase 2: Agent browser operation dispatcher (WS browser.op_requested -> Electron CDP -> POST result)
   browserOpHandlerRef.current = (op: BrowserAgentOpRequest) => {
     const run = async () => {
+      // Claim op BEFORE executing so daemon cancels its 800ms headless fallback timer
+      // and prevents double execution if fallback already fired or the op expired.
+      try {
+        const claimRes = await api.claimBrowserOp(op.opId);
+        if (!claimRes?.claimed) return;
+      } catch {
+        return;
+      }
       const bridge = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
       const { action } = op.payload;
+      const spaceId = op.payload.spaceId?.trim() || op.botId || undefined;
 
       if (action === "open_tab") {
         const rawUrl = (op.payload.url || "").trim();
@@ -2484,7 +2502,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           rawUrl,
           op.payload.profile || "default",
           op.channelId,
-          defaultAgentMode
+          defaultAgentMode,
+          { spaceId, ownerBotId: op.botId, openedBy: "agent" }
         );
         if (rawUrl) {
           await browserHostRef.current?.waitForGuestReady(createdId, 8000);
@@ -2543,7 +2562,11 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       let targetTabId = op.tabId || "";
       let alreadyNavigatedByMount = false;
       if (!targetTabId) {
-        const existing = openBrowserTabsRef.current.find((t) => t.channelId === op.channelId);
+        const channelTabs = openBrowserTabsRef.current.filter((t) => t.channelId === op.channelId);
+        const existing = op.payload.spaceId?.trim()
+          ? channelTabs.find((t) => t.spaceId === op.payload.spaceId!.trim())
+          : channelTabs.find((t) => t.spaceId === op.botId || t.ownerBotId === op.botId) ??
+            channelTabs.find((t) => !t.spaceId && !t.ownerBotId);
         if (existing) {
           targetTabId = existing.tabId;
         } else {
@@ -2558,7 +2581,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             gotoUrl,
             op.payload.profile || "default",
             op.channelId,
-            window.innerWidth < 960 ? "pip" : "split"
+            window.innerWidth < 960 ? "pip" : "split",
+            { spaceId, ownerBotId: op.botId, openedBy: "agent" }
           );
           alreadyNavigatedByMount = true;
         }
@@ -2616,6 +2640,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           if (bridge?.execHeadlessOp && op.channelId) {
             const headlessRes = await bridge.execHeadlessOp({
               channelId: op.channelId,
+              spaceId,
               partition: targetTab?.profilePartition,
               op: op.payload,
             });

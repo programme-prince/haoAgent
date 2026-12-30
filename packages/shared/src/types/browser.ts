@@ -2,6 +2,73 @@ export type BrowserProfileId = "default" | "work" | "isolated";
 
 export type BrowserControlOwner = "user" | "agent" | "human_takeover";
 
+export type BrowserSnapshotScope = "full_page" | "viewport" | "subtree";
+
+export const BROWSER_BATCH_MAX_STEPS = 20;
+export const BROWSER_BATCH_TIMEOUT_MS = 60_000;
+
+export type BrowserBatchOp =
+  | "navigate"
+  | "click"
+  | "type"
+  | "select"
+  | "scroll"
+  | "wait"
+  | "snapshot"
+  | "eval";
+
+export interface BrowserBatchStep {
+  op: BrowserBatchOp;
+  navAction?: "goto" | "back" | "forward" | "reload";
+  url?: string;
+  target?: string;
+  clickAction?: "click" | "dblclick" | "hover";
+  text?: string;
+  clear?: boolean;
+  pressKey?: string;
+  value?: string;
+  checked?: boolean;
+  direction?: "up" | "down" | "left" | "right";
+  amount?: number;
+  urlContains?: string;
+  selector?: string;
+  ms?: number;
+  timeoutMs?: number;
+  interactiveOnly?: boolean;
+  scope?: BrowserSnapshotScope;
+  root?: string;
+  delta?: boolean;
+  maxDepth?: number;
+  maxChars?: number;
+  expression?: string;
+}
+
+export interface BrowserBatchStepTrace {
+  index: number;
+  op: BrowserBatchOp;
+  ok: boolean;
+  durationMs: number;
+  code?: string;
+  error?: string;
+  data?: unknown;
+}
+
+export interface BrowserBatchResult {
+  steps: BrowserBatchStepTrace[];
+  executedCount: number;
+  totalCount: number;
+  stoppedEarly: boolean;
+  stopReason?: string;
+  url: string;
+  title: string;
+  snapshot?: string;
+  refCount?: number;
+  truncated?: boolean;
+  dialog?: BrowserDialogInfo | null;
+  takeoverSignal?: BrowserTakeoverSignal | null;
+  securityBlocks?: BrowserSecurityBlockEvent[];
+}
+
 export interface BrowserTabDescriptor {
   tabId: string;
   channelId: string;
@@ -16,6 +83,12 @@ export interface BrowserTabDescriptor {
   worktreeBranch?: string;
   controlOwner?: BrowserControlOwner;
   agentControlled?: boolean;
+  /** Logical Task Space identifier (tab grouping only; shares cookies within the same profile partition). */
+  spaceId?: string;
+  /** Bot ID owning this tab's Task Space when opened or claimed by an agent. */
+  ownerBotId?: string;
+  /** Whether the tab was opened by the user or an agent. */
+  openedBy?: "user" | "agent";
 }
 
 export interface BrowserHistoryEntry {
@@ -152,9 +225,11 @@ export type BrowserAgentAction =
   | "background_fetch"
   | "request_takeover"
   | "downloads"
+  | "batch"
   | "open_tab"
   | "focus_tab"
   | "close_tab"
+  | "finish_space"
   | "list_tabs";
 
 export interface BrowserAgentOpPayload {
@@ -167,6 +242,10 @@ export interface BrowserAgentOpPayload {
   maxDepth?: number;
   maxChars?: number;
   delta?: boolean;
+  /** Snapshot scope: full_page (default), viewport, or subtree. */
+  scope?: BrowserSnapshotScope;
+  /** Root element ref (e.g. @e5) or CSS selector when scope="subtree". */
+  root?: string;
   target?: string;
   clickAction?: "click" | "dblclick" | "hover";
   text?: string;
@@ -206,6 +285,20 @@ export interface BrowserAgentOpPayload {
   workspaceRoots?: string[];
   /** Skip approval checks when caller already obtained approval. */
   approvedByUser?: boolean;
+  /** Controlled multi-step batch payload (`action: "batch"`). */
+  steps?: BrowserBatchStep[];
+  /** Abort remaining batch steps when a step fails (default true). */
+  stopOnError?: boolean;
+  /** Capture a final accessibility snapshot after the batch completes (default true). */
+  finalSnapshot?: boolean;
+  /** Logical Task Space identifier (defaults to botId when omitted by an agent). */
+  spaceId?: string;
+  /** Tab IDs to keep open when finishing a Task Space (`action: "finish_space"`). */
+  keepTabIds?: string[];
+  /** Passed by daemon so executor can also block unapproved eval after mid-batch redirects. */
+  sensitiveDomains?: string[];
+  /** Passed by daemon so executor can enforce eval approval inside a batch. */
+  requireApprovalForEval?: boolean;
 }
 
 export interface BrowserAgentOpRequest {
@@ -433,6 +526,7 @@ export interface DesktopBrowserBridge {
   // Module A: Headless guest fallback
   execHeadlessOp?: (payload: {
     channelId: string;
+    spaceId?: string;
     partition?: string;
     op: BrowserAgentOpPayload;
   }) => Promise<BrowserAgentOpResult>;

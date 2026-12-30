@@ -4,6 +4,7 @@ import type { BrowserDialogInfo, BrowserFileChooserInfo } from "@haoagent/shared
 
 const DEFAULT_CDP_TIMEOUT_MS = 15_000;
 const MAX_LOGS = 50;
+const MAX_STALE_REFS = 1000;
 
 export interface ConsoleLogEntry {
   level: string;
@@ -18,6 +19,13 @@ export interface NetworkLogEntry {
   at: number;
 }
 
+export interface ChildTargetSession {
+  sessionId: string;
+  targetId: string;
+  url: string;
+  frameId?: string;
+}
+
 export class BrowserDialogOpenedError extends Error {
   readonly code = "browser_dialog_opened";
   readonly dialog: BrowserDialogInfo;
@@ -27,12 +35,142 @@ export class BrowserDialogOpenedError extends Error {
   }
 }
 
+export class BrowserStaleRefError extends Error {
+  readonly code = "STALE_REF";
+  readonly ref: string;
+  constructor(ref: string) {
+    super(dtCurrent("browser.staleRef", { ref }));
+    this.ref = ref;
+  }
+}
+
 export interface AxNodeRef {
   backendDOMNodeId?: number;
   role: string;
   name: string;
   frameId?: string;
+  cdpSessionId?: string;
   selector?: string;
+  documentEpoch?: number;
+}
+
+/**
+ * Stable element ref registry keyed by `(cdpSessionId, frameId, backendDOMNodeId)`.
+ * Keeps @eN identifiers stable across repeated snapshots of the same document,
+ * and marks prior refs as stale after top-level navigation.
+ */
+export class PageRefRegistry {
+  private epoch = 1;
+  private nextSeq = 1;
+  private readonly identityToRef = new Map<string, string>();
+  private readonly activeRefs = new Map<string, AxNodeRef>();
+  private readonly staleRefs = new Set<string>();
+
+  getEpoch(): number {
+    return this.epoch;
+  }
+
+  private identityKey(ref: Pick<AxNodeRef, "cdpSessionId" | "frameId" | "backendDOMNodeId" | "selector">): string | null {
+    if (typeof ref.backendDOMNodeId === "number") {
+      return `${ref.cdpSessionId || ""}:${ref.frameId || "main"}:${ref.backendDOMNodeId}`;
+    }
+    if (ref.selector) {
+      return `sel:${ref.cdpSessionId || ""}:${ref.frameId || "main"}:${ref.selector}`;
+    }
+    return null;
+  }
+
+  allocate(ref: Omit<AxNodeRef, "documentEpoch">): string {
+    const key = this.identityKey(ref);
+    if (key) {
+      const existing = this.identityToRef.get(key);
+      if (existing) {
+        this.activeRefs.set(existing, { ...ref, documentEpoch: this.epoch });
+        return existing;
+      }
+    }
+    const refKey = `@e${this.nextSeq}`;
+    this.nextSeq += 1;
+    if (key) {
+      this.identityToRef.set(key, refKey);
+    }
+    this.activeRefs.set(refKey, { ...ref, documentEpoch: this.epoch });
+    return refKey;
+  }
+
+  setExtraRef(refKey: string, ref: Omit<AxNodeRef, "documentEpoch">): void {
+    const match = /^@e(\d+)$/.exec(refKey);
+    if (match) {
+      const num = Number(match[1]);
+      if (num >= this.nextSeq) this.nextSeq = num + 1;
+    }
+    this.activeRefs.set(refKey, { ...ref, documentEpoch: this.epoch });
+  }
+
+  beginSnapshotPass(): Map<string, AxNodeRef> {
+    return new Map<string, AxNodeRef>();
+  }
+
+  commitSnapshot(refs: Map<string, AxNodeRef>): void {
+    for (const oldKey of this.activeRefs.keys()) {
+      if (!refs.has(oldKey)) {
+        // Keep in staleRefs so referencing a removed element yields clear error if needed
+        this.addStale(oldKey);
+      }
+    }
+    this.activeRefs.clear();
+    for (const [k, v] of refs.entries()) {
+      this.activeRefs.set(k, v);
+      this.staleRefs.delete(k);
+    }
+  }
+
+  /**
+   * Merge a scoped snapshot (viewport / subtree / selector) without tombstoning
+   * other still-valid refs from the same document epoch.
+   */
+  mergeSnapshot(refs: Map<string, AxNodeRef>): void {
+    for (const [k, v] of refs.entries()) {
+      this.activeRefs.set(k, v);
+      this.staleRefs.delete(k);
+    }
+  }
+
+  private addStale(refKey: string): void {
+    this.staleRefs.add(refKey);
+    if (this.staleRefs.size > MAX_STALE_REFS) {
+      const first = this.staleRefs.values().next().value;
+      if (first) this.staleRefs.delete(first);
+    }
+  }
+
+  getActiveRefs(): Map<string, AxNodeRef> {
+    return this.activeRefs;
+  }
+
+  resolve(refKey: string): { ref?: AxNodeRef; stale: boolean } {
+    const active = this.activeRefs.get(refKey);
+    if (active) return { ref: active, stale: false };
+    if (this.staleRefs.has(refKey)) return { stale: true };
+    return { stale: false };
+  }
+
+  resetForNavigation(): void {
+    this.epoch += 1;
+    for (const refKey of this.activeRefs.keys()) {
+      this.addStale(refKey);
+    }
+    this.activeRefs.clear();
+    this.identityToRef.clear();
+  }
+
+  clear(): void {
+    this.activeRefs.clear();
+    this.identityToRef.clear();
+    this.staleRefs.clear();
+    this.nextSeq = 1;
+    this.epoch = 1;
+  }
 }
 
 export class CdpGuestSession {
@@ -40,17 +178,25 @@ export class CdpGuestSession {
   private readonly guest: WebContents;
   private attached = false;
   private domainsEnabled = false;
+  private runtimeEnabled = false;
   private queue: Promise<void> = Promise.resolve();
   private activeDialog: BrowserDialogInfo | null = null;
   private lastFileChooser: BrowserFileChooserInfo | null = null;
   private lastHttpStatus: number | undefined;
   private lastSnapshotText = "";
-  private refMap = new Map<string, AxNodeRef>();
+  private readonly refRegistry = new PageRefRegistry();
+  private readonly childSessions = new Map<string, ChildTargetSession>();
+  private readonly enabledChildSessions = new Set<string>();
   private readonly consoleLogs: ConsoleLogEntry[] = [];
   private readonly networkLogs: NetworkLogEntry[] = [];
   private dialogWaiters: Array<(dialog: BrowserDialogInfo) => void> = [];
   private readonly onDetach: () => void;
-  private readonly onMessage: (event: Electron.Event, method: string, params: Record<string, unknown>) => void;
+  private readonly onMessage: (
+    event: Electron.Event,
+    method: string,
+    params: Record<string, unknown>,
+    sessionId?: string
+  ) => void;
   private readonly onDestroy: () => void;
 
   constructor(guest: WebContents, private readonly onDisposed?: (guestId: number) => void) {
@@ -68,10 +214,44 @@ export class CdpGuestSession {
       }
       this.attached = false;
       this.domainsEnabled = false;
+      this.runtimeEnabled = false;
+      this.childSessions.clear();
+      this.enabledChildSessions.clear();
       this.activeDialog = null;
     };
 
-    this.onMessage = (_event, method, params) => {
+    this.onMessage = (_event, method, params, sessionId) => {
+      if (method === "Target.attachedToTarget") {
+        const targetInfo = params.targetInfo as { targetId?: string; type?: string; url?: string } | undefined;
+        const childSessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+        if (childSessionId && targetInfo?.type === "iframe") {
+          this.childSessions.set(childSessionId, {
+            sessionId: childSessionId,
+            targetId: String(targetInfo.targetId ?? ""),
+            url: String(targetInfo.url ?? ""),
+            frameId: typeof targetInfo.targetId === "string" ? targetInfo.targetId : undefined,
+          });
+        }
+        return;
+      }
+      if (method === "Target.detachedFromTarget") {
+        const childSessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+        if (childSessionId) {
+          this.childSessions.delete(childSessionId);
+          this.enabledChildSessions.delete(childSessionId);
+        }
+        return;
+      }
+      if (method === "Page.frameNavigated" && !sessionId) {
+        const frame = params.frame as { parentId?: string } | undefined;
+        if (frame && !frame.parentId) {
+          this.refRegistry.resetForNavigation();
+          this.lastSnapshotText = "";
+          this.childSessions.clear();
+          this.enabledChildSessions.clear();
+        }
+        return;
+      }
       if (method === "Page.javascriptDialogOpening") {
         const dialog: BrowserDialogInfo = {
           type: (params.type as BrowserDialogInfo["type"]) || "alert",
@@ -90,7 +270,7 @@ export class CdpGuestSession {
           backendNodeId: typeof params.backendNodeId === "number" ? params.backendNodeId : undefined,
           at: Date.now(),
         };
-      } else if (method === "Network.responseReceived") {
+      } else if (method === "Network.responseReceived" && !sessionId) {
         const res = params.response as { url?: string; status?: number } | undefined;
         const type = String(params.type ?? "");
         if (res?.url) {
@@ -154,11 +334,36 @@ export class CdpGuestSession {
   }
 
   getRefs(): Map<string, AxNodeRef> {
-    return this.refMap;
+    return this.refRegistry.getActiveRefs();
   }
 
-  setRefs(next: Map<string, AxNodeRef>): void {
-    this.refMap = next;
+  getRefRegistry(): PageRefRegistry {
+    return this.refRegistry;
+  }
+
+  resolveRef(refKey: string): { ref?: AxNodeRef; stale: boolean } {
+    return this.refRegistry.resolve(refKey);
+  }
+
+  setRefs(next: Map<string, AxNodeRef>, merge = false): void {
+    if (merge) {
+      this.refRegistry.mergeSnapshot(next);
+    } else {
+      this.refRegistry.commitSnapshot(next);
+    }
+  }
+
+  resetRefsForNavigation(): void {
+    this.refRegistry.resetForNavigation();
+    this.lastSnapshotText = "";
+  }
+
+  getChildSessions(): ChildTargetSession[] {
+    return Array.from(this.childSessions.values());
+  }
+
+  isRuntimeEnabled(): boolean {
+    return this.runtimeEnabled;
   }
 
   getConsoleLogs(): ConsoleLogEntry[] {
@@ -206,18 +411,54 @@ export class CdpGuestSession {
     await this.rawSend("Page.enable");
     await this.rawSend("DOM.enable");
     await this.rawSend("Accessibility.enable");
-    await this.rawSend("Runtime.enable");
+    // P1-4: Do NOT call Runtime.enable eagerly — it leaks CDP presence to anti-bot
+    // probes. Runtime.evaluate works without Runtime.enable; call enableRuntime()
+    // only when console/exception subscriptions are explicitly needed.
     await this.rawSend("Network.enable").catch(() => {});
+    // P0-2: Auto-attach cross-origin OOPIF iframe targets in flatten mode when supported.
+    await this.rawSend("Target.setAutoAttach", {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+    }).catch(() => {});
     // Intercept native OS file chooser dialogs so Bot clicks on <input type="file">
     // never hang the desktop process.
     await this.rawSend("Page.setInterceptFileChooserDialog", { enabled: true }).catch(() => {});
     this.domainsEnabled = true;
   }
 
+  async enableRuntime(): Promise<void> {
+    await this.ensureDomains();
+    if (this.runtimeEnabled) return;
+    await this.rawSend("Runtime.enable");
+    this.runtimeEnabled = true;
+  }
+
+  private async ensureChildDomains(sessionId: string): Promise<void> {
+    if (this.enabledChildSessions.has(sessionId)) return;
+    await this.rawSend("Page.enable", undefined, DEFAULT_CDP_TIMEOUT_MS, sessionId).catch(() => {});
+    await this.rawSend("DOM.enable", undefined, DEFAULT_CDP_TIMEOUT_MS, sessionId).catch(() => {});
+    await this.rawSend("Accessibility.enable", undefined, DEFAULT_CDP_TIMEOUT_MS, sessionId).catch(() => {});
+    // Resolve the child target's real root frameId when available (falls back to targetId).
+    const tree = await this.rawSend<{ frameTree?: { frame?: { id?: string } } }>(
+      "Page.getFrameTree",
+      undefined,
+      DEFAULT_CDP_TIMEOUT_MS,
+      sessionId
+    ).catch(() => null);
+    const resolvedFrameId = tree?.frameTree?.frame?.id;
+    const child = this.childSessions.get(sessionId);
+    if (child && resolvedFrameId) {
+      child.frameId = resolvedFrameId;
+    }
+    this.enabledChildSessions.add(sessionId);
+  }
+
   private rawSend<T = Record<string, unknown>>(
     method: string,
     params?: Record<string, unknown>,
-    timeoutMs = DEFAULT_CDP_TIMEOUT_MS
+    timeoutMs = DEFAULT_CDP_TIMEOUT_MS,
+    sessionId?: string
   ): Promise<T> {
     this.ensureAttached();
     const allowWhileDialog = method === "Page.handleJavaScriptDialog";
@@ -249,8 +490,11 @@ export class CdpGuestSession {
         this.dialogWaiters.push(onDialog);
       }
 
-      this.guest.debugger
-        .sendCommand(method, params)
+      const promise =
+        sessionId !== undefined
+          ? this.guest.debugger.sendCommand(method, params, sessionId)
+          : this.guest.debugger.sendCommand(method, params);
+      promise
         .then((res) => done(() => resolve(res as T)))
         .catch((err) => done(() => reject(err)));
     });
@@ -259,15 +503,19 @@ export class CdpGuestSession {
   send<T = Record<string, unknown>>(
     method: string,
     params?: Record<string, unknown>,
-    timeoutMs = DEFAULT_CDP_TIMEOUT_MS
+    timeoutMs = DEFAULT_CDP_TIMEOUT_MS,
+    sessionId?: string
   ): Promise<T> {
     const run = async (): Promise<T> => {
       if (method !== "Page.handleJavaScriptDialog") {
         await this.ensureDomains();
+        if (sessionId) {
+          await this.ensureChildDomains(sessionId);
+        }
       } else {
         this.ensureAttached();
       }
-      return this.rawSend<T>(method, params, timeoutMs);
+      return this.rawSend<T>(method, params, timeoutMs, sessionId);
     };
     const next = this.queue.then(run, run);
     this.queue = next.then(
@@ -291,7 +539,12 @@ export class CdpGuestSession {
     }
     this.attached = false;
     this.domainsEnabled = false;
-    this.refMap.clear();
+    this.runtimeEnabled = false;
+    this.activeDialog = null;
+    this.dialogWaiters.splice(0, this.dialogWaiters.length);
+    this.childSessions.clear();
+    this.enabledChildSessions.clear();
+    this.refRegistry.clear();
     this.onDisposed?.(this.guestId);
   }
 }

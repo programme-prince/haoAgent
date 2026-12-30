@@ -1608,29 +1608,40 @@ export const HUB_MCP_TOOLS = [
       },
     },
   },
-  // ── Embedded Browser Control Tools (16 cohesive tools) ──
+  // ── Embedded Browser Control Tools (17 cohesive tools) ──
   {
     name: "browser_tabs",
-    description: "列出当前会话的内置浏览器标签页，或新建 / 切换 / 关闭标签页。",
+    description:
+      "列出当前会话的内置浏览器标签页，新建 / 切换 / 关闭标签页，或结束指定 Task Space（仅关闭该 Space 内由 agent 打开的临时标签，绝不误关用户标签）。注意：Space 仅做标签分组隔离，同一 Profile 分区下共享 Cookie；需账号隔离请切换 profile。",
     inputSchema: {
       type: "object",
       required: ["action"],
       properties: {
-        action: { type: "string", enum: ["list", "open", "focus", "close"] },
+        action: { type: "string", enum: ["list", "open", "focus", "close", "finish"] },
         url: { type: "string", description: "action=open 时可选的初始网址" },
         profile: { type: "string", enum: ["default", "work", "isolated"] },
         tab_id: { type: "string", description: "focus / close 时的目标标签 ID" },
+        space_id: {
+          type: "string",
+          description: "Task Space 标识（可选，默认按当前 Bot ID 隔离；同一 Profile 下共享 Cookie）",
+        },
+        keep_tab_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "action=finish 时需要保留不关闭的标签 ID 列表",
+        },
       },
     },
   },
   {
     name: "browser_navigate",
-    description: "导航指定内置浏览器标签到 URL，或后退/前进/刷新。无 tab_id 时自动打开或复用标签。",
+    description: "导航指定内置浏览器标签到 URL，或后退/前进/刷新。无 tab_id 时自动打开或复用当前 Bot/Space 的标签。",
     inputSchema: {
       type: "object",
       required: ["action"],
       properties: {
         tab_id: { type: "string" },
+        space_id: { type: "string", description: "可选 Task Space 标识（默认按 Bot ID 隔离）" },
         action: { type: "string", enum: ["goto", "back", "forward", "reload"] },
         url: { type: "string" },
       },
@@ -1638,13 +1649,23 @@ export const HUB_MCP_TOOLS = [
   },
   {
     name: "browser_snapshot",
-    description: "获取页面无障碍树快照与 @eN 可交互元素引用（密码框自动脱敏）。",
+    description: "获取页面无障碍树快照（支持同源 iframe 与已附着 OOPIF、紧凑剪枝、稳定 @eN 引用，密码框自动脱敏）。",
     inputSchema: {
       type: "object",
       properties: {
         tab_id: { type: "string" },
         interactive_only: { type: "boolean", default: true },
         selector: { type: "string" },
+        scope: {
+          type: "string",
+          enum: ["full_page", "viewport", "subtree"],
+          default: "full_page",
+          description: "快照范围：full_page（默认全页）、viewport（仅视口内）、subtree（配合 root 聚焦子树）",
+        },
+        root: {
+          type: "string",
+          description: "scope=subtree 时的根节点引用（如 @e5）或 CSS 选择器",
+        },
         delta: { type: "boolean", default: false },
         max_chars: { type: "integer", default: 12000 },
       },
@@ -1822,6 +1843,58 @@ export const HUB_MCP_TOOLS = [
         tab_id: { type: "string" },
         download_id: { type: "string" },
         timeout_ms: { type: "integer", default: 30000 },
+      },
+    },
+  },
+  {
+    name: "browser_batch",
+    description:
+      "在一次调用内受控顺序执行多步浏览器操作（最多 20 步，总超时 60s），显著减少往返轮次与 Token 消耗。每步均受安全守卫与敏感域 eval 审批校验；遇 JS 弹窗、安全拦截、CAPTCHA/登录接管信号立即早停并返回已执行轨迹与最终快照。",
+    inputSchema: {
+      type: "object",
+      required: ["steps"],
+      properties: {
+        tab_id: { type: "string" },
+        space_id: { type: "string", description: "可选 Task Space 标识（默认按 Bot ID 隔离）" },
+        steps: {
+          type: "array",
+          minItems: 1,
+          maxItems: 20,
+          description: "顺序执行的步骤列表（op 支持 navigate/click/type/select/scroll/wait/snapshot/eval，最多 20 步）",
+          items: {
+            type: "object",
+            required: ["op"],
+            properties: {
+              op: {
+                type: "string",
+                enum: ["navigate", "click", "type", "select", "scroll", "wait", "snapshot", "eval"],
+              },
+              nav_action: { type: "string", enum: ["goto", "back", "forward", "reload"] },
+              url: { type: "string" },
+              target: { type: "string" },
+              click_action: { type: "string", enum: ["click", "dblclick", "hover"] },
+              text: { type: "string" },
+              clear: { type: "boolean" },
+              press_key: { type: "string" },
+              value: { type: "string" },
+              checked: { type: "boolean" },
+              direction: { type: "string", enum: ["up", "down", "left", "right"] },
+              amount: { type: "integer" },
+              selector: { type: "string" },
+              url_contains: { type: "string" },
+              ms: { type: "integer" },
+              timeout_ms: { type: "integer" },
+              interactive_only: { type: "boolean" },
+              scope: { type: "string", enum: ["full_page", "viewport", "subtree"] },
+              root: { type: "string" },
+              delta: { type: "boolean" },
+              max_chars: { type: "integer" },
+              expression: { type: "string" },
+            },
+          },
+        },
+        stop_on_error: { type: "boolean", default: true, description: "某步失败时是否立即早停" },
+        final_snapshot: { type: "boolean", default: true, description: "批处理结束时是否采集完整快照" },
       },
     },
   },
@@ -3160,6 +3233,10 @@ export class HubMcpHandler {
         if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
         const sub = String(args.action || "list");
         const tabId = typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined;
+        const spaceId = typeof args.space_id === "string" && args.space_id.trim() ? args.space_id.trim() : undefined;
+        const keepTabIds = Array.isArray(args.keep_tab_ids)
+          ? args.keep_tab_ids.filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
+          : undefined;
         const action =
           sub === "open"
             ? "open_tab"
@@ -3167,7 +3244,9 @@ export class HubMcpHandler {
               ? "focus_tab"
               : sub === "close"
                 ? "close_tab"
-                : "list_tabs";
+                : sub === "finish"
+                  ? "finish_space"
+                  : "list_tabs";
         return this.bridge.operateBrowser(ctx, {
           tabId,
           payload: {
@@ -3175,6 +3254,8 @@ export class HubMcpHandler {
             url: typeof args.url === "string" ? args.url.trim() : undefined,
             profile:
               args.profile === "work" || args.profile === "isolated" ? args.profile : "default",
+            ...(spaceId ? { spaceId } : {}),
+            ...(keepTabIds ? { keepTabIds } : {}),
           },
         });
       }
@@ -3184,23 +3265,29 @@ export class HubMcpHandler {
           args.action === "back" || args.action === "forward" || args.action === "reload"
             ? args.action
             : "goto";
+        const spaceId = typeof args.space_id === "string" && args.space_id.trim() ? args.space_id.trim() : undefined;
         return this.bridge.operateBrowser(ctx, {
           tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
           payload: {
             action: "navigate",
             navAction,
             url: typeof args.url === "string" ? args.url.trim() : undefined,
+            ...(spaceId ? { spaceId } : {}),
           },
         });
       }
       case "browser_snapshot": {
         if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
+        const scope =
+          args.scope === "viewport" || args.scope === "subtree" ? args.scope : "full_page";
         return this.bridge.operateBrowser(ctx, {
           tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
           payload: {
             action: "snapshot",
             interactiveOnly: args.interactive_only !== false,
             selector: typeof args.selector === "string" ? args.selector : undefined,
+            scope,
+            root: typeof args.root === "string" && args.root.trim() ? args.root.trim() : undefined,
             delta: Boolean(args.delta),
             maxChars: typeof args.max_chars === "number" ? args.max_chars : 12000,
           },
@@ -3383,6 +3470,74 @@ export class HubMcpHandler {
             downloadAction,
             downloadId: typeof args.download_id === "string" && args.download_id.trim() ? args.download_id.trim() : undefined,
             timeoutMs: typeof args.timeout_ms === "number" ? args.timeout_ms : 30000,
+          },
+        });
+      }
+      case "browser_batch": {
+        if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
+        const rawSteps = args.steps;
+        if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+          throw new Error(t("steps 必须为非空数组", "steps must be a non-empty array"));
+        }
+        if (rawSteps.length > 20) {
+          throw new Error(t(`browser_batch 最多支持 20 步（当前 ${rawSteps.length} 步）`, `browser_batch supports at most 20 steps (received ${rawSteps.length})`));
+        }
+        const allowedOps = new Set(["navigate", "click", "type", "select", "scroll", "wait", "snapshot", "eval"]);
+        const steps = rawSteps.map((raw, idx) => {
+          if (!raw || typeof raw !== "object") {
+            throw new Error(t(`第 ${idx + 1} 步参数无效`, `Step ${idx + 1} is invalid`));
+          }
+          const s = raw as Record<string, unknown>;
+          const op = String(s.op || "").trim();
+          if (!allowedOps.has(op)) {
+            throw new Error(t(`第 ${idx + 1} 步不支持 op: ${op}`, `Step ${idx + 1} uses unsupported op: ${op}`));
+          }
+          return {
+            op: op as "navigate" | "click" | "type" | "select" | "scroll" | "wait" | "snapshot" | "eval",
+            navAction:
+              s.nav_action === "back" || s.nav_action === "forward" || s.nav_action === "reload" || s.nav_action === "goto"
+                ? (s.nav_action as "goto" | "back" | "forward" | "reload")
+                : undefined,
+            url: typeof s.url === "string" ? s.url.trim() : undefined,
+            target: typeof s.target === "string" ? s.target.trim() : undefined,
+            clickAction:
+              s.click_action === "dblclick" || s.click_action === "hover" || s.click_action === "click"
+                ? (s.click_action as "click" | "dblclick" | "hover")
+                : undefined,
+            text: typeof s.text === "string" ? s.text : undefined,
+            clear: typeof s.clear === "boolean" ? s.clear : undefined,
+            pressKey: typeof s.press_key === "string" ? s.press_key : undefined,
+            value: typeof s.value === "string" ? s.value : undefined,
+            checked: typeof s.checked === "boolean" ? s.checked : undefined,
+            direction:
+              s.direction === "up" || s.direction === "down" || s.direction === "left" || s.direction === "right"
+                ? (s.direction as "up" | "down" | "left" | "right")
+                : undefined,
+            amount: typeof s.amount === "number" ? s.amount : undefined,
+            selector: typeof s.selector === "string" ? s.selector : undefined,
+            urlContains: typeof s.url_contains === "string" ? s.url_contains : undefined,
+            ms: typeof s.ms === "number" ? s.ms : undefined,
+            timeoutMs: typeof s.timeout_ms === "number" ? s.timeout_ms : undefined,
+            interactiveOnly: typeof s.interactive_only === "boolean" ? s.interactive_only : undefined,
+            scope:
+              s.scope === "viewport" || s.scope === "subtree" || s.scope === "full_page"
+                ? (s.scope as "full_page" | "viewport" | "subtree")
+                : undefined,
+            root: typeof s.root === "string" && s.root.trim() ? s.root.trim() : undefined,
+            delta: typeof s.delta === "boolean" ? s.delta : undefined,
+            maxChars: typeof s.max_chars === "number" ? s.max_chars : undefined,
+            expression: typeof s.expression === "string" ? s.expression : undefined,
+          };
+        });
+        const spaceId = typeof args.space_id === "string" && args.space_id.trim() ? args.space_id.trim() : undefined;
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "batch",
+            steps,
+            stopOnError: args.stop_on_error !== false,
+            finalSnapshot: args.final_snapshot !== false,
+            ...(spaceId ? { spaceId } : {}),
           },
         });
       }

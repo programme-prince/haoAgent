@@ -402,4 +402,78 @@ describe("Hub MCP bilingual tool definitions and outputs", () => {
     expect(unavailable.result.isError).toBe(true);
     expect(unavailable.result.content[0]?.text).toContain("unavailable");
   });
+
+  it("registers browser_batch with bilingual descriptions and validates/forwards batch, scope, and Task Space args", async () => {
+    const calls: Array<{ tabId?: string; payload: Record<string, unknown> }> = [];
+    const bridge = makeBridge(() => "en-US");
+    bridge.operateBrowser = async (_ctx, params) => {
+      calls.push({ tabId: params.tabId, payload: params.payload as unknown as Record<string, unknown> });
+      return { ok: true };
+    };
+    const handler = new HubMcpHandler(bridge);
+
+    const listRes = (await handler.handleJsonRpc(callerCtx, {
+      id: 1,
+      method: "tools/list",
+    })) as { result: { tools: Array<{ name: string; description: string }> } };
+    const batchTool = listRes.result.tools.find((t) => t.name === "browser_batch");
+    expect(batchTool).toBeDefined();
+    expect(batchTool?.description).toContain("20 steps");
+
+    // Rejects > 20 steps
+    const tooMany = (await handler.handleJsonRpc(callerCtx, {
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "browser_batch",
+        arguments: { steps: Array.from({ length: 21 }, () => ({ op: "wait", ms: 10 })) },
+      },
+    })) as { result: { isError?: boolean } };
+    expect(tooMany.result.isError).toBe(true);
+
+    // Valid batch forwards camelCase fields
+    const okBatch = (await handler.handleJsonRpc(callerCtx, {
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "browser_batch",
+        arguments: {
+          space_id: "research",
+          stop_on_error: true,
+          final_snapshot: false,
+          steps: [
+            { op: "navigate", url: "https://example.com" },
+            { op: "type", target: "@e1", text: "hi", press_key: "Enter" },
+            { op: "snapshot", scope: "subtree", root: "@e2" },
+          ],
+        },
+      },
+    })) as { result: { isError?: boolean } };
+    expect(okBatch.result.isError).toBeFalsy();
+    expect(calls[0]?.payload).toMatchObject({
+      action: "batch",
+      spaceId: "research",
+      stopOnError: true,
+      finalSnapshot: false,
+    });
+
+    // browser_snapshot forwards scope & root; browser_tabs forwards finish & keep_tab_ids
+    await handler.handleJsonRpc(callerCtx, {
+      id: 4,
+      method: "tools/call",
+      params: { name: "browser_snapshot", arguments: { scope: "viewport", root: "@e5" } },
+    });
+    expect(calls[1]?.payload).toMatchObject({ action: "snapshot", scope: "viewport", root: "@e5" });
+
+    await handler.handleJsonRpc(callerCtx, {
+      id: 5,
+      method: "tools/call",
+      params: { name: "browser_tabs", arguments: { action: "finish", space_id: "research", keep_tab_ids: ["t1"] } },
+    });
+    expect(calls[2]?.payload).toMatchObject({
+      action: "finish_space",
+      spaceId: "research",
+      keepTabIds: ["t1"],
+    });
+  });
 });

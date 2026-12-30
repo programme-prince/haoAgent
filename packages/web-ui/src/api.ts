@@ -1297,6 +1297,10 @@ export const api = {
       `/api/v1/browser/tabs/${encodeURIComponent(tabId)}/control`,
       { method: "PUT", body: JSON.stringify({ controlOwner, updatedBy }) }
     ),
+  claimBrowserOp: (opId: string) =>
+    request<{ claimed: boolean }>(`/api/v1/browser/ops/${encodeURIComponent(opId)}/claim`, {
+      method: "POST",
+    }),
   submitBrowserOpResult: (opId: string, result: import("@haoagent/shared").BrowserAgentOpResult) =>
     request<{ accepted: boolean }>(`/api/v1/browser/ops/${encodeURIComponent(opId)}/result`, {
       method: "POST",
