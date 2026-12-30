@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CreateBotInputSchema, getBotWorkspaceDir, getGroupWorkspaceDir } from "@haoagent/shared";
+import { CreateBotInputSchema, getBotWorkspaceDir, getGroupDir, getGroupWorkspaceDir } from "@haoagent/shared";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
 async function callHubTool(
@@ -246,13 +246,16 @@ describe("send_artifact workspace delivery E2E", () => {
     expect(fs.readFileSync(path.join(getGroupWorkspaceDir(group.id, tmpDir), "artifacts", "snapshot.html"), "utf-8"))
       .toBe("<html><body>Group Snapshot</body></html>");
 
-    // Leading-slash / mixed-case variants of group.json / transcript.jsonl must
-    // never leak from the group dir behind a custom workspace view.
-    for (const badRel of ["/group.json", "\\GROUP.JSON", "/transcript.jsonl"]) {
-      const fRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(badRel)}`);
-      expect(fRes.status).toBe(404);
-      const rRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=${encodeURIComponent(badRel)}`);
-      expect(rRes.status).toBe(404);
+    const aliases = [["/group.json", "group.json"], ["\\GROUP.JSON", "group.json"], ["/transcript.jsonl", "transcript.jsonl"]];
+    for (const [rel, canonical] of aliases) {
+      fs.writeFileSync(path.join(groupProject, canonical), "project decoy");
+      const expected = fs.readFileSync(path.join(getGroupDir(group.id, tmpDir), canonical), "utf8");
+      const fRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(rel)}`);
+      expect(fRes.status).toBe(200);
+      expect(await fRes.json()).toMatchObject({ readonly: true, content: expected });
+      const rRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=${encodeURIComponent(rel)}`);
+      expect(rRes.status).toBe(200);
+      expect(await rRes.text()).toBe(expected);
     }
 
     // In a default group (no custom workspace), leading-slash variants must
@@ -264,21 +267,19 @@ describe("send_artifact workspace delivery E2E", () => {
       memberBotIds: [bot.id],
       maxHops: 4,
     });
-    for (const badRel of ["/group.json", "\\GROUP.JSON", "/transcript.jsonl"]) {
-      const getRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${defaultGroup.id}/file?path=${encodeURIComponent(badRel)}`);
-      if (process.platform === "linux" && badRel.includes("GROUP.JSON")) {
-        expect(getRes.status).toBe(404);
-      } else {
-        expect(getRes.status).toBe(200);
-        expect(((await getRes.json()) as { readonly: boolean }).readonly).toBe(true);
-      }
+    for (const [rel, canonical] of aliases) {
+      const expected = fs.readFileSync(path.join(getGroupDir(defaultGroup.id, tmpDir), canonical), "utf8");
+      const getRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${defaultGroup.id}/file?path=${encodeURIComponent(rel)}`);
+      expect(getRes.status).toBe(200);
+      expect(await getRes.json()).toMatchObject({ readonly: true, content: expected });
 
-      const putRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${defaultGroup.id}/file?path=${encodeURIComponent(badRel)}`, {
+      const putRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${defaultGroup.id}/file?path=${encodeURIComponent(rel)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: "overwritten" }),
       });
       expect(putRes.status).toBe(400);
+      expect(await putRes.json()).toMatchObject({ code: "server.managedFileReadOnly" });
     }
   });
 });

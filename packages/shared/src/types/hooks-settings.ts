@@ -165,4 +165,5 @@ export interface HooksListResponse {
   hooks?: StoredHookRule[];
   trustedWorkspaces: string[];
   workspaceTrusted: boolean;
+  workspaces: { root: string; trusted: boolean }[];
 }
