@@ -26,6 +26,7 @@ export const CHROME_RELAY_ALLOWED_CDP_METHODS = [
   "Input.insertText",
   "Runtime.evaluate",
   "Runtime.callFunctionOn",
+  "Runtime.releaseObjectGroup",
   "Emulation.setDeviceMetricsOverride",
   "Emulation.clearDeviceMetricsOverride",
   "Accessibility.getFullAXTree",

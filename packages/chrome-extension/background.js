@@ -19,6 +19,7 @@ const ALLOWED_CDP_METHODS = new Set([
   "Input.insertText",
   "Runtime.evaluate",
   "Runtime.callFunctionOn",
+  "Runtime.releaseObjectGroup",
   "Emulation.setDeviceMetricsOverride",
   "Emulation.clearDeviceMetricsOverride",
   "Accessibility.getFullAXTree",

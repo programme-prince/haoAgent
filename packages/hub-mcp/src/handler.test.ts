@@ -468,9 +468,31 @@ describe("Hub MCP bilingual tool definitions and outputs", () => {
     await handler.handleJsonRpc(callerCtx, {
       id: 5,
       method: "tools/call",
-      params: { name: "browser_tabs", arguments: { action: "finish", space_id: "research", keep_tab_ids: ["t1"] } },
+      params: { name: "browser_batch", arguments: { steps: [{ op: "click", selector: "#search_icon" }, { op: "type", selector: "#sb_form_q", text: "q", press_key: "Enter" }, { op: "wait", selector: ".b_algo" }] } },
     });
     expect(calls[2]?.payload).toMatchObject({
+      action: "batch",
+      steps: [
+        { op: "click", target: "#search_icon", selector: "#search_icon" },
+        { op: "type", target: "#sb_form_q", selector: "#sb_form_q", text: "q", pressKey: "Enter" },
+        { op: "wait", selector: ".b_algo" },
+      ],
+    });
+    expect((calls[2]?.payload.steps as Array<{ target?: string }>)[2]?.target).toBeUndefined();
+
+    await handler.handleJsonRpc(callerCtx, {
+      id: 6,
+      method: "tools/call",
+      params: { name: "browser_click", arguments: { selector: "#go" } },
+    });
+    expect(calls[3]?.payload).toMatchObject({ action: "click", target: "#go" });
+
+    await handler.handleJsonRpc(callerCtx, {
+      id: 7,
+      method: "tools/call",
+      params: { name: "browser_tabs", arguments: { action: "finish", space_id: "research", keep_tab_ids: ["t1"] } },
+    });
+    expect(calls[4]?.payload).toMatchObject({
       action: "finish_space",
       spaceId: "research",
       keepTabIds: ["t1"],
