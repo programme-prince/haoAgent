@@ -11,9 +11,11 @@ import { i18n } from "../i18n/index.js";
 import zhCNEditor from "../locales/zh-CN/editor.json";
 import {
   IconChat,
+  IconCheck,
   IconChevronDown,
   IconChevronUp,
   IconClose,
+  IconCopy,
   IconEdit,
   IconReply,
   IconTrash,
@@ -85,6 +87,25 @@ export interface InspectedRevisionState {
   messageId: string;
   revisionId: string;
   rect: DOMRect;
+}
+
+/**
+ * Writes already-captured plain selection text to the clipboard.
+ * Kept synchronous-at-callsite so losing the DOM selection never truncates the payload.
+ */
+export async function writeSelectionPlainText(
+  text: string,
+  write?: (value: string) => Promise<void>
+): Promise<boolean> {
+  const value = text.trim();
+  if (!value) return false;
+  const writer = write ?? ((v: string) => navigator.clipboard.writeText(v));
+  try {
+    await writer(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function MessageRevisionDrawer(props: {
@@ -243,6 +264,8 @@ export function MessageRevisionOverlay(props: {
 }) {
   const { t } = useTranslation("editor");
   const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorInfo | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
   const [hoveredRevision, setHoveredRevision] = useState<{
     messageId: string;
     revisionId: string;
@@ -430,6 +453,14 @@ export function MessageRevisionOverlay(props: {
     }
   }, [askDialog]);
 
+  useEffect(() => {
+    if (!selectionAnchor) setCopied(false);
+  }, [selectionAnchor]);
+
+  useEffect(() => () => {
+    if (copyFeedbackTimerRef.current !== null) window.clearTimeout(copyFeedbackTimerRef.current);
+  }, []);
+
   const closeAskDialog = () => {
     setAskDialog(null);
     setActiveAskId(null);
@@ -498,6 +529,34 @@ export function MessageRevisionOverlay(props: {
     props.onQuoteSelection(msg, selectionAnchor.selectedText);
     window.getSelection()?.removeAllRanges();
     setSelectionAnchor(null);
+  };
+
+  const handleCopyClick = () => {
+    if (!selectionAnchor) return;
+    // Capture synchronously before any async clipboard write or selection teardown.
+    const text = (window.getSelection()?.toString() || selectionAnchor.selectedText).trim();
+    if (!text) return;
+    if (copyFeedbackTimerRef.current !== null) {
+      window.clearTimeout(copyFeedbackTimerRef.current);
+      copyFeedbackTimerRef.current = null;
+    }
+    const finish = async () => {
+      const ok = await writeSelectionPlainText(text);
+      if (ok) {
+        setCopied(true);
+        copyFeedbackTimerRef.current = window.setTimeout(() => {
+          copyFeedbackTimerRef.current = null;
+          window.getSelection()?.removeAllRanges();
+          setCopied(false);
+          setSelectionAnchor(null);
+        }, 900);
+      } else {
+        window.getSelection()?.removeAllRanges();
+        setSelectionAnchor(null);
+        props.onNotify(t("revision.toolbar.copyFailed"));
+      }
+    };
+    void finish();
   };
 
   const openAskForSelection = () => {
@@ -620,7 +679,7 @@ export function MessageRevisionOverlay(props: {
 
   const selected = selectionAnchor && messageMap.get(selectionAnchor.messageId);
   const toolbarPos = selectionAnchor
-    ? clampPopoverPosition(selectionAnchor.rect, 216, 34, true)
+    ? clampPopoverPosition(selectionAnchor.rect, 268, 34, true)
     : null;
 
   const [askHeight, setAskHeight] = useState(210);
@@ -702,6 +761,16 @@ export function MessageRevisionOverlay(props: {
           aria-label={t("revision.toolbar.aria")}
           onMouseDown={(e) => e.preventDefault()}
         >
+          <button
+            type="button"
+            className="msg-selection-btn"
+            title={t("revision.toolbar.copyTitle")}
+            aria-label={copied ? t("revision.toolbar.copied") : t("revision.toolbar.copy")}
+            onClick={handleCopyClick}
+          >
+            {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+            <span>{copied ? t("revision.toolbar.copied") : t("revision.toolbar.copy")}</span>
+          </button>
           <button
             type="button"
             className="msg-selection-btn"
