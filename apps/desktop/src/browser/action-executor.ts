@@ -108,6 +108,66 @@ interface CdpFrameTreeNode {
   childFrames?: CdpFrameTreeNode[];
 }
 
+const MAX_VIEWPORT_QUAD_CHECKS = 300;
+const MAX_BATCH_STEP_DATA_CHARS = 2_000;
+const MAX_BATCH_TOTAL_TRACE_CHARS = 16_000;
+const VIEWPORT_CHECK_ROLES = new Set([
+  "button",
+  "link",
+  "textbox",
+  "searchbox",
+  "combobox",
+  "listbox",
+  "option",
+  "checkbox",
+  "radio",
+  "switch",
+  "slider",
+  "spinbutton",
+  "tab",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "treeitem",
+  "heading",
+  "label",
+  "statictext",
+  "paragraph",
+]);
+
+function getUrlOriginSafe(rawUrl: string | undefined): string {
+  if (!rawUrl) return "";
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.origin === "null" ? "" : parsed.origin;
+  } catch {
+    return "";
+  }
+}
+
+function summarizeBatchStepData(op: BrowserBatchOp, data: unknown): unknown {
+  if (data === undefined || data === null) return data;
+  if (op === "snapshot" && typeof data === "object") {
+    const sd = data as { snapshot?: string; refCount?: number; truncated?: boolean; scope?: string; iframeCount?: number };
+    return {
+      ...(typeof sd.refCount === "number" ? { refCount: sd.refCount } : {}),
+      ...(typeof sd.truncated === "boolean" ? { truncated: sd.truncated } : {}),
+      ...(sd.scope ? { scope: sd.scope } : {}),
+      ...(typeof sd.iframeCount === "number" ? { iframeCount: sd.iframeCount } : {}),
+      ...(typeof sd.snapshot === "string" ? { snapshotChars: sd.snapshot.length } : {}),
+    };
+  }
+  try {
+    const json = JSON.stringify(data);
+    if (json && json.length > MAX_BATCH_STEP_DATA_CHARS) {
+      return { truncated: true, preview: `${json.slice(0, MAX_BATCH_STEP_DATA_CHARS)}... [truncated]` };
+    }
+  } catch {
+    return { truncated: true };
+  }
+  return data;
+}
+
 function matchesSensitiveDomainList(urlStr: string, patterns: string[] | undefined): string | null {
   if (!urlStr || !patterns?.length) return null;
   let hostname = "";
@@ -138,21 +198,27 @@ async function computeFrameViewportOffset(
   session: CdpGuestSession,
   frameId: string | undefined,
   mainFrameId?: string,
-  parentByFrameId?: Map<string, string>
+  parentByFrameId?: Map<string, string>,
+  sessionByFrameId?: Map<string, string>
 ): Promise<{ ox: number; oy: number }> {
   if (!frameId || frameId === mainFrameId) return { ox: 0, oy: 0 };
   let ox = 0;
   let oy = 0;
   let current: string | undefined = frameId;
   for (let depth = 0; depth < MAX_IFRAME_DEPTH && current && current !== mainFrameId; depth += 1) {
+    const parentFrameId: string | undefined = parentByFrameId?.get(current);
+    const parentSessionId: string | undefined = parentFrameId ? sessionByFrameId?.get(parentFrameId) : undefined;
     const owner = await session
-      .send<{ backendNodeId?: number }>("DOM.getFrameOwner", { frameId: current })
+      .send<{ backendNodeId?: number }>("DOM.getFrameOwner", { frameId: current }, undefined, parentSessionId)
       .catch(() => ({ backendNodeId: undefined }));
     if (owner.backendNodeId) {
       const box = await session
-        .send<{ model?: { content?: number[]; border?: number[] } }>("DOM.getBoxModel", {
-          backendNodeId: owner.backendNodeId,
-        })
+        .send<{ model?: { content?: number[]; border?: number[] } }>(
+          "DOM.getBoxModel",
+          { backendNodeId: owner.backendNodeId },
+          undefined,
+          parentSessionId
+        )
         .catch(() => ({ model: undefined }));
       const pts = box.model?.content ?? box.model?.border;
       if (pts && pts.length >= 8) {
@@ -160,7 +226,7 @@ async function computeFrameViewportOffset(
         oy += Math.min(pts[1], pts[3], pts[5], pts[7]);
       }
     }
-    current = parentByFrameId?.get(current);
+    current = parentFrameId;
   }
   return { ox, oy };
 }
@@ -177,6 +243,7 @@ async function collectFrameMetadata(session: CdpGuestSession): Promise<{
     .catch(() => ({ frameTree: undefined }));
   const rootTree = res.frameTree;
   const mainFrameId = rootTree?.frame?.id;
+  const mainOrigin = getUrlOriginSafe(rootTree?.frame?.url);
 
   const attachedByFrameId = new Map<string, string>();
   const attachedSessions = session.getChildSessions();
@@ -195,11 +262,14 @@ async function collectFrameMetadata(session: CdpGuestSession): Promise<{
       const f = item.node.frame;
       if (f.parentId) parentByFrameId.set(f.id, f.parentId);
 
+      const parentSessionId = f.parentId ? attachedByFrameId.get(f.parentId) : undefined;
       const owner = await session
-        .send<{ backendNodeId?: number }>("DOM.getFrameOwner", { frameId: f.id })
+        .send<{ backendNodeId?: number }>("DOM.getFrameOwner", { frameId: f.id }, undefined, parentSessionId)
         .catch(() => ({ backendNodeId: undefined }));
 
       const oopifSessionId = attachedByFrameId.get(f.id);
+      const childOrigin = getUrlOriginSafe(f.url);
+      const isCrossOrigin = Boolean(mainOrigin && childOrigin && childOrigin !== mainOrigin);
       let nodes: RawAxNode[] = [];
       let unattached = false;
       if (oopifSessionId) {
@@ -212,9 +282,11 @@ async function collectFrameMetadata(session: CdpGuestSession): Promise<{
         const axRes = await session
           .send<{ nodes?: RawAxNode[] }>("Accessibility.getFullAXTree", { frameId: f.id })
           .catch(() => null);
-        if (axRes?.nodes && axRes.nodes.length > 0) nodes = axRes.nodes;
-        else {
-          // Cross-origin frame without an attached OOPIF session — record honest boundary.
+        if (axRes?.nodes && axRes.nodes.length > 0) {
+          nodes = axRes.nodes;
+        } else if (axRes === null || isCrossOrigin) {
+          // Only mark unattached when AX fetch failed or a cross-origin frame lacks an OOPIF session;
+          // empty same-origin / about:blank frames are legitimately empty, not unattached.
           unattached = true;
         }
       }
@@ -372,7 +444,11 @@ async function resolveNodeCenter(
         }
       };
       if (treeRes.frameTree) walk(treeRes.frameTree);
-      const off = await computeFrameViewportOffset(session, frameId, mainFrameId, parentByFrameId);
+      const sessionByFrameId = new Map<string, string>();
+      for (const child of session.getChildSessions()) {
+        if (child.frameId) sessionByFrameId.set(child.frameId, child.sessionId);
+      }
+      const off = await computeFrameViewportOffset(session, frameId, mainFrameId, parentByFrameId, sessionByFrameId);
       ox = off.ox;
       oy = off.oy;
     }
@@ -424,8 +500,13 @@ async function computeViewportVisibleKeys(
   if (vw <= 0 || vh <= 0) return undefined;
 
   const visible = new Set<string>();
+  let checked = 0;
   for (const n of nodes) {
+    if (checked >= MAX_VIEWPORT_QUAD_CHECKS) break;
     if (typeof n.backendDOMNodeId !== "number" || n.ignored) continue;
+    const role = String(n.role?.value ?? "").toLowerCase();
+    if (!VIEWPORT_CHECK_ROLES.has(role)) continue;
+    checked += 1;
     const quads = await session
       .send<{ quads?: number[][] }>("DOM.getContentQuads", { backendNodeId: n.backendDOMNodeId })
       .catch(() => ({ quads: undefined }));
@@ -530,20 +611,14 @@ async function captureSnapshot(
     }
   }
 
-  session.setRefs(built.refs);
-  if (!opts.delta) {
-    session.setLastSnapshotText(finalText);
-  } else if (built.deltaText !== "unchanged") {
-    session.setLastSnapshotText(
-      buildAxSnapshot(res.nodes ?? [], {
-        interactiveOnly: opts.interactiveOnly,
-        maxDepth: opts.maxDepth,
-        maxChars: opts.maxChars,
-        scope,
-        childFrames,
-        mainFrameId,
-      }).text
-    );
+  const isScopedSnapshot = scope !== "full_page" || Boolean(rootTarget);
+  session.setRefs(built.refs, isScopedSnapshot);
+  if (!isScopedSnapshot) {
+    if (!opts.delta) {
+      session.setLastSnapshotText(finalText);
+    } else if (built.deltaText !== "unchanged") {
+      session.setLastSnapshotText(built.fullText);
+    }
   }
 
   return {
@@ -835,14 +910,18 @@ export async function executeBrowserAgentOp(
         const collectedBlocks: NonNullable<BrowserBatchResult["securityBlocks"]> = [];
         let stoppedEarly = false;
         let stopReason: string | undefined;
+        let batchError: string | undefined;
+        let traceChars = 0;
         let dialog: BrowserBatchResult["dialog"] = null;
         let takeoverSignal: BrowserBatchResult["takeoverSignal"] = null;
         let lastSnapshotData: { snapshot?: string; refCount?: number; truncated?: boolean } | undefined;
 
         for (let i = 0; i < steps.length; i += 1) {
-          if (Date.now() > deadline) {
+          const remainingMs = deadline - Date.now();
+          if (remainingMs <= 0) {
             stoppedEarly = true;
             stopReason = "batch_timeout";
+            batchError = dtCurrent("browser.batchTimeout", { ms: BROWSER_BATCH_TIMEOUT_MS });
             break;
           }
           const isNowTakenOver =
@@ -881,6 +960,12 @@ export async function executeBrowserAgentOp(
             }
           }
 
+          const clampedWaitMs =
+            step.op === "wait" && typeof step.ms === "number" ? Math.min(step.ms, remainingMs) : step.ms;
+          const clampedTimeoutMs =
+            step.op === "wait"
+              ? Math.max(100, Math.min(step.timeoutMs ?? 10_000, remainingMs))
+              : step.timeoutMs;
           const stepPayload: BrowserAgentOpPayload = {
             action: step.op,
             navAction: step.navAction,
@@ -896,8 +981,8 @@ export async function executeBrowserAgentOp(
             amount: step.amount,
             urlContains: step.urlContains,
             selector: step.selector,
-            ms: step.ms,
-            timeoutMs: step.timeoutMs,
+            ms: clampedWaitMs,
+            timeoutMs: clampedTimeoutMs,
             interactiveOnly: step.interactiveOnly,
             scope: step.scope,
             root: step.root,
@@ -905,7 +990,9 @@ export async function executeBrowserAgentOp(
             maxDepth: step.maxDepth,
             maxChars: step.maxChars,
             expression: step.expression,
-            approvedByUser: op.approvedByUser,
+            // Only carry batch-level user approval onto eval steps so an approved eval
+            // cannot bypass private-LAN checks on navigate steps in the same batch.
+            approvedByUser: step.op === "eval" ? op.approvedByUser : undefined,
             channelId: op.channelId,
             workspaceRoots: op.workspaceRoots,
           };
@@ -920,6 +1007,15 @@ export async function executeBrowserAgentOp(
           );
           if (stepBlocks.length > 0) collectedBlocks.push(...stepBlocks);
 
+          let summarizedData: unknown = undefined;
+          if (stepRes.data !== undefined && traceChars < MAX_BATCH_TOTAL_TRACE_CHARS) {
+            summarizedData = summarizeBatchStepData(step.op, stepRes.data);
+            try {
+              traceChars += JSON.stringify(summarizedData)?.length ?? 0;
+            } catch {
+              traceChars += MAX_BATCH_STEP_DATA_CHARS;
+            }
+          }
           traces.push({
             index: i,
             op: step.op,
@@ -927,7 +1023,7 @@ export async function executeBrowserAgentOp(
             durationMs: Date.now() - stepStart,
             ...(stepRes.code ? { code: stepRes.code } : {}),
             ...(stepRes.error ? { error: stepRes.error } : {}),
-            ...(stepRes.data !== undefined ? { data: stepRes.data } : {}),
+            ...(summarizedData !== undefined ? { data: summarizedData } : {}),
           });
 
           if (step.op === "snapshot" && stepRes.ok && stepRes.data && typeof stepRes.data === "object") {
@@ -969,7 +1065,18 @@ export async function executeBrowserAgentOp(
 
         const curUrl = guest.isDestroyed() ? prevUrl : guest.getURL();
         const curTitle = guest.isDestroyed() ? prevTitle : guest.getTitle();
-        if (finalSnapshot && !dialog && !guest.isDestroyed() && stopReason !== "human_takeover") {
+        const skipFinalSnapshotForStop =
+          stopReason === "human_takeover" ||
+          stopReason === "batch_timeout" ||
+          stopReason === "security_blocked" ||
+          stopReason === "eval_approval_required";
+        if (
+          finalSnapshot &&
+          !dialog &&
+          !guest.isDestroyed() &&
+          !skipFinalSnapshotForStop &&
+          deadline - Date.now() > 1_500
+        ) {
           try {
             const snap = await captureSnapshot(session, {
               interactiveOnly: true,
@@ -1009,6 +1116,7 @@ export async function executeBrowserAgentOp(
         return {
           ok: allOk,
           ...(stopReason ? { code: stopReason } : {}),
+          ...(batchError ? { error: batchError } : {}),
           data: batchResult,
           effects: {
             url: curUrl,
@@ -1322,9 +1430,12 @@ export async function executeBrowserAgentOp(
         if (op.target) {
           const pos = await resolveNodeCenter(session, op.target);
           const box = await session
-            .send<{ model?: { border?: number[] } }>("DOM.getBoxModel", {
-              backendNodeId: pos.backendDOMNodeId,
-            })
+            .send<{ model?: { border?: number[] } }>(
+              "DOM.getBoxModel",
+              { backendNodeId: pos.backendDOMNodeId },
+              undefined,
+              pos.cdpSessionId
+            )
             .catch(() => ({ model: undefined }));
           const border = box.model?.border;
           if (border && border.length >= 8) {

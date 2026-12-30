@@ -70,9 +70,14 @@ export class PageRefRegistry {
     return this.epoch;
   }
 
-  private identityKey(ref: Pick<AxNodeRef, "cdpSessionId" | "frameId" | "backendDOMNodeId">): string | null {
-    if (typeof ref.backendDOMNodeId !== "number") return null;
-    return `${ref.cdpSessionId || ""}:${ref.frameId || "main"}:${ref.backendDOMNodeId}`;
+  private identityKey(ref: Pick<AxNodeRef, "cdpSessionId" | "frameId" | "backendDOMNodeId" | "selector">): string | null {
+    if (typeof ref.backendDOMNodeId === "number") {
+      return `${ref.cdpSessionId || ""}:${ref.frameId || "main"}:${ref.backendDOMNodeId}`;
+    }
+    if (ref.selector) {
+      return `sel:${ref.cdpSessionId || ""}:${ref.frameId || "main"}:${ref.selector}`;
+    }
+    return null;
   }
 
   allocate(ref: Omit<AxNodeRef, "documentEpoch">): string {
@@ -114,6 +119,17 @@ export class PageRefRegistry {
       }
     }
     this.activeRefs.clear();
+    for (const [k, v] of refs.entries()) {
+      this.activeRefs.set(k, v);
+      this.staleRefs.delete(k);
+    }
+  }
+
+  /**
+   * Merge a scoped snapshot (viewport / subtree / selector) without tombstoning
+   * other still-valid refs from the same document epoch.
+   */
+  mergeSnapshot(refs: Map<string, AxNodeRef>): void {
     for (const [k, v] of refs.entries()) {
       this.activeRefs.set(k, v);
       this.staleRefs.delete(k);
@@ -329,8 +345,12 @@ export class CdpGuestSession {
     return this.refRegistry.resolve(refKey);
   }
 
-  setRefs(next: Map<string, AxNodeRef>): void {
-    this.refRegistry.commitSnapshot(next);
+  setRefs(next: Map<string, AxNodeRef>, merge = false): void {
+    if (merge) {
+      this.refRegistry.mergeSnapshot(next);
+    } else {
+      this.refRegistry.commitSnapshot(next);
+    }
   }
 
   resetRefsForNavigation(): void {
@@ -419,6 +439,18 @@ export class CdpGuestSession {
     await this.rawSend("Page.enable", undefined, DEFAULT_CDP_TIMEOUT_MS, sessionId).catch(() => {});
     await this.rawSend("DOM.enable", undefined, DEFAULT_CDP_TIMEOUT_MS, sessionId).catch(() => {});
     await this.rawSend("Accessibility.enable", undefined, DEFAULT_CDP_TIMEOUT_MS, sessionId).catch(() => {});
+    // Resolve the child target's real root frameId when available (falls back to targetId).
+    const tree = await this.rawSend<{ frameTree?: { frame?: { id?: string } } }>(
+      "Page.getFrameTree",
+      undefined,
+      DEFAULT_CDP_TIMEOUT_MS,
+      sessionId
+    ).catch(() => null);
+    const resolvedFrameId = tree?.frameTree?.frame?.id;
+    const child = this.childSessions.get(sessionId);
+    if (child && resolvedFrameId) {
+      child.frameId = resolvedFrameId;
+    }
     this.enabledChildSessions.add(sessionId);
   }
 
@@ -508,6 +540,8 @@ export class CdpGuestSession {
     this.attached = false;
     this.domainsEnabled = false;
     this.runtimeEnabled = false;
+    this.activeDialog = null;
+    this.dialogWaiters.splice(0, this.dialogWaiters.length);
     this.childSessions.clear();
     this.enabledChildSessions.clear();
     this.refRegistry.clear();

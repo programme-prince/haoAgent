@@ -108,4 +108,41 @@ describe("browser-workflow-candidate", () => {
       })
     ).toBeNull();
   });
+
+  it("redacts auth_token, csrf, session_id, JWT, Basic auth, AWS keys, emails, selector attr values, urlContains query, and unusual pressKey", () => {
+    const candidate = extractBrowserWorkflowCandidate({
+      origin: "https://app.example.com",
+      finalUrl: "https://app.example.com/ok?auth_token=shortTok&csrf=csrfVal&session_id=sess99&email=alice@corp.test",
+      finalTitle: "JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sigvalue123",
+      steps: [
+        { op: "navigate", url: "https://app.example.com/cb?client_secret=cs_123&x-amz-security-token=amz_tok" },
+        { op: "click", target: 'button[data-token="dt_secret"][value="val_secret"]' },
+        { op: "type", target: 'input[name="note"]', text: "hello", pressKey: "SecretPass99!" },
+        { op: "wait", urlContains: "/callback?auth_token=wc_secret&ok=1", selector: 'a[href*="sid=s12345"]' },
+        { op: "eval", expression: "Basic dXNlcjpwYXNz AKIAIOSFODNN7EXAMPLE" },
+      ],
+      traces: Array.from({ length: 5 }, (_, i) => ({ index: i, op: "click" as const, ok: true, durationMs: 5 })),
+    });
+    expect(candidate).not.toBeNull();
+    const md = candidate!.markdown;
+    for (const leaked of [
+      "shortTok",
+      "csrfVal",
+      "sess99",
+      "alice@corp.test",
+      "eyJhbGciOiJIUzI1NiJ9",
+      "cs_123",
+      "amz_tok",
+      "dt_secret",
+      "val_secret",
+      "SecretPass99!",
+      "wc_secret",
+      "s12345",
+      "dXNlcjpwYXNz",
+      "AKIAIOSFODNN7EXAMPLE",
+    ]) {
+      expect(md).not.toContain(leaked);
+    }
+    expect(md).toContain("<redacted-key>");
+  });
 });

@@ -20,6 +20,8 @@ interface HeadlessGuestEntry {
 }
 
 const pool = new Map<string, HeadlessGuestEntry>();
+const pendingCreations = new Map<string, Promise<BrowserWindow>>();
+let poolGeneration = 0;
 
 function keyFor(channelId: string, spaceId: string, partition: string): string {
   return `${channelId}::${spaceId || "default"}::${partition}`;
@@ -49,7 +51,18 @@ export function disposeHeadlessGuest(channelId: string, partition: string, space
   }
 }
 
+export function disposeHeadlessGuestsForSpace(channelId: string, spaceId = "default"): void {
+  const normalizedSpace = spaceId.trim() || "default";
+  const prefix = `${channelId}::${normalizedSpace}::`;
+  for (const [key, entry] of Array.from(pool.entries())) {
+    if (key.startsWith(prefix)) {
+      disposeHeadlessGuest(entry.channelId, entry.partition, entry.spaceId);
+    }
+  }
+}
+
 export function disposeAllHeadlessGuests(): void {
+  poolGeneration += 1;
   for (const entry of Array.from(pool.values())) {
     disposeHeadlessGuest(entry.channelId, entry.partition, entry.spaceId);
   }
@@ -70,50 +83,74 @@ export async function getOrCreateHeadlessGuest(
   }
   if (existing) pool.delete(key);
 
-  const ses = session.fromPartition(partition);
-  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  attachSecurityGuard(ses, partition, {
-    isAgentGuest: (wcId) => Boolean(wcId),
-  });
-  attachDownloadManager(ses, partition);
-  await applyProxyToSession(ses, partition).catch(() => {});
+  const inFlight = pendingCreations.get(key);
+  if (inFlight) return inFlight;
 
-  const win = new BrowserWindow({
-    show: false,
-    width: 1280,
-    height: 800,
-    webPreferences: {
-      partition,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-    },
-  });
+  const myGen = poolGeneration;
+  const creation = (async (): Promise<BrowserWindow> => {
+    const ses = session.fromPartition(partition);
+    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    attachSecurityGuard(ses, partition, {
+      isAgentGuest: (wcId) => Boolean(wcId),
+    });
+    attachDownloadManager(ses, partition);
+    await applyProxyToSession(ses, partition).catch(() => {});
 
-  registerGuestChannelForDownloads(win.webContents.id, channelId);
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  win.once("closed", () => {
-    const current = pool.get(key);
-    if (current?.win === win) {
-      if (current.idleTimer) clearTimeout(current.idleTimer);
-      disposeCdpSession(win.webContents.id);
-      pool.delete(key);
+    const win = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 800,
+      webPreferences: {
+        partition,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+      },
+    });
+
+    if (myGen !== poolGeneration) {
+      try {
+        if (!win.isDestroyed()) win.destroy();
+      } catch {
+        // ignore shutdown error
+      }
+      throw new Error("Headless guest pool was disposed during creation");
     }
-  });
 
-  const entry: HeadlessGuestEntry = {
-    win,
-    channelId,
-    spaceId: normalizedSpace,
-    partition,
-    idleTimer: null,
-    lastUsedAt: Date.now(),
-  };
-  pool.set(key, entry);
-  scheduleEviction(entry);
-  return win;
+    registerGuestChannelForDownloads(win.webContents.id, channelId);
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    win.once("closed", () => {
+      const current = pool.get(key);
+      if (current?.win === win) {
+        if (current.idleTimer) clearTimeout(current.idleTimer);
+        disposeCdpSession(win.webContents.id);
+        pool.delete(key);
+      }
+    });
+
+    const entry: HeadlessGuestEntry = {
+      win,
+      channelId,
+      spaceId: normalizedSpace,
+      partition,
+      idleTimer: null,
+      lastUsedAt: Date.now(),
+    };
+    pool.set(key, entry);
+    scheduleEviction(entry);
+    return win;
+  })();
+
+  pendingCreations.set(key, creation);
+  try {
+    return await creation;
+  } finally {
+    if (pendingCreations.get(key) === creation) {
+      pendingCreations.delete(key);
+    }
+  }
 }
 
 /**
@@ -233,7 +270,11 @@ export class HeadlessFallbackBridge {
     let result: BrowserAgentOpResult;
     try {
       if (op.payload.action === "close_tab") {
-        disposeHeadlessGuest(op.channelId, partition, spaceId);
+        if (op.payload.profile) {
+          disposeHeadlessGuest(op.channelId, partition, spaceId);
+        } else {
+          disposeHeadlessGuestsForSpace(op.channelId, spaceId);
+        }
         result = { ok: true, data: { closed: op.tabId ?? spaceId, headless: true } };
       } else if (op.payload.action === "open_tab") {
         const url = (op.payload.url || "").trim();

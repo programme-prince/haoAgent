@@ -387,4 +387,47 @@ describe("BrowserControlStore", () => {
     const res2 = await p2;
     expect(res2.data).toEqual({ renderer: true });
   });
+
+  it("rejects late renderer claim after fallback dispatch and aborts implicit ops when default tab closes", async () => {
+    const bus = new DaemonEventBus();
+    const store = new BrowserControlStore(bus, { fallbackDelayMs: 20 });
+    let dispatchedOpId = "";
+    bus.subscribe((env) => {
+      if (env.event.type === "browser.op_requested" && !dispatchedOpId) {
+        dispatchedOpId = env.event.op.opId;
+      }
+    });
+    const p1 = store.dispatchOperation(
+      { channelId: "ch1", botId: "b1", payload: { action: "click", target: "@e1" } },
+      1000
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    expect(store.claimOperationStatus(dispatchedOpId)).toBe("fallback_dispatched");
+    expect(store.claimOperation(dispatchedOpId)).toBe(false);
+    store.completeOperation(dispatchedOpId, { ok: true, data: { fallback: true } });
+    await p1;
+
+    // Closing a Bot's default tab must abort its pending implicit (no tabId) op
+    store.syncTabs("ch1", [
+      {
+        tabId: "t_botA",
+        channelId: "ch1",
+        url: "https://a.example",
+        title: "A",
+        profileId: "default",
+        profilePartition: "persist:haoagent-browser-default",
+        spaceId: "botA",
+        ownerBotId: "botA",
+        openedBy: "agent",
+      },
+    ]);
+    const pendingImplicit = store.dispatchOperation(
+      { channelId: "ch1", botId: "botA", spaceId: "botA", payload: { action: "snapshot" } },
+      5000
+    );
+    store.syncTabs("ch1", []);
+    const aborted = await pendingImplicit;
+    expect(aborted.ok).toBe(false);
+    expect(aborted.code).toBe("tab_aborted");
+  });
 });

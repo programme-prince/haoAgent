@@ -11051,13 +11051,18 @@ export class CollabEngine implements HubBackendBridge {
       );
       const closedTabIds: string[] = [];
       for (const closeTabId of plan.closeTabIds) {
+        const closingTab = this.browserControlStore.getTab(closeTabId);
         const closeRes = await this.browserControlStore.dispatchOperation({
           channelId: ctx.channelId,
           botId: ctx.botId,
           traceId: ctx.traceId,
           tabId: closeTabId,
           spaceId: targetSpace,
-          payload: { action: "close_tab", spaceId: targetSpace },
+          payload: {
+            action: "close_tab",
+            spaceId: targetSpace,
+            ...(closingTab?.profileId ? { profile: closingTab.profileId } : {}),
+          },
         });
         if (closeRes.ok) closedTabIds.push(closeTabId);
       }
@@ -11327,6 +11332,18 @@ export class CollabEngine implements HubBackendBridge {
           if (buf.steps.length > 12) {
             buf.steps.shift();
             buf.traces.shift();
+          }
+          // Prune stale or excess workflow buffers to prevent unbounded memory growth.
+          const now = Date.now();
+          if (this.recentBrowserSteps.size > 100) {
+            for (const [k, v] of this.recentBrowserSteps.entries()) {
+              if (now - v.updatedAt >= 10 * 60_000) this.recentBrowserSteps.delete(k);
+            }
+            while (this.recentBrowserSteps.size >= 100) {
+              const oldestKey = this.recentBrowserSteps.keys().next().value;
+              if (!oldestKey) break;
+              this.recentBrowserSteps.delete(oldestKey);
+            }
           }
           this.recentBrowserSteps.set(workflowKey, buf);
           if (buf.steps.length >= 3) {

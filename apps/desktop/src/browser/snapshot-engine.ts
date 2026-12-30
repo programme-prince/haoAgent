@@ -52,6 +52,8 @@ export interface SnapshotOptions {
 
 export interface SnapshotBuildResult {
   text: string;
+  /** Full non-delta snapshot text for this pass (preserves stable @eN refs). */
+  fullText: string;
   deltaText: string;
   refs: Map<string, AxNodeRef>;
   refCount: number;
@@ -362,6 +364,7 @@ export function buildAxSnapshot(nodes: RawAxNode[], options: SnapshotOptions = {
   const deltaText = computeSnapshotDelta(options.previousText ?? "", text);
   return {
     text: options.delta && options.previousText ? deltaText : text,
+    fullText: text,
     deltaText,
     refs,
     refCount: refs.size,

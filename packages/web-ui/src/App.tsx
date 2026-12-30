@@ -2474,8 +2474,14 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   // Phase 2: Agent browser operation dispatcher (WS browser.op_requested -> Electron CDP -> POST result)
   browserOpHandlerRef.current = (op: BrowserAgentOpRequest) => {
     const run = async () => {
-      // Claim op immediately so daemon cancels its 800ms headless fallback timer.
-      void api.claimBrowserOp(op.opId).catch(() => {});
+      // Claim op BEFORE executing so daemon cancels its 800ms headless fallback timer
+      // and prevents double execution if fallback already fired or the op expired.
+      try {
+        const claimRes = await api.claimBrowserOp(op.opId);
+        if (!claimRes?.claimed) return;
+      } catch {
+        return;
+      }
       const bridge = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
       const { action } = op.payload;
       const spaceId = op.payload.spaceId?.trim() || op.botId || undefined;

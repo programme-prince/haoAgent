@@ -19,6 +19,7 @@ interface PendingBrowserOp {
   botId: string;
   spaceId?: string;
   claimed: boolean;
+  fallbackDispatched: boolean;
   resolve: (result: BrowserAgentOpResult) => void;
   timer: NodeJS.Timeout;
   fallbackTimer?: NodeJS.Timeout;
@@ -109,15 +110,20 @@ export class BrowserControlStore {
     return { closeTabIds, keptTabIds, protectedUserTabIds };
   }
 
-  claimOperation(opId: string): boolean {
+  claimOperationStatus(opId: string): "claimed" | "fallback_dispatched" | "not_found" {
     const pending = this.pendingOps.get(opId);
-    if (!pending) return false;
+    if (!pending) return "not_found";
+    if (pending.fallbackDispatched) return "fallback_dispatched";
     pending.claimed = true;
     if (pending.fallbackTimer) {
       clearTimeout(pending.fallbackTimer);
       pending.fallbackTimer = undefined;
     }
-    return true;
+    return "claimed";
+  }
+
+  claimOperation(opId: string): boolean {
+    return this.claimOperationStatus(opId) === "claimed";
   }
 
   syncTabs(channelId: string, incoming: BrowserTabDescriptor[]): BrowserTabDescriptor[] {
@@ -151,8 +157,9 @@ export class BrowserControlStore {
     // Remove closed tabs belonging to this channel and abort their pending ops
     for (const [tabId, tab] of this.tabsById.entries()) {
       if (tab.channelId === channelId && !incomingIds.has(tabId)) {
+        const deletedTab = tab;
         this.tabsById.delete(tabId);
-        this.abortOpsForTab(tabId, "浏览器标签页已关闭，操作已中止");
+        this.abortOpsForTab(tabId, "浏览器标签页已关闭，操作已中止", "tab_aborted", deletedTab);
       }
     }
 
@@ -198,15 +205,24 @@ export class BrowserControlStore {
     return updated;
   }
 
-  private abortOpsForTab(tabId: string, error: string, code = "tab_aborted"): void {
-    const tab = this.tabsById.get(tabId);
+  private abortOpsForTab(
+    tabId: string,
+    error: string,
+    code = "tab_aborted",
+    removedTab?: BrowserTabDescriptor
+  ): void {
+    const tab = this.tabsById.get(tabId) ?? removedTab;
     for (const [opId, pending] of this.pendingOps.entries()) {
       const matchesExplicit = pending.tabId === tabId;
       const matchesImplicitDefault =
         !pending.tabId &&
         tab &&
         pending.channelId === tab.channelId &&
-        this.resolveDefaultTab(pending.channelId, pending.spaceId, pending.botId)?.tabId === tabId;
+        (this.resolveDefaultTab(pending.channelId, pending.spaceId, pending.botId)?.tabId === tabId ||
+          (removedTab !== undefined &&
+            ((pending.spaceId && removedTab.spaceId === pending.spaceId) ||
+              (!pending.spaceId &&
+                (removedTab.spaceId === pending.botId || removedTab.ownerBotId === pending.botId)))));
       if (matchesExplicit || matchesImplicitDefault) {
         clearTimeout(pending.timer);
         if (pending.fallbackTimer) clearTimeout(pending.fallbackTimer);
@@ -299,6 +315,7 @@ export class BrowserControlStore {
         botId: params.botId,
         spaceId: effectiveSpaceId,
         claimed: false,
+        fallbackDispatched: false,
         resolve,
         timer,
       };
@@ -308,6 +325,7 @@ export class BrowserControlStore {
           const entry = this.pendingOps.get(opId);
           if (!entry || entry.claimed) return;
           entry.fallbackTimer = undefined;
+          entry.fallbackDispatched = true;
           // Emit fallback signal for headless main-process pool when no renderer claims within 800ms.
           this.bus.emit(params.channelId, params.traceId || "browser-op", {
             type: "browser.op_fallback_requested",

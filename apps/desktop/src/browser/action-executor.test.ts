@@ -316,3 +316,115 @@ describe("P0-2 stale ref & iframe offset click", () => {
     expect(staleClick.code).toBe("STALE_REF");
   });
 });
+
+describe("Review regression guards", () => {
+  it("keeps batch-level approvedByUser scoped to eval and does not bypass LAN guard on navigate", async () => {
+    const { guest } = createMockGuest(9040);
+    const res = await executeBrowserAgentOp(guest, {
+      action: "batch",
+      approvedByUser: true,
+      steps: [
+        { op: "navigate", url: "http://192.168.1.25/admin" },
+        { op: "eval", expression: "1 + 1" },
+      ],
+    });
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe("security_blocked");
+    const data = res.data as { steps: Array<{ code?: string }> };
+    expect(data.steps[0]?.code).toBe("lan_approval_required");
+  });
+
+  it("summarizes intermediate snapshot and oversized eval traces inside browser_batch", async () => {
+    const { guest } = createMockGuest(9041, {
+      onSend: (method) => {
+        if (method === "Runtime.evaluate") {
+          return { result: { value: "x".repeat(5000) } };
+        }
+        return undefined;
+      },
+    });
+    const res = await executeBrowserAgentOp(guest, {
+      action: "batch",
+      steps: [
+        { op: "snapshot" },
+        { op: "eval", expression: "'x'.repeat(5000)" },
+      ],
+      finalSnapshot: true,
+    });
+    expect(res.ok).toBe(true);
+    const data = res.data as { steps: Array<{ data?: Record<string, unknown> }>; snapshot?: string };
+    expect(data.steps[0]?.data).toHaveProperty("snapshotChars");
+    expect(data.steps[0]?.data).not.toHaveProperty("snapshot");
+    expect(data.steps[1]?.data).toMatchObject({ truncated: true });
+    expect(data.snapshot).toContain("Submit");
+  });
+
+  it("preserves out-of-scope active refs on subtree snapshot and keeps selector-only fallback refs stable", async () => {
+    const { guest } = createMockGuest(9042, {
+      onSend: (method, params) => {
+        if (method === "Accessibility.getFullAXTree") {
+          return {
+            nodes: [
+              { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["btn1", "btn2"] },
+              { nodeId: "btn1", role: { value: "button" }, name: { value: "Outside" }, backendDOMNodeId: 11 },
+              { nodeId: "btn2", role: { value: "button" }, name: { value: "Inside" }, backendDOMNodeId: 22 },
+            ],
+          };
+        }
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        if (method === "DOM.querySelector") return { nodeId: 2 };
+        if (method === "DOM.describeNode") return { node: { backendNodeId: 22 } };
+        if (method === "Runtime.evaluate" && String(params?.expression ?? "").includes("cursor")) {
+          return { result: { value: [{ selector: ".custom-cta", text: "CTA" }] } };
+        }
+        return undefined;
+      },
+    });
+    const s1 = await executeBrowserAgentOp(guest, { action: "snapshot" });
+    const text1 = String((s1.data as { snapshot?: string }).snapshot);
+    const ctaRef1 = /\[(@e\d+)\] clickable "CTA"/.exec(text1)?.[1];
+    expect(ctaRef1).toBeTruthy();
+
+    // Scoped subtree snapshot must NOT tombstone @e1 ("Outside")
+    const sub = await executeBrowserAgentOp(guest, { action: "snapshot", scope: "subtree", root: "@e2" });
+    expect(sub.ok).toBe(true);
+    const clickOutside = await executeBrowserAgentOp(guest, { action: "click", target: "@e1" });
+    expect(clickOutside.ok).toBe(true);
+
+    // Repeating full snapshot keeps selector-only fallback ref stable
+    const s2 = await executeBrowserAgentOp(guest, { action: "snapshot" });
+    const text2 = String((s2.data as { snapshot?: string }).snapshot);
+    const ctaRef2 = /\[(@e\d+)\] clickable "CTA"/.exec(text2)?.[1];
+    expect(ctaRef2).toBe(ctaRef1);
+  });
+
+  it("does not mark empty same-origin iframes as unattached while keeping cross-origin frames unattached", async () => {
+    const { guest } = createMockGuest(9043, {
+      onSend: (method, params) => {
+        if (method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: "main", url: "https://example.com" },
+              childFrames: [
+                { frame: { id: "f_same_empty", parentId: "main", url: "about:blank" } },
+                { frame: { id: "f_cross", parentId: "main", url: "https://other.example/pay" } },
+              ],
+            },
+          };
+        }
+        if (method === "Accessibility.getFullAXTree" && params?.frameId === "f_same_empty") {
+          return { nodes: [] };
+        }
+        if (method === "Accessibility.getFullAXTree" && params?.frameId === "f_cross") {
+          return { nodes: [] };
+        }
+        return undefined;
+      },
+    });
+    const snap = await executeBrowserAgentOp(guest, { action: "snapshot" });
+    const text = String((snap.data as { snapshot?: string }).snapshot);
+    expect(text).toContain('frameId="f_same_empty"');
+    expect(text).not.toMatch(/frameId="f_same_empty"[^\n]*unattached="true"/);
+    expect(text).toMatch(/frameId="f_cross"[^\n]*unattached="true"/);
+  });
+});

@@ -1,12 +1,14 @@
 import type { BrowserBatchStep, BrowserBatchStepTrace } from "@haoagent/shared";
 
-const SENSITIVE_QUERY_PARAM_RE = /^(?:token|access_token|refresh_token|id_token|secret|key|api_key|apikey|password|passwd|pwd|code|auth|session|sid|sig|signature|jwt|cookie)$/i;
+const SENSITIVE_QUERY_PARAM_RE = /(?:token|secret|key|passw|passwd|pwd|pass|code|auth|authorization|cookie|sess|session|sid|sig|signature|jwt|csrf|xsrf|oauth|credential|bearer|nonce|state|ticket|otp|verify|email|phone|mobile|x-amz-)/i;
 // Also match common Chinese field hints via Unicode escapes (verification code, password, passphrase, secret key, email, phone).
 const SENSITIVE_TARGET_HINT_RE = /passw|pwd|secret|token|api[-_]?key|credential|otp|2fa|cvv|card|verification|\u9a8c\u8bc1\u7801|\u5bc6\u7801|\u53e3\u4ee4|\u5bc6\u94a5/i;
 const EMAIL_TARGET_HINT_RE = /e-?mail|\u90ae\u7bb1/i;
 const PHONE_TARGET_HINT_RE = /phone|mobile|tel|\u624b\u673a|\u7535\u8bdd/i;
 const MEANINGFUL_OPS = new Set<BrowserBatchStep["op"]>(["navigate", "click", "type", "select", "scroll", "eval"]);
-const SECRET_VALUE_SCRUB_RE = /(?:bearer\s+[a-z0-9._\-+/=]{12,}|sk-[a-z0-9_\-]{16,}|ghp_[a-z0-9]{20,}|gho_[a-z0-9]{20,}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[a-z0-9\-]{16,})/gi;
+const SECRET_VALUE_SCRUB_RE = /(?:bearer\s+[a-z0-9._\-+/=]{8,}|basic\s+[a-z0-9+/=]{8,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]*|sk-[a-z0-9_\-]{16,}|ghp_[a-z0-9]{20,}|gho_[a-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[a-z0-9\-]{16,}|(?:authorization|cookie|set-cookie|x-api-key|password|passwd|secret|access_token)\s*[:=]\s*["']?[^\s,"';}]{4,}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/gi;
+const SENSITIVE_SELECTOR_ATTR_RE = /(\[\s*(?:value|data-(?:token|secret|key|auth|session|csrf|password|email|phone)|href|src|action)\s*[*^$|~]?=\s*)(["'])([^"']*)\2/gi;
+const SAFE_KEY_CHORD_RE = /^(?:(?:Control|Ctrl|Alt|Shift|Meta|Cmd|Command)\+){0,3}(?:[A-Za-z0-9]|F(?:[1-9]|1[0-2])|Enter|Tab|Escape|Esc|Backspace|Delete|Space|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown)$/i;
 
 export interface BrowserWorkflowCandidateDraft {
   name: string;
@@ -64,6 +66,21 @@ function placeholderForTypeStep(step: BrowserBatchStep): string {
   return "{{input}}";
 }
 
+function sanitizeSelectorForTemplate(raw: string): string {
+  const scrubbed = raw.replace(SENSITIVE_SELECTOR_ATTR_RE, (_m, prefix: string, quote: string) => `${prefix}${quote}{redacted}${quote}`);
+  return scrubSecrets(scrubbed);
+}
+
+function sanitizeUrlContainsForTemplate(raw: string): string {
+  const asUrl = sanitizeWorkflowUrlPattern(raw);
+  if (asUrl) return asUrl;
+  const redactedQuery = raw.replace(/([?&])([^=&]+)=([^&#]*)/g, (_m, sep: string, k: string, v: string) => {
+    if (SENSITIVE_QUERY_PARAM_RE.test(k)) return `${sep}${k}={redacted}`;
+    return `${sep}${k}=${scrubSecrets(v)}`;
+  });
+  return scrubSecrets(redactedQuery).slice(0, 60);
+}
+
 function redactStepForTemplate(step: BrowserBatchStep): Record<string, unknown> {
   const out: Record<string, unknown> = { op: step.op };
   switch (step.op) {
@@ -73,20 +90,20 @@ function redactStepForTemplate(step: BrowserBatchStep): Record<string, unknown> 
       break;
     }
     case "click": {
-      if (step.target) out.target = step.target;
+      if (step.target) out.target = sanitizeSelectorForTemplate(step.target);
       if (step.clickAction && step.clickAction !== "click") out.click_action = step.clickAction;
       break;
     }
     case "type": {
-      if (step.target) out.target = step.target;
+      if (step.target) out.target = sanitizeSelectorForTemplate(step.target);
       // Never persist literal user/secret values into a skill candidate.
       out.text = placeholderForTypeStep(step);
       if (step.clear === false) out.clear = false;
-      if (step.pressKey) out.press_key = step.pressKey;
+      if (step.pressKey) out.press_key = SAFE_KEY_CHORD_RE.test(step.pressKey.trim()) ? step.pressKey.trim() : "<redacted-key>";
       break;
     }
     case "select": {
-      if (step.target) out.target = step.target;
+      if (step.target) out.target = sanitizeSelectorForTemplate(step.target);
       if (typeof step.value === "string") out.value = "{{option}}";
       if (typeof step.checked === "boolean") out.checked = step.checked;
       break;
@@ -94,18 +111,18 @@ function redactStepForTemplate(step: BrowserBatchStep): Record<string, unknown> 
     case "scroll": {
       if (step.direction) out.direction = step.direction;
       if (typeof step.amount === "number") out.amount = step.amount;
-      if (step.target) out.target = step.target;
+      if (step.target) out.target = sanitizeSelectorForTemplate(step.target);
       break;
     }
     case "wait": {
-      if (step.selector) out.selector = step.selector;
-      if (step.urlContains) out.url_contains = sanitizeWorkflowUrlPattern(step.urlContains) || step.urlContains.replace(SECRET_VALUE_SCRUB_RE, "{redacted}").slice(0, 60);
+      if (step.selector) out.selector = sanitizeSelectorForTemplate(step.selector);
+      if (step.urlContains) out.url_contains = sanitizeUrlContainsForTemplate(step.urlContains);
       if (typeof step.ms === "number") out.ms = step.ms;
       break;
     }
     case "snapshot": {
       out.scope = step.scope ?? "full_page";
-      if (step.root) out.root = step.root;
+      if (step.root) out.root = sanitizeSelectorForTemplate(step.root);
       if (step.interactiveOnly === false) out.interactive_only = false;
       break;
     }
@@ -183,7 +200,7 @@ export function extractBrowserWorkflowCandidate(params: {
     [
       "---",
       `name: ${name}`,
-      `description: "${description.replace(/"/g, "'")}"`,
+      `description: "${description.replace(/\\/g, "\\\\").replace(/"/g, "'").replace(/[\r\n]+/g, " ")}"`,
       "---",
       "",
       `# Browser Workflow: ${parsedOrigin.hostname}`,
