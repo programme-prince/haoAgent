@@ -88,6 +88,7 @@ export function SidebarContextMenu(props: {
   onDeleteBot: (bot: BotConfig) => void;
   onRenameChannel: (channel: ChannelRecord) => void;
   onCopyChannelPath: (channel: ChannelRecord) => void;
+  onCopyChannelId?: (channel: ChannelRecord) => void;
   onDeleteChannel: (channel: ChannelRecord) => void;
   onArchiveChannel: (channel: ChannelRecord) => void;
   onRestoreChannel: (channel: ChannelRecord) => void;
@@ -286,6 +287,14 @@ export function SidebarContextMenu(props: {
         onClick: () => props.onRenameChannel(channel),
       });
     }
+    if (props.onCopyChannelId) {
+      rows.push({
+        key: "copy-session-id",
+        label: t("sidebar.copySessionId"),
+        icon: <IconCopy size={14} />,
+        onClick: () => props.onCopyChannelId?.(channel),
+      });
+    }
     if (!channel.archived) rows.push({
       key: "reset-session",
       label: isHomeSession ? t("sidebar.resetDefaultMainContext") : t("sidebar.resetSessionContext"),
@@ -352,6 +361,16 @@ export function SidebarContextMenu(props: {
               icon: <IconCopy size={14} />,
               onClick: () => props.onCopyChannelPath(channel),
             },
+            ...(props.onCopyChannelId
+              ? [
+                  {
+                    key: "copy-group-id",
+                    label: t("sidebar.copySessionId"),
+                    icon: <IconCopy size={14} />,
+                    onClick: () => props.onCopyChannelId?.(channel),
+                  },
+                ]
+              : []),
             {
               key: "reset-group",
               label: t("sidebar.resetGroupContext"),
@@ -372,6 +391,16 @@ export function SidebarContextMenu(props: {
                   },
                 ]
               : []),
+          ]
+        : []),
+      ...(channel.archived && props.onCopyChannelId
+        ? [
+            {
+              key: "copy-group-id",
+              label: t("sidebar.copySessionId"),
+              icon: <IconCopy size={14} />,
+              onClick: () => props.onCopyChannelId?.(channel),
+            },
           ]
         : []),
       {

@@ -81,6 +81,8 @@
     "noCopyableWorkspacePath": "No workspace path available to copy",
     "copiedPath": "Path copied to clipboard",
     "copyPathFailed": "Copy failed. Please copy manually.",
+    "copiedSessionId": "Session ID copied: {{id}}",
+    "copySessionIdFailed": "Failed to copy session ID. Please copy manually.",
     "saveOpenedInSelection": "Save open changes in the selected file or folder first.",
     "saveOpenedInTarget": "Save open changes in this file or folder first.",
     "cannotLocateFileAt": "Unable to locate file. Verify it still exists at {{path}}",

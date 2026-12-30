@@ -1,27 +1,35 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   cloneDefaultGitPreferences,
   formatBranchSuggestion,
   resolveBranchPrefix,
+  type GitHostStatus,
   type GitPreferences,
   type GitPreferencesPatch,
 } from "@haoagent/shared";
 import { api } from "../api.js";
 import { Collapsible } from "./Collapsible.js";
+import { GitHostAccounts, type GitHostAccountsHandle } from "./GitHostAccounts.js";
 
 export function GitSettings(props: {
   preferences: GitPreferences;
   onSave: (patch: GitPreferencesPatch) => Promise<void>;
   onToast: (msg: string) => void;
+  /** Optional initial GitHub host status (for tests). */
+  initialGitHubStatus?: GitHostStatus | null;
+  /** Optional flag to skip host fetch on mount (for static tests). */
+  skipGitHubFetch?: boolean;
 }) {
   const { t } = useTranslation("settings");
   const prefs = props.preferences ?? cloneDefaultGitPreferences();
   const [gitUser, setGitUser] = useState("");
+  const [githubStatus, setGithubStatus] = useState<GitHostStatus | null>(props.initialGitHubStatus ?? null);
   const [customPrefixDraft, setCustomPrefixDraft] = useState(prefs.branchPrefixCustom);
   const [aiTemplateDraft, setAiTemplateDraft] = useState(prefs.aiAuthorTemplate);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const hostAccountsRef = useRef<GitHostAccountsHandle | null>(null);
 
   useEffect(() => {
     setCustomPrefixDraft(prefs.branchPrefixCustom);
@@ -77,6 +85,14 @@ export function GitSettings(props: {
           <p className="settings-desc">{t("git.description")}</p>
         </div>
       </div>
+
+      <GitHostAccounts
+        ref={hostAccountsRef}
+        onStatusChange={setGithubStatus}
+        onToast={props.onToast}
+        initialStatus={props.initialGitHubStatus}
+        skipInitialFetch={props.skipGitHubFetch}
+      />
 
       <div className="settings-card">
         <div className="settings-kv-list">
@@ -213,6 +229,19 @@ export function GitSettings(props: {
             <div className="settings-kv-info">
               <div className="settings-kv-label">{t("git.autoFixCi.label")}</div>
               <div className="settings-kv-desc">{t("git.autoFixCi.desc")}</div>
+              {prefs.autoFixCi && githubStatus !== null && githubStatus.state !== "connected" && (
+                <div className="git-host-warn-line" role="status">
+                  <span>{t("git.autoFixCi.needsGitHub")}</span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    className="git-host-inline-link"
+                    onClick={() => hostAccountsRef.current?.focusAndRunPrimary()}
+                  >
+                    {t("git.autoFixCi.goConnect")}
+                  </button>
+                </div>
+              )}
             </div>
             <label className="settings-switch">
               <input

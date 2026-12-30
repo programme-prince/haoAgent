@@ -64,6 +64,9 @@ import type {
   FormationSpec,
   GitCommitEntry,
   GitCompareResult,
+  GitHostLoginEvent,
+  GitHostLoginMode,
+  GitHostsStatusResponse,
   GitRefList,
   GitWorkspace,
   GitHubIssueAction,
@@ -275,6 +278,23 @@ export function isDetachedChannelFileRead(pathname: string): boolean {
   if (!channelId) return false;
   const route = /^\/api\/v1\/channels\/([^/]+)\/(?:files|file|file\/raw)$/.exec(pathname);
   return route?.[1] === encodeURIComponent(channelId);
+}
+
+export function parseSseDataEvents(buffer: string): { events: string[]; rest: string } {
+  const normalized = buffer.replace(/\r\n/g, "\n");
+  const blocks = normalized.split("\n\n");
+  const rest = blocks.pop() ?? "";
+  const events: string[] = [];
+  for (const block of blocks) {
+    const dataLines = block
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart());
+    if (dataLines.length > 0) {
+      events.push(dataLines.join("\n"));
+    }
+  }
+  return { events, rest };
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -1062,6 +1082,74 @@ export const api = {
     request<{ name: string; email: string }>(
       `/api/v1/git/identity${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`
     ),
+
+  getGitHostsStatus: () =>
+    request<GitHostsStatusResponse>("/api/v1/git-hosts/status"),
+  refreshGitHosts: () =>
+    request<GitHostsStatusResponse>("/api/v1/git-hosts/refresh", { method: "POST" }),
+  startGitHubLogin: async (
+    mode: GitHostLoginMode,
+    onEvent: (event: GitHostLoginEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const resolvedLocale = resolveLocale(readLanguagePref());
+    const res = await fetch(`${getApiBase()}/api/v1/git-hosts/github/login`, {
+      method: "POST",
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        "X-HaoAgent-Locale": resolvedLocale,
+      },
+      body: JSON.stringify({ mode }),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        code?: string;
+        params?: Record<string, string | number>;
+      };
+      throw new ApiError(res.status, resolveApiErrorMessage(data, res.status), data.code, data.params);
+    }
+    if (!res.body) {
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const { events, rest } = parseSseDataEvents(buffer);
+        buffer = rest;
+        for (const raw of events) {
+          try {
+            onEvent(JSON.parse(raw) as GitHostLoginEvent);
+          } catch {
+            // ignore malformed event chunks
+          }
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        const { events } = parseSseDataEvents(`${buffer}\n\n`);
+        for (const raw of events) {
+          try {
+            onEvent(JSON.parse(raw) as GitHostLoginEvent);
+          } catch {
+            // ignore malformed trailing event
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  },
+  cancelGitHubLogin: () =>
+    request<{ ok: boolean; cancelled: boolean }>("/api/v1/git-hosts/github/login/cancel", {
+      method: "POST",
+    }),
 
   ensureBotHome: (botId: string) =>
     request<{ channel: ChannelRecord }>(`/api/v1/bots/${encodeURIComponent(botId)}/home`, { method: "POST" }),
