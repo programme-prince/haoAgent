@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getDataDir } from "./constants.js";
 
 const windowsExtensions = [".exe", ".com", ".cmd", ".bat"];
 const PATH_BEGIN_MARK = "__HAOAGENT_PATH_BEGIN__";
@@ -20,6 +21,14 @@ export function parseLoginShellPathOutput(stdout: string): string | undefined {
   return extracted && extracted.length <= 8000 ? extracted : undefined;
 }
 
+function stripTrailingSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === "/" || value[end - 1] === "\\")) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 export function mergePathLists(primary: string, secondary: string, platform: NodeJS.Platform = process.platform): string {
   const sep = platform === "win32" ? ";" : ":";
   const seen = new Set<string>();
@@ -27,7 +36,10 @@ export function mergePathLists(primary: string, secondary: string, platform: Nod
   for (const raw of [...primary.split(sep), ...secondary.split(sep)]) {
     const dir = raw.trim().replace(/^"(.*)"$/, "$1");
     if (!dir) continue;
-    const key = platform === "win32" ? dir.toLowerCase() : dir;
+    const stripped = dir.length > 1 ? stripTrailingSeparators(dir) : dir;
+    const key = platform === "win32"
+      ? (/^[a-zA-Z]:$/.test(stripped) ? `${stripped}\\` : stripped).toLowerCase()
+      : (stripped || "/");
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(dir);
@@ -106,6 +118,223 @@ export function isWindowsAppExecutionAliasStub(
   return platform === "win32" && size === 0 && /[/\\]microsoft[/\\]windowsapps[/\\]/i.test(candidate);
 }
 
+function isExistingDirectory(dir: string): boolean {
+  try {
+    return statSync(dir, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveBundledNodeBinDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const windows = platform === "win32";
+  const paths = windows ? path.win32 : path.posix;
+  const root = executableEnvValue(env, "HAOAGENT_BUNDLED_NODE_DIR", windows)?.trim();
+  if (!root || !paths.isAbsolute(root)) return undefined;
+  return windows ? root : paths.join(root, "bin");
+}
+
+export function resolveManagedNpmBinDir(
+  prefix: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "win32" ? prefix : path.posix.join(prefix, "bin");
+}
+
+export function resolveManagedNpmPrefix(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home?: string,
+): string | undefined {
+  const windows = platform === "win32";
+  const paths = windows ? path.win32 : path.posix;
+  const explicitNpm = executableEnvValue(env, "HAOAGENT_RUNTIME_NPM_DIR", windows)?.trim();
+  if (explicitNpm && paths.isAbsolute(explicitNpm)) return explicitNpm;
+  const dataDir = executableEnvValue(env, "HAOAGENT_DATA_DIR", windows)?.trim();
+  if (dataDir && paths.isAbsolute(dataDir)) return paths.join(dataDir, "runtime", "npm");
+  if (home !== undefined) {
+    return paths.isAbsolute(home) ? paths.join(home, ".haoagent", "runtime", "npm") : undefined;
+  }
+  const defaultDataDir = getDataDir();
+  return paths.isAbsolute(defaultDataDir) ? paths.join(defaultDataDir, "runtime", "npm") : undefined;
+}
+
+export function resolveFallbackRuntimeBinDirs(options: {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  home?: string;
+  bundledNodeDir?: string;
+  managedNpmPrefix?: string;
+  includeManagedNpm?: boolean;
+  includeBundledNode?: boolean;
+  requireExisting?: boolean;
+} = {}): string[] {
+  const {
+    env = process.env,
+    platform = process.platform,
+    home,
+    includeManagedNpm = true,
+    includeBundledNode = true,
+    requireExisting = true,
+  } = options;
+  const windows = platform === "win32";
+  const paths = windows ? path.win32 : path.posix;
+  const dirs: string[] = [];
+
+  if (includeManagedNpm) {
+    const prefix = options.managedNpmPrefix?.trim() || resolveManagedNpmPrefix(env, platform, home);
+    if (prefix && paths.isAbsolute(prefix)) {
+      dirs.push(resolveManagedNpmBinDir(prefix, platform));
+    }
+  }
+  if (includeBundledNode) {
+    const rawBundled = options.bundledNodeDir?.trim();
+    const bundledBin = rawBundled && paths.isAbsolute(rawBundled)
+      ? (windows ? rawBundled : paths.join(rawBundled, "bin"))
+      : resolveBundledNodeBinDir(env, platform);
+    if (bundledBin && paths.isAbsolute(bundledBin)) {
+      dirs.push(bundledBin);
+    }
+  }
+
+  return requireExisting ? dirs.filter((dir) => isExistingDirectory(dir)) : dirs;
+}
+
+function findEnvKey(env: NodeJS.ProcessEnv, key: string, windows: boolean): string | undefined {
+  if (!windows) return key in env ? key : undefined;
+  return Object.keys(env).sort().find((entry) => entry.toUpperCase() === key.toUpperCase());
+}
+
+/**
+ * Append managed npm CLI and bundled Node.js bin directories strictly at the
+ * tail of PATH so system-installed binaries always retain priority.
+ * Order: existing PATH > managed npm CLI > bundled node-runtime.
+ */
+export function appendFallbackRuntimePath(
+  env: NodeJS.ProcessEnv,
+  options: {
+    platform?: NodeJS.Platform;
+    home?: string;
+    bundledNodeDir?: string;
+    managedNpmPrefix?: string;
+    includeManagedNpm?: boolean;
+    includeBundledNode?: boolean;
+    requireExisting?: boolean;
+  } = {},
+): NodeJS.ProcessEnv {
+  const platform = options.platform ?? process.platform;
+  const windows = platform === "win32";
+  const fallbackDirs = resolveFallbackRuntimeBinDirs({ ...options, env, platform });
+  if (fallbackDirs.length === 0) return env;
+
+  const sep = windows ? ";" : ":";
+  const pathKey = findEnvKey(env, "PATH", windows) ?? "PATH";
+  const currentPath = env[pathKey] ?? "";
+  const merged = mergePathLists(currentPath, fallbackDirs.join(sep), platform);
+  if (merged === currentPath) return env;
+  return { ...env, [pathKey]: merged };
+}
+
+function normalizeDirForCompare(dir: string, platform: NodeJS.Platform): string {
+  const paths = platform === "win32" ? path.win32 : path.posix;
+  const resolved = stripTrailingSeparators(paths.resolve(dir));
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function hasExecutableOnPath(
+  binary: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  excludeDirs: readonly string[] = [],
+): boolean {
+  const windows = platform === "win32";
+  const paths = windows ? path.win32 : path.posix;
+  const rawPath = executableEnvValue(env, "PATH", windows) ?? "";
+  if (!rawPath) return false;
+  const excluded = new Set(excludeDirs.map((dir) => normalizeDirForCompare(dir, platform)));
+  const extensions = (executableEnvValue(env, "PATHEXT", windows) ?? windowsExtensions.join(";"))
+    .split(";")
+    .map((extension) => extension.trim().toLowerCase())
+    .filter((extension) => windowsExtensions.includes(extension));
+  const names = windows && !paths.extname(binary)
+    ? [...new Set(extensions)].map((extension) => binary + extension)
+    : [binary];
+
+  for (const rawDir of rawPath.split(windows ? ";" : ":")) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
+    if (!dir || !paths.isAbsolute(dir)) continue;
+    if (excluded.has(normalizeDirForCompare(dir, platform))) continue;
+    for (const name of names) {
+      const candidate = paths.resolve(dir, name);
+      try {
+        const stats = statSync(candidate);
+        if (!stats.isFile()) continue;
+        if (isWindowsAppExecutionAliasStub(candidate, stats.size, platform)) continue;
+        if (!windows) accessSync(candidate, constants.X_OK);
+        return true;
+      } catch {
+        // Missing, unreadable or non-executable candidate.
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Configure an embedded terminal shell environment when running with a bundled
+ * Node runtime and/or managed npm prefix:
+ * - Appends managed npm CLI and bundled Node bin directories strictly at the tail of PATH.
+ * - Sets NPM_CONFIG_PREFIX to the managed npm prefix only when the user has not
+ *   configured one and the original PATH has no non-bundled `node` or `npm`.
+ */
+export function applyTerminalRuntimeEnv(
+  env: NodeJS.ProcessEnv,
+  options: {
+    platform?: NodeJS.Platform;
+    home?: string;
+    bundledNodeDir?: string;
+    managedNpmPrefix?: string;
+    requireExisting?: boolean;
+  } = {},
+): NodeJS.ProcessEnv {
+  const platform = options.platform ?? process.platform;
+  const windows = platform === "win32";
+  const paths = windows ? path.win32 : path.posix;
+  const bundledRoot = options.bundledNodeDir?.trim();
+  const managedPrefix = options.managedNpmPrefix?.trim();
+  if (!bundledRoot && !managedPrefix) return env;
+
+  const bundledBin = bundledRoot && paths.isAbsolute(bundledRoot)
+    ? (windows ? bundledRoot : paths.join(bundledRoot, "bin"))
+    : undefined;
+  const excludeDirs = bundledBin ? [bundledBin] : [];
+
+  const result = { ...env };
+  const explicitPrefix =
+    executableEnvValue(result, "NPM_CONFIG_PREFIX", windows)?.trim() ||
+    executableEnvValue(result, "npm_config_prefix", windows)?.trim();
+  if (managedPrefix && paths.isAbsolute(managedPrefix) && !explicitPrefix) {
+    const hasSystemNode = hasExecutableOnPath("node", env, platform, excludeDirs);
+    const hasSystemNpm = hasExecutableOnPath("npm", env, platform, excludeDirs);
+    if (!hasSystemNode || !hasSystemNpm) {
+      result.NPM_CONFIG_PREFIX = managedPrefix;
+    }
+  }
+
+  return appendFallbackRuntimePath(result, {
+    platform,
+    home: options.home,
+    bundledNodeDir: bundledRoot,
+    managedNpmPrefix: managedPrefix,
+    includeManagedNpm: Boolean(managedPrefix),
+    includeBundledNode: Boolean(bundledRoot),
+    requireExisting: options.requireExisting ?? true,
+  });
+}
+
 function globalBinDirectories(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, home: string): string[] {
   const windows = platform === "win32";
   const get = (key: string) => executableEnvValue(env, key, windows);
@@ -145,6 +374,7 @@ function globalBinDirectories(env: NodeJS.ProcessEnv, platform: NodeJS.Platform,
       under(localData, "Programs", "OpenAI", "Codex", "bin"),
       under(localData, "OpenAI", "Codex", "bin"),
     ] : []),
+    ...resolveFallbackRuntimeBinDirs({ env, platform, home, requireExisting: false }),
   ];
   return dirs.filter((entry): entry is string => Boolean(entry));
 }

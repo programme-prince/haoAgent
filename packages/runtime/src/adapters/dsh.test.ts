@@ -1170,6 +1170,27 @@ describe("DSH stdio MCP command absolutization", () => {
     expect(resolved[0].command).toBe("missing-tool");
   });
 
+  it("resolves bare MCP commands using the supplied runtime env without leaking cache across PATHs", async () => {
+    const dirA = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-mcp-env-a-"));
+    const dirB = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-mcp-env-b-"));
+    const ext = process.platform === "win32" ? ".cmd" : "";
+    const fakeName = `hao-mcp-env-${process.pid}`;
+    const binA = path.join(dirA, `${fakeName}${ext}`);
+    const binB = path.join(dirB, `${fakeName}${ext}`);
+    fs.writeFileSync(binA, "", { mode: 0o755 });
+    fs.writeFileSync(binB, "", { mode: 0o755 });
+    try {
+      const servers = [{ name: "bare", transport: "stdio" as const, command: fakeName, args: ["-y", "foo"] }];
+      const resolvedA = await absolutizeMcpCommands(servers, { PATH: dirA });
+      const resolvedB = await absolutizeMcpCommands(servers, { PATH: dirB });
+      expect(resolvedA[0].command).toBe(binA);
+      expect(resolvedB[0].command).toBe(binB);
+    } finally {
+      fs.rmSync(dirA, { recursive: true, force: true });
+      fs.rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
   it("createSession passes absolutized mcpServers to the ACP handshake", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-mcp-session-"));
     const ext = process.platform === "win32" ? ".cmd" : "";

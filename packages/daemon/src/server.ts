@@ -3527,7 +3527,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const [, scope, key, action] = gitMatch;
         const id = decodeURIComponent(key);
         const isReadStatus = req.method === "GET" && !action;
-        const emptyGitWorkspace = (directory: string): GitWorkspace => ({
+        const emptyGitWorkspace = (
+          directory: string,
+          extra?: Partial<Pick<GitWorkspace, "gitMissing">>,
+        ): GitWorkspace => ({
           hasGit: false,
           directory,
           branch: "",
@@ -3535,6 +3538,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           behind: 0,
           worktrees: [],
           changes: [],
+          ...extra,
         });
         let directory: string;
         let remoteGitTarget: { hostId: string; root: string } | null = null;
@@ -3660,9 +3664,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               try {
                 return sendJson(res, 200, await gitWorkspace(directory, scope === "projects"));
               } catch (error) {
-                if (error instanceof CodedError && (error.code === "remote.localNotGitRepository" ||
-                    (error.code === "core.gitOrDirNotFound" && !fs.existsSync(directory)))) {
-                  return sendJson(res, 200, emptyGitWorkspace(directory));
+                if (error instanceof CodedError) {
+                  if (error.code === "core.gitBinaryNotFound") {
+                    return sendJson(res, 200, emptyGitWorkspace(directory, { gitMissing: true }));
+                  }
+                  if (error.code === "remote.localNotGitRepository" ||
+                      (error.code === "core.gitOrDirNotFound" && !fs.existsSync(directory))) {
+                    return sendJson(res, 200, emptyGitWorkspace(directory));
+                  }
                 }
                 throw error;
               }

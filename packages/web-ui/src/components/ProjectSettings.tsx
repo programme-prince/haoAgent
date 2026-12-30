@@ -167,7 +167,7 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
         </div>
         {!project.hostId && <ProjectActionEditor actions={prefs.actions ?? []} onChange={actions => update({ actions })} />}
         {git?.hasGit === false && git.directory && (
-          <div className="project-location project-path"><IconFolder />{t("settings.notGitRepository")}</div>
+          <div className="project-location project-path"><IconFolder />{git.gitMissing ? t("settings.gitNotInstalled") : t("settings.notGitRepository")}</div>
         )}
         {git && git.hasGit !== false ? <details className="project-trees">
           <summary><IconGitFork /><span>{t("settings.repoAndWorktrees")}</span><small className="project-text">{t("settings.worktreeCount", { branch: git.branch, count: git.registeredWorktrees?.length ?? git.worktrees.length })}</small><IconChevronRight size={13} /></summary>

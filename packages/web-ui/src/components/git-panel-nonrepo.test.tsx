@@ -147,6 +147,21 @@ describe("non-Git repository Git UI", () => {
     expect(html).toContain(i18n.t("changesPane.notGitRepository", { ns: "git" }));
   });
 
+  it("renders a Git-not-installed message without error banners when gitMissing is true", () => {
+    const missingGit: GitWorkspace = { ...nonRepoWorkspace("/repo"), gitMissing: true };
+    const panelHtml = renderToStaticMarkup(<GitPanel {...panelProps(missingGit)} />);
+    expect(panelHtml).toBe("");
+    expect(panelHtml).not.toContain("role=\"alert\"");
+
+    const gitData = { ...panelProps(missingGit).data };
+    const changesHtml = renderToStaticMarkup(
+      <GitChangesPane channelId="ch_1" git={gitData as never} scope="all" hidden={false} onOpenFile={() => {}} />,
+    );
+    expect(changesHtml).not.toContain("git-error-banner");
+    expect(changesHtml).toContain(i18n.t("changesPane.gitNotInstalled", { ns: "git" }));
+    expect(changesHtml).not.toContain(i18n.t("changesPane.notGitRepository", { ns: "git" }));
+  });
+
   it("throttles focus refreshes and picks up a repository created after mount", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const repo = { ...nonRepoWorkspace("/plain"), hasGit: true, branch: "main" };

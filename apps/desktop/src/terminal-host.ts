@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { spawn, type IPty } from "node-pty";
+import { applyTerminalRuntimeEnv } from "@haoagent/shared/local-executable";
 import type { TerminalAction, TerminalEvent, TerminalStart } from "@haoagent/shared";
 
 // One host per shell. Exit explicitly after the last IPC write: ConPTY workers
@@ -34,6 +35,8 @@ type HostStartOptions = TerminalStart & {
   spawnFile?: string;
   spawnArgs?: string[];
   runAsNode?: boolean;
+  bundledNodeDir?: string;
+  managedNpmPrefix?: string;
 };
 
 function resolveWslExe(env: NodeJS.ProcessEnv): string {
@@ -51,14 +54,17 @@ function resolveWslExe(env: NodeJS.ProcessEnv): string {
   return "wsl.exe";
 }
 
-function start({ cwd, shell: kind, hostId, wslDistro, cols, rows, spawnFile, spawnArgs, runAsNode }: HostStartOptions) {
+function start({ cwd, shell: kind, hostId, wslDistro, cols, rows, spawnFile, spawnArgs, runAsNode, bundledNodeDir, managedNpmPrefix }: HostStartOptions) {
   const isWslDistro = kind === "wsl" && Boolean(wslDistro);
   if (kind === "ssh" || (hostId !== undefined && !isWslDistro)) throw new Error(dtCurrent("terminal.localHostNoRemote"));
-  const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as NodeJS.ProcessEnv;
+  let env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as NodeJS.ProcessEnv;
   for (const name of Object.keys(env)) {
     if (/^(ELECTRON_|HAOAGENT_|NODE_CHANNEL_|NODE_OPTIONS$|CLAUDECODE$|CLAUDE_CODE_ENTRYPOINT$)/i.test(name)) delete env[name];
   }
   if (runAsNode) env.ELECTRON_RUN_AS_NODE = "1";
+  if (bundledNodeDir || managedNpmPrefix) {
+    env = applyTerminalRuntimeEnv(env, { bundledNodeDir, managedNpmPrefix });
+  }
   const system = join(env.SystemRoot || "C:\\Windows", "System32");
   // wsl --cd accepts a Windows path or (with -d <distro>) a native Linux POSIX path.
   const file = spawnFile

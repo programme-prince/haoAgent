@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { executableEnvValue, locateLocalExecutables } from "@haoagent/shared/local-executable";
 import { execCli, isTransientProbeError, probeCliBinary } from "../shared/process.js";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 import {
@@ -548,25 +548,33 @@ const commandPathCache = new Map<string, string>();
  * commands to their absolute executable path (with `.cmd`/`.exe` fallback on Windows)
  * before handing them to DSH; already-absolute paths pass through untouched.
  */
-async function toAbsoluteMcpCommand(command: string): Promise<string> {
+async function toAbsoluteMcpCommand(command: string, env?: NodeJS.ProcessEnv): Promise<string> {
   const trimmed = command.trim();
   if (!trimmed) return command;
   if (path.isAbsolute(trimmed)) return trimmed;
-  const cached = commandPathCache.get(trimmed);
+  const mergedEnv = env ? { ...process.env, ...env } : process.env;
+  const windows = process.platform === "win32";
+  const pathVal = executableEnvValue(mergedEnv, "PATH", windows) ?? "";
+  const bundledDir = executableEnvValue(mergedEnv, "HAOAGENT_BUNDLED_NODE_DIR", windows) ?? "";
+  const cacheKey = `${pathVal}\0${bundledDir}\0${trimmed}`;
+  const cached = commandPathCache.get(cacheKey);
   if (cached) return cached;
-  const winner = locateLocalExecutables(trimmed)[0];
+  const winner = locateLocalExecutables(trimmed, { env: mergedEnv })[0];
   if (winner) {
-    commandPathCache.set(trimmed, winner);
+    commandPathCache.set(cacheKey, winner);
     return winner;
   }
   return command;
 }
 
-export async function absolutizeMcpCommands(servers: McpServerConfig[]): Promise<McpServerConfig[]> {
+export async function absolutizeMcpCommands(
+  servers: McpServerConfig[],
+  env?: NodeJS.ProcessEnv,
+): Promise<McpServerConfig[]> {
   return Promise.all(
     servers.map(async (server) => {
       if (server.transport !== "stdio" || !server.command) return server;
-      const resolved = await toAbsoluteMcpCommand(server.command);
+      const resolved = await toAbsoluteMcpCommand(server.command, env);
       return resolved === server.command ? server : { ...server, command: resolved };
     })
   );
@@ -1075,7 +1083,7 @@ export class DshAdapter implements AgentRuntimeAdapter {
     // DSH requires absolute paths for stdio MCP commands; resolve bare names via PATH.
     const sessionOptions: StartSessionOptions = {
       ...options,
-      mcpServers: await absolutizeMcpCommands(options.mcpServers),
+      mcpServers: await absolutizeMcpCommands(options.mcpServers, options.runtimeConfig.env),
       runtimeConfig: {
         ...options.runtimeConfig,
         binary: bin,

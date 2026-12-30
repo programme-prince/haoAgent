@@ -24,7 +24,7 @@ import type {
   RuntimeSession,
   StartSessionOptions,
 } from "./interface.js";
-import { execNpm, resolveNpmCommand, withNpmAgentPath, type NpmCommand } from "./npm-runtime.js";
+import { execNpm, resolveNpmCommand, withBundledNodeFallbackPath, withNpmAgentPath, type NpmCommand } from "./npm-runtime.js";
 import {
   findInstalledBinary,
   findNpmPrefix,
@@ -761,7 +761,9 @@ export class RuntimeManager {
   private resolveRuntimeEnv(type: RuntimeType, explicitEnv?: Record<string, string>): Record<string, string> | undefined {
     const resolved = this.runtimeEnvResolver?.(type);
     const env = resolved || explicitEnv ? { ...resolved, ...explicitEnv } : undefined;
-    return NPM_INSTALLERS[type] ? withNpmAgentPath(env, this.npmPrefix) : env;
+    return NPM_INSTALLERS[type]
+      ? withNpmAgentPath(env, this.npmPrefix)
+      : withBundledNodeFallbackPath(env);
   }
 
   constructor(options?: { npmPrefix?: string }) {
@@ -1571,7 +1573,9 @@ export class RuntimeManager {
           ? [...spec.args, "--standalone"]
           : [...spec.args];
     const fullCmd = [quoteForShell(resolvedBin), ...args.map(quoteForShell)].join(" ");
-    const extraEnv = NPM_INSTALLERS[type] ? withNpmAgentPath(loginEnv, this.npmPrefix) : loginEnv;
+    const extraEnv = NPM_INSTALLERS[type]
+      ? withNpmAgentPath(loginEnv, this.npmPrefix)
+      : withBundledNodeFallbackPath(loginEnv);
     const envEntries = Object.entries(extraEnv ?? {}).filter(([, value]) => typeof value === "string");
     const copyableCmd = formatCopyableLoginCommand(fullCmd, envEntries);
 

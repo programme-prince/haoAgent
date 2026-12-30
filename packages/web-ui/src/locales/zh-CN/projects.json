@@ -214,6 +214,7 @@
     "create": "新建",
     "readingRepo": "正在读取仓库…",
     "notGitRepository": "当前目录不是 Git 仓库",
+    "gitNotInstalled": "未检测到 Git，请先安装 Git 以使用版本控制与 Worktree 功能",
     "showInSidebar": "在侧栏中显示",
     "removeProject": "移除项目",
     "cancel": "取消",

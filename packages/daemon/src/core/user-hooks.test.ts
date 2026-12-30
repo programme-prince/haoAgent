@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { UserHooksRunner, type DispatchBeforePayload } from "./user-hooks.js";
+import { buildHookSpawnEnv, UserHooksRunner, type DispatchBeforePayload } from "./user-hooks.js";
 import { OutboundSecretGuard } from "./outbound-secret-guard.js";
 
 describe("UserHooksRunner", () => {
@@ -176,5 +176,25 @@ describe("dispatch.before", () => {
     const result = await runner.emit("turn.completed", { channelId: "ch_1" });
     expect(result.map(entry => [entry.ok, entry.exitCode, entry.error])).toEqual([[false, 5, undefined], [true, 0, undefined]]);
     expect(onEmit).toHaveBeenCalledExactlyOnceWith("turn.completed", "ch_1", true);
+  });
+
+  it("strips ELECTRON_RUN_AS_NODE and appends bundled node bin dir at the tail of hook env PATH", () => {
+    const win = process.platform === "win32";
+    const bundledRoot = path.join(root, "node-runtime");
+    const bundledBin = win ? bundledRoot : path.join(bundledRoot, "bin");
+    const sysDir = path.join(root, "sys-bin");
+    fs.mkdirSync(bundledBin, { recursive: true });
+    fs.mkdirSync(sysDir, { recursive: true });
+
+    const env = buildHookSpawnEnv({
+      PATH: sysDir,
+      ELECTRON_RUN_AS_NODE: "1",
+      electron_run_as_node: "1",
+      HAOAGENT_BUNDLED_NODE_DIR: bundledRoot,
+      KEEP_ME: "yes",
+    });
+    expect(Object.keys(env).some((key) => key.toUpperCase() === "ELECTRON_RUN_AS_NODE")).toBe(false);
+    expect(env.KEEP_ME).toBe("yes");
+    expect(env.PATH).toBe([sysDir, bundledBin].join(win ? ";" : ":"));
   });
 });

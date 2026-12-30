@@ -4,7 +4,13 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { npmInstallCommand, runInstallCommand } from "./installer.js";
 import { RuntimeManager } from "./manager.js";
-import { bundledNodeLayout, execNpm, resolveNpmCommand, withNpmAgentPath } from "./npm-runtime.js";
+import {
+  bundledNodeLayout,
+  execNpm,
+  resolveNpmCommand,
+  withBundledNodeFallbackPath,
+  withNpmAgentPath,
+} from "./npm-runtime.js";
 
 describe("packaged Node.js and npm", () => {
   const windows = process.platform === "win32";
@@ -116,19 +122,36 @@ describe("packaged Node.js and npm", () => {
     }
   });
 
-  it("locates managed CLI shims while keeping the existing PATH order", async () => {
+  it("locates managed CLI shims while keeping system PATH ahead of managed and bundled dirs", async () => {
     const prefix = path.join(root, "global npm");
     const managedBin = windows ? prefix : path.join(prefix, "bin");
     await mkdir(managedBin, { recursive: true });
     const env = { PATH: systemBin, OTHER: "keep" };
     const bundled = { HAOAGENT_BUNDLED_NODE_DIR: bundledRoot };
     expect(withNpmAgentPath(env, prefix, bundled)).toEqual({
-      PATH: [layout.binDir, systemBin, managedBin].join(path.delimiter), OTHER: "keep",
+      PATH: [systemBin, managedBin, layout.binDir].join(path.delimiter), OTHER: "keep",
     });
     expect(withNpmAgentPath(env, prefix, {})).toEqual({
       PATH: [systemBin, managedBin].join(path.delimiter), OTHER: "keep",
     });
     expect(withNpmAgentPath(env, path.join(root, "unset"), {})).toBe(env);
+    expect(withBundledNodeFallbackPath(env, bundled)).toEqual({
+      PATH: [systemBin, layout.binDir].join(path.delimiter), OTHER: "keep",
+    });
+    if (windows) {
+      const winEnv = { Path: systemBin, OTHER: "keep" };
+      const npmResult = withNpmAgentPath(winEnv, prefix, bundled);
+      expect(npmResult).toEqual({
+        Path: [systemBin, managedBin, layout.binDir].join(path.delimiter), OTHER: "keep",
+      });
+      expect(Object.keys(npmResult!).filter((k) => k.toUpperCase() === "PATH")).toEqual(["Path"]);
+      const bundledResult = withBundledNodeFallbackPath(winEnv, bundled);
+      expect(bundledResult).toEqual({
+        Path: [systemBin, layout.binDir].join(path.delimiter), OTHER: "keep",
+      });
+      expect(Object.keys(bundledResult!).filter((k) => k.toUpperCase() === "PATH")).toEqual(["Path"]);
+    }
+    expect(withBundledNodeFallbackPath(undefined, {})).toBeUndefined();
   });
 
   it("probes and starts a managed ACP CLI with no system Node on PATH", async () => {

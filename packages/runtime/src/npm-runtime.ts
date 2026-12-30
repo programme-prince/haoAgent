@@ -2,7 +2,12 @@ import { execFile, spawn, type SpawnOptions } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { executableEnvValue, locateLocalExecutables, mergePathLists } from "@haoagent/shared/local-executable";
+import {
+  executableEnvValue,
+  locateLocalExecutables,
+  mergePathLists,
+  resolveBundledNodeBinDir,
+} from "@haoagent/shared/local-executable";
 import { windowsCommandInterpreter, withoutElectronRunAsNode } from "./shared/process.js";
 
 const execFileAsync = promisify(execFile);
@@ -31,6 +36,11 @@ function bundledNode(env: NodeJS.ProcessEnv) {
   }
 }
 
+function resolvePathEnvKey(env: NodeJS.ProcessEnv | undefined, windows: boolean): string {
+  if (!windows || !env) return "PATH";
+  return Object.keys(env).sort().find((entry) => entry.toUpperCase() === "PATH") ?? "PATH";
+}
+
 export function withNpmAgentPath(
   env: Record<string, string> | undefined,
   prefix: string,
@@ -40,10 +50,30 @@ export function withNpmAgentPath(
   const windows = process.platform === "win32";
   const managedBin = windows ? prefix : path.join(prefix, "bin");
   if (!node && !existsSync(managedBin)) return env;
+  const pathKey = resolvePathEnvKey(env && executableEnvValue(env, "PATH", windows) !== undefined ? env : inherited, windows);
   const current = (env && executableEnvValue(env, "PATH", windows)) ?? executableEnvValue(inherited, "PATH", windows) ?? "";
   return {
     ...env,
-    PATH: mergePathLists(mergePathLists(node?.binDir ?? "", current), managedBin),
+    [pathKey]: mergePathLists(mergePathLists(current, managedBin), node?.binDir ?? ""),
+  };
+}
+
+/**
+ * Append the bundled Node.js bin directory strictly at the tail of PATH for
+ * non-npm runtimes without adding the managed npm CLI directory.
+ */
+export function withBundledNodeFallbackPath(
+  env: Record<string, string> | undefined,
+  inherited: NodeJS.ProcessEnv = process.env,
+): Record<string, string> | undefined {
+  const nodeBin = resolveBundledNodeBinDir(inherited, process.platform);
+  if (!nodeBin || !existsSync(nodeBin)) return env;
+  const windows = process.platform === "win32";
+  const pathKey = resolvePathEnvKey(env && executableEnvValue(env, "PATH", windows) !== undefined ? env : inherited, windows);
+  const current = (env && executableEnvValue(env, "PATH", windows)) ?? executableEnvValue(inherited, "PATH", windows) ?? "";
+  return {
+    ...env,
+    [pathKey]: mergePathLists(current, nodeBin),
   };
 }
 
@@ -115,11 +145,13 @@ export async function resolveNpmCommand(env: NodeJS.ProcessEnv = process.env): P
   const cleanEnv = withoutElectronRunAsNode(env);
   const node = bundledNode(env);
   if (node) {
-    const currentPath = executableEnvValue(cleanEnv, "PATH", process.platform === "win32") ?? "";
+    const windows = process.platform === "win32";
+    const pathKey = resolvePathEnvKey(cleanEnv, windows);
+    const currentPath = executableEnvValue(cleanEnv, "PATH", windows) ?? "";
     const bundled = {
       file: node.node,
       args: [node.npmCli],
-      env: { ...cleanEnv, PATH: mergePathLists(node.binDir, currentPath) },
+      env: { ...cleanEnv, [pathKey]: mergePathLists(node.binDir, currentPath) },
       bundled: true,
     };
     if (await isWorkingNpm(bundled)) return bundled;

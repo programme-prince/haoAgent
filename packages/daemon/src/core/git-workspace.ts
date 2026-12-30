@@ -31,7 +31,9 @@ async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, tim
   } catch (error) {
     const e = error as { code?: string; stderr?: string };
     if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new CodedError("core.gitOutputTooLarge", undefined, 413);
-    if (e.code === "ENOENT") throw new CodedError("core.gitOrDirNotFound", undefined, 400);
+    if (e.code === "ENOENT") {
+      throw new CodedError(fs.existsSync(cwd) ? "core.gitBinaryNotFound" : "core.gitOrDirNotFound", undefined, 400);
+    }
     if (e.stderr?.includes("not a git repository")) throw new CodedError("remote.localNotGitRepository", undefined, 400);
     throw new Error(e.stderr?.trim().slice(0, 500) || "Git 操作未完成");
   }

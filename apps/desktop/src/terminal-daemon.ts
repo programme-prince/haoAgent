@@ -5,6 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn, type IPty } from "node-pty";
+import { applyTerminalRuntimeEnv } from "@haoagent/shared/local-executable";
 import type {
   TerminalAction,
   TerminalAttachResult,
@@ -27,6 +28,8 @@ export type DaemonStartPayload = TerminalStart & {
   powershellExe?: string;
   maxTerminals?: number;
   historyDir?: string;
+  bundledNodeDir?: string;
+  managedNpmPrefix?: string;
 };
 
 export type DaemonClientRequest =
@@ -247,13 +250,19 @@ function startSession(options: DaemonStartPayload, socket: net.Socket): void {
     throw new Error(dtCurrent("terminal.tooMany"));
   }
 
-  const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as NodeJS.ProcessEnv;
+  let env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as NodeJS.ProcessEnv;
   for (const name of Object.keys(env)) {
     if (/^(ELECTRON_|HAOAGENT_|NODE_CHANNEL_|NODE_OPTIONS$|CLAUDECODE$|CLAUDE_CODE_ENTRYPOINT$)/i.test(name)) {
       delete env[name];
     }
   }
   if (options.runAsNode) env.ELECTRON_RUN_AS_NODE = "1";
+  if (options.bundledNodeDir || options.managedNpmPrefix) {
+    env = applyTerminalRuntimeEnv(env, {
+      bundledNodeDir: options.bundledNodeDir,
+      managedNpmPrefix: options.managedNpmPrefix,
+    });
+  }
   if (options.historyDir && process.platform !== "win32" && !options.spawnFile) {
     try {
       fs.mkdirSync(options.historyDir, { recursive: true });

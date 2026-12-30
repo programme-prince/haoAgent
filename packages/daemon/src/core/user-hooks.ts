@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { stripVTControlCharacters } from "node:util";
+import { withoutElectronRunAsNode } from "@haoagent/runtime";
+import { appendFallbackRuntimePath } from "@haoagent/shared/local-executable";
 import { OutboundSecretGuard } from "./outbound-secret-guard.js";
 import { killProcessTreeBestEffort } from "./git-exec.js";
 import {
@@ -33,6 +35,15 @@ const DEFAULT_HOOK_TIMEOUT_MS = 30_000;
 const MAX_EXECUTION_LOG = 50;
 const MAX_OUTPUT_BYTES = 8 * 1024;
 const VALID_HOOK_EVENT_SET = new Set<string>(HOOK_EVENTS);
+
+export function buildHookSpawnEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const cleaned = withoutElectronRunAsNode(baseEnv);
+  return appendFallbackRuntimePath(cleaned, {
+    includeManagedNpm: false,
+    includeBundledNode: true,
+    requireExisting: true,
+  });
+}
 
 export interface DispatchBeforePayload {
   kind: "turn" | "send_to_bot" | "dispatch_subsession" | "revision" | "automation" | "tool_free";
@@ -705,6 +716,7 @@ export class UserHooksRunner {
           stdio: blocking ? ["pipe", "pipe", "pipe"] : ["pipe", "ignore", "ignore"],
           detached: blocking && process.platform !== "win32",
           windowsHide: true,
+          env: buildHookSpawnEnv(process.env),
         });
       } catch (err) {
         finish({

@@ -419,6 +419,7 @@
     "unknownFileAction": "Unknown file action",
     "gitOutputTooLarge": "Git output is too large to preview",
     "gitOrDirNotFound": "Directory or Git not found. Check the working directory and Git installation.",
+    "gitBinaryNotFound": "Git is not installed. Install Git and restart haoAgent.",
     "selectLocalAbsDir": "Select a local absolute directory",
     "selectValidProjectDir": "Select a valid project folder",
     "worktreeMissingOrForeign": "Selected worktree was removed or does not belong to this repository. Refresh and try again.",

@@ -217,6 +217,7 @@
     "thisSessionOnly": "仅本次",
     "empty": "当前范围没有更改文件",
     "notGitRepository": "当前目录不是 Git 仓库",
+    "gitNotInstalled": "未检测到 Git，请先安装 Git 以使用版本控制与 Worktree 功能",
     "stageFile": "暂存文件",
     "collapseDiff": "折叠差异",
     "expandDiff": "展开差异",
