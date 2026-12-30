@@ -773,7 +773,54 @@
       "label": "Auto-fix failing PR CI checks",
       "desc": "Off by default. When enabled, settled failing checks on watched PRs automatically send logs back to the session for repair before escalating to Needs You.",
       "maxRetriesLabel": "Max auto-fix retries per PR",
-      "maxRetriesDesc": "Caps automatic repair attempts to avoid runaway loops and token spend."
+      "maxRetriesDesc": "Caps automatic repair attempts to avoid runaway loops and token spend.",
+      "needsGitHub": "Connect GitHub first — auto-fix is inactive",
+      "goConnect": "Connect"
+    },
+    "hosts": {
+      "title": "Code hosting accounts",
+      "github": {
+        "name": "GitHub"
+      },
+      "state": {
+        "checking": "Checking GitHub CLI…",
+        "not_installed": "GitHub CLI not found",
+        "logged_out": "GitHub CLI is not signed in",
+        "connected": "Signed in as @{{login}} on {{host}} via GitHub CLI",
+        "missing_scopes": "Signed in as @{{login}}, but missing required scope(s): {{scopes}} — CI log reads or auto-fix may fail",
+        "offline": "Unable to reach GitHub",
+        "rate": "GitHub rate limit reached",
+        "unknown": "Status check failed"
+      },
+      "scopes": "Scopes",
+      "actions": {
+        "install": "Install guide",
+        "login": "Sign in to GitHub",
+        "refreshScopes": "Grant scopes",
+        "recheck": "Recheck",
+        "retry": "Retry",
+        "cancel": "Cancel",
+        "close": "Close",
+        "copy": "Copy",
+        "copied": "Copied",
+        "copyFailed": "Copy failed",
+        "openBrowser": "Open browser"
+      },
+      "install": {
+        "title": "Install GitHub CLI",
+        "windows": "Windows",
+        "macos": "macOS",
+        "linux": "Linux",
+        "after": "Click Recheck after installation finishes."
+      },
+      "login": {
+        "title": "Connect GitHub account",
+        "codeHint": "Copy the one-time code below, open the GitHub authorization page in your browser, and confirm.",
+        "waiting": "Waiting for authorization in browser…",
+        "success": "GitHub account connected",
+        "failed": "GitHub sign-in failed. Please try again.",
+        "timeout": "GitHub sign-in timed out. Please try again."
+      }
     },
     "advanced": {
       "title": "Advanced",

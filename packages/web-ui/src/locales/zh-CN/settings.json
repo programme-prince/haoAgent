@@ -773,7 +773,54 @@
       "label": "PR CI 失败自动打回修复",
       "desc": "默认关闭。开启后，已关注 PR 的检查全部结束且存在失败时，会自动把失败日志发回对应会话修复（超过上限后进入待你处理条）。",
       "maxRetriesLabel": "单 PR 最大自动修复次数",
-      "maxRetriesDesc": "防止死循环消耗 Token，达到上限后需人工介入。"
+      "maxRetriesDesc": "防止死循环消耗 Token，达到上限后需人工介入。",
+      "needsGitHub": "需要先连接 GitHub，当前不会生效",
+      "goConnect": "去连接"
+    },
+    "hosts": {
+      "title": "代码托管账号",
+      "github": {
+        "name": "GitHub"
+      },
+      "state": {
+        "checking": "正在检测 GitHub CLI…",
+        "not_installed": "未检测到 GitHub CLI",
+        "logged_out": "GitHub CLI 未登录",
+        "connected": "已通过 GitHub CLI 登录为 @{{login}} · {{host}}",
+        "missing_scopes": "已登录 @{{login}}，但缺少 {{scopes}} 权限，CI 日志读取或自动修复可能失败",
+        "offline": "无法连接 GitHub",
+        "rate": "GitHub 已限流",
+        "unknown": "状态检测失败"
+      },
+      "scopes": "权限",
+      "actions": {
+        "install": "安装指引",
+        "login": "登录 GitHub",
+        "refreshScopes": "补充授权",
+        "recheck": "重新检测",
+        "retry": "重试",
+        "cancel": "取消",
+        "close": "关闭",
+        "copy": "复制",
+        "copied": "已复制",
+        "copyFailed": "复制失败",
+        "openBrowser": "打开浏览器"
+      },
+      "install": {
+        "title": "安装 GitHub CLI",
+        "windows": "Windows",
+        "macos": "macOS",
+        "linux": "Linux",
+        "after": "安装完成后点击重新检测"
+      },
+      "login": {
+        "title": "连接 GitHub 账号",
+        "codeHint": "复制下方一次性验证码，在浏览器打开 GitHub 授权页面并粘贴确认。",
+        "waiting": "正在等待浏览器完成授权…",
+        "success": "GitHub 账号已连接",
+        "failed": "GitHub 登录失败，请重试",
+        "timeout": "GitHub 登录超时，请重试"
+      }
     },
     "advanced": {
       "title": "高级选项",
