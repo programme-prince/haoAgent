@@ -121,7 +121,8 @@ describe("P2 registry integrity & developer template accuracy", () => {
       for (const step of mod.steps) {
         if (step.target.anchor.startsWith("onboarding-wizard-")) {
           expect(combined).toContain(step.target.anchor);
-        } else {
+        } else if (step.target.anchor !== "chat-approval-card") {
+          // The conditional approval anchor is checked on the rendered card below.
           expect(combined, `${mod.id}/${step.id} anchor ${step.target.anchor}`).toContain(
             `data-onboarding-anchor="${step.target.anchor}"`
           );
@@ -230,8 +231,6 @@ describe("P2 safe target navigation & contextual preparation", () => {
       expect(plan.showInspector).toBe(true);
       expect(plan.inspectorTab).toBe("git");
       expect(plan.workspaceView).toBe("chat");
-      expect(plan.revealChatCanvas).toBe(true);
-      expect(plan.closeSidePanel).toBe(true);
       expect(plan.collapseExpandedPanes).toBe(true);
     }
   });
@@ -240,19 +239,17 @@ describe("P2 safe target navigation & contextual preparation", () => {
     const mod = getGuideModuleById("notificationsAndApprovals")!;
     const plan = planTourTargetNavigation(mod.steps[0].target);
     expect(plan.showNotifications).toBe(true);
-    expect(plan.closeNotifications).toBe(false);
     expect(plan.workspaceView).toBe("chat");
     // Approval step must not auto-open NotificationCenter (it would cover chat composer)
     const approvalPlan = planTourTargetNavigation(mod.steps[1].target);
     expect(approvalPlan.showNotifications).toBe(false);
-    expect(approvalPlan.closeNotifications).toBe(true);
     expect(approvalPlan.workspaceView).toBe("chat");
   });
 
   it("prepares starter-mission-cards on chat welcome and memory subview without model calls", () => {
     const starterPlan = planTourTargetNavigation({ kind: "chat", anchor: "starter-mission-cards" });
     expect(starterPlan.workspaceView).toBe("chat");
-    expect(starterPlan.revealChatCanvas).toBe(true);
+    expect(starterPlan.collapseExpandedPanes).toBe(true);
 
     const memPlan = planTourTargetNavigation({ kind: "memory", anchor: "inspector-memory-privacy-boundary" });
     expect(memPlan.showInspector).toBe(true);
@@ -260,11 +257,12 @@ describe("P2 safe target navigation & contextual preparation", () => {
     expect(memPlan.collapseExpandedPanes).toBe(true);
   });
 
-  it("passes createFormOpenSignal into AutomationsPanel without breaking render", () => {
+  it("renders the schedule form while the tour requests it", () => {
     const html = renderToStaticMarkup(
-      <AutomationsPanel activeChannel={null} bots={[]} createFormOpenSignal={1} onToast={() => {}} />
+      <AutomationsPanel activeChannel={null} bots={[]} tourCreateOpen onToast={() => {}} />
     );
     expect(html).toContain('data-onboarding-anchor="automations-create-toggle"');
+    expect(html).toContain('data-onboarding-anchor="automations-schedule"');
   });
 });
 
@@ -418,6 +416,31 @@ describe("P2 state & concurrency safety (non-disturbance, merge, offline/no-engi
     expect(pending.progress?.automations?.lastStepId).toBe("runStatus");
     expect(pending.progress?.browserTakeover?.lastStepId).toBe("loginTakeover");
     expect(pending.lastModuleId).toBe("automations");
+  });
+
+  it("retains completion when coalescing a stale replay patch", () => {
+    const completedAt = "2026-12-30T00:00:00.000Z";
+    const pending = {
+      lastModuleId: "automations",
+      progress: {
+        automations: { lastStepId: "runStatus", completedStepIds: ["pickTemplate", "schedule"], completedAt },
+      },
+    };
+    const replay = {
+      lastModuleId: undefined,
+      progress: {
+        automations: { lastStepId: "pickTemplate", completedStepIds: ["pickTemplate", "runStatus"], completedAt: undefined },
+      },
+    };
+    expect(mergeGuideStatePatches(pending, replay)).toEqual({
+      lastModuleId: "automations",
+      progress: {
+        automations: { lastStepId: "pickTemplate", completedStepIds: ["pickTemplate", "schedule", "runStatus"], completedAt },
+      },
+    });
+    expect(mergeGuideStatePatches(pending, {
+      progress: { automations: { completedAt: "" } },
+    }).progress?.automations?.completedAt).toBe("");
   });
 
   it("popover clamping keeps bubbles inside 1280x720 and narrower windows in light/dark token styles", () => {

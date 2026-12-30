@@ -28,8 +28,9 @@ export interface UseOnboardingTourOptions {
   /** Perform workspace / settings / panel navigation for the given target. */
   onNavigateTarget: (target: OnboardingGuideTarget) => void;
   /** Reuse P0 debounced persistence (scheduleGuideProgressPatch) + flush on exit/finish. */
-  onScheduleProgress: (patch: OnboardingGuideStatePatch) => void;
-  onFlushProgress: () => void;
+  onScheduleProgress: (patch: OnboardingGuideStatePatch) => void | Promise<void>;
+  onFlushProgress: () => void | Promise<void>;
+  onLeaveTarget?: () => void;
   onModuleCompleted?: (mod: OnboardingGuideModuleDefinition) => void;
   /** Notified when the user chooses to return to the module hub. */
   onReturnToHub: () => void;
@@ -107,7 +108,7 @@ export function findNextRecommendedModule(
 }
 
 export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboardingTourResult {
-  const { guide, navigationState } = options;
+  const { guide } = options;
 
   const [activeModule, setActiveModule] = useState<OnboardingGuideModuleDefinition | null>(null);
   const [stepIndex, setStepIndex] = useState(0);
@@ -131,10 +132,7 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
 
   const safeSchedule = useCallback((patch: Parameters<UseOnboardingTourOptions["onScheduleProgress"]>[0]) => {
     try {
-      const ret = cbRef.current.onScheduleProgress(patch) as unknown;
-      if (ret && typeof (ret as Promise<unknown>).catch === "function") {
-        (ret as Promise<unknown>).catch(() => {});
-      }
+      void Promise.resolve(cbRef.current.onScheduleProgress(patch)).catch(() => {});
     } catch {
       // Offline / storage failures must never block guide navigation or exit.
     }
@@ -142,10 +140,7 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
 
   const safeFlush = useCallback(() => {
     try {
-      const ret = cbRef.current.onFlushProgress() as unknown;
-      if (ret && typeof (ret as Promise<unknown>).catch === "function") {
-        (ret as Promise<unknown>).catch(() => {});
-      }
+      void Promise.resolve(cbRef.current.onFlushProgress()).catch(() => {});
     } catch {
       // Exiting the tour must always succeed even if persistence fails.
     }
@@ -199,6 +194,7 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
 
   const closeTour = useCallback(() => {
     safeFlush();
+    cbRef.current.onLeaveTarget?.();
     stateRef.current = {
       activeModule: null,
       stepIndex: 0,
@@ -213,10 +209,9 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
   }, [safeFlush]);
 
   const returnToHub = useCallback(() => {
-    safeFlush();
     closeTour();
     cbRef.current.onReturnToHub();
-  }, [closeTour, safeFlush]);
+  }, [closeTour]);
 
   const completeModuleNow = useCallback(
     (mod: OnboardingGuideModuleDefinition, currentStepIdx: number, doneIds: string[]) => {
@@ -234,6 +229,7 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
         },
       });
       safeFlush();
+      cbRef.current.onLeaveTarget?.();
       cbRef.current.onModuleCompleted?.(mod);
       lastFoundRectRef.current = null;
       setTargetRect(null);
@@ -333,7 +329,7 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
 
   const currentStep = activeModule?.steps[stepIndex] ?? null;
 
-  // Ensure settings tab   // Smooth scroll anchor into view once per step (skipped under reduced motion).
+  // Scroll the anchor into view once per step.
   useEffect(() => {
     if (!activeModule || !currentStep || showCompletion) return;
     let cancelled = false;

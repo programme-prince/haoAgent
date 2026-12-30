@@ -603,6 +603,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const onboardingOpenedFromHubRef = useRef(false);
   const guideSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const guidePendingPatchRef = useRef<OnboardingGuideStatePatch>({});
+  const guideWritesRef = useRef(Promise.resolve());
   const quickStartGuideSyncedForRef = useRef<string | null>(null);
   const firstDispatchRecordedRef = useRef(false);
   const exploredFeatureRecordedRef = useRef(false);
@@ -689,7 +690,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const activeBrowserTabIdRef = useRef(activeBrowserTabId);
   const closeFileTabRef = useRef<((tabId: string) => void)>(() => {});
   const closeBrowserTabRef = useRef<((tabId: string) => void)>(() => {});
-  const openBrowserTabRef = useRef<(() => void)>(() => {});
+  const openBrowserTabRef = useRef<((forTour?: boolean) => void)>(() => {});
   const createTerminalTabRef = useRef<(() => void)>(() => {});
   activeBrowserTabIdRef.current = activeBrowserTabId;
   const browserHostRef = useRef<BrowserTabHostHandle | null>(null);
@@ -756,7 +757,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const { list: offers, update: setOffers, refresh: refreshOffers } = useLiveList<OfferRecord>();
   const { list: notifications, update: setNotifications, refresh: refreshNotifications } = useLiveList<NotificationRecord>();
   const [finishedChannels, setFinishedChannels] = useState<Set<string>>(() => new Set());
-  const [showNotifications, setShowNotifications] = useState(false);
+  const [userNotificationsOpen, setUserNotificationsOpen] = useState(false);
+  const [tourNotificationsOpen, setTourNotificationsOpen] = useState(false);
+  const showNotifications = userNotificationsOpen || tourNotificationsOpen;
+  const closeNotifications = useCallback(() => {
+    setUserNotificationsOpen(false);
+    setTourNotificationsOpen(false);
+  }, []);
   const [channelQueues, setChannelQueues] = useState<Record<string, QueuedMessageRecord[]>>({});
   const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
   const [pendingSteeringsByChannel, setPendingSteeringsByChannel] = useState<
@@ -788,8 +795,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const [showSidebar, setShowSidebar] = useState(!child);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
-  const [inspectorSubviewRequest, setInspectorSubviewRequest] = useState<{ subview: "memory"; nonce: number } | null>(null);
-  const [automationsCreateOpenSignal, setAutomationsCreateOpenSignal] = useState(0);
+  const [inspectorSubviewRequest, setInspectorSubviewRequest] = useState<{ subview: "memory" | null } | null>(null);
+  const [tourAutomationsCreateOpen, setTourAutomationsCreateOpen] = useState(false);
+  const [tourInspectorRevealed, setTourInspectorRevealed] = useState(false);
   const [historyProjectId, setHistoryProjectId] = useState<string>();
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("runtimes");
@@ -1717,17 +1725,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     const pending = guidePendingPatchRef.current;
     if (!pending.lastModuleId && !pending.progress) return;
     guidePendingPatchRef.current = {};
-    void api
-      .updateSettings({
-        onboarding: {
-          version: ONBOARDING_SCHEMA_VERSION,
-          guide: pending,
-        },
-      })
-      .then((res) => {
-        if (res?.settings) {
-          setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
-        }
+    // Serialize writes and keep the optimistic state instead of applying full response snapshots.
+    guideWritesRef.current = guideWritesRef.current
+      .then(async () => {
+        await api.updateSettings({ onboarding: { version: ONBOARDING_SCHEMA_VERSION, guide: pending } });
       })
       .catch(() => {
         // Guide progress persistence is best-effort and never blocks navigation.
@@ -1738,6 +1739,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     const pending = guidePendingPatchRef.current;
     guidePendingPatchRef.current = mergeGuideStatePatches(pending, patch);
     applyOnboardingSettingsLocal({
+      version: ONBOARDING_SCHEMA_VERSION,
       guide: patch,
     });
     if (guideSyncTimerRef.current) clearTimeout(guideSyncTimerRef.current);
@@ -1785,41 +1787,32 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     // Pure UI-only preparation: opens tabs/panels/forms but never submits data or calls models.
     const plan = planTourTargetNavigation(target);
     if (plan.closeSettings) closeSettings();
-    setShowNotifications(plan.showNotifications);
-    if (plan.closeNotifications && !plan.showNotifications) setShowNotifications(false);
+    setTourNotificationsOpen(plan.showNotifications);
+    if (!plan.showNotifications) setUserNotificationsOpen(false);
     if (plan.settingsTab) {
-      openSettings(plan.settingsTab as SettingsTab, plan.settingsTab === "bots" && target.anchor === "settings-bots-list" ? "" : undefined);
-    }
-    if (plan.openBrowser) {
-      openBrowserTabRef.current();
+      openSettings(plan.settingsTab, plan.settingsTab === "bots" && target.anchor === "settings-bots-list" ? "" : undefined);
     }
     if (plan.workspaceView) {
       setActiveFileTabId("");
       setWorkspaceView(plan.workspaceView);
-      if (plan.workspaceView === "chat") {
+      if (plan.workspaceView === "chat" && !plan.openBrowser) {
         setActiveBrowserTabId("");
       }
       if (plan.workspaceView === "tasks" && target.anchor.startsWith("tasks-hub-")) {
         setTasksTab("items");
       }
     }
+    if (plan.openBrowser) openBrowserTabRef.current(true);
     if (plan.showSidebar) setShowSidebar(true);
     if (plan.showInspector) setShowInspector(true);
     if (plan.inspectorTab) setInspectorTab(plan.inspectorTab);
-    if (plan.closeSidePanel) setSideSource(undefined);
+    setTourInspectorRevealed(Boolean(plan.inspectorTab || plan.inspectorSubview));
     if (plan.collapseExpandedPanes) {
       terminals.setExpanded("");
       toolOutputs.setExpanded("");
     }
-    if (plan.inspectorSubview === "memory") {
-      setInspectorSubviewRequest((previous) => ({
-        subview: "memory",
-        nonce: (previous?.nonce ?? 0) + 1,
-      }));
-    }
-    if (plan.openAutomationsCreate) {
-      setAutomationsCreateOpenSignal((n) => n + 1);
-    }
+    setInspectorSubviewRequest(plan.showInspector ? { subview: plan.inspectorSubview ?? null } : null);
+    setTourAutomationsCreateOpen(plan.openAutomationsCreate);
   }, [terminals, toolOutputs]);
 
   const tour = useOnboardingTour({
@@ -1828,12 +1821,18 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     onNavigateTarget: handleNavigateTourTarget,
     onScheduleProgress: scheduleGuideProgressPatch,
     onFlushProgress: flushGuideProgressPatch,
+    onLeaveTarget: () => {
+      setTourNotificationsOpen(false);
+      setTourAutomationsCreateOpen(false);
+      setTourInspectorRevealed(false);
+      setInspectorSubviewRequest(null);
+    },
     onModuleCompleted: (mod) => {
       showToastMsg(tob("onboarding:tour.completeToast", { title: tob(mod.titleKey as never) }));
     },
     onReturnToHub: () => {
       closeSettings();
-      setShowNotifications(false);
+      closeNotifications();
       setWorkspaceView("onboarding");
     },
   });
@@ -1871,11 +1870,6 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           dismissedHints: [hintId],
         },
       })
-      .then((res) => {
-        if (res?.settings) {
-          setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
-        }
-      })
       .catch(() => {});
   }, []);
 
@@ -1901,11 +1895,6 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         onboarding: {
           checklist: patch,
         },
-      })
-      .then((res) => {
-        if (res?.settings) {
-          setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
-        }
       })
       .catch(() => {});
   }, []);
@@ -2627,8 +2616,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
 
   closeFileTabRef.current = (tabId: string) => { void closeFileTab(tabId); };
   closeBrowserTabRef.current = (tabId: string) => closeBrowserTab(tabId);
-  openBrowserTabRef.current = () => {
-    openBrowserTab("", "default", undefined, "full", { applyHomepage: true });
+  openBrowserTabRef.current = (forTour = false) => {
+    if (forTour && activeBrowserTabIdRef.current) return;
+    openBrowserTab("", "default", undefined, "full", { applyHomepage: !forTour });
   };
   createTerminalTabRef.current = () => {
     if (terminals.available) terminals.create();
@@ -6225,9 +6215,11 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     },
     error: showToastMsg,
   });
-  const sideVisible = !!visibleChatId && sideSource?.parent === visibleChatId;
-  const openSideChat = (msg: MessageRecord, selection?: string) =>
+  const sideVisible = !!visibleChatId && sideSource?.parent === visibleChatId && !(tourInspectorRevealed && showInspector);
+  const openSideChat = (msg: MessageRecord, selection?: string) => {
+    setTourInspectorRevealed(false);
     setSideSource({ parent: msg.channelId, messageId: msg.id, selection });
+  };
   const openAttachment = (attachment: AttachmentRecord) => {
     if (!activeChannel) return;
     if (attachment.scope === "workspace") {
@@ -7224,7 +7216,11 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             }
           }}><IconTerminal size={17} />{terminalTopbarTone && <span className={`term-topbar-badge term-status-dot ${terminalTopbarTone}`} aria-hidden="true" />}</button>}
         {visibleChatId && <button type="button" className="chrome-button" aria-label={tc("topbar.sideChat")} title={tc("topbar.sideChat")}
-          aria-expanded={sideVisible} onClick={() => setSideSource(sideVisible ? undefined : { parent: visibleChatId })}>
+          aria-expanded={sideVisible} onClick={() => {
+            setTourInspectorRevealed(false);
+            if (sideVisible) setSideSource(undefined);
+            else if (sideSource?.parent !== visibleChatId) setSideSource({ parent: visibleChatId });
+          }}>
           <IconChat size={16} />
         </button>}
         {!showSettings && workspaceView === "chat" && (
@@ -7299,7 +7295,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               title={tc("topbar.notifications", { count: totalUnreadNotifications })}
               aria-label={tc("topbar.notifications", { count: totalUnreadNotifications })}
               aria-expanded={showNotifications}
-              onClick={() => setShowNotifications((v) => !v)}
+              onClick={() => showNotifications ? closeNotifications() : setUserNotificationsOpen(true)}
             >
               <IconBell size={16} />
               {totalUnreadNotifications > 0 ? (
@@ -7320,7 +7316,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 data-onboarding-anchor="rail-onboarding-guide"
                 onClick={() => {
                   closeSettings();
-                  setShowNotifications(false);
+                  closeNotifications();
                   setWorkspaceView((v) => (v === "onboarding" ? "chat" : "onboarding"));
                 }}
               >
@@ -8398,7 +8394,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                   bots={bots}
                   runtimes={runtimes}
                   refreshSignal={automationsRefreshSignal}
-                  createFormOpenSignal={automationsCreateOpenSignal}
+                  tourCreateOpen={tourAutomationsCreateOpen}
                   onJumpToSession={jumpToSession}
                   onToast={showToastMsg}
                 />
@@ -9853,8 +9849,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           remoteHosts={remote.hosts} onOpenRemoteTerminal={canCreateRemoteTerminal ? (host) => openRemoteTerminal(host, "floating") : undefined}
           onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         {/* Right Inspector Panel */}
-        {sideVisible && sideSource && activeChannel && (
-          <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name}
+        {sideSource && activeChannel?.id === sideSource.parent && (
+          <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name} hidden={!sideVisible}
             runtime={activeRuntime || activeDmBot?.runtimeType}
             runtimeLabels={RUNTIME_SHORT_LABELS}
             wide={sideChatWide}
@@ -10217,12 +10213,11 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
 
       <NotificationCenter
         open={showNotifications}
-        elevated={Boolean(tour.activeModule)}
         anchorRef={bellBtnRef}
         notifications={notifications}
         bots={bots}
         mutedChannelIds={notificationPrefs.mutedChannelIds}
-        onClose={() => setShowNotifications(false)}
+        onClose={closeNotifications}
         onOpenNotification={openNotification}
         onOpenSettings={() => openSettings("notifications")}
         showToast={showToastMsg}

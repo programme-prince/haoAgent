@@ -1,4 +1,5 @@
 import type { OnboardingGuideProgress, OnboardingGuideStatePatch } from "@haoagent/shared";
+import type { SettingsTab } from "./SettingsPage.js";
 import type {
   OnboardingGuideModuleDefinition,
   OnboardingGuideTarget,
@@ -214,7 +215,7 @@ export function resolveTourKeyboardAction(
     Partial<Pick<KeyboardEvent, "altKey" | "ctrlKey" | "metaKey" | "shiftKey">> & {
       target: EventTarget | null;
     },
-  options: { insidePopover: boolean; insideModal?: boolean }
+  options: { insidePopover: boolean; insideModal?: boolean; workspaceInteractive?: boolean }
 ): "exit" | "next" | "prev" | null {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
   if (isEditableKeyTarget(event.target)) return null;
@@ -222,6 +223,7 @@ export function resolveTourKeyboardAction(
   if (event.key === "Escape") {
     return "exit";
   }
+  if (options.workspaceInteractive && !options.insidePopover) return null;
   if (event.key === "ArrowLeft") return "prev";
   if (event.key === "ArrowRight") return "next";
   if (event.key === "Enter" && options.insidePopover) {
@@ -256,17 +258,14 @@ export function targetNeedsNavigation(
 export interface TourUiPreparationPlan {
   closeSettings: boolean;
   showNotifications: boolean;
-  closeNotifications: boolean;
   workspaceView?: "chat" | "tasks" | "automations" | "skills" | "onboarding";
-  settingsTab?: string;
+  settingsTab?: SettingsTab;
   showSidebar: boolean;
   showInspector: boolean;
   inspectorTab?: "git";
   inspectorSubview?: "memory";
   openBrowser: boolean;
   openAutomationsCreate: boolean;
-  revealChatCanvas: boolean;
-  closeSidePanel: boolean;
   collapseExpandedPanes: boolean;
 }
 
@@ -279,13 +278,10 @@ export function planTourTargetNavigation(target: OnboardingGuideTarget): TourUiP
   const base: TourUiPreparationPlan = {
     closeSettings: false,
     showNotifications: false,
-    closeNotifications: true,
     showSidebar: false,
     showInspector: false,
     openBrowser: false,
     openAutomationsCreate: false,
-    revealChatCanvas: false,
-    closeSidePanel: false,
     collapseExpandedPanes: false,
   };
 
@@ -294,16 +290,13 @@ export function planTourTargetNavigation(target: OnboardingGuideTarget): TourUiP
       return {
         ...base,
         settingsTab: target.tab,
-        closeNotifications: true,
       };
     case "notification":
       return {
         ...base,
         closeSettings: true,
         showNotifications: true,
-        closeNotifications: false,
         workspaceView: "chat",
-        revealChatCanvas: true,
       };
     case "browser":
       return {
@@ -311,6 +304,7 @@ export function planTourTargetNavigation(target: OnboardingGuideTarget): TourUiP
         closeSettings: true,
         workspaceView: "chat",
         openBrowser: true,
+        collapseExpandedPanes: true,
       };
     case "memory":
       return {
@@ -320,8 +314,6 @@ export function planTourTargetNavigation(target: OnboardingGuideTarget): TourUiP
         showSidebar: true,
         showInspector: true,
         inspectorSubview: "memory",
-        revealChatCanvas: true,
-        closeSidePanel: true,
         collapseExpandedPanes: true,
       };
     case "workspace": {
@@ -346,7 +338,6 @@ export function planTourTargetNavigation(target: OnboardingGuideTarget): TourUiP
         ...base,
         closeSettings: true,
         workspaceView: "chat",
-        revealChatCanvas: true,
         collapseExpandedPanes: true,
       };
       if (target.anchor === "chat-session-list" || target.anchor === "sidebar-projects") {
@@ -356,7 +347,6 @@ export function planTourTargetNavigation(target: OnboardingGuideTarget): TourUiP
         plan.showSidebar = true;
         plan.showInspector = true;
         plan.inspectorTab = "git";
-        plan.closeSidePanel = true;
       }
       return plan;
     }
@@ -372,11 +362,20 @@ export function mergeGuideStatePatches(
 ): OnboardingGuideStatePatch {
   const mergedProgress: NonNullable<OnboardingGuideStatePatch["progress"]> = { ...(pending.progress ?? {}) };
   for (const [modId, entry] of Object.entries(patch.progress ?? {})) {
-    mergedProgress[modId] = { ...(mergedProgress[modId] ?? {}), ...(entry ?? {}) };
+    if (!entry) continue;
+    const previous = mergedProgress[modId];
+    mergedProgress[modId] = {
+      ...previous,
+      ...(entry.lastStepId !== undefined ? { lastStepId: entry.lastStepId } : {}),
+      ...(entry.completedAt !== undefined ? { completedAt: entry.completedAt } : {}),
+      ...(entry.completedStepIds !== undefined
+        ? { completedStepIds: [...new Set([...(previous?.completedStepIds ?? []), ...entry.completedStepIds])].slice(0, 100) }
+        : {}),
+    };
   }
   return {
     ...pending,
-    ...patch,
+    ...(patch.lastModuleId !== undefined ? { lastModuleId: patch.lastModuleId } : {}),
     ...(Object.keys(mergedProgress).length > 0 ? { progress: mergedProgress } : {}),
   };
 }

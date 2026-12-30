@@ -264,7 +264,7 @@ export function Inspector(props: {
   activeTab: InspectorTab;
   onTabChange: (t: InspectorTab) => void;
   /** External request (e.g. Onboarding Guide) to open a nested subview. */
-  subviewRequest?: { subview: "memory"; nonce: number } | null;
+  subviewRequest?: { subview: "memory" | null } | null;
   activeChannel: ChannelRecord | null;
   messages?: MessageRecord[];
   activeMessageId?: string;
@@ -417,10 +417,8 @@ export function Inspector(props: {
     setSubview(null);
   }, [props.activeTab, props.historyProjectId]);
   useEffect(() => {
-    if (props.subviewRequest?.subview === "memory") {
-      setSubview("memory");
-    }
-  }, [props.subviewRequest?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (props.subviewRequest) setSubview(props.subviewRequest.subview);
+  }, [props.subviewRequest]);
   useEffect(() => {
     setFileMenu(null);
     setFileAction(null);

@@ -59,6 +59,7 @@ async function runFixture(fixture: string, windowSize = "1280,720") {
     readFile(join(root, "src", "styles.css"), "utf8"),
     readFile(join(root, "src", "claude-theme.css"), "utf8"),
     readFile(join(root, "src", "components", "onboarding-guide.css"), "utf8"),
+    readFile(join(root, "src", "components", "side-chat.css"), "utf8"),
   ]);
   const server = createServer((req, res) => {
     if (req.url === "/app.js") {
@@ -321,4 +322,195 @@ it("keeps StarterMissionCards clickable outside tour, highlights them during tou
   expect(result.popoverWithinViewport).toBe(true);
   expect(result.popoverUsesDarkTokenSurface).toBe(true);
   expect(result.escClosedCleanly).toBe(true);
+}, 90_000);
+
+it("keeps workspace controls reachable, preserves SideChat state, and clears tour-owned forms", async (context) => {
+  if (!chrome) return context.skip("Chromium not found; set CHROME_BIN to run this browser test.");
+  const result = await runFixture(`
+    import React, { useRef, useState } from "react";
+    import { createRoot } from "react-dom/client";
+    import { flushSync } from "react-dom";
+    import { api } from "./src/api.ts";
+    import { i18n, initI18n } from "./src/i18n/index.ts";
+    import { AutomationsPanel } from "./src/components/AutomationsPanel.tsx";
+    import { ConversationPrompts } from "./src/components/ConversationPrompts.tsx";
+    import { NotificationCenter } from "./src/components/NotificationCenter.tsx";
+    import { SideChatPanel } from "./src/components/SideChatPanel.tsx";
+    import { OnboardingTourOverlay } from "./src/components/OnboardingTourOverlay.tsx";
+    import { planTourTargetNavigation } from "./src/components/onboarding-tour-controller.ts";
+    import { getGuideModuleById } from "./src/components/onboarding-guide-registry.ts";
+    import { useOnboardingTour } from "./src/components/useOnboardingTour.ts";
+
+    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const noop = () => {};
+    const out = {};
+    const decisions = [];
+    let automationWrites = 0;
+    let sideLoads = 0;
+    const sideSource = { parent: "ch" };
+    const sideChat = {
+      id: "side-1", parentSessionId: "ch", sourceMessageId: "msg-1",
+      sourceTime: "2026-12-30T00:00:00.000Z", workspaceRoot: "", quote: "Source message",
+      draft: "", revision: 1, turns: [],
+    };
+    api.sideChats = async () => { sideLoads++; return { chats: [sideChat] }; };
+    api.sideChat = async (_parent, request) => ({
+      chat: { ...sideChat, draft: request.draft, revision: 2 },
+    });
+    api.listNeedsYou = async () => ({ asks: [] });
+    api.listAutomations = async () => ({ automations: [] });
+    api.createAutomation = async () => { automationWrites++; };
+    api.decideApproval = async (...args) => { decisions.push(args); };
+    const approval = {
+      id: "approval-1", channelId: "ch", botId: "bot", actionType: "tool_call", status: "pending",
+      summary: "Pick an option", createdAt: "2026-12-30T00:00:00.000Z",
+      detail: { toolName: "Read", input: {}, options: ["First", "Second"] },
+    };
+
+    function App() {
+      const bellRef = useRef(null);
+      const [notifications, setNotifications] = useState(false);
+      const [schedule, setSchedule] = useState(false);
+      const tour = useOnboardingTour({
+        navigationState: { showSettings: false, settingsTab: "", workspaceView: "chat" },
+        onNavigateTarget(target) {
+          const plan = planTourTargetNavigation(target);
+          setNotifications(plan.showNotifications);
+          setSchedule(plan.openAutomationsCreate);
+        },
+        onScheduleProgress: noop,
+        onFlushProgress: noop,
+        onReturnToHub: noop,
+        onLeaveTarget: () => { setNotifications(false); setSchedule(false); },
+      });
+      window.start = (id) => flushSync(() => tour.openModule(getGuideModuleById(id)));
+      window.go = (step) => flushSync(() => tour.goToStep(step));
+      return React.createElement(React.Fragment, null,
+        React.createElement("button", {
+          ref: bellRef, id: "fixture-bell", onClick: () => setNotifications(!notifications),
+          style: { position: "fixed", top: 20, left: 20 }
+        }, "Bell"),
+        React.createElement("div", {
+          className: "composer-outer", style: { position: "fixed", bottom: 12, left: 12, width: 340 },
+        }, React.createElement(ConversationPrompts, {
+          channelId: "ch", approvals: [approval], offers: [], botMap: new Map(), mcpNames: new Set(),
+          refreshSignal: 0, selectedId: "approval-1", onSelect: noop, onApprovalResolved: noop,
+          onOfferResolved: noop, onOpenFullEditor: noop, onOpenSession: noop,
+        })),
+        React.createElement("div", { style: { position: "fixed", top: 16, right: 16, width: 300 } },
+          React.createElement(AutomationsPanel, { activeChannel: null, bots: [], tourCreateOpen: schedule, onToast: noop })),
+        React.createElement(NotificationCenter, {
+          open: notifications, anchorRef: bellRef, notifications: [], bots: [], mutedChannelIds: [],
+          onClose: () => setNotifications(false), onOpenNotification: noop, onOpenSettings: noop, showToast: noop,
+        }),
+        React.createElement("div", { style: { position: "fixed", right: 0, bottom: 0, width: 280 } },
+          React.createElement(SideChatPanel, {
+            source: sideSource, name: "Chat", hidden: tour.currentStep?.target.kind === "memory",
+            runtimeLabels: {}, onClose: noop, onReturn: noop, onLocate: noop,
+          })),
+        React.createElement(OnboardingTourOverlay, { tour }),
+      );
+    }
+
+    const get = (selector) => document.querySelector(selector);
+    const hitTarget = (element) => {
+      const rect = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    };
+    const dismiss = () => flushSync(() => window.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Escape", bubbles: true, cancelable: true,
+    })));
+
+    (async () => {
+      initI18n();
+      await i18n.changeLanguage("en-US");
+      const root = createRoot(document.getElementById("app"));
+      flushSync(() => root.render(React.createElement(App)));
+      window.start("notificationsAndApprovals");
+      await wait(550);
+      const exit = get(".onboarding-tour-exit-btn");
+      const filter = get(".notif-tab");
+      out.exitReachable = hitTarget(exit);
+      out.notificationTabReachable = hitTarget(filter);
+      flushSync(() => filter.click());
+      out.canChangeNotificationFilter = filter.getAttribute("aria-selected") === "true";
+      flushSync(() => get("#fixture-bell").click());
+      await wait(550);
+      out.notificationStaysClosed = !get(".notif-popover") && Boolean(get('[data-target-missing="true"]'));
+
+      window.go(1);
+      await wait(550);
+      const card = get('[data-onboarding-anchor="chat-approval-card"]');
+      const form = card.querySelector(":scope > .user-question-form");
+      const option = form.querySelectorAll('input[type="radio"]')[1];
+      const submit = form.querySelector('button[type="submit"]');
+      out.approvalControlsReachable = hitTarget(option.closest("label")) && hitTarget(submit);
+      out.noAutomaticDecision = decisions.length === 0;
+      const arrow = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
+      submit.focus();
+      submit.dispatchEvent(arrow);
+      out.approvalKeyboardUntouched = !arrow.defaultPrevented && get("[data-step-index]").dataset.stepIndex === "1";
+      flushSync(() => option.click());
+      flushSync(() => form.requestSubmit(submit));
+      await wait(50);
+      out.submission = decisions;
+      window.go(2);
+      await wait(500);
+      dismiss();
+      out.notificationClearedOnEscape = !get(".notif-popover") && !get(".onboarding-tour-popover");
+
+      const toggle = get('[data-onboarding-anchor="automations-create-toggle"]');
+      const hasSchedule = () => Boolean(get('[data-onboarding-anchor="automations-schedule"]'));
+      window.start("automations");
+      window.go(1);
+      out.scheduleAutoOpened = hasSchedule();
+      flushSync(() => toggle.click());
+      await wait(550);
+      out.scheduleStaysClosed = !hasSchedule();
+      dismiss();
+      window.start("automations");
+      window.go(1);
+      dismiss();
+      out.scheduleClearedOnEscape = !hasSchedule();
+      flushSync(() => toggle.click());
+      window.start("automations");
+      window.go(1);
+      dismiss();
+      out.manualFormStaysOpen = hasSchedule();
+      out.automationWrites = automationWrites;
+
+      const sideDraft = get(".side-chat textarea");
+      const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      flushSync(() => {
+        setValue.call(sideDraft, "Draft during the tour");
+        sideDraft.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      window.start("memoryAndPrivacy");
+      await wait(50);
+      out.sideChatHidden = getComputedStyle(get(".side-chat")).display === "none";
+      dismiss();
+      out.sideDraftPreserved = get(".side-chat textarea") === sideDraft &&
+        sideDraft.value === "Draft during the tour" && sideLoads === 1;
+      get("pre").textContent = JSON.stringify(out);
+      flushSync(() => root.unmount());
+    })().catch((err) => { get("pre").textContent = JSON.stringify({ error: String(err.stack || err), out }); });
+  `, "720,520");
+  expect(result).toEqual({
+    exitReachable: true,
+    notificationTabReachable: true,
+    canChangeNotificationFilter: true,
+    notificationStaysClosed: true,
+    approvalControlsReachable: true,
+    noAutomaticDecision: true,
+    approvalKeyboardUntouched: true,
+    submission: [["approval-1", "allow", "Second"]],
+    notificationClearedOnEscape: true,
+    scheduleAutoOpened: true,
+    scheduleStaysClosed: true,
+    scheduleClearedOnEscape: true,
+    manualFormStaysOpen: true,
+    automationWrites: 0,
+    sideChatHidden: true,
+    sideDraftPreserved: true,
+  });
 }, 90_000);

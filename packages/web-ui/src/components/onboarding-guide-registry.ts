@@ -63,7 +63,7 @@ import type { SettingsTab } from "./SettingsPage.js";
  * - `{ kind: "chat", anchor }` 回到聊天工作区（`git-panel-*` 自动打开右侧 Git 面板，
  *   `sidebar-projects` 自动展开左侧侧栏，破冰卡锚点切回空态会话视图）。
  * - `{ kind: "rail", anchor }` 聚焦左侧 Rail（`rail-notifications` 在通知步骤中改用 notification 目标）。
- * - `{ kind: "notification", anchor }` 自动打开通知中心并聚焦面板内的锚点（通知中心层级高于导览遮罩）。
+ * - `{ kind: "notification", anchor }` 自动打开通知中心并聚焦面板内的锚点（通知中心可在导览中操作）。
  * - `{ kind: "browser", anchor }` 打开内置浏览器全屏页。
  * - `{ kind: "memory", anchor }` 打开右侧 Inspector 的记忆面板（默认全局个人记忆作用域）。
  *

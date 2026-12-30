@@ -189,16 +189,16 @@ export function ConversationPrompts({
           )}
         </nav>
       )}
-      {entries.map(entry => {
-        const content = (!entry.unmountWhenHidden || entry === active) && entry.card;
-        return (
-          <div key={entry.id} hidden={entry !== active} onFocusCapture={() => onSelect(entry.id)}>
-            {tools.some(item => item.id === entry.id)
-              ? <div data-onboarding-anchor="chat-approval-card">{content}</div>
-              : content}
-          </div>
-        );
-      })}
+      {entries.map(entry => (
+        <div
+          key={entry.id}
+          hidden={entry !== active}
+          data-onboarding-anchor={tools.includes(entry) ? "chat-approval-card" : undefined}
+          onFocusCapture={() => onSelect(entry.id)}
+        >
+          {(!entry.unmountWhenHidden || entry === active) && entry.card}
+        </div>
+      ))}
     </>
   );
 }
