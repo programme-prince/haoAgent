@@ -305,6 +305,7 @@ import {
   loadBrowserHistory,
   mergeBrowserHistory,
   recordBrowserHistoryEntry,
+  resolveAutoOpenTabForOp,
 } from "./components/browser-utils.js";
 import {
   IconArrowDown,
@@ -2551,7 +2552,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         op.payload.navAction !== "back" &&
         op.payload.navAction !== "forward" &&
         op.payload.navAction !== "reload";
-      const gotoUrl = isGotoNav ? (op.payload.url || "").trim() : "";
+      const autoOpenPlan = resolveAutoOpenTabForOp(op.payload);
+      const gotoUrl = autoOpenPlan.url;
       if (isGotoNav && (!gotoUrl || !isSafeHttpOrFileUrl(gotoUrl))) {
         await api.submitBrowserOpResult(op.opId, { ok: false, error: i18n.t("browser:agentErrors.invalidUrl", { url: gotoUrl }) });
         return;
@@ -2570,7 +2572,11 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         if (existing) {
           targetTabId = existing.tabId;
         } else {
-          if (!isGotoNav) {
+          if (!autoOpenPlan.shouldAutoOpen || !gotoUrl || !isSafeHttpOrFileUrl(gotoUrl)) {
+            if (autoOpenPlan.shouldAutoOpen && (!gotoUrl || !isSafeHttpOrFileUrl(gotoUrl))) {
+              await api.submitBrowserOpResult(op.opId, { ok: false, error: i18n.t("browser:agentErrors.invalidUrl", { url: gotoUrl }) });
+              return;
+            }
             await api.submitBrowserOpResult(op.opId, {
               ok: false,
               error: i18n.t("browser:agentErrors.noSessionTab"),
@@ -2584,7 +2590,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             window.innerWidth < 960 ? "pip" : "split",
             { spaceId, ownerBotId: op.botId, openedBy: "agent" }
           );
-          alreadyNavigatedByMount = true;
+          alreadyNavigatedByMount = autoOpenPlan.skipOpExecution;
         }
       }
 
@@ -2618,6 +2624,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           if (isGotoNav && gotoUrl) {
             browserHostRef.current?.navigateTab(targetTabId, gotoUrl);
             alreadyNavigatedByMount = true;
+          } else if (autoOpenPlan.shouldAutoOpen && gotoUrl && isSafeHttpOrFileUrl(gotoUrl)) {
+            browserHostRef.current?.navigateTab(targetTabId, gotoUrl);
           } else if (targetTab && !targetTab.url) {
             await api.submitBrowserOpResult(op.opId, {
               ok: false,
@@ -5121,6 +5129,43 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     } catch {
       showToastMsg(tc("toast.copyPathFailed"));
     }
+  };
+
+  const copySessionIdToClipboard = async (channel: ChannelRecord) => {
+    const id = channel.id;
+    if (!id) {
+      showToastMsg(tc("toast.copySessionIdFailed"));
+      return;
+    }
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(id);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const el = document.createElement("textarea");
+        el.value = id;
+        el.setAttribute("readonly", "");
+        el.style.position = "fixed";
+        el.style.left = "-9999px";
+        el.style.opacity = "0";
+        document.body.appendChild(el);
+        try {
+          el.select();
+          copied = document.execCommand("copy");
+        } finally {
+          document.body.removeChild(el);
+        }
+      } catch {
+        copied = false;
+      }
+    }
+    showToastMsg(copied ? tc("toast.copiedSessionId", { id }) : tc("toast.copySessionIdFailed"));
   };
 
   const rewriteOpenTabsForMoves = (
@@ -9766,6 +9811,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         onCopyChannelPath={(channel) =>
           void copyPathToClipboard(resolveChannelWorkspacePath(channel))
         }
+        onCopyChannelId={(channel) => void copySessionIdToClipboard(channel)}
         onDeleteChannel={(channel) =>
           setDeleteDialog({
             kind: "channel",

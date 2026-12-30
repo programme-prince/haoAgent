@@ -59,6 +59,7 @@
     "pauseBot": "暂停 Bot",
     "resumeBot": "恢复 Bot",
     "copyPath": "复制路径",
+    "copySessionId": "复制会话 ID",
     "resetMainContext": "重置主会话上下文",
     "deleteDefaultMain": "删除默认主会话",
     "deleteBot": "删除 Bot",

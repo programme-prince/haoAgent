@@ -783,3 +783,41 @@ export function buildElementGrabberScript(): string {
   document.addEventListener("keydown", onKeyDown, true);
 })();`;
 }
+
+/**
+ * Determine whether an incoming agent browser op may auto-open a new tab
+ * when the target Space has no open tab yet.
+ * - Top-level goto `navigate`: opens the tab and returns once the mount loads.
+ * - `batch` whose first step is a goto `navigate`: opens the tab and still
+ *   runs the full batch against the newly ready guest.
+ */
+export function resolveAutoOpenTabForOp(payload: {
+  action?: string;
+  navAction?: string;
+  url?: string;
+  steps?: Array<{ op?: string; navAction?: string; url?: string }>;
+}): { shouldAutoOpen: boolean; url: string; skipOpExecution: boolean } {
+  const isGoto = (navAction?: string) =>
+    navAction !== "back" && navAction !== "forward" && navAction !== "reload";
+  if (payload.action === "navigate" && isGoto(payload.navAction)) {
+    return {
+      shouldAutoOpen: true,
+      url: (payload.url || "").trim(),
+      skipOpExecution: true,
+    };
+  }
+  if (payload.action === "batch" && Array.isArray(payload.steps) && payload.steps.length > 0) {
+    const first = payload.steps[0];
+    if (first?.op === "navigate" && isGoto(first.navAction)) {
+      const url = (first.url || "").trim();
+      if (url) {
+        return {
+          shouldAutoOpen: true,
+          url,
+          skipOpExecution: false,
+        };
+      }
+    }
+  }
+  return { shouldAutoOpen: false, url: "", skipOpExecution: false };
+}

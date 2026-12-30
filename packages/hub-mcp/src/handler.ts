@@ -3295,7 +3295,7 @@ export class HubMcpHandler {
       }
       case "browser_click": {
         if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
-        const target = String(args.target || "").trim();
+        const target = String(args.target || args.selector || "").trim();
         if (!target) throw new Error("target is required");
         const clickAction =
           args.action === "dblclick" || args.action === "hover" ? args.action : "click";
@@ -3306,11 +3306,17 @@ export class HubMcpHandler {
       }
       case "browser_type": {
         if (!this.bridge.operateBrowser) throw new Error(t("当前环境未启用内置浏览器控制服务", "Embedded browser control service is not enabled"));
+        const rawTarget =
+          typeof args.target === "string" && args.target.trim()
+            ? args.target.trim()
+            : typeof args.selector === "string" && args.selector.trim()
+              ? args.selector.trim()
+              : undefined;
         return this.bridge.operateBrowser(ctx, {
           tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
           payload: {
             action: "type",
-            target: typeof args.target === "string" ? args.target.trim() : undefined,
+            target: rawTarget,
             text: typeof args.text === "string" ? args.text : undefined,
             clear: args.clear !== false,
             pressKey: typeof args.press_key === "string" ? args.press_key : undefined,
@@ -3499,7 +3505,14 @@ export class HubMcpHandler {
                 ? (s.nav_action as "goto" | "back" | "forward" | "reload")
                 : undefined,
             url: typeof s.url === "string" ? s.url.trim() : undefined,
-            target: typeof s.target === "string" ? s.target.trim() : undefined,
+            target:
+              typeof s.target === "string" && s.target.trim()
+                ? s.target.trim()
+                : (op === "click" || op === "type" || op === "select" || op === "scroll") &&
+                    typeof s.selector === "string" &&
+                    s.selector.trim()
+                  ? s.selector.trim()
+                  : undefined,
             clickAction:
               s.click_action === "dblclick" || s.click_action === "hover" || s.click_action === "click"
                 ? (s.click_action as "click" | "dblclick" | "hover")

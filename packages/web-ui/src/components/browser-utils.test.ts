@@ -7,6 +7,7 @@ import {
   isHtmlFileName,
   normalizeBrowserUrl,
   parseGrabConsoleMessage,
+  resolveAutoOpenTabForOp,
   stepZoomFactor,
 } from "./browser-utils.js";
 
@@ -76,5 +77,48 @@ describe("browser-utils", () => {
     expect(md).toContain("`#hero`");
     expect(md).toContain("`640×180px`");
     expect(md).toContain("```html");
+  });
+
+  it("auto-opens a tab for top-level navigate or batch starting with goto navigate", () => {
+    expect(resolveAutoOpenTabForOp({ action: "navigate", url: "https://example.com" })).toEqual({
+      shouldAutoOpen: true,
+      url: "https://example.com",
+      skipOpExecution: true,
+    });
+    expect(resolveAutoOpenTabForOp({ action: "navigate", navAction: "reload" })).toEqual({
+      shouldAutoOpen: false,
+      url: "",
+      skipOpExecution: false,
+    });
+    expect(
+      resolveAutoOpenTabForOp({
+        action: "batch",
+        steps: [{ op: "navigate", url: "https://www.bing.com" }, { op: "snapshot" }],
+      })
+    ).toEqual({
+      shouldAutoOpen: true,
+      url: "https://www.bing.com",
+      skipOpExecution: false,
+    });
+    expect(
+      resolveAutoOpenTabForOp({
+        action: "batch",
+        steps: [{ op: "navigate", navAction: "back" }],
+      })
+    ).toEqual({
+      shouldAutoOpen: false,
+      url: "",
+      skipOpExecution: false,
+    });
+    expect(
+      resolveAutoOpenTabForOp({
+        action: "batch",
+        steps: [{ op: "snapshot" }],
+      })
+    ).toEqual({
+      shouldAutoOpen: false,
+      url: "",
+      skipOpExecution: false,
+    });
   });
 });
