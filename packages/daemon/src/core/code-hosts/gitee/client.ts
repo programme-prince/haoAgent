@@ -290,7 +290,10 @@ export class GiteeClient {
   private lastRateLimitInfo: GiteeRateLimitInfo = {};
 
   constructor(options: GiteeClientOptions) {
-    const rawBase = (options.baseUrl ?? GITEE_API_BASE_URL).trim().replace(/\/+$/, "");
+    let rawBase = (options.baseUrl ?? GITEE_API_BASE_URL).trim();
+    while (rawBase.endsWith("/")) {
+      rawBase = rawBase.slice(0, -1);
+    }
     const parsedBase = new URL(rawBase);
     this.baseUrl = rawBase;
     this.hostKey = parsedBase.host.toLowerCase();
