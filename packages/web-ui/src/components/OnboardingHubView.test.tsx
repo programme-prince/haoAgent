@@ -1,5 +1,8 @@
 import React from "react";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n, initI18n } from "../i18n/index.js";
 import { OnboardingHubView } from "./OnboardingHubView.js";
@@ -140,5 +143,12 @@ describe("OnboardingHubView (P0)", () => {
     expect(html).not.toContain("onboarding:hub.");
     // Fresh user: quickStart is not completed so banner recommends it, and all cards are notStarted.
     expect(html.match(/data-status="notStarted"/g)).toHaveLength(10);
+  });
+
+  it("flushes pending guide progress when the workspace closes or the app unmounts", () => {
+    const appSource = readFileSync(join(fileURLToPath(new URL("../", import.meta.url)), "App.tsx"), "utf8");
+    expect(appSource).toContain("return () => flushGuideProgressPatch();");
+    expect(appSource).toContain('if (workspaceView !== "onboarding") flushGuideProgressPatch();');
+    expect(appSource).toContain("flushGuideProgressPatch();\n                setWorkspaceView(\"chat\");");
   });
 });

@@ -461,14 +461,12 @@ function mergeOnboardingGuide(
         ...prevEntry,
         ...(entryPatch.lastStepId !== undefined ? { lastStepId: entryPatch.lastStepId } : {}),
         ...(stepIds.length > 0 ? { completedStepIds: stepIds } : {}),
-        ...(entryPatch.completedAt !== undefined
-          ? entryPatch.completedAt.trim()
-            ? { completedAt: entryPatch.completedAt.trim() }
-            : {}
-          : prevEntry.completedAt
-            ? { completedAt: prevEntry.completedAt }
-            : {}),
       };
+      if (entryPatch.completedAt !== undefined) {
+        const completedAt = entryPatch.completedAt.trim();
+        if (completedAt) nextEntry.completedAt = completedAt;
+        else delete nextEntry.completedAt;
+      }
       const normalizedEntry = normalizeOnboardingGuideProgress(nextEntry);
       if (normalizedEntry) mergedProgress[key] = normalizedEntry;
       else delete mergedProgress[key];

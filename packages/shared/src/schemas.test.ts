@@ -247,6 +247,18 @@ describe("shared Zod v4 schemas", () => {
       completedStepIds: ["s2", "s3"],
     });
 
+    const clearedCompletion = mergeOnboardingState(
+      {
+        guide: {
+          progress: {
+            quickStart: { completedAt: "2026-12-30T08:00:00.000Z", lastStepId: "teamSetup" },
+          },
+        },
+      },
+      { guide: { progress: { quickStart: { lastStepId: "showcase", completedAt: "" } } } }
+    );
+    expect(clearedCompletion?.guide?.progress?.quickStart).toEqual({ lastStepId: "showcase" });
+
     const capped = normalizeOnboardingState({
       guide: {
         progress: Object.fromEntries(

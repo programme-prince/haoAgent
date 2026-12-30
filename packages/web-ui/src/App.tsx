@@ -1746,6 +1746,17 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     guideSyncTimerRef.current = setTimeout(flushGuideProgressPatch, 350);
   }, [applyOnboardingSettingsLocal, flushGuideProgressPatch]);
 
+  // Persist the last guide update before the app or the guide workspace leaves
+  // the tree. The debounce timer otherwise leaves a short window where a
+  // close, route change, or renderer teardown can drop the user's progress.
+  useEffect(() => {
+    return () => flushGuideProgressPatch();
+  }, [flushGuideProgressPatch]);
+
+  useEffect(() => {
+    if (workspaceView !== "onboarding") flushGuideProgressPatch();
+  }, [workspaceView, flushGuideProgressPatch]);
+
   const startQuickStartFromHub = useCallback(() => {
     onboardingOpenedFromHubRef.current = true;
     scheduleGuideProgressPatch({ lastModuleId: "quickStart" });
@@ -8337,7 +8348,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           ) : workspaceView === "onboarding" ? (
             <OnboardingHubView
               settings={systemInfo?.settings}
-              onClose={() => setWorkspaceView("chat")}
+              onClose={() => {
+                flushGuideProgressPatch();
+                setWorkspaceView("chat");
+              }}
               onStartQuickStart={startQuickStartFromHub}
               onOpenTourModule={handleOpenTourModuleFromHub}
             />
