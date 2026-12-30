@@ -1,4 +1,4 @@
-import { DEFAULT_MAIN_SESSION_LEGACY } from "@haoagent/shared";
+import { DEFAULT_MAIN_SESSION_LEGACY, ONBOARDING_SCHEMA_VERSION } from "@haoagent/shared";
 import { host, child, ownsSession, useSessionWindow, type BufferState } from "./session-window.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -219,7 +219,8 @@ import { ModelPicker } from "./components/ModelPicker.js";
 import { NotificationCenter } from "./components/NotificationCenter.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
 import { OnboardingWizard } from "./components/OnboardingWizard.js";
-import { shouldAutoOpenOnboarding } from "./components/onboarding-utils.js";
+import { StarterMissionCards } from "./components/StarterMissionCards.js";
+import { ONBOARDING_STEPS, shouldAutoOpenOnboarding } from "./components/onboarding-utils.js";
 import { BackgroundFxLayer } from "./bgfx/BackgroundFxLayer.js";
 import { useBgFxPrefs } from "./bgfx/prefs.js";
 import {
@@ -8186,7 +8187,16 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                   onClick={() => setManualOnboardingOpen(true)}
                 >
                   <IconSparkles size={13} />
-                  <span>{tc("empty.openOnboarding")}</span>
+                  <span>
+                    {!systemInfo?.settings.onboardingCompletedAt &&
+                    systemInfo?.settings.onboarding?.lastStep &&
+                    ONBOARDING_STEPS.indexOf(systemInfo.settings.onboarding.lastStep) >= 0
+                      ? tc("empty.resumeOnboarding", {
+                          current: ONBOARDING_STEPS.indexOf(systemInfo.settings.onboarding.lastStep) + 1,
+                          total: ONBOARDING_STEPS.length,
+                        })
+                      : tc("empty.openOnboarding")}
+                  </span>
                 </button>
                 <a
                   href={GITHUB_PROJECT_URL}
@@ -8497,6 +8507,14 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                         </button>
                       </div>
                     )}
+                    <StarterMissionCards
+                      channelType={activeChannel.type === "group" ? "group" : "dm"}
+                      hasProject={Boolean(activeChannel.projectId || activeChannel.workspaceRoot)}
+                      onPickPrompt={(prompt) => {
+                        setDraft(prompt);
+                        focusComposer();
+                      }}
+                    />
                   </div>
                 ) : (
                   <div className="chat-stream">
@@ -9994,23 +10012,50 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           runtimes={runtimes}
           runtimesLoading={!hasAppliedRuntimes}
           bots={bots}
+          channels={channels}
           defaultApprovalPolicy={systemInfo?.settings.defaultApprovalPolicy ?? "ask-all"}
           cliUpdates={cliUpdates}
+          initialStep={
+            systemInfo?.settings.onboardingCompletedAt
+              ? "showcase"
+              : systemInfo?.settings.onboarding?.lastStep
+          }
+          initialScenario={systemInfo?.settings.onboarding?.selectedScenario}
           onRefreshRuntimes={refreshRuntimes}
           onCreateBot={async (input) => api.createBot(input)}
-          onOpenRuntimeSettings={() => {
+          onCreateChannel={async (input) => api.createChannel(input)}
+          onAddProject={async (root) => api.addProject(root)}
+          onOpenRuntimeSettings={(state) => {
             setManualOnboardingOpen(false);
             setOnboardingSessionDismissed(true);
+            void api
+              .updateSettings({
+                onboardingDismissed: true,
+                onboarding: {
+                  version: ONBOARDING_SCHEMA_VERSION,
+                  lastStep: state?.lastStep ?? "engines",
+                  ...(state?.selectedScenario ? { selectedScenario: state.selectedScenario } : {}),
+                },
+              })
+              .then((res) => {
+                if (res?.settings) {
+                  setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+                }
+              })
+              .catch(() => {});
             openSettings("runtimes");
           }}
-          onComplete={async ({ createdBot }) => {
-            const completedAt = new Date().toISOString();
+          onDismiss={async (state) => {
             setManualOnboardingOpen(false);
             setOnboardingSessionDismissed(true);
             try {
               const res = await api.updateSettings({
-                onboardingCompletedAt: completedAt,
                 onboardingDismissed: true,
+                onboarding: {
+                  version: ONBOARDING_SCHEMA_VERSION,
+                  lastStep: state.lastStep,
+                  selectedScenario: state.selectedScenario,
+                },
               });
               if (res?.settings) {
                 setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
@@ -10018,7 +10063,58 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             } catch (err) {
               showToastMsg(err instanceof Error ? err.message : String(err));
             }
-            if (createdBot) {
+          }}
+          onComplete={async ({
+            createdBot,
+            createdBots,
+            createdChannel,
+            createdProject,
+            lastStep,
+            selectedScenario,
+            skipped,
+          }) => {
+            setManualOnboardingOpen(false);
+            setOnboardingSessionDismissed(true);
+            try {
+              const patch = skipped
+                ? {
+                    onboardingDismissed: true,
+                    onboarding: {
+                      version: ONBOARDING_SCHEMA_VERSION,
+                      lastStep,
+                      selectedScenario,
+                    },
+                  }
+                : {
+                    onboardingCompletedAt: new Date().toISOString(),
+                    onboardingDismissed: true,
+                    onboarding: {
+                      version: ONBOARDING_SCHEMA_VERSION,
+                      lastStep,
+                      selectedScenario,
+                      checklist: {
+                        teamCreated: Boolean((createdBots?.length ?? 0) > 0 || createdBot),
+                      },
+                    },
+                  };
+              const res = await api.updateSettings(patch);
+              if (res?.settings) {
+                setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+              }
+            } catch (err) {
+              showToastMsg(err instanceof Error ? err.message : String(err));
+            }
+            if (createdProject) {
+              setProjects((prev) => [
+                createdProject,
+                ...prev.filter((p) => p.id !== createdProject.id),
+              ]);
+            }
+            if (createdChannel) {
+              recordChannelUpsert(createdChannel);
+              await refreshCore();
+              openChannelTab(createdChannel.id);
+            } else if (createdBot) {
               await refreshCore();
               openChannelTab(`ch_dm_${createdBot.id}`);
             }
