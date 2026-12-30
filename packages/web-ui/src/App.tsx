@@ -1811,7 +1811,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       goWorkspace("chat");
       setShowSidebar(true);
       setShowInspector(true);
-      setInspectorSubviewRequest({ subview: "memory", nonce: Date.now() });
+      setInspectorSubviewRequest((previous) => ({
+        subview: "memory",
+        nonce: (previous?.nonce ?? 0) + 1,
+      }));
     } else if (target.kind === "rail") {
       closeSettings();
       setShowNotifications(false);

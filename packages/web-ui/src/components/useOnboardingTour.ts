@@ -350,6 +350,7 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
     }
 
     let cancelled = false;
+    let measureFrame: number | null = null;
     const anchorName = currentStep.target.anchor;
     const effectStartedAt = Date.now();
     let missingReported = false;
@@ -403,6 +404,13 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
         setPopoverPos(computeTourPopoverPosition(null, size, { width: vw, height: vh }));
       }
     };
+    const scheduleMeasure = () => {
+      if (cancelled || measureFrame !== null) return;
+      measureFrame = window.requestAnimationFrame(() => {
+        measureFrame = null;
+        measureAndPosition();
+      });
+    };
 
     // Initial immediate measure + delayed passes for smooth scrolling / async data.
     measureAndPosition();
@@ -410,20 +418,21 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
     const t2 = setTimeout(measureAndPosition, 420);
     const poll = setInterval(measureAndPosition, 300);
 
-    window.addEventListener("resize", measureAndPosition);
-    window.addEventListener("scroll", measureAndPosition, true);
-    window.visualViewport?.addEventListener("resize", measureAndPosition);
-    window.visualViewport?.addEventListener("scroll", measureAndPosition);
+    window.addEventListener("resize", scheduleMeasure);
+    window.addEventListener("scroll", scheduleMeasure, true);
+    window.visualViewport?.addEventListener("resize", scheduleMeasure);
+    window.visualViewport?.addEventListener("scroll", scheduleMeasure);
 
     return () => {
       cancelled = true;
       clearTimeout(t1);
       clearTimeout(t2);
       clearInterval(poll);
-      window.removeEventListener("resize", measureAndPosition);
-      window.removeEventListener("scroll", measureAndPosition, true);
-      window.visualViewport?.removeEventListener("resize", measureAndPosition);
-      window.visualViewport?.removeEventListener("scroll", measureAndPosition);
+      if (measureFrame !== null) window.cancelAnimationFrame(measureFrame);
+      window.removeEventListener("resize", scheduleMeasure);
+      window.removeEventListener("scroll", scheduleMeasure, true);
+      window.visualViewport?.removeEventListener("resize", scheduleMeasure);
+      window.visualViewport?.removeEventListener("scroll", scheduleMeasure);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeModule?.id, stepIndex, currentStep?.target.anchor, showCompletion]);

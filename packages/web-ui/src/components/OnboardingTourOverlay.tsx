@@ -72,7 +72,10 @@ export function OnboardingTourOverlay({ tour, onExited }: OnboardingTourOverlayP
       if (event.defaultPrevented) return;
       const pop = tour.popoverRef.current;
       const insidePopover = Boolean(pop && event.target instanceof Node && pop.contains(event.target));
-      const action = resolveTourKeyboardAction(event, { insidePopover });
+      const insideModal = Boolean(
+        event.target instanceof Element && event.target.closest('[aria-modal="true"], dialog[open]')
+      );
+      const action = resolveTourKeyboardAction(event, { insidePopover, insideModal });
       if (!action) return;
       event.preventDefault();
       if (action === "exit") {

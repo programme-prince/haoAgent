@@ -208,6 +208,8 @@ it("runs real-page tour: navigation, next/prev, catalog jump, exit-unmount, prog
       await wait(250);
       out.openedOnTasksPage = Boolean(document.querySelector('[data-onboarding-anchor="tasks-hub-new"]'));
       out.initialCounter = document.querySelector('[data-testid="onboarding-tour-counter"]')?.textContent;
+      out.shieldPointerEvents = getComputedStyle(document.querySelector(".onboarding-tour-shield")).pointerEvents;
+      out.shieldIsHitTarget = document.elementFromPoint(100, 130)?.classList.contains("onboarding-tour-shield");
 
       // 2. Next step -> moves to filter anchor, focus ring updates
       flushSync(() => document.querySelector('[data-testid="onboarding-tour-next"]').click());
@@ -283,6 +285,8 @@ it("runs real-page tour: navigation, next/prev, catalog jump, exit-unmount, prog
   expect(result).toMatchObject({
     openedOnTasksPage: true,
     initialCounter: "步骤 1 / 3",
+    shieldPointerEvents: "auto",
+    shieldIsHitTarget: true,
     afterNextCounter: "步骤 2 / 3",
     ringFollowsTarget: true,
     catalogItems: 3,

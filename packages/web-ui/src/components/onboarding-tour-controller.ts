@@ -199,7 +199,9 @@ export function isEditableKeyTarget(target: EventTarget | null): boolean {
   if (!target || typeof (target as Element).closest !== "function") return false;
   const el = target as Element;
   return Boolean(
-    el.closest("input, textarea, select, [contenteditable=''], [contenteditable='true'], [role='textbox']")
+    el.closest(
+      "input, textarea, select, [contenteditable=''], [contenteditable='true'], [role='textbox'], .monaco-editor"
+    )
   );
 }
 
@@ -212,11 +214,14 @@ export function resolveTourKeyboardAction(
     Partial<Pick<KeyboardEvent, "altKey" | "ctrlKey" | "metaKey" | "shiftKey">> & {
       target: EventTarget | null;
     },
-  options: { insidePopover: boolean }
+  options: { insidePopover: boolean; insideModal?: boolean }
 ): "exit" | "next" | "prev" | null {
-  if (event.key === "Escape") return "exit";
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
   if (isEditableKeyTarget(event.target)) return null;
+  if (options.insideModal && !options.insidePopover) return null;
+  if (event.key === "Escape") {
+    return "exit";
+  }
   if (event.key === "ArrowLeft") return "prev";
   if (event.key === "ArrowRight") return "next";
   if (event.key === "Enter" && options.insidePopover) {

@@ -377,14 +377,14 @@
 .onboarding-tour-root {
   position: fixed;
   inset: 0;
-  z-index: 320;
+  z-index: 1300;
   pointer-events: none;
 }
 
 .onboarding-tour-shield {
   position: fixed;
   inset: 0;
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .onboarding-tour-scrim-full {

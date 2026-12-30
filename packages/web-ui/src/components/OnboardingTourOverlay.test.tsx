@@ -105,7 +105,27 @@ describe("onboarding tour controller (pure logic)", () => {
     expect(
       resolveTourKeyboardAction({ key: "Enter", target: inputEl as never }, { insidePopover: true })
     ).toBeNull();
+    expect(
+      resolveTourKeyboardAction({ key: "Escape", target: inputEl as never }, { insidePopover: false })
+    ).toBeNull();
     expect(isEditableKeyTarget(inputEl as never)).toBe(true);
+
+    const modalTarget = {
+      tagName: "BUTTON",
+      closest: (sel: string) => (sel.includes("aria-modal") ? modalTarget : null),
+    };
+    expect(
+      resolveTourKeyboardAction(
+        { key: "Escape", target: modalTarget as never },
+        { insidePopover: false, insideModal: true }
+      )
+    ).toBeNull();
+    expect(
+      resolveTourKeyboardAction(
+        { key: "ArrowRight", target: modalTarget as never },
+        { insidePopover: false, insideModal: true }
+      )
+    ).toBeNull();
 
     // Modifier chords (Ctrl+Arrow, Alt+Arrow) are not hijacked
     expect(
