@@ -23,7 +23,6 @@ import {
   remoteGitStage,
   remoteGitSuggestCommitMessage,
   remoteGitSync,
-  isRemoteNotGitRepositoryError,
   remoteGitUnstage,
   remoteGitWorkspace,
   remoteRemoveWorktree,
@@ -3484,13 +3483,23 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (gitMatch && (req.method === "GET" || req.method === "POST")) {
         const [, scope, key, action] = gitMatch;
         const id = decodeURIComponent(key);
+        const isReadStatus = req.method === "GET" && !action;
+        const emptyGitWorkspace = (directory: string): GitWorkspace => ({
+          hasGit: false,
+          directory,
+          branch: "",
+          ahead: 0,
+          behind: 0,
+          worktrees: [],
+          changes: [],
+        });
         let directory: string;
         let remoteGitTarget: { hostId: string; root: string } | null = null;
         if (scope === "channels") {
           const channel = collabEngine.getChannel(id);
           if (!channel) throw new Error("会话不存在");
           if (channel.hostId) remoteGitTarget = { hostId: channel.hostId, root: channel.workspaceRoot };
-          directory = previewRoot(channel);
+          directory = remoteGitTarget?.root ?? previewRoot(channel);
         } else if (scope === "projects") {
           const proj = db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(id) as
             | { root?: string; host_id?: string | null }
@@ -3502,10 +3511,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             try {
               directory = localDirectory(proj?.root);
             } catch (error) {
-              if (req.method === "GET" && !action) {
-                return sendJson(res, 200, {
-                  hasGit: false, directory: proj?.root || "", branch: "", ahead: 0, behind: 0, worktrees: [], changes: [],
-                });
+              if (isReadStatus && proj?.root && (error as NodeJS.ErrnoException).code === "ENOENT") {
+                return sendJson(res, 200, emptyGitWorkspace(proj.root));
               }
               throw error;
             }
@@ -3515,44 +3522,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (!bot) throw new Error("Bot 不存在");
           directory = bot.workspaceRoot || expandHomePath(settingsStore.getSettings().defaultWorkspaceRoot) || getBotWorkspaceDir(id, dataDir);
         }
-        const emptyGitWorkspace = (dir: string): GitWorkspace => ({
-          hasGit: false,
-          directory: dir,
-          branch: "",
-          ahead: 0,
-          behind: 0,
-          worktrees: [],
-          changes: [],
-        });
-        const isLocalNonGitError = (error: unknown): boolean => {
-          const code = error && typeof error === "object" && "code" in error
-            ? (error as { code?: unknown }).code
-            : undefined;
-          return error instanceof CodedError
-            ? error.code === "remote.localNotGitRepository" ||
-              (error.code === "core.gitOrDirNotFound" && !fs.existsSync(directory))
-            : code === "ENOENT";
-        };
-        const isRemoteNonGitError = isRemoteNotGitRepositoryError;
         if (remoteGitTarget) {
-          const isReadStatus = req.method === "GET" && !action;
           if (!ssh.authorized(req)) {
             if (isReadStatus) return sendJson(res, 200, emptyGitWorkspace(""));
             return sendError(res, req, 403, "server.remoteGitDesktopOnly", undefined, resolveRequestLocale(req));
           }
+          const { hostId, root } = remoteGitTarget;
           const runGit = (args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }) =>
-            ssh.execGit(remoteGitTarget!.hostId, remoteGitTarget!.root, args, options);
+            ssh.execGit(hostId, root, args, options);
           const withRemoteFs = <T>(fn: (fsImpl: ReturnType<typeof createRemoteWorkspaceFs>) => Promise<T>): Promise<T> =>
-            ssh.withWorkspaceFs(remoteGitTarget!.hostId, fn);
+            ssh.withWorkspaceFs(hostId, fn);
           const loadWorkspace = (includeRegistered = false) =>
-            withRemoteFs((fsImpl) => remoteGitWorkspace(runGit, remoteGitTarget!.root, { includeRegistered, fs: fsImpl }));
+            withRemoteFs((fsImpl) => remoteGitWorkspace(runGit, root, { includeRegistered, fs: fsImpl }));
           try {
             if (req.method === "GET") {
               if (!action) {
                 try {
                   return sendJson(res, 200, await loadWorkspace(scope === "projects"));
                 } catch (error) {
-                  if (isRemoteNonGitError(error)) return sendJson(res, 200, emptyGitWorkspace(remoteGitTarget.root));
+                  if (error instanceof CodedError && error.code === "remote.notGitRepository") {
+                    return sendJson(res, 200, emptyGitWorkspace(root));
+                  }
                   throw error;
                 }
               }
@@ -3566,7 +3556,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                     runGit,
                     url.searchParams.get("path") || "",
                     { section, base, commit },
-                    { root: remoteGitTarget.root, fs: fsImpl }
+                    { root, fs: fsImpl }
                   )
                 );
                 return sendJson(res, 200, { diff });
@@ -3627,7 +3617,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               try {
                 return sendJson(res, 200, await gitWorkspace(directory, scope === "projects"));
               } catch (error) {
-                if (isLocalNonGitError(error)) return sendJson(res, 200, emptyGitWorkspace(directory));
+                if (error instanceof CodedError && (error.code === "remote.localNotGitRepository" ||
+                    (error.code === "core.gitOrDirNotFound" && !fs.existsSync(directory)))) {
+                  return sendJson(res, 200, emptyGitWorkspace(directory));
+                }
                 throw error;
               }
             }

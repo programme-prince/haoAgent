@@ -68,7 +68,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
 
   useEffect(() => {
-    if (scope !== "compare" || !baseRef || git.git?.hasGit === false) {
+    if (scope !== "compare" || !baseRef || !git.git || git.git.hasGit === false) {
       setCompareData(null);
       setCompareError("");
       return;

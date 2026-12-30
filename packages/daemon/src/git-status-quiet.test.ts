@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GitWorkspace } from "@haoagent/shared";
+import { CodedError } from "@haoagent/shared";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 import { openDaemonDatabase } from "./db/schema.js";
 import { SshGateway } from "./core/ssh/ssh-gateway.js";
@@ -15,7 +15,7 @@ const git = (...args: string[]) =>
   execFileSync("git", args, { cwd: gitRoot, windowsHide: true }).toString();
 
 async function callGit(endpoint: string, options?: { method?: string; body?: unknown; token?: string; origin?: string }) {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { "X-Haoagent-Locale": "en-US" };
   if (options?.token) headers.Authorization = `Bearer ${options.token}`;
   if (options?.origin) headers.Origin = options.origin;
   if (options?.body !== undefined) headers["Content-Type"] = "application/json";
@@ -128,23 +128,26 @@ describe("GET /git quiet non-repository status", () => {
     expect(res.body.hasGit).toBe(false);
   });
 
-  it("still returns hasGit:true for real Git repositories", async () => {
-    daemon.botRegistry.createBot({
-      id: "gitbot",
+  it("still reports status and stages changes in a local Git group", async () => {
+    const channel = daemon.collabEngine.createChannel({
+      type: "group",
       name: "Git",
-      role: "",
-      avatar: "",
-      persona: "",
-      runtimeType: "mock",
-      runtimeConfig: {},
+      masterBotId: null,
+      memberBotIds: [],
       workspaceRoot: gitRoot,
-      isMaster: false,
-      extraMcpServers: [],
-      approvalPolicy: "ask-all",
     });
-    const res = await callGit("bots/gitbot/git");
+    const endpoint = `channels/${channel.id}/git`;
+    fs.appendFileSync(path.join(gitRoot, "hello.txt"), "group edit\n");
+    const res = await callGit(endpoint);
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ hasGit: true, branch: "main" });
+    expect(res.body).toMatchObject({ hasGit: true, branch: "main", changes: [{ path: "hello.txt", unstaged: true }] });
+    const stage = await callGit(`${endpoint}/stage`, { method: "POST", body: { paths: ["hello.txt"] } });
+    expect(stage.status).toBe(200);
+    expect(stage.body).toMatchObject({ hasGit: true, changes: [{ path: "hello.txt", staged: true }] });
+  });
+
+  it("keeps unknown project IDs as errors", async () => {
+    expect((await callGit("projects/missing/git")).status).toBe(400);
   });
 });
 
@@ -176,30 +179,31 @@ describe("remote /git boundaries", () => {
   it("returns 200 hasGit:false for unauthorized read-only GET without touching remote, keeps 403 on other routes and writes", async () => {
     const { channel } = createRemoteProject();
     const execSpy = vi.spyOn(SshGateway.prototype, "execGit");
-    const res = await callGit(`channels/${channel.id}/git`);
-    expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ hasGit: false, directory: "" });
+    const fsSpy = vi.spyOn(SshGateway.prototype, "withWorkspaceFs");
+    const foreign = { origin: "https://example.com", token: controlToken() };
+    for (const endpoint of [`channels/${channel.id}/git`, "projects/rp-git/git"]) {
+      for (const options of [{}, { token: "invalid" }, foreign]) {
+        const res = await callGit(endpoint, options);
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ hasGit: false, directory: "", branch: "", ahead: 0, behind: 0, worktrees: [], changes: [] });
+      }
+      for (const action of ["diff", "refs", "compare", "log", "suggest-message"]) {
+        expect((await callGit(`${endpoint}/${action}`)).status).toBe(403);
+      }
+      for (const action of ["", "/stage", "/unstage", "/discard", "/commit", "/sync"]) {
+        expect((await callGit(endpoint + action, { method: "POST", body: {}, ...foreign })).status).toBe(403);
+      }
+    }
     expect(execSpy).not.toHaveBeenCalled();
-
-    for (const url of [`channels/${channel.id}/git/diff`, `channels/${channel.id}/git/refs`]) {
-      expect((await callGit(url)).status).toBe(403);
-    }
-    for (const action of ["stage", "commit", "sync"]) {
-      expect((await callGit(`channels/${channel.id}/git/${action}`, { method: "POST", body: {} })).status).toBe(403);
-    }
-    // Foreign origins also fail closed without touching SSH or leaking remote paths.
-    const foreignOrigin = await callGit(`channels/${channel.id}/git`, { origin: "https://evil.example" });
-    expect(foreignOrigin.status).toBe(200);
-    expect(foreignOrigin.body).toMatchObject({ hasGit: false, directory: "" });
-    expect((await callGit(`channels/${channel.id}/git/stage`, { method: "POST", body: {}, origin: "https://evil.example" })).status).toBe(403);
+    expect(fsSpy).not.toHaveBeenCalled();
   });
 
   it("returns 200 hasGit:false for authorized remote non-Git directory and keeps stage/commit failing", async () => {
     const { channel, hostId } = createRemoteProject();
     const execSpy = vi
       .spyOn(SshGateway.prototype, "execGit")
-      .mockRejectedValue(new SshError("config", "fatal: not a git repository (or any of the parent directories): .git"));
-    const withFsSpy = vi
+      .mockRejectedValue(new CodedError("remote.notGitRepository"));
+    vi
       .spyOn(SshGateway.prototype, "withWorkspaceFs")
       .mockImplementation(async (_id, fn) => fn({} as never));
 
@@ -209,15 +213,42 @@ describe("remote /git boundaries", () => {
     expect(res.body).toMatchObject({ hasGit: false, directory: "/srv/plain" });
     expect(execSpy.mock.calls[0]?.[0]).toBe(hostId);
 
-    const writeRes = await callGit(`channels/${channel.id}/git/stage`, { method: "POST", body: {}, token });
-    expect(writeRes.status).toBe(400);
-    expect(writeRes.body).not.toMatchObject({ hasGit: false });
+    for (const [route, options] of [
+      ["stage", { method: "POST", body: {}, token }],
+      ["commit", { method: "POST", body: { message: "x", stageAll: true }, token }],
+      ["diff?path=hello.txt", { token }],
+      ["refs", { token }],
+    ] as const) {
+      const failure = await callGit(`channels/${channel.id}/git/${route}`, options);
+      expect(failure.status).toBe(400);
+      expect(failure.body).toMatchObject({ code: "remote.notGitRepository", error: "The current remote directory is not a Git repository" });
+    }
 
-    // Non-Git error from SSH should still fail on stage, never silently succeed.
-    const stageExec = vi.spyOn(SshGateway.prototype, "execGit");
-    stageExec.mockRejectedValue(new Error("boom"));
-    const commitRes = await callGit(`channels/${channel.id}/git/commit`, { method: "POST", body: { message: "x" }, token });
-    expect(commitRes.status).toBe(400);
-    void withFsSpy;
+    execSpy.mockRejectedValue(new SshError("network", "Test SSH connection error"));
+    const unavailable = await callGit(`channels/${channel.id}/git`, { token });
+    expect(unavailable.status).toBe(400);
+    expect(unavailable.body).toEqual({ error: "Test SSH connection error" });
+  });
+
+  it("still reports status and stages changes in an authorized remote Git group", async () => {
+    const { channel, hostId } = createRemoteProject();
+    vi.spyOn(SshGateway.prototype, "withWorkspaceFs").mockImplementation(async (_id, fn) => fn({} as never));
+    let staged = false;
+    const execSpy = vi.spyOn(SshGateway.prototype, "execGit").mockImplementation(async (_id, _cwd, args) => {
+      if (args[0] === "add") staged = true;
+      if (args[0] === "status") {
+        return `# branch.head main\0${staged ? "1 M." : "1 .M"} N... 100644 100644 100644 aaa bbb hello.txt\0`;
+      }
+      return "";
+    });
+    const endpoint = `channels/${channel.id}/git`;
+    const token = controlToken();
+    const res = await callGit(endpoint, { token });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ hasGit: true, directory: "/srv/plain", branch: "main", changes: [{ path: "hello.txt", unstaged: true }] });
+    const stage = await callGit(`${endpoint}/stage`, { token, method: "POST", body: { paths: ["hello.txt"] } });
+    expect(stage.status).toBe(200);
+    expect(stage.body).toMatchObject({ hasGit: true, changes: [{ path: "hello.txt", staged: true }] });
+    expect(execSpy).toHaveBeenCalledWith(hostId, "/srv/plain", ["add", "-A", "--", "hello.txt"], undefined);
   });
 });

@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ProcessSpawnSpec, ProcessTransport, SpawnedTransportProcess } from "@haoagent/runtime";
-import { isWslMountPath, validRemoteCwd } from "@haoagent/shared";
+import { CodedError, isWslMountPath, validRemoteCwd } from "@haoagent/shared";
 import {
   buildRemoteProbeScript,
   parseRemoteProbeOutput,
@@ -381,7 +381,7 @@ export async function execWslGit(
   if (res.exitCode === 0) return res.stdout;
   const errText = res.stderr.trim();
   if (errText.includes("not a git repository")) {
-    throw new SshError("config", "Target WSL directory is not a Git repository", "wsl.operationFailed");
+    throw new CodedError("remote.notGitRepository");
   }
   throw new SshError("channel", errText.slice(0, 500) || `WSL Git command failed (exit ${res.exitCode})`, "wsl.operationFailed");
 }

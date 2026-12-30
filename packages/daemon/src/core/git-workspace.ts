@@ -25,7 +25,7 @@ async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, tim
     const diffOptions = args[0] === "diff" ? ["-c", "diff.autoRefreshIndex=false"] : [];
     const { stdout } = await run("git", ["--no-optional-locks", ...pathspec, "-c", "core.fsmonitor=false", ...diffOptions, ...args], {
       cwd, windowsHide: true, maxBuffer, timeout: timeoutMs ?? defaultTimeout,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" },
     });
     return stdout;
   } catch (error) {

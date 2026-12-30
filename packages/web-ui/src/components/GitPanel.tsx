@@ -82,14 +82,16 @@ export function useGitWorkspace(
     error?: string;
   }>();
   const [revision, refresh] = React.useReducer((n) => n + 1, 0);
-  const lastFocusLoadRef = useRef(0);
-
   useEffect(() => {
-    if (!channelId || !enabled) return;
+    if (!channelId || !enabled) {
+      setResult(undefined);
+      return;
+    }
     let request = 0;
     let disposed = false;
+    let lastLoad = 0;
     const load = () => {
-      if (disposed) return;
+      lastLoad = Date.now();
       const token = ++request;
       api
         .gitWorkspace("channels", channelId)
@@ -101,7 +103,7 @@ export function useGitWorkspace(
         .catch((e) => {
           if (disposed || token !== request) return;
           // Remote Git is desktop-only: non-authorized windows fail closed silently.
-          if (e instanceof ApiError && e.status === 403) {
+          if (e instanceof ApiError && e.code === "server.remoteGitDesktopOnly") {
             setResult({ id: channelId, directory });
           } else {
             setResult({ id: channelId, directory, error: e.message });
@@ -110,29 +112,25 @@ export function useGitWorkspace(
     };
     load();
     const onFocus = () => {
-      const now = Date.now();
-      if (now - lastFocusLoadRef.current < 1000) return;
-      lastFocusLoadRef.current = now;
-      load();
+      if (Date.now() - lastLoad >= 1000) load();
     };
     window.addEventListener("focus", onFocus);
     return () => {
       disposed = true;
-      request++;
       window.removeEventListener("focus", onFocus);
     };
   }, [channelId, directory, trigger, revision, enabled]);
 
   const applyGit = useCallback(
     (git: GitWorkspace) => {
-      if (!channelId) return;
+      if (!channelId || !enabled) return;
       setResult({ id: channelId, directory, git });
     },
-    [channelId, directory]
+    [channelId, directory, enabled]
   );
 
   const current =
-    result?.id === channelId && result?.directory === directory ? result : undefined;
+    enabled && result?.id === channelId && result?.directory === directory ? result : undefined;
   const marks = useMemo(() => {
     const map = new Map<string, GitChange>();
     for (const change of current?.git?.changes || []) {

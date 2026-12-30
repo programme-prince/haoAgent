@@ -48,10 +48,7 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
     let live = true;
     setGit(undefined);
     setGitError("");
-    api.gitWorkspace("projects", project.id).then(
-      data => { if (live) setGit(data); },
-      e => { if (live) setGitError(e.message); }
-    );
+    api.gitWorkspace("projects", project.id).then(data => { if (live) setGit(data); }, e => { if (live) setGitError(e.message); });
     return () => { live = false; };
   }, [project.id]);
   const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, busy);
@@ -169,12 +166,9 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
           </div>
         </div>
         {!project.hostId && <ProjectActionEditor actions={prefs.actions ?? []} onChange={actions => update({ actions })} />}
-        {!git && !gitError ? (
-          <div className="project-location project-path"><IconFolder />{t("settings.readingRepo")}</div>
-        ) : null}
-        {git && git.hasGit === false ? (
+        {git?.hasGit === false && git.directory && (
           <div className="project-location project-path"><IconFolder />{t("settings.notGitRepository")}</div>
-        ) : null}
+        )}
         {git && git.hasGit !== false ? <details className="project-trees">
           <summary><IconGitFork /><span>{t("settings.repoAndWorktrees")}</span><small className="project-text">{t("settings.worktreeCount", { branch: git.branch, count: git.registeredWorktrees?.length ?? git.worktrees.length })}</small><IconChevronRight size={13} /></summary>
           {git.registeredWorktrees?.map(tree => <div key={tree.path} className="project-location project-worktree">
@@ -217,7 +211,7 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
             </div>
           )}
           {worktreeError && <div role="alert" className="project-error">{worktreeError}</div>}
-        </details> : !git && gitError ? <div className="project-location project-path"><IconFolder />{gitError}</div> : null}
+        </details> : !git ? <div className="project-location project-path"><IconFolder />{gitError || t("settings.readingRepo")}</div> : null}
         <label className="project-visibility">{t("settings.showInSidebar")}<input type="checkbox" role="switch" checked={!prefs.hidden} onChange={e => update({ hidden: !e.target.checked })} /></label>
         {error && <div role="alert" className="project-error">{error}</div>}
       </div>

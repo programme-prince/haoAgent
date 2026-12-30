@@ -139,7 +139,7 @@ describe("M3 remote file actions and M4 safe execGit", () => {
     expect(() => quotePosixArg("bad\0arg")).toThrow(/空字符/);
 
     const cmd = buildRemoteGitCommand("/srv/my repo", ["commit", "-m", "fix: 'quote' & $(echo no)"]);
-    expect(cmd).toContain("GIT_TERMINAL_PROMPT=0 git ");
+    expect(cmd).toContain("LC_ALL=C GIT_TERMINAL_PROMPT=0 git ");
     expect(cmd).toContain("'-C' '/srv/my repo'");
     expect(cmd).toContain("'fix: '\\''quote'\\'' & $(echo no)'");
 
@@ -318,7 +318,7 @@ describe("M3 remote file actions and M4 safe execGit", () => {
     // Read-only status fails closed with 200 hasGit:false; diffs and writes remain desktop-only (403).
     const statusRes = await fetch(`${daemon.baseUrl}/api/v1/projects/rp3/git`);
     expect(statusRes.status).toBe(200);
-    expect(await statusRes.json()).toMatchObject({ hasGit: false });
+    expect(await statusRes.json()).toMatchObject({ hasGit: false, directory: "" });
     expect((await fetch(`${daemon.baseUrl}/api/v1/projects/rp3/git/diff`)).status).toBe(403);
     expect(
       (

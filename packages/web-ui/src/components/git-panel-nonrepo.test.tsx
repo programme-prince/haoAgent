@@ -126,6 +126,7 @@ describe("non-Git repository Git UI", () => {
 
   afterEach(() => {
     hookState.reset();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -146,13 +147,14 @@ describe("non-Git repository Git UI", () => {
     expect(html).toContain(i18n.t("changesPane.notGitRepository", { ns: "git" }));
   });
 
-  it("stores hasGit:false result without error and debounces focus refreshes", async () => {
-    const spy = vi.spyOn(api, "gitWorkspace").mockResolvedValue(nonRepoWorkspace("/plain"));
+  it("throttles focus refreshes and picks up a repository created after mount", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const repo = { ...nonRepoWorkspace("/plain"), hasGit: true, branch: "main" };
+    const spy = vi.spyOn(api, "gitWorkspace").mockResolvedValueOnce(nonRepoWorkspace("/plain")).mockResolvedValue(repo);
     const view = () => {
       hookState.begin();
       return useGitWorkspace("ch_1", "/plain", "");
     };
-    hookState.begin();
     view();
     await hookState.flush();
 
@@ -160,13 +162,14 @@ describe("non-Git repository Git UI", () => {
     expect(view().git?.hasGit).toBe(false);
     expect(view().error).toBeUndefined();
 
-    // Rapid focus storms within 1s coalesce to at most one refresh after mount.
     for (const cb of [...focusHandlers]) cb();
+    expect(spy).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + 1000);
     for (const cb of [...focusHandlers]) cb();
     for (const cb of [...focusHandlers]) cb();
     await hookState.flush();
-    expect(spy.mock.calls.length).toBe(2);
-    expect(view().git?.hasGit).toBe(false);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(view().git).toEqual(repo);
     expect(view().error).toBeUndefined();
   });
 
@@ -176,7 +179,6 @@ describe("non-Git repository Git UI", () => {
       hookState.begin();
       return useGitWorkspace("ch_remote", "/srv", "", enabled);
     };
-    hookState.begin();
     view(true);
     await hookState.flush();
     expect(spy).toHaveBeenCalledTimes(1);
@@ -188,5 +190,26 @@ describe("non-Git repository Git UI", () => {
     await hookState.flush();
     expect(spy).toHaveBeenCalledTimes(1);
     expect(focusHandlers).toHaveLength(0);
+  });
+
+  it("loads a connected remote group's status and clears it on disconnect", async () => {
+    const repo = { ...nonRepoWorkspace("/srv/repo"), hasGit: true, branch: "main" };
+    const spy = vi.spyOn(api, "gitWorkspace").mockResolvedValue(repo);
+    const view = (connected: boolean) => {
+      hookState.begin();
+      return useGitWorkspace("remote-group", repo.directory, "", connected);
+    };
+    view(false);
+    await hookState.flush();
+    expect(spy).not.toHaveBeenCalled();
+    view(true);
+    await hookState.flush();
+    expect(spy).toHaveBeenCalledExactlyOnceWith("channels", "remote-group");
+    expect(view(true).git).toEqual(repo);
+    expect(view(false).git).toBeUndefined();
+    await hookState.flush();
+    expect(view(true).git).toBeUndefined();
+    await hookState.flush();
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 });

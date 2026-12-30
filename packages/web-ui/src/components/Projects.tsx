@@ -838,10 +838,12 @@ export function WorkspaceDialog(props: {
     let live = true;
     setGit(undefined);
     setGitError("");
-    api.gitWorkspace(scope, id).then(g => { if (live) setGit(g); }).catch(e => {
+    api.gitWorkspace(scope, id).then(workspace => {
       if (!live) return;
-      // Remote Git status fails closed for non-desktop callers without surfacing an error banner.
-      if (e && typeof e === "object" && "status" in e && (e as { status?: number }).status === 403) return;
+      setGit(workspace);
+      if (workspace.hasGit === false) setMode("current");
+    }).catch(e => {
+      if (!live) return;
       setGitError(e.message); setMode("current");
     });
     return () => { live = false; };
@@ -1284,12 +1286,12 @@ export function WorkspaceDialog(props: {
               onChange={value => { setMode(value); setError(""); }} />}
             {existing && <div className="project-location">{mode}</div>}
           </div>
-          {mode === "new" && git && <div className="field"><label htmlFor="project-branch">{t("workspace.newBranchLabel", { branch: git.branch })}</label>
+          {mode === "new" && git && git.hasGit !== false && <div className="field"><label htmlFor="project-branch">{t("workspace.newBranchLabel", { branch: git.branch })}</label>
             <input id="project-branch" autoFocus maxLength={160} value={branch} required placeholder="feature/…" onChange={e => setBranch(e.target.value)} />
             {normalizedBranch && normalizedBranch !== branch.trim() && (
               <div className="project-location">{t("workspace.branchNormalizedPreview", { branch: normalizedBranch })}</div>
             )}</div>}
-          {mode === "new" && git && !isRemoteProject && !!actions.length && <div className="field">
+          {mode === "new" && git && git.hasGit !== false && !isRemoteProject && !!actions.length && <div className="field">
             <label htmlFor="project-initialization">{t("workspace.initBeforeStartLabel")}</label>
             <FormSelect
               id="project-initialization"
@@ -1305,7 +1307,7 @@ export function WorkspaceDialog(props: {
             />
             {selectedAction && <div className="project-location">{selectedAction.command}<div>{t("workspace.initConfirmHint")}</div></div>}
           </div>}
-          {git?.hasGit === false && <div className="project-location">{t("settings.notGitRepository")}</div>}
+          {git?.hasGit === false && git.directory && <div className="project-location">{t("settings.notGitRepository")}</div>}
           {gitError && <div className="project-location">{gitError}</div>}
           {isRemoteProject && project && props.onOpenRemoteTerminal && (
             <div className="field">
