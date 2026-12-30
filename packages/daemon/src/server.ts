@@ -981,6 +981,11 @@ function isRegularScaffoldFile(file: string): boolean {
   return stat.isFile() && stat.nlink === 1;
 }
 
+function isGroupScaffoldTarget(channelId: string, dataDir: string, fullPath: string): boolean {
+  const groupDir = fs.realpathSync.native(getGroupDir(channelId, dataDir));
+  return Boolean(groupScaffoldFileName(path.relative(groupDir, fs.realpathSync.native(fullPath))));
+}
+
 function resolveSafeGroupPath(root: string, relPath: string): string | null {
   if (relPath.includes("\0") || (process.platform === "win32" &&
       relPath.replace(/\\/g, "/").split("/").some(part => part.includes(":") || /^[. ]+$/.test(part)))) {
@@ -5015,7 +5020,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             }
             const target = fs.lstatSync(fullPath);
             readonly ||= target.isSymbolicLink() || target.nlink !== 1 ||
-              !groupFileParentIsContained(browseDir, fullPath);
+              !groupFileParentIsContained(browseDir, fullPath) || isGroupScaffoldTarget(channelId, dataDir, fullPath);
           }
           if (workspaceFile) {
             const relative = path.relative(fs.realpathSync(browseDir), fs.realpathSync(fullPath));
@@ -5118,9 +5123,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (!groupFileParentIsContained(browseDir, fullPath) || (target && (!target.isFile() || target.nlink !== 1))) {
             return sendError(res, req, 403, "server.filePreviewOnly", undefined, resolveRequestLocale(req));
           }
-          if (target && groupScaffoldFileName(path.relative(
-            fs.realpathSync(getGroupDir(channelId, dataDir)), fs.realpathSync.native(fullPath)
-          ))) {
+          if (target && isGroupScaffoldTarget(channelId, dataDir, fullPath)) {
             return sendError(res, req, 400, "server.managedFileReadOnly", { path: normRel }, resolveRequestLocale(req));
           }
           fs.mkdirSync(path.dirname(fullPath), { recursive: true });

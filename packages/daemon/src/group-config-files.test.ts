@@ -245,4 +245,29 @@ describe("group config files with custom workspace binding", () => {
     expect((await fetch(`${channel}/file?path=group.json`)).status).toBe(403);
     expect(fs.existsSync(path.join(outside, "group.json"))).toBe(false);
   });
+
+  it("protects scaffold files when the custom workspace contains the group directory", async () => {
+    const { group, groupDir } = await createGroupWithCustomWorkspace("ancestor", true);
+    daemon.collabEngine.updateChannel(group.id, { workspaceRoot: tmpDir });
+    const channel = `${daemon.baseUrl}/api/v1/channels/${group.id}`;
+    const groupRel = path.relative(tmpDir, groupDir).split(path.sep).join("/");
+    const file = `${channel}/file?path=${encodeURIComponent(groupRel + "/group.json")}`;
+    const get = await fetch(file);
+    expect(get.status).toBe(200);
+    expect(await get.json()).toMatchObject({ readonly: true });
+    const put = await fetch(file, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "unexpected" }),
+    });
+    expect(put.status).toBe(400);
+    expect(await put.json()).toMatchObject({ code: "server.managedFileReadOnly" });
+    const action = await fetch(`${channel}/file-action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete", path: groupRel }),
+    });
+    expect(action.status).toBe(403);
+    expect(await action.json()).toMatchObject({ code: "core.fileManagedByApp" });
+  });
 });
