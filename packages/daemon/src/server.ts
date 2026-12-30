@@ -189,6 +189,7 @@ import {
 } from "./core/composer-assist.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { GitHubPulls } from "./core/github-pulls.js";
+import { createGitHostService, type GitHostService } from "./core/git-hosts.js";
 import { NeedsYouHub } from "./core/needs-you-hub.js";
 import { PrCiWatcher } from "./core/pr-ci-watcher.js";
 import { BoardEngine } from "./core/board-engine.js";
@@ -398,6 +399,7 @@ export interface DaemonServerOptions {
   startAutomationScheduler?: boolean;
   warmupRuntimes?: boolean;
   githubReader?: GitHubReader;
+  gitHostService?: GitHostService;
 }
 
 export interface DaemonInstance {
@@ -437,6 +439,7 @@ export interface DaemonInstance {
   readonly settingsStore: SettingsStore;
   readonly notificationService: NotificationService;
   readonly externalUsage: ExternalUsageService;
+  readonly gitHosts: GitHostService;
   close(): Promise<void>;
 }
 
@@ -1326,7 +1329,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   }
   collabEngine.conversationSearch.startBackgroundBackfill();
   externalUsage.warmInBackground();
+  const isAllowedGitOrigin = (originHeader?: string): boolean => {
+    if (!originHeader || originHeader === "null" || originHeader === getPreviewOrigin()) return true;
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader);
+  };
   const githubReader = options.githubReader ?? readGitHub;
+  const gitHosts = options.gitHostService ?? createGitHostService();
   const pulls = new GitHubPulls(db, githubReader, notificationService);
   const needsYouHub = new NeedsYouHub(db, approvalHub);
   const initialSettings = settingsStore.getSettings();
@@ -4217,14 +4225,76 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/git/identity" && req.method === "GET") {
         // Git identity is sensitive: reject cross-origin readers (any website
         // can hit this localhost endpoint via sendJson's permissive CORS).
-        const originHeader = req.headers.origin;
-        if (originHeader && originHeader !== "null" && originHeader !== getPreviewOrigin() &&
-            !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader)) {
+        if (!isAllowedGitOrigin(req.headers.origin)) {
           return sendError(res, req, 403, "server.gitIdentityDesktopOnly", undefined, resolveRequestLocale(req));
         }
         const cwdParam = url.searchParams.get("cwd") || undefined;
         const identity = await getGitUserIdentity(cwdParam);
         return sendJson(res, 200, identity);
+      }
+
+      if (pathname.startsWith("/api/v1/git-hosts/")) {
+        if (!isAllowedGitOrigin(req.headers.origin)) {
+          return sendError(res, req, 403, "server.gitHostsDesktopOnly", undefined, resolveRequestLocale(req));
+        }
+        if (pathname === "/api/v1/git-hosts/status" && req.method === "GET") {
+          const github = await gitHosts.detectGitHubStatus();
+          return sendJson(res, 200, { hosts: [github] });
+        }
+        if (pathname === "/api/v1/git-hosts/refresh" && req.method === "POST") {
+          const github = await gitHosts.detectGitHubStatus({ refresh: true });
+          return sendJson(res, 200, { hosts: [github] });
+        }
+        if (pathname === "/api/v1/git-hosts/github/login" && req.method === "POST") {
+          if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+            return sendError(res, req, 415, "server.jsonRequestRequired", undefined, resolveRequestLocale(req));
+          }
+          const body = (await readJsonBody(req)) as { mode?: unknown } | null;
+          const mode = body?.mode;
+          if (mode !== "login" && mode !== "refresh-scopes") {
+            return sendError(res, req, 400, "server.gitHostInvalidLoginMode", undefined, resolveRequestLocale(req));
+          }
+          if (gitHosts.isLoginInProgress()) {
+            return sendError(res, req, 409, "server.gitHostLoginInProgress", undefined, resolveRequestLocale(req));
+          }
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Haoagent-Review, X-HaoAgent-Locale",
+          });
+          res.flushHeaders?.();
+          const onClose = () => {
+            if (!res.writableEnded) {
+              gitHosts.cancelLogin();
+            }
+          };
+          res.once("close", onClose);
+          try {
+            await gitHosts.startGitHubLogin(mode, (event) => {
+              if (!res.writableEnded && !res.destroyed) {
+                res.write(`data: ${JSON.stringify(event)}\n\n`);
+              }
+            });
+          } catch (err) {
+            if (!res.writableEnded && !res.destroyed) {
+              const message = err instanceof Error ? err.message : formatMessage("server.unknownErrorType", resolveRequestLocale(req));
+              res.write(`data: ${JSON.stringify({ type: "error", message })}\n\n`);
+            }
+          } finally {
+            res.off("close", onClose);
+            if (!res.writableEnded && !res.destroyed) {
+              res.end();
+            }
+          }
+          return;
+        }
+        if (pathname === "/api/v1/git-hosts/github/login/cancel" && req.method === "POST") {
+          const cancelled = gitHosts.cancelLogin();
+          return sendJson(res, 200, { ok: true, cancelled });
+        }
       }
 
       const fileActionMatch = pathname.match(/^\/api\/v1\/(bots|channels)\/([^/]+)\/file-action$/);
@@ -6573,8 +6643,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore,
     notificationService,
     externalUsage,
+    gitHosts,
     async close() {
       daemonClosing = true;
+      gitHosts.dispose();
       aiAccountWatcher?.close();
       externalUsage.close();
       imGatewaysClosing = true;

@@ -127,3 +127,42 @@ export interface GitHubPullView {
 }
 
 export type GitHubFailure = "login" | "forbidden" | "offline" | "rate" | "invalid" | "unknown";
+
+export type GitHostProvider = "github"; // reserved for future providers such as "gitee"
+export type GitHostState =
+  | "not_installed"
+  | "logged_out"
+  | "connected"
+  | "missing_scopes"
+  | "offline"
+  | "rate"
+  | "unknown";
+
+export interface GitHostAccount {
+  host: string;        // e.g. "github.com"
+  login: string;
+  active: boolean;
+  scopes: string[];    // [] when unavailable (e.g. fine-grained PAT or GH_TOKEN)
+  tokenSource?: string; // "keyring" | "GH_TOKEN" | "oauth_token" etc.
+}
+
+export interface GitHostStatus {
+  provider: GitHostProvider;
+  state: GitHostState;
+  cliVersion?: string;
+  accounts: GitHostAccount[];
+  missingScopes: string[]; // required scopes only
+  checkedAt: string;       // ISO timestamp
+  message?: string;        // sanitized error summary (no tokens)
+}
+
+export interface GitHostsStatusResponse {
+  hosts: GitHostStatus[];
+}
+
+export type GitHostLoginMode = "login" | "refresh-scopes";
+
+export type GitHostLoginEvent =
+  | { type: "code"; code: string; url: string }
+  | { type: "done"; status: GitHostStatus }
+  | { type: "error"; message: string };

@@ -23628,6 +23628,193 @@ textarea.input {
   color: var(--color-error);
 }
 
+.settings-mini-pill.is-ok {
+  background: var(--color-success-soft, var(--color-accent-soft));
+  color: var(--color-success);
+}
+
+.git-host-card-head {
+  margin-bottom: var(--space-sm);
+}
+
+.git-host-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.git-host-info {
+  min-width: min(100%, 240px);
+}
+
+.git-host-provider-label {
+  color: var(--color-primary);
+}
+
+.git-host-status-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.git-host-status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.git-host-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+  background: var(--color-muted);
+}
+
+.git-host-dot.is-ok {
+  background: var(--color-success);
+}
+
+.git-host-dot.is-muted {
+  background: var(--color-muted);
+}
+
+.git-host-dot.is-warn {
+  background: var(--color-warning);
+}
+
+.git-host-scopes-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.git-host-scopes-label {
+  font-size: 11.5px;
+  color: var(--color-muted);
+}
+
+.git-host-scopes-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.git-host-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.git-host-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.git-host-prompt-wrap {
+  margin-top: var(--space-md);
+}
+
+.git-host-prompt-wrap .user-question-form {
+  margin-bottom: 0;
+}
+
+.git-host-install-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.git-host-cmd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.git-host-cmd-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.git-host-cmd-code {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-chrome);
+  color: var(--color-primary);
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-code-sm-size);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.git-host-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.git-host-device-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.git-host-device-code {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-strong, var(--color-border));
+  background: var(--color-surface-chrome);
+  color: var(--color-primary);
+  font-family: var(--font-code-sm-family);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  user-select: all;
+}
+
+.git-host-warn-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--color-warning);
+}
+
+.git-host-inline-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--color-accent);
+  font-size: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.git-host-inline-link:hover {
+  color: var(--color-primary);
+}
+
 .settings-collapse-trigger {
   width: 100%;
   border: none;
