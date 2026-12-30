@@ -11,6 +11,7 @@ export * from "./types/side-chat.js";
 export * from "./types/checkpoint.js";
 export * from "./types/memory.js";
 export * from "./types/item.js";
+export * from "./types/code-host.js";
 export * from "./types/github.js";
 export * from "./types/offer.js";
 export * from "./types/automation.js";

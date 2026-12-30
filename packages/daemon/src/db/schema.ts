@@ -428,6 +428,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 CREATE TABLE IF NOT EXISTS github_pulls (
     channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL DEFAULT 'github',
     url TEXT NOT NULL,
     account TEXT NOT NULL,
     watching INTEGER NOT NULL DEFAULT 0,
@@ -555,6 +556,9 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   if (!db.prepare("PRAGMA table_info(work_items)").all().some(column => column.name === "github_issue_url")) {
     db.exec("ALTER TABLE work_items ADD COLUMN github_issue_url TEXT");
+  }
+  if (!db.prepare("PRAGMA table_info(github_pulls)").all().some(column => column.name === "provider")) {
+    db.exec("ALTER TABLE github_pulls ADD COLUMN provider TEXT NOT NULL DEFAULT 'github'");
   }
   if (!db.prepare("PRAGMA table_info(external_agent_session_links)").all().some(column => column.name === "cutoff_message_count")) {
     db.exec("ALTER TABLE external_agent_session_links ADD COLUMN cutoff_message_count INTEGER");

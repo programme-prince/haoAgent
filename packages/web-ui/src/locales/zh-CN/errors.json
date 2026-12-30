@@ -1,5 +1,28 @@
 {
   "FEISHU_ACCOUNT_IN_USE": "该飞书应用仍被 {{count}} 条频道映射引用，请先删除对应映射后再删除应用。",
+  "codeHost": {
+    "invalidRepo": "无效的 GitHub 仓库标识",
+    "invalidPullUrl": "请输入完整的 GitHub PR 链接",
+    "invalidIssueUrl": "请输入完整的 GitHub Issue 链接",
+    "invalidUrl": "请输入完整的 PR 或 Issue 链接",
+    "invalidJobId": "无效的 Job ID",
+    "invalidRunId": "无效的 Run ID",
+    "missingCheckId": "缺少检查任务 ID",
+    "invalidPullNumber": "无效的 PR 编号",
+    "invalidIssueNumber": "无效的 Issue 编号",
+    "emptyComment": "评论内容不能为空",
+    "rateLimited": "GitHub 已限流，请稍后刷新",
+    "loginRequired": "请确认已安装 GitHub CLI 并登录 github.com",
+    "forbidden": "无法读取，资源不存在或当前账号无权限",
+    "offline": "无法连接 GitHub，请检查网络后重试",
+    "readFailed": "GitHub 读取失败，请稍后重试",
+    "genericReadFailed": "读取失败，请重试",
+    "linkStateChanged": "关联状态已变化，请刷新后再试",
+    "accountSwitched": "GitHub 账号已切换，关注已暂停。请切回原账号或解除后重新关联",
+    "ciFailureTitle": "PR #{{number}} CI 失败（已自动修复 {{attempts}}/{{maxRetries}} 次）",
+    "ciFixPromptHeader": "[PR CI 自动修复 {{attempt}}/{{maxRetries}}]",
+    "ciFixPromptBody": "以下 CI Check 已全部结束且失败，请排查原因、修复代码并运行相关验证后提交更新："
+  },
   "imDispatch": {
     "started": "已派发给 {{bot}} · {{title}}",
     "result": "{{status}} · {{bot}} · {{title}}",

@@ -1,7 +1,9 @@
-import type {
-  GitHubIssueDetail,
-  GitHubIssueSummary,
-  GitHubIssuesListResponse,
+import {
+  formatMessage,
+  type GitHubIssueDetail,
+  type GitHubIssueSummary,
+  type GitHubIssuesListResponse,
+  type ResolvedUiLocale,
 } from "@haoagent/shared";
 import { assertValidGitHubRepo, GitHubError, readFailure, runGh } from "./github-read.js";
 
@@ -97,11 +99,12 @@ export async function listGitHubIssues(
 
 export async function getGitHubIssueDetail(
   repoRaw: string,
-  issueNumber: number
+  issueNumber: number,
+  locale: ResolvedUiLocale = "zh-CN"
 ): Promise<GitHubIssueDetail> {
-  const repo = assertValidGitHubRepo(repoRaw);
+  const repo = assertValidGitHubRepo(repoRaw, locale);
   if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-    throw new GitHubError("invalid", "无效的 Issue 编号");
+    throw new GitHubError("invalid", formatMessage("codeHost.invalidIssueNumber", locale), "codeHost.invalidIssueNumber");
   }
   const [owner, name] = repo.split("/");
   const graphql = `query($owner:String!,$name:String!,$number:Int!){
