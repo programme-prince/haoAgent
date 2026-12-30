@@ -315,6 +315,8 @@ export function Inspector(props: {
   ) => Promise<FileTreeBatchResult>;
   onChannelDeleted: (channelId: string) => void;
   onBotDeleted: (botId: string) => void;
+  onDismissHint?: (hintId: string) => void;
+  onFeatureExplored?: () => void;
   onToast: (msg: string) => void;
 }) {
   const { t } = useTranslation("inspector");
@@ -1655,6 +1657,9 @@ export function Inspector(props: {
             }
             onSelectBot={setInspectedBotId}
             channelId={props.activeChannel?.id ?? null}
+            dismissedHints={props.systemInfo?.settings.onboarding?.dismissedHints}
+            onDismissHint={props.onDismissHint}
+            onFeatureExplored={props.onFeatureExplored}
             onReload={loadMemory}
             onToast={props.onToast}
           />
@@ -1701,6 +1706,9 @@ export function Inspector(props: {
             onOpenChanges={(opts) => props.onOpenGitChanges?.(gitChannel, opts)}
             onToast={props.onToast}
             onPrAlertChange={setPrAlertCount}
+            dismissedHints={props.systemInfo?.settings.onboarding?.dismissedHints}
+            onDismissHint={props.onDismissHint}
+            onFeatureExplored={props.onFeatureExplored}
           />
         ) : effectiveTab === "overview" ? (
           /* ── Tab 1: 主页 (Home) ── */

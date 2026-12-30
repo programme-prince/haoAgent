@@ -6,13 +6,13 @@ import { buildCommands, commandLabels, findCommands, isPaletteKey, shortcutError
   type Catalog, type Command, type Scope } from "../command-palette.js";
 import { matchShortcutEvent } from "../shortcuts/registry.js";
 import { executeProjectAction } from "../project-actions.js";
-import { IconArrowLeft, IconChat, IconCheckSquare, IconClose, IconFolder, IconSearch, IconSettings, IconTerminal } from "../icons.js";
+import { IconArrowLeft, IconChat, IconCheckSquare, IconClose, IconFolder, IconSearch, IconSettings, IconSparkles, IconTerminal } from "../icons.js";
 import { SETTINGS_TABS, type SettingsTab } from "./SettingsPage.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./command-palette.css";
 
 const symbols = { session: IconChat, project: IconFolder, action: IconTerminal,
-  run: IconTerminal, new: IconFolder, item: IconCheckSquare, settings: IconSettings };
+  run: IconTerminal, new: IconFolder, item: IconCheckSquare, settings: IconSettings, onboarding: IconSparkles };
 
 export function useCommandPalette(customChord?: string | null) {
   const [shortcut, setShortcut] = useState(() => {
@@ -62,6 +62,7 @@ type Props = Catalog & {
   onOpen: (id: string) => void;
   onNew: (project: ProjectRecord) => void;
   onSettings: (id: SettingsTab) => void;
+  onOnboarding?: () => void;
   onItem: (item: WorkItemRecord) => void;
   onSearch: (query: string) => void;
   toast: (message: string) => void;
@@ -119,6 +120,7 @@ export function CommandPalette(props: Props) {
     palette.close(false);
     if (dest.kind === "session") return props.onOpen(dest.id);
     if (dest.kind === "settings") return props.onSettings(dest.id);
+    if (dest.kind === "onboarding") return props.onOnboarding?.();
     if (dest.kind === "item") {
       const item = items.find(i => i.id === dest.id);
       if (item) props.onItem(item);

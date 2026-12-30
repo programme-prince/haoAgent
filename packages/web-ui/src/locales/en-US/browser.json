@@ -43,7 +43,11 @@
     "dismissImportTitle": "Don't show again (still available from the top-right menu)",
     "dismissImportAriaLabel": "Dismiss import hint",
     "topSites": "Top sites",
-    "quickLinks": "Quick links"
+    "quickLinks": "Quick links",
+    "introHintTitle": "Let Bots browse for you",
+    "introHintDesc": "Bots can read and interact with pages here—and hand control back to you at logins or CAPTCHAs.",
+    "introHintAction": "Try in chat",
+    "introHintPrompt": "Use the built-in browser to open a technical documentation homepage and summarize 3 key points. If you hit a login or CAPTCHA, hand control back to me."
   },
   "pip": {
     "resizeTitle": "Drag to resize",

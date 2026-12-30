@@ -32,6 +32,7 @@
       "minimize": "Minimize",
       "toggleMaximize": "Maximize / Restore",
       "closeWindow": "Close Window",
+      "onboarding": "Quick start & multi-Bot demo",
       "about": "About haoAgent"
     }
   }

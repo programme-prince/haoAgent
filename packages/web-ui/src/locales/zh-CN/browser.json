@@ -43,7 +43,11 @@
     "dismissImportTitle": "不再提示（仍可从右上角菜单打开）",
     "dismissImportAriaLabel": "关闭导入提示",
     "topSites": "常用网站",
-    "quickLinks": "快捷入口"
+    "quickLinks": "快捷入口",
+    "introHintTitle": "让 Bot 帮你查网页",
+    "introHintDesc": "这里打开的网页可由 Bot 直接阅读和交互；遇到登录墙或验证码会自动弹卡片交给你接管。",
+    "introHintAction": "在聊天里试试",
+    "introHintPrompt": "请用内置浏览器帮我打开一个技术文档主页并提炼 3 条核心要点；如果遇到登录或验证提示，请交给我人工接管。"
   },
   "pip": {
     "resizeTitle": "拖动调整大小",

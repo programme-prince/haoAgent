@@ -309,5 +309,21 @@
     "stay": "留在当前页等待安装完成",
     "bgClose": "后台继续安装并关闭引导",
     "confirmBtn": "确认"
+  },
+  "contextualHint": {
+    "dismiss": "不再提示"
+  },
+  "checklist": {
+    "ariaLabel": "新手探索清单",
+    "title": "新手探索清单",
+    "progress": "{{done}} / {{total}}",
+    "dismiss": "收起并永久关闭清单",
+    "completedTitle": "已完成全部探索",
+    "completedDesc": "你已熟悉团队协作核心流程，清单即将自动收起，也可以随时在右上角关闭。",
+    "items": {
+      "teamCreated": "组建首个团队或 Bot",
+      "firstDispatchSeen": "在群聊看一次真实的派活胶囊",
+      "exploredFeature": "探索进阶功能（浏览器 / Git / 记忆）"
+    }
   }
 }

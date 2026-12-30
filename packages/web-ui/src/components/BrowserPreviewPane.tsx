@@ -150,6 +150,9 @@ export const BrowserPreviewPane = forwardRef<
     onOpenSource?: () => void;
     recordingChannelId?: string;
     onSendToChat?: (payload: BrowserChatCapturePayload) => void;
+    dismissedHints?: readonly string[];
+    onDismissHint?: (hintId: string) => void;
+    onTryBotBrowse?: (prompt: string) => void;
     onToast: (msg: string) => void;
     // Module B/D/E hardening UI props
     proxyBadgeLabel?: string;
@@ -1826,6 +1829,9 @@ export const BrowserPreviewPane = forwardRef<
             profileLabel={t(PROFILE_LABEL_KEYS[profile.id])}
             canImport={Boolean(props.onOpenImport)}
             suggestImportOnLogin={props.suggestImportOnLogin}
+            dismissedHints={props.dismissedHints}
+            onDismissHint={props.onDismissHint}
+            onTryBotBrowse={props.onTryBotBrowse}
             onNavigate={navigateTo}
             onOpenImport={props.onOpenImport ? () => props.onOpenImport?.(activePartition) : undefined}
           />

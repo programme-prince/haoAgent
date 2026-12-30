@@ -5,6 +5,7 @@ import { api } from "../api.js";
 import { IconCheckSquare, IconGithub, IconPlus } from "../icons.js";
 import { CodeHostIssueForm } from "./CodeHostIssueForm.js";
 import "./work-items.css";
+import "./contextual-hint.css";
 
 const STATUS_LABEL_KEYS = {
   in_progress: "workItems.status.in_progress",
@@ -243,10 +244,38 @@ export function WorkItemsPanel(props: {
           <div className="wi-empty-title">{t("workItems.empty.title")}</div>
           <p className="wi-empty-desc">{t("workItems.empty.desc")}</p>
           {props.activeChannel && (
-            <button type="button" className="btn sm primary" onClick={() => setShowCreate(true)}>
-              <IconPlus size={12} />
-              {t("workItems.create.submit")}
-            </button>
+            <>
+              <button type="button" className="btn sm primary" onClick={() => setShowCreate(true)}>
+                <IconPlus size={12} />
+                {t("workItems.create.submit")}
+              </button>
+              <div className="wi-starter-chips">
+                <button
+                  type="button"
+                  className="wi-starter-chip"
+                  onClick={() => {
+                    setTitle(t("workItems.starterTemplates.prefillBug.title"));
+                    setDoneMeans(t("workItems.starterTemplates.prefillBug.doneMeans"));
+                    setShowCreate(true);
+                  }}
+                >
+                  <IconPlus size={11} />
+                  {t("workItems.starterTemplates.prefillBug.chip")}
+                </button>
+                <button
+                  type="button"
+                  className="wi-starter-chip"
+                  onClick={() => {
+                    setTitle(t("workItems.starterTemplates.prefillDoc.title"));
+                    setDoneMeans(t("workItems.starterTemplates.prefillDoc.doneMeans"));
+                    setShowCreate(true);
+                  }}
+                >
+                  <IconPlus size={11} />
+                  {t("workItems.starterTemplates.prefillDoc.chip")}
+                </button>
+              </div>
+            </>
           )}
         </div>
       ) : (

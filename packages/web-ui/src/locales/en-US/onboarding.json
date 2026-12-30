@@ -309,5 +309,21 @@
     "stay": "Stay and wait for install",
     "bgClose": "Keep installing in background & close",
     "confirmBtn": "Confirm"
+  },
+  "contextualHint": {
+    "dismiss": "Don't show again"
+  },
+  "checklist": {
+    "ariaLabel": "Starter checklist",
+    "title": "Starter checklist",
+    "progress": "{{done}} / {{total}}",
+    "dismiss": "Dismiss checklist permanently",
+    "completedTitle": "All starter steps complete",
+    "completedDesc": "You've got the hang of team collaboration. This card will collapse automatically, or close it anytime.",
+    "items": {
+      "teamCreated": "Create your first team or Bot",
+      "firstDispatchSeen": "See a real dispatch capsule in chat",
+      "exploredFeature": "Try a power feature (Browser / Git / Memory)"
+    }
   }
 }

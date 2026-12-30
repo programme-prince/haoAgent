@@ -1,4 +1,6 @@
 import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
+import { ContextualHintBanner } from "./ContextualHintBanner.js";
+import { isOnboardingHintDismissed, ONBOARDING_HINT_IDS, type OnboardingStepId } from "./onboarding-utils.js";
 import { UsagePanel } from "./UsagePanel.js";
 import { SubsessionRoutingSettings } from "./SubsessionRoutingSettings.js";
 import { AiAccountsPanel } from "./AiAccountsPanel.js";
@@ -353,6 +355,9 @@ export function SettingsPage(props: {
   onToast: (msg: string) => void;
   onPreviewStartup?: () => void;
   onOpenOnboarding?: () => void;
+  onboardingReturnStep?: OnboardingStepId | null;
+  onReturnToOnboarding?: () => void;
+  onDismissHint?: (hintId: string) => void;
 }) {
   const { t } = useTranslation("common");
   const { t: ts } = useTranslation("settings");
@@ -1784,6 +1789,30 @@ export function SettingsPage(props: {
                   </button>
                 )}
               </div>
+
+              {props.onReturnToOnboarding &&
+                (props.onboardingReturnStep ||
+                  (!props.systemInfo?.settings.onboardingCompletedAt &&
+                    props.systemInfo?.settings.onboarding?.lastStep &&
+                    !isOnboardingHintDismissed(
+                      props.systemInfo?.settings.onboarding,
+                      ONBOARDING_HINT_IDS.resumeSettings
+                    ))) && (
+                  <ContextualHintBanner
+                    hintId={ONBOARDING_HINT_IDS.resumeSettings}
+                    tone="accent"
+                    dismissedHints={
+                      props.onboardingReturnStep
+                        ? undefined
+                        : props.systemInfo?.settings.onboarding?.dismissedHints
+                    }
+                    title={ts("runtimes.returnOnboardingTitle")}
+                    description={ts("runtimes.returnOnboardingDesc")}
+                    actionLabel={ts("runtimes.returnOnboardingBtn")}
+                    onAction={props.onReturnToOnboarding}
+                    onDismiss={(hintId) => props.onDismissHint?.(hintId)}
+                  />
+                )}
 
               {/* Installed group */}
               <div className="cli-group-header">

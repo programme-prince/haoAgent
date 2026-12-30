@@ -14,7 +14,7 @@ const tabs = { usage: "用量" } as Parameters<typeof buildCommands>[1];
 const rows = buildCommands(data, tabs, [{ title: "验收", id: "todo" } as WorkItemRecord]);
 
 it("resolves identical names and actions by live project, session and path", () => {
-  expect(findCommands(rows, "同名 beta").map(c => c.target.id)).toEqual(["beta"]);
+  expect(findCommands(rows, "同名 beta").map(c => ("id" in c.target ? c.target.id : undefined))).toEqual(["beta"]);
   expect(findCommands(rows, "demo alpha 项目")[0].target).toEqual({ kind: "project", id: "alpha" });
   expect(findCommands(rows, "构建 beta")[0].target).toEqual({ kind: "action", id: "beta", actionId: "test" });
   expect(buildCommands(data, tabs, [], { kind: "action", id: "alpha", actionId: "test" }).map(c => c.target))

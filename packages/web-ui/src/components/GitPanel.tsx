@@ -40,6 +40,8 @@ import {
 } from "./git-utils.js";
 import "./git-panel.css";
 import { CodeHostPullPanel } from "./CodeHostPullPanel.js";
+import { ContextualHintBanner } from "./ContextualHintBanner.js";
+import { ONBOARDING_HINT_IDS } from "./onboarding-utils.js";
 
 const TREE_VIEW_STORAGE_KEY = "haoagent:gitTreeView";
 
@@ -518,6 +520,9 @@ export interface GitPanelProps {
   onOpenChanges?: (opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }) => void;
   onToast?: (msg: string) => void;
   onPrAlertChange?: (count: number) => void;
+  dismissedHints?: readonly string[];
+  onDismissHint?: (hintId: string) => void;
+  onFeatureExplored?: () => void;
 }
 
 export function GitPanel(props: GitPanelProps) {
@@ -597,6 +602,10 @@ export function GitPanel(props: GitPanelProps) {
   }, [showFilter]);
 
   const hasGit = Boolean(git && git.hasGit !== false);
+  const hasManagedWorktree = Boolean(
+    git &&
+      ((git.registeredWorktrees?.length ?? 0) > 0 || (git.worktrees?.length ?? 0) > 1)
+  );
 
   useEffect(() => {
     if (viewMode !== "compare" || !effectiveBaseRef || !hasGit) return;
@@ -1120,6 +1129,22 @@ export function GitPanel(props: GitPanelProps) {
           </span>
         )}
       </div>
+
+      {hasGit && !hasManagedWorktree && props.onDismissHint && (
+        <ContextualHintBanner
+          hintId={ONBOARDING_HINT_IDS.gitWorktree}
+          dismissedHints={props.dismissedHints}
+          icon={<IconGitFork size={14} />}
+          title={t("panel.worktreeHintTitle")}
+          description={t("panel.worktreeHintDesc")}
+          actionLabel={t("panel.worktreeHintAction")}
+          onAction={() => {
+            props.onFeatureExplored?.();
+            props.onWorktree();
+          }}
+          onDismiss={props.onDismissHint}
+        />
+      )}
 
       {/* Commit Message Box + Split Action */}
       <div className="git-commit-box">
