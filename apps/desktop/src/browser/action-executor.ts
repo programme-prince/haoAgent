@@ -128,10 +128,11 @@ interface CdpFrameTreeNode {
   childFrames?: CdpFrameTreeNode[];
 }
 
-const MAX_VIEWPORT_QUAD_CHECKS = 300;
+const MAX_VIEWPORT_QUAD_CHECKS = 2_000;
+const MAX_VIEWPORT_FAST_ELEMENTS = 400;
 const MAX_BATCH_STEP_DATA_CHARS = 2_000;
 const MAX_BATCH_TOTAL_TRACE_CHARS = 16_000;
-const VIEWPORT_CHECK_ROLES = new Set([
+const VIEWPORT_INTERACTIVE_ROLES = new Set([
   "button",
   "link",
   "textbox",
@@ -149,11 +150,38 @@ const VIEWPORT_CHECK_ROLES = new Set([
   "menuitemcheckbox",
   "menuitemradio",
   "treeitem",
+]);
+const VIEWPORT_CHECK_ROLES = new Set([
+  ...VIEWPORT_INTERACTIVE_ROLES,
   "heading",
   "label",
   "statictext",
   "paragraph",
 ]);
+const VIEWPORT_VISIBLE_ELEMENTS_SCRIPT = `(() => {
+  const vv = window.visualViewport;
+  const ox = vv ? vv.offsetLeft : 0;
+  const oy = vv ? vv.offsetTop : 0;
+  const vw = (vv && vv.width > 0 ? vv.width : window.innerWidth) || 0;
+  const vh = (vv && vv.height > 0 ? vv.height : window.innerHeight) || 0;
+  if (vw <= 0 || vh <= 0) return null;
+  const minX = ox;
+  const maxX = ox + vw;
+  const minY = oy;
+  const maxY = oy + vh;
+  const out = [];
+  const all = document.querySelectorAll('a,button,input,select,textarea,summary,label,h1,h2,h3,h4,h5,h6,p,li,dt,dd,img,form,dialog,table,tr,td,th,nav,main,header,footer,iframe,[role],[tabindex],[onclick],[contenteditable]');
+  for (let i = 0; i < all.length && out.length < ${MAX_VIEWPORT_FAST_ELEMENTS}; i += 1) {
+    const el = all[i];
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    if (r.right <= minX || r.left >= maxX || r.bottom <= minY || r.top >= maxY) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+    out.push(el);
+  }
+  return out;
+})()`;
 
 function getUrlOriginSafe(rawUrl: string | undefined): string {
   if (!rawUrl) return "";
@@ -214,37 +242,50 @@ function matchesSensitiveDomainList(urlStr: string, patterns: string[] | undefin
   return null;
 }
 
-async function computeFrameViewportOffset(
+export async function computeFrameViewportOffset(
   session: CdpGuestSession,
   frameId: string | undefined,
   mainFrameId?: string,
   parentByFrameId?: Map<string, string>,
-  sessionByFrameId?: Map<string, string>
+  sessionByFrameId?: Map<string, string>,
+  targetSessionId?: string
 ): Promise<{ ox: number; oy: number }> {
   if (!frameId || frameId === mainFrameId) return { ox: 0, oy: 0 };
+  // Same-origin iframes sharing the main renderer process already get root-viewport
+  // CSS coordinates from DOM.getContentQuads / DOM.getBoxModel; adding owner box
+  // offsets again causes double-offsetting (single- and multi-level nested frames).
+  const effectiveTargetSession = targetSessionId ?? sessionByFrameId?.get(frameId);
+  if (!effectiveTargetSession) return { ox: 0, oy: 0 };
+
   let ox = 0;
   let oy = 0;
   let current: string | undefined = frameId;
+  let currentSessionId: string | undefined = effectiveTargetSession;
   for (let depth = 0; depth < MAX_IFRAME_DEPTH && current && current !== mainFrameId; depth += 1) {
     const parentFrameId: string | undefined = parentByFrameId?.get(current);
     const parentSessionId: string | undefined = parentFrameId ? sessionByFrameId?.get(parentFrameId) : undefined;
-    const owner = await session
-      .send<{ backendNodeId?: number }>("DOM.getFrameOwner", { frameId: current }, undefined, parentSessionId)
-      .catch(() => ({ backendNodeId: undefined }));
-    if (owner.backendNodeId) {
-      const box = await session
-        .send<{ model?: { content?: number[]; border?: number[] } }>(
-          "DOM.getBoxModel",
-          { backendNodeId: owner.backendNodeId },
-          undefined,
-          parentSessionId
-        )
-        .catch(() => ({ model: undefined }));
-      const pts = box.model?.content ?? box.model?.border;
-      if (pts && pts.length >= 8) {
-        ox += Math.min(pts[0], pts[2], pts[4], pts[6]);
-        oy += Math.min(pts[1], pts[3], pts[5], pts[7]);
+    // Only cross-session (OOPIF) boundaries shift the local root viewport origin;
+    // offsets of same-session ancestor iframes are already included in the returned box.
+    if (parentSessionId !== currentSessionId) {
+      const owner = await session
+        .send<{ backendNodeId?: number }>("DOM.getFrameOwner", { frameId: current }, undefined, parentSessionId)
+        .catch(() => ({ backendNodeId: undefined }));
+      if (owner.backendNodeId) {
+        const box = await session
+          .send<{ model?: { content?: number[]; border?: number[] } }>(
+            "DOM.getBoxModel",
+            { backendNodeId: owner.backendNodeId },
+            undefined,
+            parentSessionId
+          )
+          .catch(() => ({ model: undefined }));
+        const pts = box.model?.content ?? box.model?.border;
+        if (pts && pts.length >= 8) {
+          ox += Math.min(pts[0], pts[2], pts[4], pts[6]);
+          oy += Math.min(pts[1], pts[3], pts[5], pts[7]);
+        }
       }
+      currentSessionId = parentSessionId;
     }
     current = parentFrameId;
   }
@@ -359,6 +400,7 @@ async function resolveNodeCenter(
   objectId?: string;
   label?: string;
   frameId?: string;
+  mainFrameId?: string;
   cdpSessionId?: string;
 }> {
   const trimmed = target.trim();
@@ -450,25 +492,36 @@ async function resolveNodeCenter(
 
   let ox = 0;
   let oy = 0;
+  let mainFrameId: string | undefined;
   if (frameId) {
     const treeRes = await session
       .send<{ frameTree?: CdpFrameTreeNode }>("Page.getFrameTree")
       .catch(() => ({ frameTree: undefined }));
-    const mainFrameId = treeRes.frameTree?.frame?.id;
-    if (mainFrameId && frameId !== mainFrameId) {
+    mainFrameId = treeRes.frameTree?.frame?.id;
+    if (mainFrameId && frameId !== mainFrameId && cdpSessionId) {
       const parentByFrameId = new Map<string, string>();
-      const walk = (node: CdpFrameTreeNode) => {
-        for (const child of node.childFrames ?? []) {
-          parentByFrameId.set(child.frame.id, node.frame.id);
-          walk(child);
-        }
-      };
-      if (treeRes.frameTree) walk(treeRes.frameTree);
       const sessionByFrameId = new Map<string, string>();
       for (const child of session.getChildSessions()) {
         if (child.frameId) sessionByFrameId.set(child.frameId, child.sessionId);
       }
-      const off = await computeFrameViewportOffset(session, frameId, mainFrameId, parentByFrameId, sessionByFrameId);
+      const walk = (node: CdpFrameTreeNode, inheritedSessionId?: string) => {
+        const own = sessionByFrameId.get(node.frame.id);
+        const effective = own ?? inheritedSessionId;
+        if (effective && !own) sessionByFrameId.set(node.frame.id, effective);
+        for (const child of node.childFrames ?? []) {
+          parentByFrameId.set(child.frame.id, node.frame.id);
+          walk(child, effective);
+        }
+      };
+      if (treeRes.frameTree) walk(treeRes.frameTree);
+      const off = await computeFrameViewportOffset(
+        session,
+        frameId,
+        mainFrameId,
+        parentByFrameId,
+        sessionByFrameId,
+        cdpSessionId
+      );
       ox = off.ox;
       oy = off.oy;
     }
@@ -482,7 +535,7 @@ async function resolveNodeCenter(
   if (quad && quad.length >= 8) {
     const x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4 + ox;
     const y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4 + oy;
-    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label, frameId, cdpSessionId };
+    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label, frameId, mainFrameId, cdpSessionId };
   }
 
   const boxRes = await session
@@ -498,7 +551,7 @@ async function resolveNodeCenter(
   if (box && box.length >= 8) {
     const x = (box[0] + box[2] + box[4] + box[6]) / 4 + ox;
     const y = (box[1] + box[3] + box[5] + box[7]) / 4 + oy;
-    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label, frameId, cdpSessionId };
+    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label, frameId, mainFrameId, cdpSessionId };
   }
 
   throw new Error(dtCurrent("browser.boundsUnavailable", { target: trimmed }));
@@ -507,25 +560,85 @@ async function resolveNodeCenter(
 async function computeViewportVisibleKeys(
   session: CdpGuestSession,
   nodes: RawAxNode[],
-  mainFrameId?: string
+  mainFrameId?: string,
+  interactiveOnly = true
 ): Promise<Set<string> | undefined> {
+  // Fast path: scan viewport-relative getBoundingClientRect() in a single JS call so
+  // scrolled positions deep in long documents (e.g. scrollY=4024 on arXiv) are never
+  // truncated by an early DOM-order cap.
+  const fastRes = await session
+    .send<{ result?: { objectId?: string; type?: string; subtype?: string }; exceptionDetails?: unknown }>(
+      "Runtime.evaluate",
+      {
+        expression: VIEWPORT_VISIBLE_ELEMENTS_SCRIPT,
+        returnByValue: false,
+      }
+    )
+    .catch(() => null);
+  const listObjId =
+    fastRes && !fastRes.exceptionDetails && fastRes.result?.type === "object" && fastRes.result?.subtype === "array"
+      ? fastRes.result.objectId
+      : undefined;
+  if (listObjId) {
+    try {
+      const propsRes = await session
+        .send<{ result?: Array<{ name: string; value?: { type?: string; subtype?: string; objectId?: string } }> }>(
+          "Runtime.getProperties",
+          { objectId: listObjId, ownProperties: true }
+        )
+        .catch(() => null);
+      if (propsRes?.result) {
+        const visible = new Set<string>();
+        const frameKey = mainFrameId ?? "main";
+        for (const prop of propsRes.result) {
+          if (prop.value?.type !== "object" || prop.value?.subtype !== "node" || !prop.value.objectId) continue;
+          const desc = await session
+            .send<{ node?: { backendNodeId?: number } }>("DOM.describeNode", { objectId: prop.value.objectId })
+            .catch(() => null);
+          if (typeof desc?.node?.backendNodeId === "number") {
+            visible.add(`:${frameKey}:${desc.node.backendNodeId}`);
+          }
+        }
+        return visible;
+      }
+    } finally {
+      void session.send("Runtime.releaseObject", { objectId: listObjId }).catch(() => {});
+    }
+  }
+
+  // Fallback path (also used when CDP mocks do not implement objectId properties):
+  // prioritize interactive roles first so non-interactive text nodes cannot starve them.
   const vpRes = await session
-    .send<{ result?: { value?: { w: number; h: number } } }>("Runtime.evaluate", {
-      expression: "({ w: window.innerWidth || 0, h: window.innerHeight || 0 })",
+    .send<{ result?: { value?: { w: number; h: number; ox?: number; oy?: number } } }>("Runtime.evaluate", {
+      expression:
+        "(() => { const vv = window.visualViewport; return { w: (vv && vv.width > 0 ? vv.width : window.innerWidth) || 0, h: (vv && vv.height > 0 ? vv.height : window.innerHeight) || 0, ox: vv ? vv.offsetLeft : 0, oy: vv ? vv.offsetTop : 0 }; })()",
       returnByValue: true,
     })
     .catch(() => null);
   const vw = vpRes?.result?.value?.w ?? 0;
   const vh = vpRes?.result?.value?.h ?? 0;
+  const vox = vpRes?.result?.value?.ox ?? 0;
+  const voy = vpRes?.result?.value?.oy ?? 0;
   if (vw <= 0 || vh <= 0) return undefined;
 
-  const visible = new Set<string>();
-  let checked = 0;
+  const interactiveCandidates: RawAxNode[] = [];
+  const otherCandidates: RawAxNode[] = [];
   for (const n of nodes) {
-    if (checked >= MAX_VIEWPORT_QUAD_CHECKS) break;
     if (typeof n.backendDOMNodeId !== "number" || n.ignored) continue;
     const role = String(n.role?.value ?? "").toLowerCase();
     if (!VIEWPORT_CHECK_ROLES.has(role)) continue;
+    if (VIEWPORT_INTERACTIVE_ROLES.has(role)) {
+      interactiveCandidates.push(n);
+    } else if (!interactiveOnly || (role !== "statictext" && role !== "paragraph")) {
+      otherCandidates.push(n);
+    }
+  }
+
+  const ordered = interactiveCandidates.concat(otherCandidates);
+  const visible = new Set<string>();
+  let checked = 0;
+  for (const n of ordered) {
+    if (checked >= MAX_VIEWPORT_QUAD_CHECKS) break;
     checked += 1;
     const quads = await session
       .send<{ quads?: number[][] }>("DOM.getContentQuads", { backendNodeId: n.backendDOMNodeId })
@@ -536,7 +649,7 @@ async function computeViewportVisibleKeys(
     const maxX = Math.max(q[0], q[2], q[4], q[6]);
     const minY = Math.min(q[1], q[3], q[5], q[7]);
     const maxY = Math.max(q[1], q[3], q[5], q[7]);
-    if (maxX > 0 && minX < vw && maxY > 0 && minY < vh) {
+    if (maxX > vox && minX < vox + vw && maxY > voy && minY < voy + vh) {
       visible.add(`:${n.frameId ?? mainFrameId ?? "main"}:${n.backendDOMNodeId}`);
     }
   }
@@ -589,7 +702,7 @@ async function captureSnapshot(
   const { mainFrameId, childFrames } = await collectFrameMetadata(session);
   const visibleNodeKeys =
     scope === "viewport"
-      ? await computeViewportVisibleKeys(session, res.nodes ?? [], mainFrameId)
+      ? await computeViewportVisibleKeys(session, res.nodes ?? [], mainFrameId, opts.interactiveOnly !== false)
       : undefined;
 
   const prevText = session.getLastSnapshotText();
@@ -815,9 +928,25 @@ async function dispatchPressKey(
       el.dispatchEvent(new KeyboardEvent('keypress', opts));
     }
     el.dispatchEvent(new KeyboardEvent('keyup', opts));
-    if (downNotCancelled && init.key === 'Enter' && !init.shiftKey && el.form && el.tagName === 'INPUT') {
-      if (typeof el.form.requestSubmit === 'function') el.form.requestSubmit();
-      else el.form.submit();
+    if (downNotCancelled && init.key === 'Enter' && !init.shiftKey && el.form) {
+      const isSearchTextarea =
+        el.tagName === 'TEXTAREA' &&
+        (el.getAttribute('enterkeyhint') === 'search' ||
+          el.getAttribute('name') === 'q' ||
+          el.form.getAttribute('role') === 'search');
+      if (el.tagName === 'INPUT' || isSearchTextarea) {
+        const submitBtn = el.form.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+        if (typeof el.form.requestSubmit === 'function') {
+          try {
+            if (submitBtn) el.form.requestSubmit(submitBtn);
+            else el.form.requestSubmit();
+          } catch {
+            el.form.requestSubmit();
+          }
+        } else {
+          el.form.submit();
+        }
+      }
     }
   }`;
   const initPayload = {
@@ -1252,7 +1381,70 @@ export async function executeBrowserAgentOp(
       }
 
       case "click": {
-        const pos = await resolveNodeCenter(session, op.target ?? "");
+        const clickTarget = (op.target || op.selector || "").trim();
+        const pos = await resolveNodeCenter(session, clickTarget);
+        const vpCheck = await session
+          .send<{ result?: { value?: { w: number; h: number; hitInBounds: boolean; hitTag: string | null } } }>(
+            "Runtime.evaluate",
+            {
+              expression: `(() => {
+                const w = window.innerWidth || 0;
+                const h = window.innerHeight || 0;
+                const x = ${JSON.stringify(pos.x)};
+                const y = ${JSON.stringify(pos.y)};
+                const inBounds = w > 0 && h > 0 && x >= 0 && x <= w && y >= 0 && y <= h;
+                const el = inBounds ? document.elementFromPoint(x, y) : null;
+                return { w, h, hitInBounds: inBounds, hitTag: el ? el.tagName.toLowerCase() : null };
+              })()`,
+              returnByValue: true,
+            }
+          )
+          .catch(() => null);
+        const vpInfo = vpCheck?.result?.value;
+        let hitTest:
+          | {
+              inBounds: boolean;
+              viewport: { width: number; height: number };
+              tag: string | null;
+              warning?: string;
+            }
+          | undefined;
+        if (vpInfo && vpInfo.w > 0 && vpInfo.h > 0) {
+          if (!vpInfo.hitInBounds) {
+            return {
+              ok: false,
+              code: "click_out_of_viewport",
+              error: dtCurrent("browser.clickOutOfViewport", {
+                x: pos.x,
+                y: pos.y,
+                width: vpInfo.w,
+                height: vpInfo.h,
+              }),
+              data: {
+                clicked: clickTarget,
+                x: pos.x,
+                y: pos.y,
+                hitTest: {
+                  inBounds: false,
+                  viewport: { width: vpInfo.w, height: vpInfo.h },
+                  tag: null,
+                },
+              },
+            };
+          }
+          let warning: string | undefined;
+          if (!vpInfo.hitTag) {
+            warning = dtCurrent("browser.clickHitNothing", { x: pos.x, y: pos.y });
+          } else if (pos.frameId && pos.mainFrameId && pos.frameId !== pos.mainFrameId && vpInfo.hitTag !== "iframe") {
+            warning = dtCurrent("browser.clickHitUnexpectedFrame", { tag: vpInfo.hitTag });
+          }
+          hitTest = {
+            inBounds: true,
+            viewport: { width: vpInfo.w, height: vpInfo.h },
+            tag: vpInfo.hitTag,
+            ...(warning ? { warning } : {}),
+          };
+        }
         const clickAction = op.clickAction ?? "click";
         await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pos.x, y: pos.y });
         if (clickAction !== "hover") {
@@ -1267,14 +1459,20 @@ export async function executeBrowserAgentOp(
           }
         }
         const verb = dtCurrent(clickAction === "hover" ? "browser.verbHover" : clickAction === "dblclick" ? "browser.verbDblclick" : "browser.verbClick");
-        const cursor = { x: pos.x, y: pos.y, kind: clickAction, label: dtCurrent("browser.botAction", { verb, target: pos.label || op.target || "" }) };
+        const cursor = { x: pos.x, y: pos.y, kind: clickAction, label: dtCurrent("browser.botAction", { verb, target: pos.label || clickTarget }) };
         if (skipEffects) {
-          return { ok: true, data: { clicked: op.target, x: pos.x, y: pos.y }, cursor };
+          if (clickAction !== "hover") {
+            await sleep(60);
+            if (!guest.isDestroyed() && guest.isLoadingMainFrame()) {
+              await waitForLoadComplete(guest, 3_000);
+            }
+          }
+          return { ok: true, data: { clicked: clickTarget, x: pos.x, y: pos.y, ...(hitTest ? { hitTest } : {}) }, cursor };
         }
         const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
         return {
           ok: true,
-          data: { clicked: op.target, x: pos.x, y: pos.y },
+          data: { clicked: clickTarget, x: pos.x, y: pos.y, ...(hitTest ? { hitTest } : {}) },
           cursor,
           effects,
         };
@@ -1284,11 +1482,12 @@ export async function executeBrowserAgentOp(
         let cursorPos: { x: number; y: number; label?: string } | undefined;
         let targetObjectId: string | undefined;
         let targetSessionId: string | undefined;
-        if (op.target) {
-          const pos = await resolveNodeCenter(session, op.target);
+        const typeTarget = (op.target || op.selector || "").trim();
+        if (typeTarget) {
+          const pos = await resolveNodeCenter(session, typeTarget);
           targetObjectId = pos.objectId;
           targetSessionId = pos.cdpSessionId;
-          cursorPos = { x: pos.x, y: pos.y, label: dtCurrent("browser.botTyping", { target: pos.label || op.target || "" }) };
+          cursorPos = { x: pos.x, y: pos.y, label: dtCurrent("browser.botTyping", { target: pos.label || typeTarget }) };
         }
         // Strictly guest-DOM-scoped text injection (native prototype setter + InputEvent/change).
         // NEVER uses CDP Input.insertText, which in Electron can leak into the host chat composer!
@@ -1332,6 +1531,12 @@ export async function executeBrowserAgentOp(
           await dispatchPressKey(session, op.pressKey, targetObjectId, targetSessionId);
         }
         if (skipEffects) {
+          if (op.pressKey) {
+            await sleep(60);
+            if (!guest.isDestroyed() && guest.isLoadingMainFrame()) {
+              await waitForLoadComplete(guest, 3_000);
+            }
+          }
           return {
             ok: true,
             data: { typed: Boolean(op.text), pressed: op.pressKey },
@@ -1348,7 +1553,8 @@ export async function executeBrowserAgentOp(
       }
 
       case "select": {
-        const pos = await resolveNodeCenter(session, op.target ?? "");
+        const selectTarget = (op.target || op.selector || "").trim();
+        const pos = await resolveNodeCenter(session, selectTarget);
         if (!pos.objectId) return { ok: false, error: dtCurrent("browser.controlNotFound") };
         const selRes = await session.send<{
           exceptionDetails?: { text?: string; exception?: { description?: string } };

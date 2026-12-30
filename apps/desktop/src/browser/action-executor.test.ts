@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { WebContents } from "electron";
-import { executeBrowserAgentOp } from "./action-executor.js";
+import { computeFrameViewportOffset, executeBrowserAgentOp } from "./action-executor.js";
 import { getOrCreateCdpSession } from "./cdp-session.js";
 
 function createMockGuest(
@@ -259,7 +259,7 @@ describe("P0-1 browser_batch", () => {
 });
 
 describe("P0-2 stale ref & iframe offset click", () => {
-  it("returns STALE_REF after navigation and applies iframe offset for child-frame refs", async () => {
+  it("returns STALE_REF after navigation and does NOT double-offset same-origin 1-layer iframe clicks", async () => {
     const { guest, emitDebugger } = createMockGuest(9030, {
       onSend: (method, params) => {
         if (method === "Page.getFrameTree") {
@@ -289,12 +289,15 @@ describe("P0-2 stale ref & iframe offset click", () => {
           };
         }
         if (method === "DOM.getBoxModel" && params?.backendNodeId === 500) {
-          // Iframe starts at (100, 200)
-          return { model: { content: [100, 200, 500, 200, 500, 400, 100, 400] } };
+          // Iframe starts at (20, 141) in main viewport
+          return { model: { content: [20, 141, 420, 141, 420, 341, 20, 341] } };
         }
         if (method === "DOM.getContentQuads" && params?.backendNodeId === 77) {
-          // Button center inside iframe is (30, 20) -> viewport (130, 220)
-          return { quads: [[10, 10, 50, 10, 50, 30, 10, 30]] };
+          // Chromium CDP returns root-viewport coords directly for same-origin iframes: center (80, 239)
+          return { quads: [[50, 224, 110, 224, 110, 254, 50, 254]] };
+        }
+        if (method === "Runtime.evaluate" && String(params?.expression ?? "").includes("elementFromPoint")) {
+          return { result: { value: { w: 635, h: 800, hitInBounds: true, hitTag: "iframe" } } };
         }
         return undefined;
       },
@@ -302,18 +305,309 @@ describe("P0-2 stale ref & iframe offset click", () => {
 
     const snap = await executeBrowserAgentOp(guest, { action: "snapshot" });
     expect(snap.ok).toBe(true);
-    expect(String((snap.data as { snapshot?: string })?.snapshot)).toContain('InnerBtn');
+    expect(String((snap.data as { snapshot?: string })?.snapshot)).toContain("InnerBtn");
 
     const click = await executeBrowserAgentOp(guest, { action: "click", target: "@e1" });
     expect(click.ok).toBe(true);
-    expect((click.data as { x: number; y: number }).x).toBe(130);
-    expect((click.data as { x: number; y: number }).y).toBe(220);
+    // Must click (80, 239) directly, NOT (100, 380)
+    expect((click.data as { x: number; y: number }).x).toBe(80);
+    expect((click.data as { x: number; y: number }).y).toBe(239);
+    expect((click.data as { hitTest?: { inBounds: boolean; tag: string; warning?: string } }).hitTest).toEqual({
+      inBounds: true,
+      viewport: { width: 635, height: 800 },
+      tag: "iframe",
+    });
 
     // Simulate top-level navigation -> old @e1 becomes STALE_REF
     emitDebugger("message", {}, "Page.frameNavigated", { frame: { id: "main" } });
     const staleClick = await executeBrowserAgentOp(guest, { action: "click", target: "@e1" });
     expect(staleClick.ok).toBe(false);
     expect(staleClick.code).toBe("STALE_REF");
+  });
+
+  it("does NOT double-offset 2-layer nested same-origin iframe clicks (including scrolled iframe)", async () => {
+    const { guest } = createMockGuest(9031, {
+      onSend: (method, params) => {
+        if (method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: "main", url: "https://example.com" },
+              childFrames: [
+                {
+                  frame: { id: "f_outer", parentId: "main", url: "https://example.com/outer" },
+                  childFrames: [
+                    { frame: { id: "f_inner", parentId: "f_outer", url: "https://example.com/inner" } },
+                  ],
+                },
+              ],
+            },
+          };
+        }
+        if (method === "DOM.getFrameOwner" && params?.frameId === "f_outer") return { backendNodeId: 501 };
+        if (method === "DOM.getFrameOwner" && params?.frameId === "f_inner") return { backendNodeId: 502 };
+        if (method === "Accessibility.getFullAXTree" && params?.frameId === "f_inner") {
+          return {
+            nodes: [
+              { nodeId: "inner_btn", role: { value: "button" }, name: { value: "DeepBtn" }, backendDOMNodeId: 88 },
+            ],
+          };
+        }
+        if (method === "Accessibility.getFullAXTree" && params?.frameId === "f_outer") {
+          return {
+            nodes: [{ nodeId: "ifr_inner", role: { value: "iframe" }, backendDOMNodeId: 502 }],
+          };
+        }
+        if (method === "Accessibility.getFullAXTree" && !params?.frameId) {
+          return {
+            nodes: [
+              { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["ifr_outer"] },
+              { nodeId: "ifr_outer", role: { value: "iframe" }, backendDOMNodeId: 501 },
+            ],
+          };
+        }
+        if (method === "DOM.getBoxModel" && params?.backendNodeId === 501) {
+          return { model: { content: [200, 120, 600, 120, 600, 500, 200, 500] } };
+        }
+        if (method === "DOM.getBoxModel" && params?.backendNodeId === 502) {
+          // Root-viewport coords of inner iframe (already includes outer iframe & scroll)
+          return { model: { content: [320, 260, 580, 260, 580, 480, 320, 480] } };
+        }
+        if (method === "DOM.getContentQuads" && params?.backendNodeId === 88) {
+          // Button already reported in main viewport coords: center (383, 341)
+          return { quads: [[353, 326, 413, 326, 413, 356, 353, 356]] };
+        }
+        if (method === "Runtime.evaluate" && String(params?.expression ?? "").includes("elementFromPoint")) {
+          return { result: { value: { w: 635, h: 720, hitInBounds: true, hitTag: "iframe" } } };
+        }
+        return undefined;
+      },
+    });
+
+    const snap = await executeBrowserAgentOp(guest, { action: "snapshot" });
+    expect(snap.ok).toBe(true);
+    const click = await executeBrowserAgentOp(guest, { action: "click", target: "@e1" });
+    expect(click.ok).toBe(true);
+    expect((click.data as { x: number; y: number }).x).toBe(383);
+    expect((click.data as { x: number; y: number }).y).toBe(341);
+  });
+
+  it("adds only OOPIF session-boundary owner offsets for cross-origin and mixed nested frames", async () => {
+    const { guest } = createMockGuest(9032, {
+      onSend: (method, params, sessionId) => {
+        if (method === "DOM.getFrameOwner" && params?.frameId === "f_oopif1" && !sessionId) {
+          return { backendNodeId: 601 };
+        }
+        if (method === "DOM.getBoxModel" && params?.backendNodeId === 601 && !sessionId) {
+          // Root-viewport origin of oopif1 (already includes same1 offset)
+          return { model: { content: [120, 150, 520, 150, 520, 450, 120, 450] } };
+        }
+        if (method === "DOM.getFrameOwner" && params?.frameId === "f_oopif2" && sessionId === "sess_1") {
+          return { backendNodeId: 602 };
+        }
+        if (method === "DOM.getBoxModel" && params?.backendNodeId === 602 && sessionId === "sess_1") {
+          // oopif1-viewport origin of oopif2 (already includes same2 offset)
+          return { model: { content: [40, 30, 240, 30, 240, 180, 40, 180] } };
+        }
+        if (method === "DOM.getFrameOwner" && (params?.frameId === "f_same1" || params?.frameId === "f_same2")) {
+          throw new Error("same-session ancestor owner must not be queried");
+        }
+        return undefined;
+      },
+    });
+    const session = getOrCreateCdpSession(guest);
+    const parentByFrameId = new Map([
+      ["f_same1", "main"],
+      ["f_oopif1", "f_same1"],
+      ["f_same2", "f_oopif1"],
+      ["f_oopif2", "f_same2"],
+    ]);
+    const sessionByFrameId = new Map([
+      ["f_oopif1", "sess_1"],
+      ["f_same2", "sess_1"],
+      ["f_oopif2", "sess_2"],
+    ]);
+
+    const sameOff = await computeFrameViewportOffset(session, "f_same1", "main", parentByFrameId, sessionByFrameId);
+    expect(sameOff).toEqual({ ox: 0, oy: 0 });
+
+    const singleOopif = await computeFrameViewportOffset(
+      session,
+      "f_oopif1",
+      "main",
+      parentByFrameId,
+      sessionByFrameId,
+      "sess_1"
+    );
+    expect(singleOopif).toEqual({ ox: 120, oy: 150 });
+
+    const mixedNested = await computeFrameViewportOffset(
+      session,
+      "f_oopif2",
+      "main",
+      parentByFrameId,
+      sessionByFrameId,
+      "sess_2"
+    );
+    expect(mixedNested).toEqual({ ox: 160, oy: 180 });
+  });
+
+  it("aborts out-of-viewport clicks instead of returning fake ok:true and warns when iframe hitTest misses", async () => {
+    const outMock = createMockGuest(9033, {
+      onSend: (method, params) => {
+        if (method === "DOM.getBoxModel" && params?.backendNodeId === 42) {
+          return { model: { content: [1010, 745, 1070, 745, 1070, 775, 1010, 775] } };
+        }
+        if (method === "Runtime.evaluate" && String(params?.expression ?? "").includes("elementFromPoint")) {
+          return { result: { value: { w: 635, h: 720, hitInBounds: false, hitTag: null } } };
+        }
+        return undefined;
+      },
+    });
+    await executeBrowserAgentOp(outMock.guest, { action: "snapshot" });
+    const badClick = await executeBrowserAgentOp(outMock.guest, { action: "click", target: "@e1" });
+    expect(badClick.ok).toBe(false);
+    expect(badClick.code).toBe("click_out_of_viewport");
+    expect(outMock.sent.some((c) => c.method === "Input.dispatchMouseEvent")).toBe(false);
+
+    const warnMock = createMockGuest(9034, {
+      onSend: (method, params) => {
+        if (method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: "main", url: "https://example.com" },
+              childFrames: [{ frame: { id: "f_child", parentId: "main", url: "https://example.com/inner" } }],
+            },
+          };
+        }
+        if (method === "Accessibility.getFullAXTree" && params?.frameId === "f_child") {
+          return {
+            nodes: [
+              { nodeId: "child_btn", role: { value: "button" }, name: { value: "CoveredBtn" }, backendDOMNodeId: 77 },
+            ],
+          };
+        }
+        if (method === "Accessibility.getFullAXTree" && !params?.frameId) {
+          return {
+            nodes: [{ nodeId: "root", role: { value: "RootWebArea" }, childIds: [] }],
+          };
+        }
+        if (method === "DOM.getContentQuads" && params?.backendNodeId === 77) {
+          return { quads: [[50, 50, 110, 50, 110, 80, 50, 80]] };
+        }
+        if (method === "Runtime.evaluate" && String(params?.expression ?? "").includes("elementFromPoint")) {
+          return { result: { value: { w: 635, h: 720, hitInBounds: true, hitTag: "div" } } };
+        }
+        return undefined;
+      },
+    });
+    await executeBrowserAgentOp(warnMock.guest, { action: "snapshot" });
+    const warnClick = await executeBrowserAgentOp(warnMock.guest, { action: "click", target: "@e1" });
+    expect(warnClick.ok).toBe(true);
+    expect((warnClick.data as { hitTest?: { warning?: string } }).hitTest?.warning).toContain("<div>");
+  });
+});
+
+describe("P2 viewport snapshot at deep scroll positions", () => {
+  it("finds visible buttons deep down a long page via fast getBoundingClientRect scan and releases handles", async () => {
+    const { guest, sent } = createMockGuest(9050, {
+      onSend: (method, params) => {
+        if (method === "Accessibility.getFullAXTree") {
+          const nodes = [];
+          for (let i = 1; i <= 400; i += 1) {
+            nodes.push({ nodeId: `t_${i}`, role: { value: "StaticText" }, name: { value: `Paper ${i}` }, backendDOMNodeId: i });
+          }
+          nodes.push({ nodeId: "vis_btn", role: { value: "button" }, name: { value: "VisibleAt4024" }, backendDOMNodeId: 999 });
+          return { nodes };
+        }
+        if (method === "Runtime.evaluate" && String(params?.expression ?? "").includes("getBoundingClientRect")) {
+          return { result: { type: "object", subtype: "array", objectId: "arr_1" } };
+        }
+        if (method === "Runtime.getProperties" && params?.objectId === "arr_1") {
+          return {
+            result: [
+              { name: "0", value: { type: "object", subtype: "node", objectId: "node_999" } },
+              { name: "length", value: { type: "number", value: 1 } },
+            ],
+          };
+        }
+        if (method === "DOM.describeNode" && params?.objectId === "node_999") {
+          return { node: { backendNodeId: 999 } };
+        }
+        return undefined;
+      },
+    });
+    const snap = await executeBrowserAgentOp(guest, { action: "snapshot", scope: "viewport" });
+    expect(snap.ok).toBe(true);
+    expect((snap.data as { refCount: number }).refCount).toBe(1);
+    expect(String((snap.data as { snapshot?: string }).snapshot)).toContain("VisibleAt4024");
+    expect(sent.some((c) => c.method === "Runtime.releaseObject" && c.params?.objectId === "arr_1")).toBe(true);
+  });
+
+  it("prioritizes interactive nodes over offscreen text in DOM.getContentQuads fallback past 300 nodes", async () => {
+    const { guest } = createMockGuest(9051, {
+      onSend: (method, params) => {
+        if (method === "Accessibility.getFullAXTree") {
+          const nodes = [];
+          for (let i = 1; i <= 350; i += 1) {
+            nodes.push({ nodeId: `t_${i}`, role: { value: "StaticText" }, name: { value: `Header ${i}` }, backendDOMNodeId: i });
+          }
+          for (let i = 351; i <= 700; i += 1) {
+            nodes.push({ nodeId: `b_${i}`, role: { value: "button" }, name: { value: `Offscreen ${i}` }, backendDOMNodeId: i });
+          }
+          nodes.push({ nodeId: "deep_btn", role: { value: "button" }, name: { value: "DeepVisible" }, backendDOMNodeId: 1200 });
+          return { nodes };
+        }
+        if (method === "Runtime.evaluate" && String(params?.expression ?? "").includes("visualViewport")) {
+          if (params?.returnByValue === true) {
+            return { result: { value: { w: 1280, h: 720, ox: 0, oy: 0 } } };
+          }
+          return {};
+        }
+        if (method === "DOM.getContentQuads") {
+          // Simulate scrollY=4024: earlier nodes have negative viewport Y, deep_btn is inside [0..720]
+          if (params?.backendNodeId === 1200) {
+            return { quads: [[100, 200, 220, 200, 220, 240, 100, 240]] };
+          }
+          return { quads: [[100, -3500, 220, -3500, 220, -3460, 100, -3460]] };
+        }
+        return undefined;
+      },
+    });
+    const snap = await executeBrowserAgentOp(guest, { action: "snapshot", scope: "viewport" });
+    expect(snap.ok).toBe(true);
+    expect((snap.data as { refCount: number }).refCount).toBe(1);
+    expect(String((snap.data as { snapshot?: string }).snapshot)).toContain("DeepVisible");
+  });
+
+  it("supports selector alias in click and search-textarea Enter requestSubmit in type", async () => {
+    const calledFns: string[] = [];
+    const { guest } = createMockGuest(9052, {
+      onSend: (method, params) => {
+        if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+        if (method === "DOM.querySelector") return { nodeId: 2 };
+        if (method === "DOM.describeNode") return { node: { backendNodeId: 42 } };
+        if (method === "Runtime.callFunctionOn") {
+          calledFns.push(String(params?.functionDeclaration ?? ""));
+          return { result: { value: { ok: true } } };
+        }
+        return undefined;
+      },
+    });
+    const click = await executeBrowserAgentOp(guest, { action: "click", selector: "#search_icon" });
+    expect(click.ok).toBe(true);
+    expect((click.data as { clicked: string }).clicked).toBe("#search_icon");
+
+    const typeRes = await executeBrowserAgentOp(guest, {
+      action: "type",
+      selector: "#sb_form_q",
+      text: "haoAgent",
+      pressKey: "Enter",
+    });
+    expect(typeRes.ok).toBe(true);
+    const enterFn = calledFns.find((fn) => fn.includes("requestSubmit")) ?? "";
+    expect(enterFn).toContain("TEXTAREA");
+    expect(enterFn).toContain("enterkeyhint");
+    expect(enterFn).toContain("requestSubmit(submitBtn)");
   });
 });
 

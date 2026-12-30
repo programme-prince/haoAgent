@@ -59,6 +59,7 @@
     "pauseBot": "Pause Bot",
     "resumeBot": "Resume Bot",
     "copyPath": "Copy path",
+    "copySessionId": "Copy session ID",
     "resetMainContext": "Reset main session context",
     "deleteDefaultMain": "Delete default session",
     "deleteBot": "Delete Bot",
