@@ -238,6 +238,100 @@ export interface DesktopBootContext extends DesktopBootInitPayload {
   }) => Promise<void>;
 }
 
+export const ONBOARDING_SCHEMA_VERSION = 2;
+
+export const ONBOARDING_STEP_IDS = ["showcase", "engines", "teamSetup"] as const;
+export const OnboardingStepIdSchema = z.enum(ONBOARDING_STEP_IDS);
+export type OnboardingStepId = z.infer<typeof OnboardingStepIdSchema>;
+
+export const OnboardingChecklistStateSchema = z.object({
+  teamCreated: z.boolean().optional(),
+  firstDispatchSeen: z.boolean().optional(),
+  exploredFeature: z.boolean().optional(),
+  dismissed: z.boolean().optional(),
+});
+export type OnboardingChecklistState = z.infer<typeof OnboardingChecklistStateSchema>;
+
+export const OnboardingStateSchema = z.object({
+  version: z.number().int().min(1).max(100).optional(),
+  lastStep: OnboardingStepIdSchema.optional(),
+  selectedScenario: z.string().max(80).optional(),
+  dismissedHints: z.array(z.string().min(1).max(120)).max(200).optional(),
+  checklist: OnboardingChecklistStateSchema.optional(),
+});
+export type OnboardingState = z.infer<typeof OnboardingStateSchema>;
+
+export const OnboardingStatePatchSchema = OnboardingStateSchema;
+export type OnboardingStatePatch = z.infer<typeof OnboardingStatePatchSchema>;
+
+export function normalizeOnboardingState(raw: unknown): OnboardingState | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const o = raw as Record<string, unknown>;
+  const out: OnboardingState = {};
+  if (typeof o.version === "number" && Number.isInteger(o.version) && o.version >= 1 && o.version <= 100) {
+    out.version = o.version;
+  }
+  if (typeof o.lastStep === "string" && (ONBOARDING_STEP_IDS as readonly string[]).includes(o.lastStep)) {
+    out.lastStep = o.lastStep as OnboardingStepId;
+  }
+  if (typeof o.selectedScenario === "string" && o.selectedScenario.trim()) {
+    out.selectedScenario = o.selectedScenario.trim().slice(0, 80);
+  }
+  if (Array.isArray(o.dismissedHints)) {
+    const seen = new Set<string>();
+    const hints: string[] = [];
+    for (const item of o.dismissedHints) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim().slice(0, 120);
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      hints.push(trimmed);
+      if (hints.length >= 200) break;
+    }
+    if (hints.length > 0) out.dismissedHints = hints;
+  }
+  if (o.checklist && typeof o.checklist === "object") {
+    const c = o.checklist as Record<string, unknown>;
+    const checklist: OnboardingChecklistState = {};
+    if (typeof c.teamCreated === "boolean") checklist.teamCreated = c.teamCreated;
+    if (typeof c.firstDispatchSeen === "boolean") checklist.firstDispatchSeen = c.firstDispatchSeen;
+    if (typeof c.exploredFeature === "boolean") checklist.exploredFeature = c.exploredFeature;
+    if (typeof c.dismissed === "boolean") checklist.dismissed = c.dismissed;
+    if (Object.keys(checklist).length > 0) out.checklist = checklist;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function mergeOnboardingState(
+  current: OnboardingState | undefined,
+  patch: OnboardingStatePatch | undefined
+): OnboardingState | undefined {
+  if (!patch) return normalizeOnboardingState(current);
+  const base = normalizeOnboardingState(current) ?? {};
+  const next: OnboardingState = { ...base };
+  if (patch.version !== undefined) next.version = patch.version;
+  if (patch.lastStep !== undefined) next.lastStep = patch.lastStep;
+  if (patch.selectedScenario !== undefined) {
+    const trimmed = patch.selectedScenario.trim().slice(0, 80);
+    if (trimmed) next.selectedScenario = trimmed;
+    else delete next.selectedScenario;
+  }
+  if (patch.dismissedHints !== undefined) {
+    const mergedHints = [...(base.dismissedHints ?? []), ...patch.dismissedHints];
+    const normalized = normalizeOnboardingState({ dismissedHints: mergedHints });
+    if (normalized?.dismissedHints) next.dismissedHints = normalized.dismissedHints;
+  }
+  if (patch.checklist !== undefined) {
+    const mergedChecklist = {
+      ...(base.checklist ?? {}),
+      ...patch.checklist,
+    };
+    const normalized = normalizeOnboardingState({ checklist: mergedChecklist });
+    if (normalized?.checklist) next.checklist = normalized.checklist;
+  }
+  return normalizeOnboardingState(next);
+}
+
 export interface AppSettings {
   developerMode: boolean;
   defaultWorkspaceRoot: string;
@@ -257,6 +351,7 @@ export interface AppSettings {
   startupAnimation?: StartupAnimationPreferences;
   onboardingCompletedAt?: string;
   onboardingDismissed?: boolean;
+  onboarding?: OnboardingState;
   uiLocale?: UiLocalePref;
   agentLanguage?: AgentLanguagePref;
 }
@@ -280,6 +375,7 @@ export const UpdateAppSettingsInputSchema = z.object({
   startupAnimation: StartupAnimationPreferencesPatchSchema.optional(),
   onboardingCompletedAt: z.string().optional(),
   onboardingDismissed: z.boolean().optional(),
+  onboarding: OnboardingStatePatchSchema.optional(),
   uiLocale: UiLocalePrefSchema.optional(),
   agentLanguage: AgentLanguagePrefSchema.optional(),
 });

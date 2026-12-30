@@ -329,7 +329,8 @@
     "openSkills": "Open local skills library",
     "toggleSidebar": "Toggle left sidebar",
     "openGithub": "Open GitHub",
-    "openOnboarding": "Quick start guide"
+    "openOnboarding": "Quick start guide",
+    "resumeOnboarding": "Resume quick start (step {{current}}/{{total}})"
   },
   "ws": {
     "reconnectingBanner": "Disconnected. Reconnecting (attempt {{attempt}}/{{max}})…",
@@ -638,5 +639,45 @@
     "closePaneConfirm": "Close pane",
     "closeTitle": "Close terminals",
     "closeConfirm": "Close terminals"
+  },
+  "starterMissions": {
+    "aria": "Starter prompt suggestions",
+    "groupHeading": "Send your first prompt to watch your team relay",
+    "dmHeading": "Try your first task",
+    "fillOnlyHint": "Click to fill composer—press Enter to send",
+    "group": {
+      "relayDemo": {
+        "title": "30-sec team relay demo",
+        "tag": "Read-only",
+        "prompt": "Let's run a quick team warm-up: lead Bot, please delegate \"introduce your specialty and suggest one way we can work well together\" to the other members via dispatch capsules, then summarize for me."
+      },
+      "projectScan": {
+        "title": "Read-only project health scan",
+        "tag": "No edits",
+        "prompt": "Lead Bot, please split a read-only scan of this project (do not edit any files): have one member map the structure and stack, and another spot 3 high-impact improvements, then summarize."
+      },
+      "browserTry": {
+        "title": "Try built-in browser",
+        "tag": "Safe takeover",
+        "prompt": "Please open a developer docs homepage in the built-in browser and summarize 3 key takeaways. If you hit a login or verification screen, hand control back to me."
+      }
+    },
+    "dm": {
+      "intro": {
+        "title": "Capabilities & save a preference",
+        "tag": "Warm-up",
+        "prompt": "Briefly introduce 3 things you're great at, and remember my preference: keep answers concise with the conclusion first."
+      },
+      "projectScan": {
+        "title": "Read-only project overview",
+        "tag": "No edits",
+        "prompt": "Please run a read-only overview of this project (do not edit any files) covering the stack, key modules, and 3 high-impact improvements."
+      },
+      "browserTry": {
+        "title": "Browse with built-in browser",
+        "tag": "Safe takeover",
+        "prompt": "Please open a developer homepage in the built-in browser and list 3 takeaways. Hand control back to me if you hit a login or verification step."
+      }
+    }
   }
 }
