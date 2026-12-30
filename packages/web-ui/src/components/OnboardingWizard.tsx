@@ -85,6 +85,9 @@ export interface OnboardingWizardProps {
   onOpenRuntimeSettings: (state?: OnboardingClosePayload) => void;
   onDismiss?: (state: OnboardingClosePayload) => Promise<void> | void;
   onComplete: (options: OnboardingCompletePayload) => Promise<void> | void;
+  /** Optional unified lifecycle hooks (additive; existing onDismiss/onComplete callers unchanged). */
+  onFinished?: (options: OnboardingCompletePayload) => void;
+  onDismissed?: (state: OnboardingClosePayload) => void;
   onToast?: (msg: string) => void;
 }
 
@@ -361,6 +364,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
       } else {
         await props.onComplete({ ...payload, skipped: true });
       }
+      props.onDismissed?.(payload);
     } finally {
       setFinishing(false);
     }
@@ -531,14 +535,16 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 
       setCreating(false);
       setFinishing(true);
-      await props.onComplete({
+      const completion: OnboardingCompletePayload = {
         ...closePayload(),
         createdBot: createdBots[0],
         createdBots,
         createdChannel: createdChannel ?? undefined,
         createdProject: linkedProject ?? undefined,
         skipped: false,
-      });
+      };
+      await props.onComplete(completion);
+      props.onFinished?.(completion);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const alreadyCount = createdBotsRef.current.size;

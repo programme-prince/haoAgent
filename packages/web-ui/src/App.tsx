@@ -1,4 +1,4 @@
-import { DEFAULT_MAIN_SESSION_LEGACY, ONBOARDING_SCHEMA_VERSION, type OnboardingChecklistState, type OnboardingStepId } from "@haoagent/shared";
+import { DEFAULT_MAIN_SESSION_LEGACY, ONBOARDING_SCHEMA_VERSION, mergeOnboardingState, type OnboardingChecklistState, type OnboardingGuideStatePatch, type OnboardingStepId } from "@haoagent/shared";
 import { host, child, ownsSession, useSessionWindow, type BufferState } from "./session-window.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -220,6 +220,12 @@ import { NotificationCenter } from "./components/NotificationCenter.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
 import { OnboardingWizard } from "./components/OnboardingWizard.js";
 import { OnboardingChecklist } from "./components/OnboardingChecklist.js";
+import { OnboardingHubView } from "./components/OnboardingHubView.js";
+import {
+  isQuickStartCompleted,
+  shouldShowGuideRailDot,
+  type OnboardingGuideModuleDefinition,
+} from "./components/onboarding-guide-registry.js";
 import { StarterMissionCards } from "./components/StarterMissionCards.js";
 import {
   appendDismissedHint,
@@ -320,6 +326,7 @@ import {
   IconArrowUp,
   IconAt,
   IconBell,
+  IconBook,
   IconBot,
   IconChat,
   IconCheck,
@@ -360,7 +367,7 @@ import {
   ShellBrandIcon,
 } from "./icons.js";
 
-type WorkspaceView = "chat" | "tasks" | "automations" | "skills";
+type WorkspaceView = "chat" | "tasks" | "automations" | "skills" | "onboarding";
 
 export interface PendingAttachment extends AttachmentRecord {
   id: string;
@@ -589,12 +596,17 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const [manualOnboardingInitialStep, setManualOnboardingInitialStep] = useState<OnboardingStepId | undefined>(undefined);
   const [onboardingReturnStep, setOnboardingReturnStep] = useState<OnboardingStepId | null>(null);
   const [onboardingSessionDismissed, setOnboardingSessionDismissed] = useState(false);
+  const onboardingOpenedFromHubRef = useRef(false);
+  const guideSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const guidePendingPatchRef = useRef<OnboardingGuideStatePatch>({});
+  const quickStartGuideSyncedForRef = useRef<string | null>(null);
   const firstDispatchRecordedRef = useRef(false);
   const exploredFeatureRecordedRef = useRef(false);
   const [hasAppliedRuntimes, setHasAppliedRuntimes] = useState(false);
   const { t } = useTranslation("common");
   const { t: tc } = useTranslation("chat");
   const { t: tm } = useTranslation("misc");
+  const { t: tob } = useTranslation(["onboarding"]);
   const locale = useLocale();
   const [leftPanelWidth, setLeftPanelWidth] = usePanelWidth("left");
   const [rightPanelWidth, setRightPanelWidth] = usePanelWidth("right");
@@ -1665,16 +1677,141 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   };
 
   const openOnboardingShowcase = useCallback(() => {
+    onboardingOpenedFromHubRef.current = false;
     setManualOnboardingInitialStep("showcase");
     setOnboardingReturnStep(null);
     setManualOnboardingOpen(true);
   }, []);
 
   const openOnboardingResume = useCallback((step?: OnboardingStepId) => {
+    onboardingOpenedFromHubRef.current = false;
     setManualOnboardingInitialStep(step);
     setOnboardingReturnStep(null);
     setManualOnboardingOpen(true);
   }, []);
+
+  const applyOnboardingSettingsLocal = useCallback((patch: Parameters<typeof mergeOnboardingState>[1]) => {
+    setSystemInfo((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          onboarding: mergeOnboardingState(prev.settings.onboarding, patch) ?? { version: ONBOARDING_SCHEMA_VERSION },
+        },
+      };
+    });
+  }, []);
+
+  const flushGuideProgressPatch = useCallback(() => {
+    if (guideSyncTimerRef.current) {
+      clearTimeout(guideSyncTimerRef.current);
+      guideSyncTimerRef.current = null;
+    }
+    const pending = guidePendingPatchRef.current;
+    if (!pending.lastModuleId && !pending.progress) return;
+    guidePendingPatchRef.current = {};
+    void api
+      .updateSettings({
+        onboarding: {
+          version: ONBOARDING_SCHEMA_VERSION,
+          guide: pending,
+        },
+      })
+      .then((res) => {
+        if (res?.settings) {
+          setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+        }
+      })
+      .catch(() => {
+        // Guide progress persistence is best-effort and never blocks navigation.
+      });
+  }, []);
+
+  const scheduleGuideProgressPatch = useCallback((patch: OnboardingGuideStatePatch) => {
+    const pending = guidePendingPatchRef.current;
+    const mergedProgress: NonNullable<OnboardingGuideStatePatch["progress"]> = { ...(pending.progress ?? {}) };
+    for (const [modId, entry] of Object.entries(patch.progress ?? {})) {
+      mergedProgress[modId] = { ...(mergedProgress[modId] ?? {}), ...(entry ?? {}) };
+    }
+    guidePendingPatchRef.current = {
+      ...pending,
+      ...patch,
+      ...(Object.keys(mergedProgress).length > 0 ? { progress: mergedProgress } : {}),
+    };
+    applyOnboardingSettingsLocal({
+      guide: patch,
+    });
+    if (guideSyncTimerRef.current) clearTimeout(guideSyncTimerRef.current);
+    guideSyncTimerRef.current = setTimeout(flushGuideProgressPatch, 350);
+  }, [applyOnboardingSettingsLocal, flushGuideProgressPatch]);
+
+  const startQuickStartFromHub = useCallback(() => {
+    onboardingOpenedFromHubRef.current = true;
+    scheduleGuideProgressPatch({ lastModuleId: "quickStart" });
+    setManualOnboardingInitialStep("showcase");
+    setOnboardingReturnStep(null);
+    setManualOnboardingOpen(true);
+  }, [scheduleGuideProgressPatch]);
+
+  // Keep guide.progress.quickStart in sync once quick start is completed (refresh-safe double insurance).
+  const settingsCompletedAt = systemInfo?.settings.onboardingCompletedAt;
+  const settingsOnboarding = systemInfo?.settings.onboarding;
+  const hasQuickStartCompletedAt = Boolean(settingsOnboarding?.guide?.progress?.quickStart?.completedAt);
+  useEffect(() => {
+    if (!isQuickStartCompleted({ onboardingCompletedAt: settingsCompletedAt, onboarding: settingsOnboarding })) return;
+    const stamp = settingsCompletedAt || settingsOnboarding?.guide?.progress?.quickStart?.completedAt || "";
+    if (!stamp || quickStartGuideSyncedForRef.current === stamp) return;
+    if (hasQuickStartCompletedAt) {
+      quickStartGuideSyncedForRef.current = stamp;
+      return;
+    }
+    quickStartGuideSyncedForRef.current = stamp;
+    scheduleGuideProgressPatch({
+      progress: { quickStart: { completedAt: stamp } },
+    });
+  }, [settingsCompletedAt, settingsOnboarding, hasQuickStartCompletedAt, scheduleGuideProgressPatch]);
+
+  const handleOpenTourModuleFromHub = useCallback((mod: OnboardingGuideModuleDefinition) => {
+    const firstStepId = mod.steps[0]?.id;
+    scheduleGuideProgressPatch({
+      lastModuleId: mod.id,
+      ...(firstStepId
+        ? { progress: { [mod.id]: { lastStepId: firstStepId } } }
+        : {}),
+    });
+    const target = mod.entryTarget;
+    const goWorkspace = (view: WorkspaceView) => {
+      closeSettings();
+      setShowNotifications(false);
+      setWorkspaceView(view);
+    };
+    if (target.kind === "settings") {
+      setShowNotifications(false);
+      openSettings(target.tab);
+    } else if (target.kind === "browser") {
+      setShowNotifications(false);
+      openBrowserTab("", "default", undefined, "full", { applyHomepage: true });
+    } else if (target.kind === "memory") {
+      goWorkspace("chat");
+      setShowSidebar(true);
+      setShowInspector(true);
+    } else if (mod.id === "gitAndWorktrees") {
+      goWorkspace("chat");
+      setShowSidebar(true);
+      setShowInspector(true);
+      setInspectorTab("git");
+    } else if (mod.id === "notificationsAndApprovals") {
+      goWorkspace("chat");
+      setShowNotifications(true);
+    } else if (target.kind === "workspace") {
+      goWorkspace(target.view);
+    } else {
+      goWorkspace("chat");
+      setShowSidebar(true);
+    }
+    showToastMsg(tob("onboarding:hub.tourComingSoonToast", { title: tob(mod.titleKey as never) }));
+  }, [scheduleGuideProgressPatch, tob]);
 
   const dismissOnboardingHint = useCallback((hintId: string) => {
     if (hintId === ONBOARDING_HINT_IDS.resumeSettings) {
@@ -7122,6 +7259,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             <button
               ref={bellBtnRef}
               type="button"
+              data-onboarding-anchor="rail-notifications"
               className={`rail-btn ${showNotifications ? "active" : ""}`}
               title={tc("topbar.notifications", { count: totalUnreadNotifications })}
               aria-label={tc("topbar.notifications", { count: totalUnreadNotifications })}
@@ -7137,6 +7275,26 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 <span className="rail-badge" />
               ) : null}
             </button>
+            {!child && (
+              <button
+                type="button"
+                className={`rail-btn ${!showSettings && workspaceView === "onboarding" ? "active" : ""}`}
+                title={tc("topbar.viewOnboarding")}
+                aria-label={tc("topbar.viewOnboarding")}
+                aria-current={!showSettings && workspaceView === "onboarding" ? "page" : undefined}
+                data-onboarding-anchor="rail-onboarding-guide"
+                onClick={() => {
+                  closeSettings();
+                  setShowNotifications(false);
+                  setWorkspaceView((v) => (v === "onboarding" ? "chat" : "onboarding"));
+                }}
+              >
+                <IconBook size={16} />
+                {shouldShowGuideRailDot(systemInfo?.settings) ? (
+                  <span className="rail-guide-dot" aria-hidden="true" data-testid="onboarding-rail-dot" />
+                ) : null}
+              </button>
+            )}
           </div>
           <div className="rail-bottom">
             <div className="user-menu-anchor" ref={userMenuRef}>
@@ -8175,6 +8333,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               initialSkillName={focusedSkillName || undefined}
               onClose={() => setWorkspaceView("chat")}
               onToast={showToastMsg}
+            />
+          ) : workspaceView === "onboarding" ? (
+            <OnboardingHubView
+              settings={systemInfo?.settings}
+              onClose={() => setWorkspaceView("chat")}
+              onStartQuickStart={startQuickStartFromHub}
+              onOpenTourModule={handleOpenTourModuleFromHub}
             />
           ) : workspaceView === "automations" ? (
             <div className="hub-view">
@@ -10181,6 +10346,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           onCreateChannel={async (input) => api.createChannel(input)}
           onAddProject={async (root) => api.addProject(root)}
           onOpenRuntimeSettings={(state) => {
+            onboardingOpenedFromHubRef.current = false;
             setManualOnboardingOpen(false);
             setManualOnboardingInitialStep(undefined);
             setOnboardingReturnStep(state?.lastStep ?? "engines");
@@ -10203,6 +10369,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             openSettings("runtimes");
           }}
           onDismiss={async (state) => {
+            const returnToHub = onboardingOpenedFromHubRef.current;
+            onboardingOpenedFromHubRef.current = false;
             setManualOnboardingOpen(false);
             setManualOnboardingInitialStep(undefined);
             setOnboardingReturnStep(null);
@@ -10214,6 +10382,14 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                   version: ONBOARDING_SCHEMA_VERSION,
                   lastStep: state.lastStep,
                   selectedScenario: state.selectedScenario,
+                  ...(returnToHub
+                    ? {
+                        guide: {
+                          lastModuleId: "quickStart",
+                          progress: { quickStart: { lastStepId: state.lastStep } },
+                        },
+                      }
+                    : {}),
                 },
               });
               if (res?.settings) {
@@ -10221,6 +10397,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               }
             } catch (err) {
               showToastMsg(err instanceof Error ? err.message : String(err));
+            }
+            if (returnToHub) {
+              closeSettings();
+              setWorkspaceView("onboarding");
             }
           }}
           onComplete={async ({
@@ -10232,10 +10412,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             selectedScenario,
             skipped,
           }) => {
+            const returnToHub = onboardingOpenedFromHubRef.current;
+            onboardingOpenedFromHubRef.current = false;
             setManualOnboardingOpen(false);
             setManualOnboardingInitialStep(undefined);
             setOnboardingReturnStep(null);
             setOnboardingSessionDismissed(true);
+            const completedAtIso = new Date().toISOString();
             try {
               const patch = skipped
                 ? {
@@ -10244,10 +10427,18 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                       version: ONBOARDING_SCHEMA_VERSION,
                       lastStep,
                       selectedScenario,
+                      ...(returnToHub
+                        ? {
+                            guide: {
+                              lastModuleId: "quickStart",
+                              progress: { quickStart: { lastStepId: lastStep } },
+                            },
+                          }
+                        : {}),
                     },
                   }
                 : {
-                    onboardingCompletedAt: new Date().toISOString(),
+                    onboardingCompletedAt: completedAtIso,
                     onboardingDismissed: true,
                     onboarding: {
                       version: ONBOARDING_SCHEMA_VERSION,
@@ -10255,6 +10446,16 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                       selectedScenario,
                       checklist: {
                         teamCreated: Boolean((createdBots?.length ?? 0) > 0 || createdBot),
+                      },
+                      guide: {
+                        lastModuleId: "quickStart",
+                        progress: {
+                          quickStart: {
+                            lastStepId: lastStep,
+                            completedStepIds: [...ONBOARDING_STEPS],
+                            completedAt: completedAtIso,
+                          },
+                        },
                       },
                     },
                   };
@@ -10278,6 +10479,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             } else if (createdBot) {
               await refreshCore();
               openChannelTab(`ch_dm_${createdBot.id}`);
+            }
+            if (returnToHub) {
+              closeSettings();
+              setWorkspaceView("onboarding");
             }
           }}
           onToast={showToastMsg}

@@ -325,5 +325,238 @@
       "firstDispatchSeen": "See a real dispatch capsule in chat",
       "exploredFeature": "Try a power feature (Browser / Git / Memory)"
     }
+  },
+  "hub": {
+    "railTitle": "Onboarding Guide",
+    "title": "Onboarding Guide",
+    "subtitle": "Learn module by module at your own pace — your progress is saved automatically",
+    "close": "Back to chat",
+    "closeAria": "Close the onboarding guide and return to chat",
+    "restartQuickStart": "Restart quick start",
+    "welcome": {
+      "titleFirst": "What would you like to explore first? Start with Quick Start",
+      "titleReturning": "Get to know haoAgent, one module at a time",
+      "subtitleFirst": "A 3-step interactive theater shows you multi-Bot dispatch, engine setup, and team creation in about 2 minutes.",
+      "subtitleModules": "Open or leave any module anytime — it never interrupts your active conversations.",
+      "remaining_one": "{{count}} module left to explore",
+      "remaining_other": "{{count}} modules left to explore",
+      "allDone": "All modules completed",
+      "startRecommended": "Start quick start",
+      "completedCount": "{{done}} of {{total}} modules completed"
+    },
+    "filter": {
+      "aria": "Filter guide modules by category",
+      "all": "All",
+      "start": "Basics",
+      "workspace": "Workspace",
+      "settings": "Settings",
+      "advanced": "Advanced"
+    },
+    "status": {
+      "completed": "Completed",
+      "inProgress": "Continue",
+      "notStarted": "Start"
+    },
+    "badge": {
+      "tourComingSoon": "Opens page · tour coming soon"
+    },
+    "meta": {
+      "minutes": "~{{count}} min",
+      "steps_one": "{{count}} step",
+      "steps_other": "{{count}} steps"
+    },
+    "cardAria": "{{title}}, {{status}}",
+    "tourComingSoonToast": "Guided steps for \"{{title}}\" are coming soon — opening its page for you now.",
+    "footer": {
+      "quickStartTitle": "Want to replay the interactive showcase?",
+      "quickStartDesc": "Quick Start includes the offline theater demo, engine check, and team templates — with zero model quota usage.",
+      "quickStartBtn": "Quick Start (interactive showcase)"
+    },
+    "modules": {
+      "quickStart": {
+        "title": "Quick Start",
+        "description": "See multi-Bot teamwork in a 3-step interactive showcase, check engines, and create your first squad.",
+        "steps": {
+          "showcase": {
+            "title": "See multi-Bot teamwork",
+            "body": "Try orchestration, parallel coding, and browser takeover in the interactive stage."
+          },
+          "engines": {
+            "title": "Connect AI engines",
+            "body": "Auto-discover installed CLIs on this machine and verify login and model readiness."
+          },
+          "teamSetup": {
+            "title": "Build your first squad",
+            "body": "Pick a team template to create specialized Bots and a group chat in one click."
+          }
+        }
+      },
+      "teamCollaboration": {
+        "title": "Multi-Bot Collaboration",
+        "description": "Meet the orchestrator, dispatch capsules, subsessions, and automatic summaries in group chats.",
+        "steps": {
+          "orchestrator": {
+            "title": "Meet your orchestrator",
+            "body": "Each group chat has a lead Bot that understands goals and breaks work into tasks."
+          },
+          "dispatchCapsule": {
+            "title": "Read dispatch capsules",
+            "body": "Delegated tasks appear as dispatch capsules — click one to inspect its details."
+          },
+          "subsessions": {
+            "title": "Track subsessions",
+            "body": "Follow progress, outputs, and open items for every subsession from the Tasks hub."
+          },
+          "collabReport": {
+            "title": "Review summaries & decisions",
+            "body": "The lead Bot summarizes finished work and asks you to decide via confirmation cards."
+          }
+        }
+      },
+      "enginesAndBots": {
+        "title": "Connect AI Engines",
+        "description": "Learn how local AI CLIs are discovered and connected, check sign-in status, and create Bots.",
+        "steps": {
+          "discoverEngines": {
+            "title": "Automatic discovery",
+            "body": "haoAgent finds installed agent CLIs from PATH and standard install locations."
+          },
+          "authStatus": {
+            "title": "Check readiness",
+            "body": "A green status means an engine is ready; unauthenticated ones link to configuration."
+          },
+          "createBot": {
+            "title": "Create custom Bots",
+            "body": "Assign each Bot its own engine, model, role, and persona in Bot settings."
+          }
+        }
+      },
+      "tasksAndWorkItems": {
+        "title": "Tasks & Work Items",
+        "description": "Track deliverables across chats: create, monitor progress, locate the source session, and close items.",
+        "steps": {
+          "createItem": {
+            "title": "Create work items",
+            "body": "Turn promises, deliverables, and follow-ups into tracked items instead of losing them in chat."
+          },
+          "trackStatus": {
+            "title": "Filter by status",
+            "body": "Filter quickly for pending items, decisions waiting on you, or in-progress work."
+          },
+          "locateAndClose": {
+            "title": "Locate & close",
+            "body": "Jump straight back to the originating session, then close items once finished."
+          }
+        }
+      },
+      "automations": {
+        "title": "Background Automations",
+        "description": "Use ready-made templates or schedules so Bots patrol and report for you in the background.",
+        "steps": {
+          "pickTemplate": {
+            "title": "Start from templates",
+            "body": "Pick templates like daily Git digests or PR patrols to prefill common settings."
+          },
+          "schedule": {
+            "title": "Set a schedule",
+            "body": "Run on intervals or cron expressions with a chosen workspace and Bot."
+          },
+          "runStatus": {
+            "title": "Inspect run history",
+            "body": "Review status and summaries of each run, or trigger one manually anytime."
+          }
+        }
+      },
+      "skillsAndMcp": {
+        "title": "Skills & MCP",
+        "description": "Extend Bots with domain skills and external tool servers while keeping permissions clear.",
+        "steps": {
+          "skillCatalog": {
+            "title": "Browse the skill catalog",
+            "body": "Skills are reusable capability packs installed globally or for specific Bots."
+          },
+          "mcpServers": {
+            "title": "Manage MCP servers",
+            "body": "Connect external tools and data sources in Settings and check server status."
+          },
+          "permissions": {
+            "title": "Understand permission boundaries",
+            "body": "Sensitive MCP tool calls still go through approval cards for your confirmation."
+          }
+        }
+      },
+      "gitAndWorktrees": {
+        "title": "Projects & Git",
+        "description": "Link local repositories, build in isolated worktrees, review diffs, and open pull requests.",
+        "steps": {
+          "bindProject": {
+            "title": "Bind a local project",
+            "body": "Add a local repository folder from the left sidebar so Bots work directly in your code."
+          },
+          "worktrees": {
+            "title": "Use isolated worktrees",
+            "body": "Different tasks run in separate branches and folders without touching your main checkout."
+          },
+          "diffReview": {
+            "title": "Review diffs & open PRs",
+            "body": "Inspect changes, request reviews, and create pull requests from the Git panel."
+          }
+        }
+      },
+      "browserTakeover": {
+        "title": "Browser & Human Takeover",
+        "description": "Let Bots browse and fill forms, and safely take control yourself at logins or CAPTCHAs.",
+        "steps": {
+          "browsePages": {
+            "title": "Built-in browser",
+            "body": "Open pages right inside the workbench with tabs and an address bar shared with Bots."
+          },
+          "loginTakeover": {
+            "title": "You take over at logins",
+            "body": "At login walls, QR scans, or 2FA prompts, the Bot pauses and asks you to take over."
+          },
+          "captchaHandback": {
+            "title": "Hand back & auto-resume",
+            "body": "Click hand back to Bot once done, and it resumes from where it left off."
+          }
+        }
+      },
+      "notificationsAndApprovals": {
+        "title": "Notifications & Approvals",
+        "description": "Never miss background updates, completion alerts, or approval prompts — jump straight to the chat.",
+        "steps": {
+          "unreadCenter": {
+            "title": "Notification center",
+            "body": "The bell badge tracks unread updates and pending items in one place."
+          },
+          "approvalCard": {
+            "title": "Unified approval cards",
+            "body": "Commands, file writes, and other sensitive actions appear as cards above the composer."
+          },
+          "jumpToSession": {
+            "title": "Jump back to context",
+            "body": "Click any notification to return to the exact session that raised it."
+          }
+        }
+      },
+      "memoryAndPrivacy": {
+        "title": "Memory & Privacy",
+        "description": "Understand shared personal memory vs. per-Bot experience, and how private details stay protected.",
+        "steps": {
+          "userFacts": {
+            "title": "Personal facts",
+            "body": "Your preferences, background, and key decisions are shared across all Bots."
+          },
+          "botExperience": {
+            "title": "Bot-specific experience",
+            "body": "Each Bot can also save role-specific lessons and pitfalls visible only to itself."
+          },
+          "privacyBoundary": {
+            "title": "Privacy boundaries",
+            "body": "Locked private items stay inaccessible unless you explicitly grant access."
+          }
+        }
+      }
+    }
   }
 }

@@ -227,4 +227,99 @@ describe("onboarding settings persistence", () => {
       checklist: { teamCreated: true, firstDispatchSeen: true },
     });
   });
+
+  it("persists partial guide module progress updates without clobbering other modules or hints", async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-onboarding-guide-"));
+    const dbPath = path.join(tmpDir, "haoagent.db");
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath,
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+
+    const patchSettings = async (body: unknown) => {
+      const res = await fetch(`${daemon!.baseUrl}/api/v1/settings`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(200);
+      const json = (await res.json()) as { settings: ReturnType<typeof daemon.settingsStore.getSettings> };
+      return json.settings;
+    };
+
+    await patchSettings({
+      onboardingDismissed: true,
+      onboarding: {
+        version: 2,
+        lastStep: "engines",
+        dismissedHints: ["hint:browser_intro"],
+        checklist: { teamCreated: true },
+        guide: {
+          lastModuleId: "quickStart",
+          progress: {
+            quickStart: {
+              completedAt: "2026-12-30T09:00:00.000Z",
+              completedStepIds: ["showcase", "engines", "teamSetup"],
+            },
+            teamCollaboration: { lastStepId: "dispatch" },
+          },
+        },
+      },
+    });
+
+    const afterSecond = await patchSettings({
+      onboarding: {
+        guide: {
+          lastModuleId: "teamCollaboration",
+          progress: {
+            teamCollaboration: { lastStepId: "subsession", completedStepIds: ["dispatch"] },
+          },
+        },
+      },
+    });
+    expect(afterSecond.onboardingDismissed).toBe(true);
+    expect(afterSecond.onboarding?.lastStep).toBe("engines");
+    expect(afterSecond.onboarding?.dismissedHints).toEqual(["hint:browser_intro"]);
+    expect(afterSecond.onboarding?.checklist).toEqual({ teamCreated: true });
+    expect(afterSecond.onboarding?.guide).toEqual({
+      lastModuleId: "teamCollaboration",
+      progress: {
+        quickStart: {
+          completedAt: "2026-12-30T09:00:00.000Z",
+          completedStepIds: ["showcase", "engines", "teamSetup"],
+        },
+        teamCollaboration: { lastStepId: "subsession", completedStepIds: ["dispatch"] },
+      },
+    });
+
+    // Invalid timestamps or excessive module counts must be rejected by Zod (400/500) without corrupting state.
+    const invalidRes = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        onboarding: { guide: { progress: { bad: { completedAt: "not-iso-date" } } } },
+      }),
+    });
+    expect(invalidRes.status).toBeGreaterThanOrEqual(400);
+    expect(daemon.settingsStore.getSettings().onboarding?.guide?.progress?.bad).toBeUndefined();
+
+    await daemon.close();
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath,
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+    expect(daemon.settingsStore.getSettings().onboarding?.guide).toEqual(
+      afterSecond.onboarding?.guide
+    );
+    expect(daemon.settingsStore.getSettings().onboarding?.dismissedHints).toEqual(["hint:browser_intro"]);
+    expect(daemon.settingsStore.getSettings().onboarding?.checklist).toEqual({ teamCreated: true });
+  });
 });

@@ -252,16 +252,58 @@ export const OnboardingChecklistStateSchema = z.object({
 });
 export type OnboardingChecklistState = z.infer<typeof OnboardingChecklistStateSchema>;
 
+export const ONBOARDING_GUIDE_MAX_MODULES = 100;
+export const ONBOARDING_GUIDE_MAX_STEPS = 100;
+const onboardingIsoTimestampSchema = z.string().refine((value) => !Number.isNaN(Date.parse(value)), {
+  message: "Expected an ISO date string",
+});
+
+export const OnboardingGuideProgressSchema = z.object({
+  lastStepId: z.string().min(1).max(120).optional(),
+  completedStepIds: z.array(z.string().min(1).max(120)).max(ONBOARDING_GUIDE_MAX_STEPS).optional(),
+  completedAt: onboardingIsoTimestampSchema.optional(),
+});
+export type OnboardingGuideProgress = z.infer<typeof OnboardingGuideProgressSchema>;
+
+export const OnboardingGuideProgressPatchSchema = OnboardingGuideProgressSchema.partial().extend({
+  completedAt: onboardingIsoTimestampSchema.or(z.literal("")).optional(),
+});
+
+export const OnboardingGuideStateSchema = z.object({
+  lastModuleId: z.string().min(1).max(120).optional(),
+  progress: z
+    .record(z.string(), OnboardingGuideProgressSchema)
+    .refine((record) => Object.keys(record).length <= ONBOARDING_GUIDE_MAX_MODULES, {
+      message: `At most ${ONBOARDING_GUIDE_MAX_MODULES} guide modules may be stored`,
+    })
+    .optional(),
+});
+export type OnboardingGuideState = z.infer<typeof OnboardingGuideStateSchema>;
+
+export const OnboardingGuideStatePatchSchema = z.object({
+  lastModuleId: z.string().min(1).max(120).optional(),
+  progress: z
+    .record(z.string(), OnboardingGuideProgressPatchSchema)
+    .refine((record) => Object.keys(record).length <= ONBOARDING_GUIDE_MAX_MODULES, {
+      message: `At most ${ONBOARDING_GUIDE_MAX_MODULES} guide modules may be stored`,
+    })
+    .optional(),
+});
+export type OnboardingGuideStatePatch = z.infer<typeof OnboardingGuideStatePatchSchema>;
+
 export const OnboardingStateSchema = z.object({
   version: z.number().int().min(1).max(100).optional(),
   lastStep: OnboardingStepIdSchema.optional(),
   selectedScenario: z.string().max(80).optional(),
   dismissedHints: z.array(z.string().min(1).max(120)).max(200).optional(),
   checklist: OnboardingChecklistStateSchema.optional(),
+  guide: OnboardingGuideStateSchema.optional(),
 });
 export type OnboardingState = z.infer<typeof OnboardingStateSchema>;
 
-export const OnboardingStatePatchSchema = OnboardingStateSchema;
+export const OnboardingStatePatchSchema = OnboardingStateSchema.omit({ guide: true }).extend({
+  guide: OnboardingGuideStatePatchSchema.optional(),
+});
 export type OnboardingStatePatch = z.infer<typeof OnboardingStatePatchSchema>;
 
 export function normalizeOnboardingState(raw: unknown): OnboardingState | undefined {
@@ -299,6 +341,55 @@ export function normalizeOnboardingState(raw: unknown): OnboardingState | undefi
     if (typeof c.dismissed === "boolean") checklist.dismissed = c.dismissed;
     if (Object.keys(checklist).length > 0) out.checklist = checklist;
   }
+  const guide = normalizeOnboardingGuide(o.guide);
+  if (guide) out.guide = guide;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeOnboardingGuideProgress(raw: unknown): OnboardingGuideProgress | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const out: OnboardingGuideProgress = {};
+  if (typeof o.lastStepId === "string" && o.lastStepId.trim()) {
+    out.lastStepId = o.lastStepId.trim().slice(0, 120);
+  }
+  if (Array.isArray(o.completedStepIds)) {
+    const seen = new Set<string>();
+    const steps: string[] = [];
+    for (const item of o.completedStepIds) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim().slice(0, 120);
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      steps.push(trimmed);
+      if (steps.length >= ONBOARDING_GUIDE_MAX_STEPS) break;
+    }
+    if (steps.length > 0) out.completedStepIds = steps;
+  }
+  if (typeof o.completedAt === "string" && o.completedAt.trim() && !Number.isNaN(Date.parse(o.completedAt))) {
+    out.completedAt = o.completedAt.trim();
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeOnboardingGuide(raw: unknown): OnboardingGuideState | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const out: OnboardingGuideState = {};
+  if (typeof o.lastModuleId === "string" && o.lastModuleId.trim()) {
+    out.lastModuleId = o.lastModuleId.trim().slice(0, 120);
+  }
+  if (o.progress && typeof o.progress === "object" && !Array.isArray(o.progress)) {
+    const entries: Array<[string, OnboardingGuideProgress]> = [];
+    for (const [rawKey, rawValue] of Object.entries(o.progress as Record<string, unknown>)) {
+      if (entries.length >= ONBOARDING_GUIDE_MAX_MODULES) break;
+      const key = rawKey.trim().slice(0, 120);
+      if (!key) continue;
+      const value = normalizeOnboardingGuideProgress(rawValue);
+      if (value) entries.push([key, value]);
+    }
+    if (entries.length > 0) out.progress = Object.fromEntries(entries);
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -329,7 +420,67 @@ export function mergeOnboardingState(
     const normalized = normalizeOnboardingState({ checklist: mergedChecklist });
     if (normalized?.checklist) next.checklist = normalized.checklist;
   }
+  if (patch.guide !== undefined) {
+    next.guide = mergeOnboardingGuide(base.guide, patch.guide);
+  }
   return normalizeOnboardingState(next);
+}
+
+function mergeOnboardingGuide(
+  current: OnboardingGuideState | undefined,
+  patch: NonNullable<OnboardingStatePatch["guide"]>
+): OnboardingGuideState | undefined {
+  const base = normalizeOnboardingGuide(current) ?? {};
+  const next: OnboardingGuideState = {
+    ...base,
+    progress: { ...(base.progress ?? {}) },
+  };
+  if (patch.lastModuleId !== undefined) next.lastModuleId = patch.lastModuleId;
+  if (patch.progress !== undefined) {
+    const mergedProgress: Record<string, OnboardingGuideProgress> = { ...next.progress };
+    const incomingEntries = Object.entries(patch.progress);
+    // Preserve most recent modules if the 100-module cap would be exceeded.
+    const combinedKeys = Array.from(
+      new Set([...incomingEntries.map(([key]) => key), ...Object.keys(mergedProgress)])
+    ).slice(0, ONBOARDING_GUIDE_MAX_MODULES);
+    for (const key of Object.keys(mergedProgress)) {
+      if (!combinedKeys.includes(key)) delete mergedProgress[key];
+    }
+    for (const [rawKey, entryPatch] of incomingEntries) {
+      if (entriesCount(mergedProgress) >= ONBOARDING_GUIDE_MAX_MODULES && !(rawKey in mergedProgress)) {
+        continue;
+      }
+      const key = rawKey.trim().slice(0, 120);
+      if (!key || !entryPatch) continue;
+      const prevEntry = mergedProgress[key] ?? {};
+      const stepIds = [
+        ...(prevEntry.completedStepIds ?? []),
+        ...(entryPatch.completedStepIds ?? []),
+      ];
+      const nextEntry: OnboardingGuideProgress = {
+        ...prevEntry,
+        ...(entryPatch.lastStepId !== undefined ? { lastStepId: entryPatch.lastStepId } : {}),
+        ...(stepIds.length > 0 ? { completedStepIds: stepIds } : {}),
+        ...(entryPatch.completedAt !== undefined
+          ? entryPatch.completedAt.trim()
+            ? { completedAt: entryPatch.completedAt.trim() }
+            : {}
+          : prevEntry.completedAt
+            ? { completedAt: prevEntry.completedAt }
+            : {}),
+      };
+      const normalizedEntry = normalizeOnboardingGuideProgress(nextEntry);
+      if (normalizedEntry) mergedProgress[key] = normalizedEntry;
+      else delete mergedProgress[key];
+    }
+    if (Object.keys(mergedProgress).length > 0) next.progress = mergedProgress;
+    else delete next.progress;
+  }
+  return normalizeOnboardingGuide(next);
+}
+
+function entriesCount(record: Record<string, unknown>): number {
+  return Object.keys(record).length;
 }
 
 export interface AppSettings {
