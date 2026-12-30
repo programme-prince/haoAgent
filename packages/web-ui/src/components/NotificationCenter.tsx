@@ -103,6 +103,7 @@ export function NotificationCenter(props: {
       const target = e.target as Node;
       if (panelRef.current?.contains(target)) return;
       if (anchorRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest(".onboarding-tour-popover")) return;
       onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -136,6 +137,7 @@ export function NotificationCenter(props: {
       className="notif-popover"
       role="dialog"
       aria-label={t("notifications.dialogAria")}
+      data-onboarding-anchor="notification-center"
       style={{ left: pos.left, top: pos.top }}
     >
       <div className="notif-header">
@@ -212,7 +214,7 @@ export function NotificationCenter(props: {
         </button>
       </div>
 
-      <div className="notif-list">
+      <div className="notif-list" data-onboarding-anchor="notification-list">
         {visibleItems.length === 0 ? (
           <div className="notif-empty">
             <IconBell size={22} />

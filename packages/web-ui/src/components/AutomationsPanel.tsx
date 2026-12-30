@@ -32,6 +32,8 @@ export function AutomationsPanel(props: {
   bots: BotConfig[];
   runtimes?: RuntimeHealthInfo[];
   refreshSignal?: number;
+  /** Pure UI signal from the onboarding tour to expand the create form (never submits anything). */
+  tourCreateOpen?: boolean;
   onJumpToSession?: (channelId: string) => void;
   onToast: (msg: string) => void;
 }) {
@@ -61,7 +63,13 @@ export function AutomationsPanel(props: {
     "";
 
   const [automations, setAutomations] = useState<AutomationRecord[]>([]);
-  const [showCreate, setShowCreate] = useState(false);
+  const [manualCreateOpen, setManualCreateOpen] = useState(false);
+  const [tourCreateDismissed, setTourCreateDismissed] = useState(false);
+  const showCreate = manualCreateOpen || Boolean(props.tourCreateOpen && !tourCreateDismissed);
+
+  useEffect(() => {
+    if (!props.tourCreateOpen) setTourCreateDismissed(false);
+  }, [props.tourCreateOpen]);
   const [name, setName] = useState("");
   const [selectedBotId, setSelectedBotId] = useState(initialBotId);
   const [selectedRuntime, setSelectedRuntime] = useState<string>("");
@@ -161,7 +169,8 @@ export function AutomationsPanel(props: {
       setPrompt("");
       setSelectedModel("");
       setSelectedEffort("");
-      setShowCreate(false);
+      setManualCreateOpen(false);
+      setTourCreateDismissed(true);
       await load();
       props.onToast(t("automations.toasts.created"));
     } catch (err) {
@@ -263,14 +272,17 @@ export function AutomationsPanel(props: {
       setIntervalMin(String(tpl.intervalMin));
     }
     setPrompt(t(tpl.promptKey));
-    setShowCreate(true);
+    setManualCreateOpen(true);
   };
 
   return (
     <div className="ins-section">
       <div className="ins-row-between">
         <div className="ins-title">{t("automations.header.title", { count: automations.length })}</div>
-        <button className="btn xs" data-onboarding-anchor="automations-create-toggle" onClick={() => setShowCreate((v) => !v)}>
+        <button className="btn xs" data-onboarding-anchor="automations-create-toggle" onClick={() => {
+          setManualCreateOpen(!showCreate);
+          if (showCreate && props.tourCreateOpen) setTourCreateDismissed(true);
+        }}>
           {showCreate ? t("automations.header.collapse") : t("automations.header.new")}
         </button>
       </div>

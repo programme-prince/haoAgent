@@ -13,6 +13,10 @@
   overflow-wrap: anywhere;
 }
 
+.side-chat[hidden] {
+  display: none;
+}
+
 .side-chat.wide {
   flex-basis: clamp(560px, 55vw, min(70vw, calc(100vw - 320px)));
 }

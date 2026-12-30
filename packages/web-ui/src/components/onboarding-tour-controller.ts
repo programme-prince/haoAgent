@@ -1,4 +1,5 @@
-import type { OnboardingGuideProgress } from "@haoagent/shared";
+import type { OnboardingGuideProgress, OnboardingGuideStatePatch } from "@haoagent/shared";
+import type { SettingsTab } from "./SettingsPage.js";
 import type {
   OnboardingGuideModuleDefinition,
   OnboardingGuideTarget,
@@ -214,7 +215,7 @@ export function resolveTourKeyboardAction(
     Partial<Pick<KeyboardEvent, "altKey" | "ctrlKey" | "metaKey" | "shiftKey">> & {
       target: EventTarget | null;
     },
-  options: { insidePopover: boolean; insideModal?: boolean }
+  options: { insidePopover: boolean; insideModal?: boolean; workspaceInteractive?: boolean }
 ): "exit" | "next" | "prev" | null {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
   if (isEditableKeyTarget(event.target)) return null;
@@ -222,6 +223,7 @@ export function resolveTourKeyboardAction(
   if (event.key === "Escape") {
     return "exit";
   }
+  if (options.workspaceInteractive && !options.insidePopover) return null;
   if (event.key === "ArrowLeft") return "prev";
   if (event.key === "ArrowRight") return "next";
   if (event.key === "Enter" && options.insidePopover) {
@@ -247,8 +249,133 @@ export function targetNeedsNavigation(
   if (target.kind === "workspace") {
     return state.showSettings || state.workspaceView !== target.view;
   }
-  if (target.kind === "chat") {
+  if (target.kind === "chat" || target.kind === "notification") {
     return state.showSettings || state.workspaceView !== "chat";
   }
   return false;
+}
+
+export interface TourUiPreparationPlan {
+  closeSettings: boolean;
+  showNotifications: boolean;
+  workspaceView?: "chat" | "tasks" | "automations" | "skills" | "onboarding";
+  settingsTab?: SettingsTab;
+  showSidebar: boolean;
+  showInspector: boolean;
+  inspectorTab?: "git";
+  inspectorSubview?: "memory";
+  openBrowser: boolean;
+  openAutomationsCreate: boolean;
+  collapseExpandedPanes: boolean;
+}
+
+/**
+ * Pure description of UI-only preparation needed to reach a step's anchor safely.
+ * Never triggers model calls, form submissions, or data mutations — it only flips
+ * view/panel/scope UI state so the target component can mount if its data exists.
+ */
+export function planTourTargetNavigation(target: OnboardingGuideTarget): TourUiPreparationPlan {
+  const base: TourUiPreparationPlan = {
+    closeSettings: false,
+    showNotifications: false,
+    showSidebar: false,
+    showInspector: false,
+    openBrowser: false,
+    openAutomationsCreate: false,
+    collapseExpandedPanes: false,
+  };
+
+  switch (target.kind) {
+    case "settings":
+      return {
+        ...base,
+        settingsTab: target.tab,
+      };
+    case "notification":
+      return {
+        ...base,
+        closeSettings: true,
+        showNotifications: true,
+        workspaceView: "chat",
+      };
+    case "browser":
+      return {
+        ...base,
+        closeSettings: true,
+        workspaceView: "chat",
+        openBrowser: true,
+        collapseExpandedPanes: true,
+      };
+    case "memory":
+      return {
+        ...base,
+        closeSettings: true,
+        workspaceView: "chat",
+        showSidebar: true,
+        showInspector: true,
+        inspectorSubview: "memory",
+        collapseExpandedPanes: true,
+      };
+    case "workspace": {
+      const plan: TourUiPreparationPlan = {
+        ...base,
+        closeSettings: true,
+        workspaceView: target.view,
+      };
+      if (target.view === "automations" && target.anchor === "automations-schedule") {
+        plan.openAutomationsCreate = true;
+      }
+      return plan;
+    }
+    case "rail":
+      return {
+        ...base,
+        closeSettings: true,
+        workspaceView: "chat",
+      };
+    case "chat": {
+      const plan: TourUiPreparationPlan = {
+        ...base,
+        closeSettings: true,
+        workspaceView: "chat",
+        collapseExpandedPanes: true,
+      };
+      if (target.anchor === "chat-session-list" || target.anchor === "sidebar-projects") {
+        plan.showSidebar = true;
+      }
+      if (target.anchor.startsWith("git-panel-")) {
+        plan.showSidebar = true;
+        plan.showInspector = true;
+        plan.inspectorTab = "git";
+      }
+      return plan;
+    }
+    default:
+      return base;
+  }
+}
+
+/** Merge debounced guide progress patches locally without dropping prior modules/steps. */
+export function mergeGuideStatePatches(
+  pending: OnboardingGuideStatePatch,
+  patch: OnboardingGuideStatePatch
+): OnboardingGuideStatePatch {
+  const mergedProgress: NonNullable<OnboardingGuideStatePatch["progress"]> = { ...(pending.progress ?? {}) };
+  for (const [modId, entry] of Object.entries(patch.progress ?? {})) {
+    if (!entry) continue;
+    const previous = mergedProgress[modId];
+    mergedProgress[modId] = {
+      ...previous,
+      ...(entry.lastStepId !== undefined ? { lastStepId: entry.lastStepId } : {}),
+      ...(entry.completedAt !== undefined ? { completedAt: entry.completedAt } : {}),
+      ...(entry.completedStepIds !== undefined
+        ? { completedStepIds: [...new Set([...(previous?.completedStepIds ?? []), ...entry.completedStepIds])].slice(0, 100) }
+        : {}),
+    };
+  }
+  return {
+    ...pending,
+    ...(patch.lastModuleId !== undefined ? { lastModuleId: patch.lastModuleId } : {}),
+    ...(Object.keys(mergedProgress).length > 0 ? { progress: mergedProgress } : {}),
+  };
 }

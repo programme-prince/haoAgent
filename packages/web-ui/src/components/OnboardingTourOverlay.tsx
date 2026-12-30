@@ -21,12 +21,31 @@ export interface OnboardingTourOverlayProps {
   onExited?: (module: OnboardingGuideModuleDefinition) => void;
 }
 
+/** Resolve a step-specific fallback string, falling back to the generic notice if missing. */
+export function resolveStepFallbackText(
+  fallbackKey: string | undefined,
+  translate: (key: string) => string
+): string {
+  if (fallbackKey) {
+    const text = translate(fallbackKey);
+    if (text && text !== fallbackKey) return text;
+  }
+  return translate("onboarding:tour.fallbackBody");
+}
+
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function OnboardingTourOverlay({ tour, onExited }: OnboardingTourOverlayProps) {
   const { t } = useTranslation(["onboarding"]);
   const { activeModule, stepIndex, stepCount, currentStep, completedStepIds } = tour;
+  const target = currentStep?.target;
+  const workspaceInteractive =
+    target?.kind === "notification" ||
+    target?.kind === "memory" ||
+    target?.anchor === "chat-approval-card" ||
+    Boolean(target?.anchor.startsWith("git-panel-")) ||
+    (target?.kind === "workspace" && target.view === "automations");
   const [catalogOpen, setCatalogOpen] = useState(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const catalogPanelId = "onboarding-tour-catalog";
@@ -75,7 +94,7 @@ export function OnboardingTourOverlay({ tour, onExited }: OnboardingTourOverlayP
       const insideModal = Boolean(
         event.target instanceof Element && event.target.closest('[aria-modal="true"], dialog[open]')
       );
-      const action = resolveTourKeyboardAction(event, { insidePopover, insideModal });
+      const action = resolveTourKeyboardAction(event, { insidePopover, insideModal, workspaceInteractive });
       if (!action) return;
       event.preventDefault();
       if (action === "exit") {
@@ -89,7 +108,7 @@ export function OnboardingTourOverlay({ tour, onExited }: OnboardingTourOverlayP
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeModule, tour, onExited]);
+  }, [activeModule, tour, onExited, workspaceInteractive]);
 
   // Keep popover within viewport if window shrinks dramatically (CSS max constraints handle rest).
   const style = useMemo<React.CSSProperties>(() => {
@@ -111,7 +130,7 @@ export function OnboardingTourOverlay({ tour, onExited }: OnboardingTourOverlayP
   const isLast = stepIndex >= stepCount - 1;
 
   const handleTrapTab = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "Tab") return;
+    if (workspaceInteractive || e.key !== "Tab") return;
     const pop = tour.popoverRef.current;
     if (!pop) return;
     const items = Array.from(pop.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
@@ -194,7 +213,7 @@ export function OnboardingTourOverlay({ tour, onExited }: OnboardingTourOverlayP
       data-complete={tour.showCompletion ? "true" : "false"}
     >
       <div
-        className="onboarding-tour-shield"
+        className={workspaceInteractive ? "onboarding-tour-shield is-interactive" : "onboarding-tour-shield"}
         aria-hidden="true"
       >
         {renderScrim()}
@@ -333,7 +352,9 @@ export function OnboardingTourOverlay({ tour, onExited }: OnboardingTourOverlayP
             {tour.targetMissing && (
               <div className="onboarding-tour-fallback" role="status" data-testid="onboarding-tour-fallback">
                 <IconAlertCircle size={14} />
-                <p>{t("onboarding:tour.fallbackBody")}</p>
+                <p data-testid="onboarding-tour-fallback-text">
+                  {resolveStepFallbackText(currentStep?.fallbackKey, t as unknown as (key: string) => string)}
+                </p>
                 <button
                   type="button"
                   className="btn xs"

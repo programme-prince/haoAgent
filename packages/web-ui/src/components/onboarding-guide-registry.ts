@@ -15,6 +15,64 @@ import {
   IconZap,
 } from "../icons.js";
 import type { SettingsTab } from "./SettingsPage.js";
+/**
+ * Onboarding Guide Registry — pure data + progress helpers (no side effects).
+ *
+ * ============================================================================
+ * 开发模板：如何新增一个引导模块（How to add a guide module）
+ * ============================================================================
+ * 1. 声明锚点：在功能组件的真实容器上加 `data-onboarding-anchor="my-feature-panel"`。
+ *    - 使用稳定的 kebab-case 名称，禁止依赖 CSS 类名、文本内容或数组下标。
+ *    - 若容器只在特定条件下出现（如无 Git 仓库、非接管态），导览会自动给出该步的
+ *      情境化降级说明（`fallbackKey`），无需伪造 DOM 或自动触发真实模型/写操作。
+ * 2. 补双语文案：在 `locales/zh-CN/onboarding.json` 和 `locales/en-US/onboarding.json`
+ *    的 `hub.modules.<moduleId>` 下补齐 `title` / `description` 及每个步骤的
+ *    `title` / `body`（可选 `fallback`）。运行 `node scripts/i18n-check.mjs` 校验。
+ * 3. 新增纯数据注册项（加入下方 `ONBOARDING_GUIDE_MODULES` 即可，无需改 Hub、Rail 或控制器）：
+ *
+ * ```ts
+ * {
+ *   id: "releaseChecklist",
+ *   icon: "check-square",
+ *   IconComponent: IconCheckSquare, // 复用 ../icons.js 中已有图标
+ *   tone: "accent",
+ *   titleKey: "onboarding:hub.modules.releaseChecklist.title",
+ *   descriptionKey: "onboarding:hub.modules.releaseChecklist.description",
+ *   category: "workspace", // "start" | "workspace" | "settings" | "advanced"
+ *   estimatedMinutes: 2,
+ *   runner: "tour",
+ *   entryTarget: { kind: "workspace", view: "tasks", anchor: "tasks-hub-new" },
+ *   steps: [
+ *     {
+ *       id: "filterItems",
+ *       titleKey: "onboarding:hub.modules.releaseChecklist.steps.filterItems.title",
+ *       bodyKey: "onboarding:hub.modules.releaseChecklist.steps.filterItems.body",
+ *       // 目标不在当前页面时的专门降级文案（可选，缺省用通用 tour.fallbackBody）：
+ *       fallbackKey: "onboarding:hub.modules.releaseChecklist.steps.filterItems.fallback",
+ *       target: { kind: "workspace", view: "tasks", anchor: "tasks-hub-filter" },
+ *       interaction: "observe",
+ *     },
+ *   ],
+ * }
+ * ```
+ *
+ * `target.kind` 可选值与跳转行为：
+ * - `{ kind: "workspace", view: "chat" | "tasks" | "automations" | "skills" | "onboarding", anchor }`
+ *   切到对应工作区视图（automations 进入时自动展开新建表单以露出调度配置）。
+ * - `{ kind: "settings", tab: SettingsTab, anchor }` 打开设置页指定 tab。
+ * - `{ kind: "chat", anchor }` 回到聊天工作区（`git-panel-*` 自动打开右侧 Git 面板，
+ *   `sidebar-projects` 自动展开左侧侧栏，破冰卡锚点切回空态会话视图）。
+ * - `{ kind: "rail", anchor }` 聚焦左侧 Rail（`rail-notifications` 在通知步骤中改用 notification 目标）。
+ * - `{ kind: "notification", anchor }` 自动打开通知中心并聚焦面板内的锚点（通知中心可在导览中操作）。
+ * - `{ kind: "browser", anchor }` 打开内置浏览器全屏页。
+ * - `{ kind: "memory", anchor }` 打开右侧 Inspector 的记忆面板（默认全局个人记忆作用域）。
+ *
+ * 状态安全约定：模块进度通过 `mergeOnboardingState` 合并保存，绝不自动修改
+ * `onboardingDismissed` / `onboardingCompletedAt` / `checklist` / `dismissedHints`；
+ * 新增模块只在引导中心显示，不自动弹窗打扰老用户。
+ */
+
+export type OnboardingGuideTargetKind = "workspace" | "settings" | "rail" | "chat" | "browser" | "memory";
 
 /**
  * Workspace views that exist in App.tsx. Kept structural here so this pure-data
@@ -22,13 +80,7 @@ import type { SettingsTab } from "./SettingsPage.js";
  */
 export type OnboardingWorkspaceView = "chat" | "tasks" | "automations" | "skills" | "onboarding";
 
-export type OnboardingGuideAnchorKind =
-  | "workspace"
-  | "settings"
-  | "rail"
-  | "chat"
-  | "browser"
-  | "memory";
+export type OnboardingGuideAnchorKind = OnboardingGuideTargetKind;
 
 export type OnboardingGuideTarget =
   | {
@@ -44,7 +96,7 @@ export type OnboardingGuideTarget =
       view?: never;
     }
   | {
-      kind: "rail" | "chat" | "memory";
+      kind: "rail" | "chat" | "memory" | "notification";
       anchor: string;
     }
   | {
@@ -59,6 +111,12 @@ export interface OnboardingGuideStepDefinition {
   target: OnboardingGuideTarget;
   interaction?: "observe" | "click" | "toggle" | "input";
   optional?: boolean;
+  /**
+   * Optional i18n key for a contextual explanation shown instead of the generic
+   * fallback when this step's anchor depends on external/runtime state (e.g. a
+   * Bot currently controlling the browser, an active Git repo, OAuth MCP servers).
+   */
+  fallbackKey?: string;
 }
 
 export type OnboardingGuideCategory = "start" | "workspace" | "settings" | "advanced";
@@ -146,6 +204,13 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
         target: { kind: "chat", anchor: "chat-message-stream" },
       },
       {
+        id: "starterMissions",
+        titleKey: "onboarding:hub.modules.teamCollaboration.steps.starterMissions.title",
+        bodyKey: "onboarding:hub.modules.teamCollaboration.steps.starterMissions.body",
+        fallbackKey: "onboarding:hub.modules.teamCollaboration.steps.starterMissions.fallback",
+        target: { kind: "chat", anchor: "starter-mission-cards" },
+      },
+      {
         id: "subsessions",
         titleKey: "onboarding:hub.modules.teamCollaboration.steps.subsessions.title",
         bodyKey: "onboarding:hub.modules.teamCollaboration.steps.subsessions.body",
@@ -181,6 +246,7 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
         id: "authStatus",
         titleKey: "onboarding:hub.modules.enginesAndBots.steps.authStatus.title",
         bodyKey: "onboarding:hub.modules.enginesAndBots.steps.authStatus.body",
+        fallbackKey: "onboarding:hub.modules.enginesAndBots.steps.authStatus.fallback",
         target: { kind: "settings", tab: "runtimes", anchor: "settings-runtime-auth" },
       },
       {
@@ -239,6 +305,7 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
         id: "pickTemplate",
         titleKey: "onboarding:hub.modules.automations.steps.pickTemplate.title",
         bodyKey: "onboarding:hub.modules.automations.steps.pickTemplate.body",
+        fallbackKey: "onboarding:hub.modules.automations.steps.pickTemplate.fallback",
         target: { kind: "workspace", view: "automations", anchor: "automations-templates" },
       },
       {
@@ -251,6 +318,7 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
         id: "runStatus",
         titleKey: "onboarding:hub.modules.automations.steps.runStatus.title",
         bodyKey: "onboarding:hub.modules.automations.steps.runStatus.body",
+        fallbackKey: "onboarding:hub.modules.automations.steps.runStatus.fallback",
         target: { kind: "workspace", view: "automations", anchor: "automations-run-list" },
       },
     ],
@@ -283,6 +351,7 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
         id: "permissions",
         titleKey: "onboarding:hub.modules.skillsAndMcp.steps.permissions.title",
         bodyKey: "onboarding:hub.modules.skillsAndMcp.steps.permissions.body",
+        fallbackKey: "onboarding:hub.modules.skillsAndMcp.steps.permissions.fallback",
         target: { kind: "settings", tab: "mcp", anchor: "settings-mcp-permissions" },
       },
     ],
@@ -309,13 +378,15 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
         id: "worktrees",
         titleKey: "onboarding:hub.modules.gitAndWorktrees.steps.worktrees.title",
         bodyKey: "onboarding:hub.modules.gitAndWorktrees.steps.worktrees.body",
+        fallbackKey: "onboarding:hub.modules.gitAndWorktrees.steps.worktrees.fallback",
         target: { kind: "chat", anchor: "git-panel-worktrees" },
       },
       {
         id: "diffReview",
         titleKey: "onboarding:hub.modules.gitAndWorktrees.steps.diffReview.title",
         bodyKey: "onboarding:hub.modules.gitAndWorktrees.steps.diffReview.body",
-        target: { kind: "chat", anchor: "git-panel-diff" },
+        fallbackKey: "onboarding:hub.modules.gitAndWorktrees.steps.diffReview.fallback",
+        target: { kind: "chat", anchor: "git-panel-changes" },
       },
     ],
   },
@@ -341,12 +412,14 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
         id: "loginTakeover",
         titleKey: "onboarding:hub.modules.browserTakeover.steps.loginTakeover.title",
         bodyKey: "onboarding:hub.modules.browserTakeover.steps.loginTakeover.body",
+        fallbackKey: "onboarding:hub.modules.browserTakeover.steps.loginTakeover.fallback",
         target: { kind: "browser", anchor: "browser-takeover-card" },
       },
       {
         id: "captchaHandback",
         titleKey: "onboarding:hub.modules.browserTakeover.steps.captchaHandback.title",
         bodyKey: "onboarding:hub.modules.browserTakeover.steps.captchaHandback.body",
+        fallbackKey: "onboarding:hub.modules.browserTakeover.steps.captchaHandback.fallback",
         target: { kind: "browser", anchor: "browser-takeover-card" },
       },
     ],
@@ -361,25 +434,26 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
     category: "workspace",
     estimatedMinutes: 2,
     runner: "tour",
-    entryTarget: { kind: "rail", anchor: "rail-notifications" },
+    entryTarget: { kind: "notification", anchor: "notification-list" },
     steps: [
       {
         id: "unreadCenter",
         titleKey: "onboarding:hub.modules.notificationsAndApprovals.steps.unreadCenter.title",
         bodyKey: "onboarding:hub.modules.notificationsAndApprovals.steps.unreadCenter.body",
-        target: { kind: "rail", anchor: "rail-notifications" },
+        target: { kind: "notification", anchor: "notification-list" },
       },
       {
         id: "approvalCard",
         titleKey: "onboarding:hub.modules.notificationsAndApprovals.steps.approvalCard.title",
         bodyKey: "onboarding:hub.modules.notificationsAndApprovals.steps.approvalCard.body",
-        target: { kind: "chat", anchor: "chat-composer" },
+        fallbackKey: "onboarding:hub.modules.notificationsAndApprovals.steps.approvalCard.fallback",
+        target: { kind: "chat", anchor: "chat-approval-card" },
       },
       {
         id: "jumpToSession",
         titleKey: "onboarding:hub.modules.notificationsAndApprovals.steps.jumpToSession.title",
         bodyKey: "onboarding:hub.modules.notificationsAndApprovals.steps.jumpToSession.body",
-        target: { kind: "rail", anchor: "rail-notifications" },
+        target: { kind: "notification", anchor: "notification-list" },
       },
     ],
   },
@@ -411,7 +485,7 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
         id: "privacyBoundary",
         titleKey: "onboarding:hub.modules.memoryAndPrivacy.steps.privacyBoundary.title",
         bodyKey: "onboarding:hub.modules.memoryAndPrivacy.steps.privacyBoundary.body",
-        target: { kind: "memory", anchor: "inspector-memory-privacy" },
+        target: { kind: "memory", anchor: "inspector-memory-privacy-boundary" },
       },
     ],
   },

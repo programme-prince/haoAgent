@@ -1599,6 +1599,7 @@ export function MemoryPanel(props: {
             {scopeMode === "user" && (
               <div
                 ref={(el) => setGroupRef("privacy", el)}
+                data-onboarding-anchor="inspector-memory-privacy-boundary"
                 className={`mem-group mem-group-privacy ${openedGroups.has("privacy") ? "open" : ""}`}
               >
                 <button

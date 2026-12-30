@@ -528,6 +528,7 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
 export function SideChatPanel({
   source,
   name,
+  hidden,
   wide,
   onToggleWide,
   resizeHandle,
@@ -538,6 +539,7 @@ export function SideChatPanel({
 }: RuntimeInfo & {
   source: SideSource;
   name: string;
+  hidden?: boolean;
   wide?: boolean;
   onToggleWide?: () => void;
   resizeHandle?: React.ReactNode;
@@ -577,6 +579,7 @@ export function SideChatPanel({
 
   return (
     <aside
+      hidden={hidden}
       data-chat-id={current?.id}
       className={`side-chat${wide ? " wide" : ""}`}
       aria-label={t("sideChat.aria")}

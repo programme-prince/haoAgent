@@ -387,6 +387,10 @@
   pointer-events: auto;
 }
 
+.onboarding-tour-shield.is-interactive {
+  pointer-events: none;
+}
+
 .onboarding-tour-scrim-full {
   position: fixed;
   inset: 0;

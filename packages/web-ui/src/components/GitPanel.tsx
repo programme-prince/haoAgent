@@ -1499,6 +1499,7 @@ export function GitPanel(props: GitPanelProps) {
       )}
 
       {/* Changes Lists */}
+      <div data-onboarding-anchor="git-panel-changes" style={{ display: "contents" }}>
       {viewMode === "compare" ? (
         <div className="git-section">
           <div className="git-section-header">
@@ -1631,6 +1632,7 @@ export function GitPanel(props: GitPanelProps) {
             )}
         </>
       )}
+      </div>
 
       {showGraph && <GitGraphModal channelId={channelId} onClose={() => setShowGraph(false)} />}
       {showBaseRefModal && (

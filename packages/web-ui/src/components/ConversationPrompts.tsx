@@ -190,7 +190,12 @@ export function ConversationPrompts({
         </nav>
       )}
       {entries.map(entry => (
-        <div key={entry.id} hidden={entry !== active} onFocusCapture={() => onSelect(entry.id)}>
+        <div
+          key={entry.id}
+          hidden={entry !== active}
+          data-onboarding-anchor={tools.includes(entry) ? "chat-approval-card" : undefined}
+          onFocusCapture={() => onSelect(entry.id)}
+        >
           {(!entry.unmountWhenHidden || entry === active) && entry.card}
         </div>
       ))}
