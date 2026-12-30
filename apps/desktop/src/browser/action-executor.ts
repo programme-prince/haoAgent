@@ -65,7 +65,8 @@ function localizeGuestError(code: string | undefined, fallback: string): string 
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  const safeMs = Number.isFinite(ms) ? Math.max(0, Math.min(MAX_WAIT_MS, Math.trunc(ms))) : 0;
+  return new Promise((resolve) => setTimeout(resolve, safeMs));
 }
 
 function isSafeNavigateUrl(raw: string): boolean {
@@ -80,6 +81,7 @@ function isSafeNavigateUrl(raw: string): boolean {
 
 async function waitForLoadComplete(guest: WebContents, timeoutMs = 10_000): Promise<void> {
   if (guest.isDestroyed() || !guest.isLoadingMainFrame()) return;
+  const safeTimeoutMs = Number.isFinite(timeoutMs) ? Math.max(100, Math.min(MAX_WAIT_MS, Math.trunc(timeoutMs))) : 10_000;
   await new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
@@ -91,7 +93,7 @@ async function waitForLoadComplete(guest: WebContents, timeoutMs = 10_000): Prom
       guest.removeListener("destroyed", finish);
       resolve();
     };
-    const timer = setTimeout(finish, timeoutMs);
+    const timer = setTimeout(finish, safeTimeoutMs);
     guest.once("did-stop-loading", finish);
     guest.once("did-fail-load", finish);
     guest.once("destroyed", finish);
@@ -961,10 +963,12 @@ export async function executeBrowserAgentOp(
           }
 
           const clampedWaitMs =
-            step.op === "wait" && typeof step.ms === "number" ? Math.min(step.ms, remainingMs) : step.ms;
+            step.op === "wait" && typeof step.ms === "number"
+              ? Math.max(0, Math.min(MAX_WAIT_MS, Math.trunc(step.ms), remainingMs))
+              : step.ms;
           const clampedTimeoutMs =
             step.op === "wait"
-              ? Math.max(100, Math.min(step.timeoutMs ?? 10_000, remainingMs))
+              ? Math.max(100, Math.min(MAX_WAIT_MS, Math.trunc(step.timeoutMs ?? 10_000), remainingMs))
               : step.timeoutMs;
           const stepPayload: BrowserAgentOpPayload = {
             action: step.op,
