@@ -2866,6 +2866,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return;
         }
         const patch = UpdateAppSettingsInputSchema.parse(rawPatch);
+        if (patch.hooks?.trustedWorkspaces !== undefined) {
+          throw new CodedError("hooks.useWorkspaceTrustSettings", undefined, 400);
+        }
         const removeFeishuIds = patch.imGateways?.feishuApps?.remove ?? [];
         for (const accountId of removeFeishuIds) {
           const bound = imGatewayManager.listMappingsForAccount("feishu", accountId);

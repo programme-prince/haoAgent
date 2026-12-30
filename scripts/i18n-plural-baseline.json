@@ -1,6 +1,6 @@
 {
   "description": "Legacy en-US locale keys containing {{count}} without _one/_other plural pairs (excluding naturally non-inflected patterns in scripts/i18n-check.mjs). New {{count}} keys must define _one/_other plural variants; this list may only shrink.",
-  "total": 87,
+  "total": 86,
   "keys": [
     "accounts:remoteHosts.import.found",
     "activity:subsession.strip.groupAria",
@@ -85,7 +85,6 @@
     "settings:browser.cookies.clearedToast",
     "settings:browser.passwords.clearedAllToast",
     "settings:browser.passwords.importedCsvToast",
-    "settings:hooks.trustedCount",
     "settings:integrations.feishuDeleteInUse",
     "settings:integrations.feishuPendingRemoval",
     "settings:mcp.servers.batchAddedToast"
