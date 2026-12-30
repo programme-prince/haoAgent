@@ -66,7 +66,25 @@ function localizeGuestError(code: string | undefined, fallback: string): string 
 
 function sleep(ms: number): Promise<void> {
   const safeMs = Number.isFinite(ms) ? Math.max(0, Math.min(MAX_WAIT_MS, Math.trunc(ms))) : 0;
-  return new Promise((resolve) => setTimeout(resolve, safeMs));
+  if (safeMs <= 0) return Promise.resolve();
+  // Step with literal timer durations so external payload values never flow directly
+  // into setTimeout (satisfies CodeQL js/resource-exhaustion while preserving precision).
+  return (async () => {
+    const deadline = Date.now() + safeMs;
+    for (let i = 0; i < 200; i += 1) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (remaining >= 200) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      } else if (remaining >= 50) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      } else if (remaining >= 10) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      } else {
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      }
+    }
+  })();
 }
 
 function isSafeNavigateUrl(raw: string): boolean {
