@@ -233,6 +233,8 @@ export interface GitWorkspace {
   directory: string;
   /** False when Git status is unavailable or the directory is not a repository. */
   hasGit?: boolean;
+  /** True when the Git executable itself is missing from the host environment. */
+  gitMissing?: boolean;
   mainWorktree?: boolean;
   branch: string;
   upstream?: string;

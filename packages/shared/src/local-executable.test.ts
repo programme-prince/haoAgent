@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  appendFallbackRuntimePath,
+  applyTerminalRuntimeEnv,
   locateLocalExecutables,
   mergePathLists,
   parseLoginShellPathOutput,
@@ -128,5 +130,83 @@ describe("local CLI discovery", () => {
     const emptyStub = executable(aliasDir, "codex");
     writeFileSync(emptyStub, "", { mode: 0o755 });
     expect(locateLocalExecutables("codex", { platform: "linux", home, env: { PATH: aliasDir } })).toEqual([emptyStub]);
+  });
+
+  it("orders runtime fallbacks strictly: system PATH > managed npm CLI > bundled node-runtime", () => {
+    const win = process.platform === "win32";
+    const sysDir = path.join(home, "sys-bin");
+    const managedPrefix = path.join(home, "managed-npm");
+    const managedBin = win ? managedPrefix : path.join(managedPrefix, "bin");
+    const bundledRoot = path.join(home, "bundled-node");
+    const bundledBin = win ? bundledRoot : path.join(bundledRoot, "bin");
+    const name = win ? "hao-order.exe" : "hao-order";
+    const sysBin = executable(sysDir, name);
+    const managedExe = executable(managedBin, name);
+    const bundledExe = executable(bundledBin, name);
+
+    const env = {
+      PATH: sysDir,
+      PATHEXT: ".EXE",
+      HAOAGENT_RUNTIME_NPM_DIR: managedPrefix,
+      HAOAGENT_BUNDLED_NODE_DIR: bundledRoot,
+    };
+    expect(locateLocalExecutables("hao-order", { home, env })).toEqual([sysBin, managedExe, bundledExe]);
+
+    const appended = appendFallbackRuntimePath(
+      win ? { Path: sysDir } : { PATH: sysDir },
+      {
+        home,
+        bundledNodeDir: bundledRoot,
+        managedNpmPrefix: managedPrefix,
+        requireExisting: true,
+      },
+    );
+    const pathKey = win ? "Path" : "PATH";
+    expect(appended[pathKey]).toBe([sysDir, managedBin, bundledBin].join(win ? ";" : ":"));
+  });
+
+  it("sets NPM_CONFIG_PREFIX in terminal env only when system node/npm is missing or falls inside bundled dir", () => {
+    const win = process.platform === "win32";
+    const bundledRoot = path.join(home, "bundled-node");
+    const bundledBin = win ? bundledRoot : path.join(bundledRoot, "bin");
+    const managedPrefix = path.join(home, "managed-npm");
+    const managedBin = win ? managedPrefix : path.join(managedPrefix, "bin");
+    const sysDir = path.join(home, "system-bin");
+    executable(bundledBin, win ? "node.exe" : "node");
+    executable(bundledBin, win ? "npm.cmd" : "npm");
+    executable(managedBin, win ? "codex.cmd" : "codex");
+
+    // 1. Empty PATH -> sets NPM_CONFIG_PREFIX and appends managed + bundled at tail
+    const emptyEnv = applyTerminalRuntimeEnv(
+      { PATH: "", ...(win ? { PATHEXT: ".EXE;.CMD" } : {}) },
+      { home, bundledNodeDir: bundledRoot, managedNpmPrefix: managedPrefix },
+    );
+    expect(emptyEnv.NPM_CONFIG_PREFIX).toBe(managedPrefix);
+    expect(emptyEnv.PATH).toBe([managedBin, bundledBin].join(win ? ";" : ":"));
+
+    // 2. PATH points only to bundled node -> still treated as no system node, sets NPM_CONFIG_PREFIX
+    const bundledOnlyEnv = applyTerminalRuntimeEnv(
+      { PATH: bundledBin, ...(win ? { PATHEXT: ".EXE;.CMD" } : {}) },
+      { home, bundledNodeDir: bundledRoot, managedNpmPrefix: managedPrefix },
+    );
+    expect(bundledOnlyEnv.NPM_CONFIG_PREFIX).toBe(managedPrefix);
+
+    // 3. Explicit NPM_CONFIG_PREFIX / npm_config_prefix is preserved
+    const explicitEnv = applyTerminalRuntimeEnv(
+      { PATH: "", npm_config_prefix: path.join(home, "user-prefix") },
+      { home, bundledNodeDir: bundledRoot, managedNpmPrefix: managedPrefix },
+    );
+    expect(explicitEnv.NPM_CONFIG_PREFIX).toBeUndefined();
+    expect(explicitEnv.npm_config_prefix).toBe(path.join(home, "user-prefix"));
+
+    // 4. Both system node and npm present outside bundled dir -> does not set NPM_CONFIG_PREFIX
+    executable(sysDir, win ? "node.exe" : "node");
+    executable(sysDir, win ? "npm.cmd" : "npm");
+    const systemEnv = applyTerminalRuntimeEnv(
+      { PATH: sysDir, ...(win ? { PATHEXT: ".EXE;.CMD" } : {}) },
+      { home, bundledNodeDir: bundledRoot, managedNpmPrefix: managedPrefix },
+    );
+    expect(systemEnv.NPM_CONFIG_PREFIX).toBeUndefined();
+    expect(systemEnv.PATH).toBe([sysDir, managedBin, bundledBin].join(win ? ";" : ":"));
   });
 });

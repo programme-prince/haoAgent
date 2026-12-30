@@ -252,6 +252,7 @@ export interface RegisterTerminalBridgeOptions {
   persistence?: TerminalBridgePersistenceOptions;
   ssh?: { baseUrl: string; access: () => SshDesktopAccess | undefined };
   canAccess?: (id: string, channelId?: string) => boolean;
+  runtimeEnv?: { bundledNodeDir?: string; managedNpmPrefix?: string };
 }
 
 export function registerTerminalBridge(
@@ -278,6 +279,19 @@ export function registerTerminalBridge(
   let closing = false;
   const persistence = bridgeOptions?.persistence;
   const allowed = bridgeOptions?.canAccess ?? (() => true);
+  const resolveRuntimeFallback = () => {
+    const bundledNodeDir = bridgeOptions?.runtimeEnv?.bundledNodeDir || process.env.HAOAGENT_BUNDLED_NODE_DIR || undefined;
+    const managedNpmPrefix = bridgeOptions?.runtimeEnv?.managedNpmPrefix || process.env.HAOAGENT_RUNTIME_NPM_DIR || undefined;
+    return { bundledNodeDir, managedNpmPrefix };
+  };
+  const buildAgentDiscoveryEnv = (): NodeJS.ProcessEnv => {
+    const fallback = resolveRuntimeFallback();
+    return {
+      ...process.env,
+      ...(fallback.bundledNodeDir ? { HAOAGENT_BUNDLED_NODE_DIR: fallback.bundledNodeDir } : {}),
+      ...(fallback.managedNpmPrefix ? { HAOAGENT_RUNTIME_NPM_DIR: fallback.managedNpmPrefix } : {}),
+    };
+  };
   const deliverToRenderer = (id: string, message: TerminalEvent) => {
     if (allowed(id) && !contents.isDestroyed() && contents.getURL() === entry) {
       contents.send("haoagent:terminal-event", id, message);
@@ -430,7 +444,7 @@ export function registerTerminalBridge(
         }
       }
     }
-    return detectAgentClis(safeOverrides);
+    return detectAgentClis(safeOverrides, buildAgentDiscoveryEnv());
   });
   contents.ipc.handle("haoagent:terminal-list", async (event): Promise<TerminalSessionListResult> => {
     if (!trusted(event) || !daemonClient) return { persistent: false, sessions: [] };
@@ -540,8 +554,13 @@ export function registerTerminalBridge(
     const pending = { cancelled: false };
     pendingStarts.set(options.id, pending);
     let resolvedAgent;
+    const runtimeFallback = resolveRuntimeFallback();
     try {
-      resolvedAgent = options.projectCommand ? projectCommandSpawn(options.projectCommand) : options.agentLaunch ? await resolveAgentSpawn(options.agentLaunch) : undefined;
+      resolvedAgent = options.projectCommand
+        ? projectCommandSpawn(options.projectCommand)
+        : options.agentLaunch
+          ? await resolveAgentSpawn(options.agentLaunch, buildAgentDiscoveryEnv())
+          : undefined;
       if (pending.cancelled) return;
       if (closing) throw new Error(dtCurrent("terminal.startForbidden"));
       if (daemonClient) {
@@ -563,6 +582,8 @@ export function registerTerminalBridge(
             : {}),
           ...(resolvedAgent ? { spawnFile: resolvedAgent.file, spawnArgs: resolvedAgent.args, runAsNode: resolvedAgent.runAsNode } : {}),
           ...(bash ? { gitBash: bash } : {}),
+          ...(runtimeFallback.bundledNodeDir ? { bundledNodeDir: runtimeFallback.bundledNodeDir } : {}),
+          ...(runtimeFallback.managedNpmPrefix ? { managedNpmPrefix: runtimeFallback.managedNpmPrefix } : {}),
         });
         if (pending.cancelled || closing) {
           liveDaemonIds.delete(options.id);
@@ -594,9 +615,12 @@ export function registerTerminalBridge(
       deliver({ type: "exit", code: code ?? -1, error: dtCurrent("terminal.hostCrashed") });
       hosts.delete(id);
     });
-    const hostOptions = resolvedAgent
-      ? { ...options, spawnFile: resolvedAgent.file, spawnArgs: resolvedAgent.args, runAsNode: resolvedAgent.runAsNode }
-      : options;
+    const hostOptions = {
+      ...options,
+      ...(resolvedAgent ? { spawnFile: resolvedAgent.file, spawnArgs: resolvedAgent.args, runAsNode: resolvedAgent.runAsNode } : {}),
+      ...(runtimeFallback.bundledNodeDir ? { bundledNodeDir: runtimeFallback.bundledNodeDir } : {}),
+      ...(runtimeFallback.managedNpmPrefix ? { managedNpmPrefix: runtimeFallback.managedNpmPrefix } : {}),
+    };
     host.send({ type: "start", options: hostOptions }, error => { if (error) stop(host); });
   });
   contents.ipc.on("haoagent:terminal-action", (event, id: string, action: TerminalAction) => {

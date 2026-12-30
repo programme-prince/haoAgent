@@ -1307,7 +1307,7 @@ export function WorkspaceDialog(props: {
             />
             {selectedAction && <div className="project-location">{selectedAction.command}<div>{t("workspace.initConfirmHint")}</div></div>}
           </div>}
-          {git?.hasGit === false && git.directory && <div className="project-location">{t("settings.notGitRepository")}</div>}
+          {git?.hasGit === false && git.directory && <div className="project-location">{git.gitMissing ? t("settings.gitNotInstalled") : t("settings.notGitRepository")}</div>}
           {gitError && <div className="project-location">{gitError}</div>}
           {isRemoteProject && project && props.onOpenRemoteTerminal && (
             <div className="field">

@@ -149,6 +149,62 @@ describe("GET /git quiet non-repository status", () => {
   it("keeps unknown project IDs as errors", async () => {
     expect((await callGit("projects/missing/git")).status).toBe(400);
   });
+
+  it("returns 200 gitMissing:true on read-only GET when git binary is absent, while keeping writes failing", async () => {
+    const channel = daemon.collabEngine.createChannel({
+      type: "group",
+      name: "NoGitBinaryGroup",
+      masterBotId: null,
+      memberBotIds: [],
+      workspaceRoot: gitRoot,
+    });
+    const emptyBin = path.join(temp, "no-git-bin");
+    fs.mkdirSync(emptyBin);
+    const savedPathKeys = Object.keys(process.env)
+      .filter((k) => k.toUpperCase() === "PATH")
+      .map((k) => [k, process.env[k]] as const);
+    try {
+      for (const [k] of savedPathKeys) process.env[k] = emptyBin;
+
+      const statusRes = await callGit(`channels/${channel.id}/git`);
+      expect(statusRes.status).toBe(200);
+      expect(statusRes.body).toMatchObject({
+        hasGit: false,
+        gitMissing: true,
+        directory: gitRoot,
+        branch: "",
+        ahead: 0,
+        behind: 0,
+        worktrees: [],
+        changes: [],
+      });
+
+      const stageRes = await callGit(`channels/${channel.id}/git/stage`, {
+        method: "POST",
+        body: { paths: ["hello.txt"] },
+      });
+      expect(stageRes.status).toBe(400);
+      expect(stageRes.body).toMatchObject({ code: "core.gitBinaryNotFound" });
+
+      const commitRes = await callGit(`channels/${channel.id}/git/commit`, {
+        method: "POST",
+        body: { message: "msg", stageAll: true },
+      });
+      expect(commitRes.status).toBe(400);
+      expect(commitRes.body).toMatchObject({ code: "core.gitBinaryNotFound" });
+    } finally {
+      for (const [k, v] of savedPathKeys) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+
+    // Normal Git repository continues to report hasGit:true once git is available.
+    const normalRes = await callGit(`channels/${channel.id}/git`);
+    expect(normalRes.status).toBe(200);
+    expect(normalRes.body).toMatchObject({ hasGit: true, branch: "main" });
+    expect(normalRes.body.gitMissing).toBeUndefined();
+  });
 });
 
 describe("remote /git boundaries", () => {

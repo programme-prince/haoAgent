@@ -29,6 +29,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
   /** Registers per-window IPC bridges (e.g. remote file download) on detached session windows. */
   registerChildDownloads?: (win: BrowserWindow, entry: string, channelId: string) => void;
   persistence: TerminalBridgePersistenceOptions;
+  runtimeEnv?: { bundledNodeDir?: string; managedNpmPrefix?: string };
 }) {
   const children = new Map<string, Host>();
   const hosts = new Map<number, Host>();
@@ -211,7 +212,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
         width: 1200, height: 820, minWidth: 850, minHeight: 590, show: false, icon: options.icon,
         autoHideMenuBar: true, title: dtCurrent("window.sessionTitle"),
         webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
-          additionalArguments: ["--hao-session-host", "--hao-child-window"], contextIsolation: true, nodeIntegration: false,
+          additionalArguments: ["--hao-session-host", "--hao-child-window", `--hao-daemon-url=${options.baseUrl}`], contextIsolation: true, nodeIntegration: false,
           backgroundThrottling: false, webviewTag: true },
       });
       const next: Host = { win: child, id: "", channelId: data.channelId, handoff: data, seen: 0 };
@@ -262,6 +263,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
     });
     return registerTerminalBridge(win, entry, options.terminalHost, {
       persistence: options.persistence,
+      runtimeEnv: options.runtimeEnv,
       ssh: h === primary && options.sshDesktop ? { baseUrl: options.baseUrl, access: options.sshDesktop } : undefined,
       canAccess(pane, scope) {
         if (h.released || owner(channelId) !== h) return false;

@@ -2,7 +2,12 @@ import { execFile, spawn, type SpawnOptions } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { executableEnvValue, locateLocalExecutables, mergePathLists } from "@haoagent/shared/local-executable";
+import {
+  executableEnvValue,
+  locateLocalExecutables,
+  mergePathLists,
+  resolveBundledNodeBinDir,
+} from "@haoagent/shared/local-executable";
 import { windowsCommandInterpreter, withoutElectronRunAsNode } from "./shared/process.js";
 
 const execFileAsync = promisify(execFile);
@@ -43,7 +48,25 @@ export function withNpmAgentPath(
   const current = (env && executableEnvValue(env, "PATH", windows)) ?? executableEnvValue(inherited, "PATH", windows) ?? "";
   return {
     ...env,
-    PATH: mergePathLists(mergePathLists(node?.binDir ?? "", current), managedBin),
+    PATH: mergePathLists(mergePathLists(current, managedBin), node?.binDir ?? ""),
+  };
+}
+
+/**
+ * Append the bundled Node.js bin directory strictly at the tail of PATH for
+ * non-npm runtimes without adding the managed npm CLI directory.
+ */
+export function withBundledNodeFallbackPath(
+  env: Record<string, string> | undefined,
+  inherited: NodeJS.ProcessEnv = process.env,
+): Record<string, string> | undefined {
+  const nodeBin = resolveBundledNodeBinDir(inherited, process.platform);
+  if (!nodeBin || !existsSync(nodeBin)) return env;
+  const windows = process.platform === "win32";
+  const current = (env && executableEnvValue(env, "PATH", windows)) ?? executableEnvValue(inherited, "PATH", windows) ?? "";
+  return {
+    ...env,
+    PATH: mergePathLists(current, nodeBin),
   };
 }
 

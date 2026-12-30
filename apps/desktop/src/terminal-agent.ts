@@ -4,7 +4,12 @@ import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { validAgentSessionId } from "@haoagent/shared";
-import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import {
+  appendFallbackRuntimePath,
+  executableEnvValue,
+  locateLocalExecutables,
+  resolveManagedNpmPrefix,
+} from "@haoagent/shared/local-executable";
 import type {
   TerminalAgentId,
   TerminalAgentInfo,
@@ -418,6 +423,18 @@ function buildProbeEnv(env: NodeJS.ProcessEnv, runAsNode?: boolean): NodeJS.Proc
     }
   }
   if (runAsNode) clean.ELECTRON_RUN_AS_NODE = "1";
+  const windows = process.platform === "win32";
+  const bundledNodeDir = executableEnvValue(env, "HAOAGENT_BUNDLED_NODE_DIR", windows);
+  const explicitManagedNpm = executableEnvValue(env, "HAOAGENT_RUNTIME_NPM_DIR", windows);
+  if (bundledNodeDir || explicitManagedNpm) {
+    return appendFallbackRuntimePath(clean, {
+      bundledNodeDir,
+      managedNpmPrefix: resolveManagedNpmPrefix(env, process.platform),
+      includeManagedNpm: Boolean(explicitManagedNpm),
+      includeBundledNode: Boolean(bundledNodeDir),
+      requireExisting: true,
+    });
+  }
   return clean;
 }
 

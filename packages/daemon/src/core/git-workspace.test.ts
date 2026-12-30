@@ -134,4 +134,25 @@ describe("git-workspace actions, stats, compare, and log", () => {
     const ws = await gitWorkspace(root);
     expect(ws.changes.filter((c) => c.status !== "!")).toHaveLength(0);
   }, 30000);
+
+  it("distinguishes missing git executable from missing working directory", async () => {
+    const emptyBin = path.join(temp, "empty-bin");
+    fs.mkdirSync(emptyBin);
+    const savedPathKeys = Object.keys(process.env)
+      .filter((k) => k.toUpperCase() === "PATH")
+      .map((k) => [k, process.env[k]] as const);
+    try {
+      for (const [k] of savedPathKeys) process.env[k] = emptyBin;
+      await expect(gitWorkspace(root)).rejects.toMatchObject({ code: "core.gitBinaryNotFound", statusCode: 400 });
+      await expect(gitWorkspace(path.join(temp, "does-not-exist"))).rejects.toMatchObject({
+        code: "core.gitOrDirNotFound",
+        statusCode: 400,
+      });
+    } finally {
+      for (const [k, v] of savedPathKeys) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });

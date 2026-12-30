@@ -214,6 +214,7 @@
     "create": "Create",
     "readingRepo": "Reading repository…",
     "notGitRepository": "The current directory is not a Git repository",
+    "gitNotInstalled": "Git is not installed. Install Git to use version control and worktrees.",
     "showInSidebar": "Show in sidebar",
     "removeProject": "Remove project",
     "cancel": "Cancel",

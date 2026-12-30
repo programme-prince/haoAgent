@@ -419,6 +419,7 @@
     "unknownFileAction": "未知的文件操作",
     "gitOutputTooLarge": "Git 输出过大，无法预览",
     "gitOrDirNotFound": "找不到目录或 Git，请检查工作目录和 Git 安装",
+    "gitBinaryNotFound": "未检测到 Git，请先安装 Git 并重启 haoAgent",
     "selectLocalAbsDir": "请选择本地绝对目录",
     "selectValidProjectDir": "请选择有效项目文件夹",
     "worktreeMissingOrForeign": "所选 Worktree 已移除或不属于此仓库，请刷新后重试",

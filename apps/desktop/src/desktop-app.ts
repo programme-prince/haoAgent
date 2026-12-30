@@ -32,11 +32,66 @@ import { updateSecurityGuardConfig } from "./browser/security-guard.js";
 import { registerWorkspaceFileIpc } from "./workspace-ipc.js";
 import { registerDownloadFileIpc } from "./download-ipc.js";
 import { registerNotificationBridge } from "./notifications.js";
+import {
+  acquireSingleInstanceLock,
+  focusExistingWindow,
+  isHealthyHaoAgentDaemon,
+  isOwnedDaemonRunning,
+  parseExplicitDaemonPort,
+  resolveDaemonPort,
+  resolveDesktopRuntimeFallbackEnv,
+} from "./desktop-lifecycle.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON_HOST = process.env.HAOAGENT_HOST || DEFAULT_DAEMON_HOST;
-const DAEMON_PORT = Number(process.env.HAOAGENT_PORT || DEFAULT_DAEMON_PORT);
-const DAEMON_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
+const explicitDaemonPort = parseExplicitDaemonPort(process.env);
+let activeDaemonPort = explicitDaemonPort ?? DEFAULT_DAEMON_PORT;
+let activeDaemonUrl = `http://${DAEMON_HOST}:${activeDaemonPort}`;
+let daemonPortResolved = false;
+
+const runtimeFallbackEnv = resolveDesktopRuntimeFallbackEnv({
+  env: process.env,
+  isPackaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+  dataDir: getDataDir(),
+});
+if (runtimeFallbackEnv.bundledNodeDir && !process.env.HAOAGENT_BUNDLED_NODE_DIR) {
+  process.env.HAOAGENT_BUNDLED_NODE_DIR = runtimeFallbackEnv.bundledNodeDir;
+}
+if (runtimeFallbackEnv.managedNpmPrefix && !process.env.HAOAGENT_RUNTIME_NPM_DIR) {
+  process.env.HAOAGENT_RUNTIME_NPM_DIR = runtimeFallbackEnv.managedNpmPrefix;
+}
+
+function setActiveDaemonPort(port: number): void {
+  activeDaemonPort = port;
+  activeDaemonUrl = `http://${DAEMON_HOST}:${port}`;
+  process.env.HAOAGENT_PORT = String(port);
+  updateSecurityGuardConfig({ daemonPort: port });
+}
+
+async function ensureDaemonPortResolved(): Promise<void> {
+  if (daemonPortResolved) return;
+  const resolution = await resolveDaemonPort({
+    host: DAEMON_HOST,
+    defaultPort: DEFAULT_DAEMON_PORT,
+    env: explicitDaemonPort !== undefined
+      ? { ...process.env, HAOAGENT_PORT: String(explicitDaemonPort) }
+      : { ...process.env, HAOAGENT_PORT: undefined },
+  });
+  setActiveDaemonPort(resolution.port);
+  daemonPortResolved = true;
+  if (resolution.explicit) {
+    console.log(`[haoAgent Desktop] Using explicit daemon port ${resolution.port} (${activeDaemonUrl}).`);
+  } else if (resolution.reusedHealthy) {
+    console.log(`[haoAgent Desktop] Reusing healthy haoAgent daemon at ${activeDaemonUrl}.`);
+  } else if (resolution.fallbackFrom !== undefined) {
+    console.warn(
+      `[haoAgent Desktop] Default daemon port ${resolution.fallbackFrom} is busy or unhealthy; falling back to ${activeDaemonUrl}.`
+    );
+  } else {
+    console.log(`[haoAgent Desktop] Using daemon port ${resolution.port} (${activeDaemonUrl}).`);
+  }
+}
 
 const APP_ICON = app.isPackaged
   ? path.join(process.resourcesPath, "haoagent.ico")
@@ -73,6 +128,7 @@ let startupPrefs: StartupAnimationPreferences = cloneDefaultStartupAnimationPref
 let startupState: { lastShownDay?: string } = {};
 let bootStage: DesktopBootStagePayload = { stage: "daemon_spawning", startedAt: Date.now() };
 let daemonRetryPromise: Promise<DesktopBootStagePayload> | null = null;
+let pendingFocusAfterWindowReady = false;
 
 function getLocalDayKey(date = new Date()): string {
   const y = date.getFullYear();
@@ -188,7 +244,7 @@ function restoreTitleBarOverlay(win: BrowserWindow): void {
 
 async function fetchDaemonHealth(timeoutMs = 1500): Promise<{ activeWork?: boolean } | null> {
   try {
-    const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`${activeDaemonUrl}/api/v1/health`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
     const body = (await res.json()) as { activeWork?: unknown };
     return typeof body?.activeWork === "boolean" ? { activeWork: body.activeWork } : {};
@@ -273,7 +329,7 @@ function forceKillDaemon(proc: ChildProcess): void {
 function shutdownDaemonGracefully(timeoutMs = 6000): Promise<void> {
   if (daemonShutdownPromise) return daemonShutdownPromise;
   const proc = daemonProc;
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+  if (!isOwnedDaemonRunning(proc) || !proc) {
     if (daemonProc === proc) daemonProc = null;
     return Promise.resolve();
   }
@@ -334,7 +390,7 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
     }
     let activeWork: boolean | undefined;
     try {
-      const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(1500) });
+      const res = await fetch(`${activeDaemonUrl}/api/v1/health`, { signal: AbortSignal.timeout(1500) });
       if (res.ok) activeWork = (await res.json()).activeWork;
     } catch { /* An unreachable daemon cannot confirm that its tasks are idle. */ }
     if (win.isDestroyed()) return;
@@ -400,12 +456,7 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
 }
 
 async function isDaemonHealthy(timeoutMs = 350): Promise<boolean> {
-  try {
-    const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(timeoutMs) });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  return isHealthyHaoAgentDaemon(DAEMON_HOST, activeDaemonPort, { timeoutMs });
 }
 
 function ensureDesktopPrivacyKey(): { keyBase64: string; mode: "safeStorage" } | null {
@@ -458,10 +509,13 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
   const startedAt = Date.now();
   setBootStage({ stage: "daemon_spawning", startedAt });
 
+  await ensureDaemonPortResolved();
+
   if (await isDaemonHealthy()) {
+    console.log(`[haoAgent Desktop] Connected to existing haoAgent daemon at ${activeDaemonUrl}.`);
     setBootStage({
       stage: "daemon_ready",
-      port: DAEMON_PORT,
+      port: activeDaemonPort,
       elapsedMs: Math.max(0, Date.now() - startedAt),
     });
     return { ready: Promise.resolve() };
@@ -488,9 +542,12 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
         ELECTRON_RUN_AS_NODE: "1",
         HAOAGENT_RUN_DAEMON: "1",
         HAOAGENT_HOST: DAEMON_HOST,
-        HAOAGENT_PORT: String(DAEMON_PORT),
-        ...(app.isPackaged && !process.env.HAOAGENT_BUNDLED_NODE_DIR
-          ? { HAOAGENT_BUNDLED_NODE_DIR: path.join(process.resourcesPath, "node-runtime") }
+        HAOAGENT_PORT: String(activeDaemonPort),
+        ...(runtimeFallbackEnv.bundledNodeDir
+          ? { HAOAGENT_BUNDLED_NODE_DIR: runtimeFallbackEnv.bundledNodeDir }
+          : {}),
+        ...(runtimeFallbackEnv.managedNpmPrefix
+          ? { HAOAGENT_RUNTIME_NPM_DIR: runtimeFallbackEnv.managedNpmPrefix }
           : {}),
         ...(desktopKey ? { HAOAGENT_EXPECT_IPC_PRIVACY_KEY: "1" } : {}),
       },
@@ -561,7 +618,7 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
       proc.off("error", onSpawnError);
       setBootStage({
         stage: "daemon_ready",
-        port: DAEMON_PORT,
+        port: activeDaemonPort,
         elapsedMs: Math.max(0, Date.now() - startedAt),
       });
       resolve();
@@ -623,7 +680,7 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
       // A successful health probe may beat IPC. Keep listening until this child
       // supplies its own capability; never obtain one from an external daemon.
       proc.off("message", onMessage);
-      if (daemonProc === proc && port === DAEMON_PORT && sshDesktop &&
+      if (daemonProc === proc && port === activeDaemonPort && sshDesktop &&
           /^[0-9a-f]{64}$/.test(sshDesktop.control) && /^[0-9a-f]{64}$/.test(sshDesktop.pty)) {
         sshAccess.set(proc, sshDesktop);
       }
@@ -653,7 +710,7 @@ function retryDaemon(): Promise<DesktopBootStagePayload> {
   if (daemonRetryPromise) return daemonRetryPromise;
   daemonRetryPromise = (async () => {
     setBootStage({ stage: "daemon_spawning", startedAt: Date.now() });
-    if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null) {
+    if (isOwnedDaemonRunning(daemonProc)) {
       await shutdownDaemonGracefully(4000);
     }
     const { ready } = await startDaemonIfNeeded();
@@ -699,7 +756,7 @@ async function createMainWindow(
     }),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
-      additionalArguments: ["--hao-session-host"],
+      additionalArguments: ["--hao-session-host", `--hao-daemon-url=${activeDaemonUrl}`],
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
@@ -922,7 +979,7 @@ async function createMainWindow(
       if (!daemonProc?.connected) return null;
       return sshAccess.get(daemonProc)?.control ?? null;
     },
-    daemonBaseUrl: DAEMON_URL,
+    daemonBaseUrl: activeDaemonUrl,
   });
   win.on("close", event => {
     if (closeApproved) return;
@@ -952,7 +1009,8 @@ async function createMainWindow(
     ? path.join(process.resourcesPath, "app.asar.unpacked", "dist", "terminal-daemon.js") : undefined;
   sessionWindows = entryUrl.href === pathToFileURL(builtIndex).href
     ? registerSessionWindows(win, entryUrl.href, {
-        getDaemon: () => daemonProc, baseUrl: DAEMON_URL, icon: APP_ICON, terminalHost,
+        getDaemon: () => daemonProc, baseUrl: activeDaemonUrl, icon: APP_ICON, terminalHost,
+        runtimeEnv: runtimeFallbackEnv,
         sshDesktop: () => daemonProc?.connected ? sshAccess.get(daemonProc) : undefined,
         registerChildDownloads: (child, childEntry, childChannelId) => registerDownloadFileIpc(child.webContents.ipc, {
           isTrustedFrame: (frame) => frame === child.webContents.mainFrame && frame?.url === childEntry,
@@ -973,16 +1031,20 @@ async function createMainWindow(
             if (!daemonProc?.connected) return null;
             return sshAccess.get(daemonProc)?.control ?? null;
           },
-          daemonBaseUrl: DAEMON_URL,
+          daemonBaseUrl: activeDaemonUrl,
           allowedChannelId: childChannelId,
         }),
         persistence: { stateDir: app.getPath("userData"), daemonPath: terminalDaemon },
       })
     : undefined;
   terminals = sessionWindows?.terminals;
-  updateSecurityGuardConfig({ daemonPort: DAEMON_PORT });
+  updateSecurityGuardConfig({ daemonPort: activeDaemonPort });
   registerBrowserBridge(win, entryUrl.href);
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
+  if (pendingFocusAfterWindowReady) {
+    pendingFocusAfterWindowReady = false;
+    focusExistingWindow(mainWindow);
+  }
   if (parallelBoot) {
     if (!mainWindow.isDestroyed()) {
       await mainWindow.loadURL(entryUrl.href).catch(() => {
@@ -1031,55 +1093,66 @@ function ensureDevStartMenuShortcut(): void {
   }
 }
 
-app.whenReady().then(async () => {
-  app.setName("haoAgent");
-  if (process.platform === "win32") {
-    app.setAppUserModelId(APP_USER_MODEL_ID);
-    ensureDevStartMenuShortcut();
-  }
-  configureAboutPanel();
-  ensureStartupStateLoaded();
-  const plan = computeBootPlan();
-  if (plan === "play") {
-    // Parallel boot: show window immediately while daemon probes/spawns in background.
-    void startDaemonIfNeeded();
-    await createMainWindow(undefined, true);
-  } else {
-    const { ready: daemonReady } = await startDaemonIfNeeded();
-    await createMainWindow(daemonReady, false);
-  }
+const isPrimaryInstance = acquireSingleInstanceLock(
+  app,
+  () => mainWindow,
+  () => {
+    pendingFocusAfterWindowReady = true;
+  },
+);
 
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void createMainWindow();
+if (isPrimaryInstance) {
+  app.whenReady().then(async () => {
+    app.setName("haoAgent");
+    if (process.platform === "win32") {
+      app.setAppUserModelId(APP_USER_MODEL_ID);
+      ensureDevStartMenuShortcut();
+    }
+    configureAboutPanel();
+    ensureStartupStateLoaded();
+    await ensureDaemonPortResolved();
+    const plan = computeBootPlan();
+    if (plan === "play") {
+      // Parallel boot: show window immediately while daemon probes/spawns in background.
+      void startDaemonIfNeeded();
+      await createMainWindow(undefined, true);
+    } else {
+      const { ready: daemonReady } = await startDaemonIfNeeded();
+      await createMainWindow(daemonReady, false);
+    }
+
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        void createMainWindow();
+      }
+    });
+  });
+
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
     }
   });
-});
 
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
-});
+  app.on("before-quit", event => {
+    if (!remoteRestartInProgress) {
+      desktopControl.cancelPendingRestart();
+    }
+    if (mainWindow && !mainWindow.isDestroyed() && !closeApproved) {
+      event.preventDefault();
+      void requestClose(mainWindow, "quit");
+      return;
+    }
+    if (isOwnedDaemonRunning(daemonProc)) {
+      event.preventDefault();
+      void shutdownDaemonGracefully().finally(() => app.quit());
+    }
+  });
 
-app.on("before-quit", event => {
-  if (!remoteRestartInProgress) {
-    desktopControl.cancelPendingRestart();
-  }
-  if (mainWindow && !mainWindow.isDestroyed() && !closeApproved) {
-    event.preventDefault();
-    void requestClose(mainWindow, "quit");
-    return;
-  }
-  if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null) {
-    event.preventDefault();
-    void shutdownDaemonGracefully().finally(() => app.quit());
-  }
-});
-
-app.on("will-quit", () => {
-  disposeAllHeadlessGuests();
-  if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null && !daemonProc.killed) {
-    forceKillDaemon(daemonProc);
-  }
-});
+  app.on("will-quit", () => {
+    disposeAllHeadlessGuests();
+    if (isOwnedDaemonRunning(daemonProc) && daemonProc && !daemonProc.killed) {
+      forceKillDaemon(daemonProc);
+    }
+  });
+}

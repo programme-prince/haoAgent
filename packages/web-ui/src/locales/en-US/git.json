@@ -217,6 +217,7 @@
     "thisSessionOnly": "this session only",
     "empty": "No changed files in this scope",
     "notGitRepository": "This directory is not a Git repository",
+    "gitNotInstalled": "Git is not installed. Install Git to use version control and worktrees.",
     "stageFile": "Stage file",
     "collapseDiff": "Collapse diff",
     "expandDiff": "Expand diff",

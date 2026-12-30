@@ -2,12 +2,29 @@
 
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
+const daemonUrlArg = process.argv.find((arg) => arg.startsWith("--hao-daemon-url="));
+const daemonUrlFromArg = (() => {
+  if (!daemonUrlArg) return undefined;
+  const raw = daemonUrlArg.slice("--hao-daemon-url=".length).trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+      return undefined;
+    }
+    if (parsed.pathname !== "/" || parsed.search || parsed.hash) return undefined;
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+})();
 const port = process.env.HAOAGENT_PORT || "18790";
 const host = process.env.HAOAGENT_HOST || "127.0.0.1";
+const apiBase = daemonUrlFromArg || `http://${host}:${port}`;
 
 const isZh = () => (navigator.language || "zh-CN").toLowerCase().startsWith("zh");
 
-contextBridge.exposeInMainWorld("__HAOAGENT_API__", `http://${host}:${port}`);
+contextBridge.exposeInMainWorld("__HAOAGENT_API__", apiBase);
 contextBridge.exposeInMainWorld("__HAOAGENT_CHOOSE_PROJECT__", () => ipcRenderer.invoke("haoagent:choose-project"));
 contextBridge.exposeInMainWorld("__HAOAGENT_REVEAL_FILE__", async (filePath: string) => {
   if (!navigator.userActivation.isActive) {

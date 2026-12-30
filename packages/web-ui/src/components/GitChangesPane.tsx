@@ -330,7 +330,13 @@ export function GitChangesPane(props: GitChangesPaneProps) {
           </div>
         )}
         {!compareError && changes.length === 0 && (
-          <div className="git-empty-state">{git.git?.hasGit === false ? t("changesPane.notGitRepository") : t("changesPane.empty")}</div>
+          <div className="git-empty-state">
+            {git.git?.gitMissing
+              ? t("changesPane.gitNotInstalled")
+              : git.git?.hasGit === false
+                ? t("changesPane.notGitRepository")
+                : t("changesPane.empty")}
+          </div>
         )}
         {changes.map((change) => {
           const isOpen = expanded.has(change.path);
