@@ -21,6 +21,14 @@ export function parseLoginShellPathOutput(stdout: string): string | undefined {
   return extracted && extracted.length <= 8000 ? extracted : undefined;
 }
 
+function stripTrailingSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === "/" || value[end - 1] === "\\")) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
+
 export function mergePathLists(primary: string, secondary: string, platform: NodeJS.Platform = process.platform): string {
   const sep = platform === "win32" ? ";" : ":";
   const seen = new Set<string>();
@@ -28,7 +36,7 @@ export function mergePathLists(primary: string, secondary: string, platform: Nod
   for (const raw of [...primary.split(sep), ...secondary.split(sep)]) {
     const dir = raw.trim().replace(/^"(.*)"$/, "$1");
     if (!dir) continue;
-    const stripped = dir.length > 1 ? dir.replace(/[\\/]+$/, "") : dir;
+    const stripped = dir.length > 1 ? stripTrailingSeparators(dir) : dir;
     const key = platform === "win32"
       ? (/^[a-zA-Z]:$/.test(stripped) ? `${stripped}\\` : stripped).toLowerCase()
       : (stripped || "/");
@@ -232,7 +240,7 @@ export function appendFallbackRuntimePath(
 
 function normalizeDirForCompare(dir: string, platform: NodeJS.Platform): string {
   const paths = platform === "win32" ? path.win32 : path.posix;
-  const resolved = paths.resolve(dir).replace(/[\\/]+$/, "");
+  const resolved = stripTrailingSeparators(paths.resolve(dir));
   return platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
