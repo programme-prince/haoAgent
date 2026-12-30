@@ -162,7 +162,7 @@ it("copies exact channel.id for session, archived session, and group in zh-CN an
       results.push({
         locale,
         kind: target.kind,
-        archived: Boolean(target.channel.archived),
+        archived: Boolean(target.channel?.archived),
         foundLabel: Boolean(item),
         closed,
         copiedId,
@@ -196,4 +196,59 @@ it("copies exact channel.id for session, archived session, and group in zh-CN an
     "ch_grp_0mxycsd7m_e2186f99",
     "ch_grp_0mxycsd7m_e2186f99",
   ]);
+}, 30_000);
+
+it("does not show Copy session ID on bot rows", async (context) => {
+  if (!chrome) return context.skip("Chromium not found; set CHROME_BIN to run this browser test.");
+  const fixture = `
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { flushSync } from "react-dom";
+    import i18n from "i18next";
+    import "./src/test-setup.ts";
+    import { SidebarContextMenu } from "./src/components/SidebarContextMenu.tsx";
+
+    const noop = () => {};
+    const root = createRoot(document.getElementById("app"));
+    (async () => {
+      await i18n.changeLanguage("en-US");
+      const dm = { id: "ch_dm_0my9uy32s_7293c106", name: "Bing Test", type: "dm", memberBotIds: ["haohao"], archived: false };
+      const bot = { id: "haohao", name: "haohao", enabled: true };
+      flushSync(() => {
+        root.render(React.createElement(SidebarContextMenu, {
+          menu: { x: 20, y: 20, target: { kind: "bot", bot, primary: dm, sessionsCount: 1, collapsed: false } },
+          onClose: noop,
+          onRenameBot: noop,
+          onCreateChild: noop,
+          onCreateSession: noop,
+          onWorktree: noop,
+          sessionRuntimes: [],
+          creatingSession: false,
+          onOpenBotSettings: noop,
+          onToggleBotEnabled: noop,
+          onToggleBotCollapsed: noop,
+          onCopyBotPath: noop,
+          onResetChannel: noop,
+          onDeleteBot: noop,
+          onRenameChannel: noop,
+          onCopyChannelPath: noop,
+          onCopyChannelId: noop,
+          onDeleteChannel: noop,
+          onArchiveChannel: noop,
+          onRestoreChannel: noop,
+        }));
+      });
+      const menuEl = document.querySelector('[role="menu"]');
+      const rect = menuEl.getBoundingClientRect();
+      const labels = Array.from(menuEl.querySelectorAll('button[role="menuitem"]')).map((b) => (b.textContent || "").trim());
+      document.querySelector("pre").textContent = JSON.stringify({
+        labels,
+        withinViewport: rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth && rect.bottom <= window.innerHeight,
+      });
+    })();
+  `;
+  const data = await runFixture(fixture, "640,720");
+  expect(data.labels).not.toContain("Copy session ID");
+  expect(data.labels).toContain("Copy path");
+  expect(data.withinViewport).toBe(true);
 }, 30_000);

@@ -130,6 +130,7 @@ interface CdpFrameTreeNode {
 
 const MAX_VIEWPORT_QUAD_CHECKS = 2_000;
 const MAX_VIEWPORT_FAST_ELEMENTS = 400;
+const VIEWPORT_SCAN_OBJECT_GROUP = "hao_viewport_scan";
 const MAX_BATCH_STEP_DATA_CHARS = 2_000;
 const MAX_BATCH_TOTAL_TRACE_CHARS = 16_000;
 const VIEWPORT_INTERACTIVE_ROLES = new Set([
@@ -158,7 +159,11 @@ const VIEWPORT_CHECK_ROLES = new Set([
   "statictext",
   "paragraph",
 ]);
-const VIEWPORT_VISIBLE_ELEMENTS_SCRIPT = `(() => {
+function buildViewportVisibleElementsScript(interactiveOnly: boolean): string {
+  const secondarySelector = interactiveOnly
+    ? "h1,h2,h3,h4,h5,h6,label"
+    : "h1,h2,h3,h4,h5,h6,label,p,li,dt,dd,img,dialog";
+  return `(() => {
   const vv = window.visualViewport;
   const ox = vv ? vv.offsetLeft : 0;
   const oy = vv ? vv.offsetTop : 0;
@@ -169,19 +174,27 @@ const VIEWPORT_VISIBLE_ELEMENTS_SCRIPT = `(() => {
   const maxX = ox + vw;
   const minY = oy;
   const maxY = oy + vh;
+  const seen = new Set();
   const out = [];
-  const all = document.querySelectorAll('a,button,input,select,textarea,summary,label,h1,h2,h3,h4,h5,h6,p,li,dt,dd,img,form,dialog,table,tr,td,th,nav,main,header,footer,iframe,[role],[tabindex],[onclick],[contenteditable]');
-  for (let i = 0; i < all.length && out.length < ${MAX_VIEWPORT_FAST_ELEMENTS}; i += 1) {
-    const el = all[i];
-    const r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) continue;
-    if (r.right <= minX || r.left >= maxX || r.bottom <= minY || r.top >= maxY) continue;
-    const cs = getComputedStyle(el);
-    if (cs.visibility === 'hidden' || cs.display === 'none') continue;
-    out.push(el);
-  }
+  const collect = (selector) => {
+    const list = document.querySelectorAll(selector);
+    for (let i = 0; i < list.length && out.length < ${MAX_VIEWPORT_FAST_ELEMENTS}; i += 1) {
+      const el = list[i];
+      if (seen.has(el)) continue;
+      seen.add(el);
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.right <= minX || r.left >= maxX || r.bottom <= minY || r.top >= maxY) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+      out.push(el);
+    }
+  };
+  collect('a,button,input:not([type="hidden"]),select,textarea,summary,iframe,[role],[tabindex],[onclick],[contenteditable]');
+  collect(${JSON.stringify(secondarySelector)});
   return out;
 })()`;
+}
 
 function getUrlOriginSafe(rawUrl: string | undefined): string {
   if (!rawUrl) return "";
@@ -570,8 +583,9 @@ async function computeViewportVisibleKeys(
     .send<{ result?: { objectId?: string; type?: string; subtype?: string }; exceptionDetails?: unknown }>(
       "Runtime.evaluate",
       {
-        expression: VIEWPORT_VISIBLE_ELEMENTS_SCRIPT,
+        expression: buildViewportVisibleElementsScript(interactiveOnly),
         returnByValue: false,
+        objectGroup: VIEWPORT_SCAN_OBJECT_GROUP,
       }
     )
     .catch(() => null);
@@ -602,7 +616,7 @@ async function computeViewportVisibleKeys(
         return visible;
       }
     } finally {
-      void session.send("Runtime.releaseObject", { objectId: listObjId }).catch(() => {});
+      void session.send("Runtime.releaseObjectGroup", { objectGroup: VIEWPORT_SCAN_OBJECT_GROUP }).catch(() => {});
     }
   }
 
@@ -928,14 +942,14 @@ async function dispatchPressKey(
       el.dispatchEvent(new KeyboardEvent('keypress', opts));
     }
     el.dispatchEvent(new KeyboardEvent('keyup', opts));
-    if (downNotCancelled && init.key === 'Enter' && !init.shiftKey && el.form) {
+    if (downNotCancelled && init.key === 'Enter' && !init.shiftKey && !init.ctrlKey && !init.altKey && !init.metaKey && el.form) {
       const isSearchTextarea =
         el.tagName === 'TEXTAREA' &&
         (el.getAttribute('enterkeyhint') === 'search' ||
           el.getAttribute('name') === 'q' ||
           el.form.getAttribute('role') === 'search');
       if (el.tagName === 'INPUT' || isSearchTextarea) {
-        const submitBtn = el.form.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+        const submitBtn = el.form.querySelector('button[type="submit"]:not([disabled]), input[type="submit"]:not([disabled])');
         if (typeof el.form.requestSubmit === 'function') {
           try {
             if (submitBtn) el.form.requestSubmit(submitBtn);
@@ -1392,7 +1406,10 @@ export async function executeBrowserAgentOp(
                 const h = window.innerHeight || 0;
                 const x = ${JSON.stringify(pos.x)};
                 const y = ${JSON.stringify(pos.y)};
-                const inBounds = w > 0 && h > 0 && x >= 0 && x <= w && y >= 0 && y <= h;
+                const inBounds =
+                  typeof x === 'number' && typeof y === 'number' &&
+                  Number.isFinite(x) && Number.isFinite(y) &&
+                  w > 0 && h > 0 && x >= 0 && x <= w && y >= 0 && y <= h;
                 const el = inBounds ? document.elementFromPoint(x, y) : null;
                 return { w, h, hitInBounds: inBounds, hitTag: el ? el.tagName.toLowerCase() : null };
               })()`,
@@ -1435,7 +1452,13 @@ export async function executeBrowserAgentOp(
           let warning: string | undefined;
           if (!vpInfo.hitTag) {
             warning = dtCurrent("browser.clickHitNothing", { x: pos.x, y: pos.y });
-          } else if (pos.frameId && pos.mainFrameId && pos.frameId !== pos.mainFrameId && vpInfo.hitTag !== "iframe") {
+          } else if (
+            pos.frameId &&
+            pos.mainFrameId &&
+            pos.frameId !== pos.mainFrameId &&
+            vpInfo.hitTag !== "iframe" &&
+            vpInfo.hitTag !== "frame"
+          ) {
             warning = dtCurrent("browser.clickHitUnexpectedFrame", { tag: vpInfo.hitTag });
           }
           hitTest = {
@@ -1591,16 +1614,17 @@ export async function executeBrowserAgentOp(
             error: localizeGuestError(code, dtCurrent("browser.selectFailed")),
           };
         }
-        if (skipEffects) return { ok: true, data: { target: op.target } };
+        if (skipEffects) return { ok: true, data: { target: selectTarget } };
         const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
-        return { ok: true, data: { target: op.target }, effects };
+        return { ok: true, data: { target: selectTarget }, effects };
       }
 
       case "scroll": {
         const amount = Math.max(80, Math.min(2400, op.amount ?? 500));
-        if (op.target) {
-          const pos = await resolveNodeCenter(session, op.target);
-          return { ok: true, data: { scrolledTo: op.target, x: pos.x, y: pos.y } };
+        const scrollTarget = (op.target || op.selector || "").trim();
+        if (scrollTarget) {
+          const pos = await resolveNodeCenter(session, scrollTarget);
+          return { ok: true, data: { scrolledTo: scrollTarget, x: pos.x, y: pos.y } };
         }
         const dir = op.direction ?? "down";
         const dx = dir === "left" ? -amount : dir === "right" ? amount : 0;

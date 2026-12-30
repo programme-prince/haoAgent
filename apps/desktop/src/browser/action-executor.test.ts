@@ -540,7 +540,10 @@ describe("P2 viewport snapshot at deep scroll positions", () => {
     expect(snap.ok).toBe(true);
     expect((snap.data as { refCount: number }).refCount).toBe(1);
     expect(String((snap.data as { snapshot?: string }).snapshot)).toContain("VisibleAt4024");
-    expect(sent.some((c) => c.method === "Runtime.releaseObject" && c.params?.objectId === "arr_1")).toBe(true);
+    const evalCall = sent.find((c) => c.method === "Runtime.evaluate" && String(c.params?.expression ?? "").includes("getBoundingClientRect"));
+    expect(evalCall?.params?.objectGroup).toBe("hao_viewport_scan");
+    expect(String(evalCall?.params?.expression ?? "")).not.toContain("table,tr,td,th");
+    expect(sent.some((c) => c.method === "Runtime.releaseObjectGroup" && c.params?.objectGroup === "hao_viewport_scan")).toBe(true);
   });
 
   it("prioritizes interactive nodes over offscreen text in DOM.getContentQuads fallback past 300 nodes", async () => {
@@ -608,6 +611,12 @@ describe("P2 viewport snapshot at deep scroll positions", () => {
     expect(enterFn).toContain("TEXTAREA");
     expect(enterFn).toContain("enterkeyhint");
     expect(enterFn).toContain("requestSubmit(submitBtn)");
+    expect(enterFn).not.toContain("button:not([type])");
+    expect(enterFn).toContain("!init.ctrlKey && !init.altKey && !init.metaKey");
+
+    const scrollRes = await executeBrowserAgentOp(guest, { action: "scroll", selector: "#target" });
+    expect(scrollRes.ok).toBe(true);
+    expect((scrollRes.data as { scrolledTo: string }).scrolledTo).toBe("#target");
   });
 });
 
