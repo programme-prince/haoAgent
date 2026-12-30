@@ -148,6 +148,8 @@ describe("git-hosts helpers", () => {
     expect(getNoOpBrowserCommand("darwin")).toBe("true");
     expect(getNoOpBrowserCommand("linux")).toBe("true");
     expect(buildGhLoginEnv({}, "win32").BROWSER).toBe("cmd /c rem");
+    expect(buildGhLoginEnv({}, "win32").GH_BROWSER).toBe("cmd /c rem");
+    expect(buildGhLoginEnv({ GH_BROWSER: "firefox" }, "linux").GH_BROWSER).toBe("true");
     expect(buildGhLoginEnv({}, "linux").GH_NO_UPDATE_NOTIFIER).toBe("1");
   });
 });
@@ -396,6 +398,7 @@ describe("createGitHostService login subprocess", () => {
       "https",
     ]);
     expect(capturedEnv?.BROWSER).toBe("cmd /c rem");
+    expect(capturedEnv?.GH_BROWSER).toBe("cmd /c rem");
     expect(child.stdinChunks.join("")).toContain("Y\n");
     expect(child.stdinChunks.join("")).toContain("\n");
     expect(events[0]).toEqual({
@@ -403,6 +406,9 @@ describe("createGitHostService login subprocess", () => {
       code: "AB12-CD34",
       url: "https://github.com/login/device",
     });
+
+    // Verify stdin async error does not crash process.
+    child.stdin.emit("error", new Error("EPIPE"));
 
     child.emitClose(0);
     await runPromise;
@@ -412,6 +418,32 @@ describe("createGitHostService login subprocess", () => {
       type: "done",
       status: { state: "connected", accounts: [{ login: "signedin" }] },
     });
+  });
+
+  it("maps JSON invalid/expired token error to logged_out", async () => {
+    const exec: GhExecFn = vi.fn(async (args) => {
+      if (args[0] === "--version") return ok("gh version 2.95.0\n");
+      return fail(
+        "",
+        JSON.stringify({
+          hosts: {
+            "github.com": [
+              {
+                state: "error",
+                active: true,
+                host: "github.com",
+                login: "expireduser",
+                error: "The token in default is invalid.",
+              },
+            ],
+          },
+        }),
+        1
+      );
+    });
+    const status = await createGitHostService({ exec }).detectGitHubStatus();
+    expect(status.state).toBe("logged_out");
+    expect(status.accounts).toEqual([]);
   });
 
   it("kills login process tree on timeout and emits error", async () => {
@@ -507,6 +539,49 @@ describe("/api/v1/git-hosts routes", () => {
     const data = (await res.json()) as { hosts: Array<{ provider: string; state: string }> };
     expect(data.hosts[0]?.provider).toBe("github");
     expect(data.hosts[0]?.state).toBe("connected");
+  });
+
+  it("cancels login subprocess when SSE client disconnects early", async () => {
+    const controller = new AbortController();
+    const firstPromise = fetch(`${daemon.baseUrl}/api/v1/git-hosts/github/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://127.0.0.1:5173",
+      },
+      body: JSON.stringify({ mode: "login" }),
+      signal: controller.signal,
+    });
+    const res = await firstPromise;
+    expect(daemon.gitHosts.isLoginInProgress()).toBe(true);
+    controller.abort();
+    await expect(res.text()).rejects.toThrow();
+    const deadline = Date.now() + 1000;
+    while (daemon.gitHosts.isLoginInProgress() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(daemon.gitHosts.isLoginInProgress()).toBe(false);
+  });
+
+  it("echoes allowed Origin and omits wildcard CORS on login SSE stream", async () => {
+    const res = await fetch(`${daemon.baseUrl}/api/v1/git-hosts/github/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://127.0.0.1:5173",
+      },
+      body: JSON.stringify({ mode: "login" }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:5173");
+    expect(res.headers.get("vary")).toBe("Origin");
+    const deadline = Date.now() + 1000;
+    while (!daemon.gitHosts.isLoginInProgress() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    child.emitClose(0);
+    const body = await res.text();
+    expect(body).toContain('"type":"done"');
   });
 
   it("enforces JSON content-type and returns 409 on concurrent login attempts", async () => {

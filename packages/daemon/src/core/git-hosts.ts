@@ -97,10 +97,14 @@ export function buildGhLoginEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
 ): NodeJS.ProcessEnv {
+  const noOpBrowser = getNoOpBrowserCommand(platform);
   return {
     ...baseEnv,
     GH_NO_UPDATE_NOTIFIER: "1",
-    BROWSER: getNoOpBrowserCommand(platform),
+    // Set both GH_BROWSER (highest precedence in gh) and BROWSER so gh config
+    // browser or an existing GH_BROWSER env var cannot launch a duplicate window.
+    GH_BROWSER: noOpBrowser,
+    BROWSER: noOpBrowser,
   };
 }
 
@@ -209,7 +213,9 @@ function mapFailureToState(reason: string): GitHostState {
   if (code === "login") return "logged_out";
   if (code === "offline") return "offline";
   if (code === "rate") return "rate";
-  if (/not logged|no github hosts|auth login|to get started/i.test(reason)) return "logged_out";
+  if (/not logged|no github hosts|auth login|to get started|token\b.*\b(?:invalid|expired)|failed to log in/i.test(reason)) {
+    return "logged_out";
+  }
   return "unknown";
 }
 
@@ -564,6 +570,13 @@ export function createGitHostService(options: GitHostServiceOptions = {}): GitHo
         if (activeLogin?.child === child) {
           activeLogin = null;
         }
+        try {
+          if (child.stdin && !child.stdin.destroyed) {
+            child.stdin.destroy();
+          }
+        } catch {
+          // ignore cleanup errors
+        }
         resolve();
       };
 
@@ -580,6 +593,9 @@ export function createGitHostService(options: GitHostServiceOptions = {}): GitHo
         resolve();
         return;
       }
+
+      // Guard against async EPIPE / ERR_STREAM_DESTROYED if gh exits during stdin writes.
+      child.stdin?.on("error", () => {});
 
       const timer = setTimeout(() => {
         if (settled) return;

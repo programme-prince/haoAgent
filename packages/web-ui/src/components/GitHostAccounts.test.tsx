@@ -6,7 +6,7 @@ import { cloneDefaultGitPreferences, type GitHostStatus } from "@haoagent/shared
 import { parseSseDataEvents } from "../api.js";
 import zhSettings from "../locales/zh-CN/settings.json";
 import enSettings from "../locales/en-US/settings.json";
-import { GitHostAccounts } from "./GitHostAccounts.js";
+import { GitHostAccounts, GITHUB_DEVICE_URL, sanitizeGitHubDeviceUrl } from "./GitHostAccounts.js";
 import { GitSettings } from "./GitSettings.js";
 
 const checkedAt = "2026-12-30T00:00:00.000Z";
@@ -82,6 +82,17 @@ afterEach(async () => {
   if (i18n.language !== "zh-CN") {
     await i18n.changeLanguage("zh-CN");
   }
+});
+
+describe("sanitizeGitHubDeviceUrl", () => {
+  it("allows only https://github.com/login/device and falls back otherwise", () => {
+    expect(sanitizeGitHubDeviceUrl("https://github.com/login/device")).toBe(GITHUB_DEVICE_URL);
+    expect(sanitizeGitHubDeviceUrl("https://github.com/login/device?user_code=AB12-CD34")).toBe(GITHUB_DEVICE_URL);
+    expect(sanitizeGitHubDeviceUrl("https://evil.example.com/login/device")).toBe(GITHUB_DEVICE_URL);
+    expect(sanitizeGitHubDeviceUrl("javascript:alert(1)")).toBe(GITHUB_DEVICE_URL);
+    expect(sanitizeGitHubDeviceUrl("http://github.com/login/device")).toBe(GITHUB_DEVICE_URL);
+    expect(sanitizeGitHubDeviceUrl(undefined)).toBe(GITHUB_DEVICE_URL);
+  });
 });
 
 describe("parseSseDataEvents", () => {

@@ -39,9 +39,26 @@ export interface GitHostAccountsProps {
 }
 
 const GITHUB_CLI_INSTALL_URL = "https://github.com/cli/cli#installation";
-const GITHUB_DEVICE_URL = "https://github.com/login/device";
+export const GITHUB_DEVICE_URL = "https://github.com/login/device";
 const RECOMMENDED_SCOPES = ["repo", "workflow", "read:org"] as const;
 const REQUIRED_SCOPES = new Set<string>(["repo"]);
+
+export function sanitizeGitHubDeviceUrl(raw?: string): string {
+  if (!raw) return GITHUB_DEVICE_URL;
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "github.com" &&
+      parsed.pathname === "/login/device"
+    ) {
+      return GITHUB_DEVICE_URL;
+    }
+  } catch {
+    // fall through to fixed device URL
+  }
+  return GITHUB_DEVICE_URL;
+}
 
 export function detectClientOs(): ClientOs {
   if (typeof window !== "undefined") {
@@ -110,7 +127,6 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
 
     const fetchStatus = useCallback(async (forceRefresh: boolean) => {
       if (forceRefresh) setRefreshing(true);
-      else setLoading((prev) => prev);
       try {
         const res = forceRefresh
           ? await api.refreshGitHosts()
@@ -169,6 +185,7 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
         error: "",
       });
 
+      let sawTerminalEvent = false;
       try {
         await api.startGitHubLogin(
           mode,
@@ -179,28 +196,40 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
                 ...prev,
                 open: true,
                 code: event.code,
-                url: event.url || GITHUB_DEVICE_URL,
+                url: sanitizeGitHubDeviceUrl(event.url),
                 waiting: true,
                 error: "",
               }));
             } else if (event.type === "done") {
+              sawTerminalEvent = true;
               loginActiveRef.current = false;
               abortRef.current = null;
               commitStatus(event.status);
               setLoginState((prev) => ({ ...prev, open: false, waiting: false, code: "", error: "" }));
               onToast?.(t("git.hosts.login.success"));
             } else if (event.type === "error") {
+              sawTerminalEvent = true;
               loginActiveRef.current = false;
               abortRef.current = null;
+              const isTimeout = /timed out/i.test(event.message);
               setLoginState((prev) => ({
                 ...prev,
                 waiting: false,
-                error: event.message || t("git.hosts.login.failed"),
+                error: isTimeout ? t("git.hosts.login.timeout") : (event.message || t("git.hosts.login.failed")),
               }));
             }
           },
           controller.signal
         );
+        if (!sawTerminalEvent && !controller.signal.aborted && mountedRef.current) {
+          loginActiveRef.current = false;
+          abortRef.current = null;
+          setLoginState((prev) => ({
+            ...prev,
+            waiting: false,
+            error: t("git.hosts.login.failed"),
+          }));
+        }
       } catch (err) {
         if (controller.signal.aborted || !mountedRef.current) return;
         loginActiveRef.current = false;
@@ -535,7 +564,7 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
                   <button
                     type="button"
                     className="btn primary xs git-host-btn"
-                    onClick={() => openExternalUrlFallback(loginState.url)}
+                    onClick={() => openExternalUrlFallback(sanitizeGitHubDeviceUrl(loginState.url))}
                   >
                     <IconExternalLink size={12} />
                     <span>{t("git.hosts.actions.openBrowser")}</span>

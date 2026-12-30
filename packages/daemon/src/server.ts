@@ -189,7 +189,7 @@ import {
 } from "./core/composer-assist.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { GitHubPulls } from "./core/github-pulls.js";
-import { createGitHostService, type GitHostService } from "./core/git-hosts.js";
+import { createGitHostService, redactGitHubTokens, type GitHostService } from "./core/git-hosts.js";
 import { NeedsYouHub } from "./core/needs-you-hub.js";
 import { PrCiWatcher } from "./core/pr-ci-watcher.js";
 import { BoardEngine } from "./core/board-engine.js";
@@ -4257,14 +4257,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (gitHosts.isLoginInProgress()) {
             return sendError(res, req, 409, "server.gitHostLoginInProgress", undefined, resolveRequestLocale(req));
           }
-          res.writeHead(200, {
+          const allowedOrigin = req.headers.origin;
+          const sseHeaders: Record<string, string> = {
             "Content-Type": "text/event-stream; charset=utf-8",
             "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
-            "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
             "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Haoagent-Review, X-HaoAgent-Locale",
-          });
+          };
+          if (allowedOrigin) {
+            sseHeaders["Access-Control-Allow-Origin"] = allowedOrigin;
+            sseHeaders["Vary"] = "Origin";
+          }
+          res.writeHead(200, sseHeaders);
           res.flushHeaders?.();
           const onClose = () => {
             if (!res.writableEnded) {
@@ -4280,7 +4285,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           } catch (err) {
             if (!res.writableEnded && !res.destroyed) {
-              const message = err instanceof Error ? err.message : formatMessage("server.unknownErrorType", resolveRequestLocale(req));
+              const locale = resolveRequestLocale(req);
+              const message = err instanceof CodedError
+                ? formatMessage(err.code, locale, err.params)
+                : err instanceof Error
+                  ? redactGitHubTokens(err.message)
+                  : formatMessage("server.unknownErrorType", locale);
               res.write(`data: ${JSON.stringify({ type: "error", message })}\n\n`);
             }
           } finally {
