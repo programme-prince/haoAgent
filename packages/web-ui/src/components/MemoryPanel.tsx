@@ -18,7 +18,7 @@ import { BotAvatar } from "./BotAvatar.js";
 import { FormSelect } from "./InspectorSelect.js";
 import { PromptCard } from "./PromptCard.js";
 import { ContextualHintBanner } from "./ContextualHintBanner.js";
-import { ONBOARDING_HINT_IDS } from "./onboarding-utils.js";
+import { ONBOARDING_HINT_IDS, shouldShowMemoryIntroHint } from "./onboarding-utils.js";
 import {
   IconArrowDown,
   IconCheckSquare,
@@ -1458,9 +1458,15 @@ export function MemoryPanel(props: {
           )
         ) : (
           <div className="mem-groups">
-            {scopeMode === "user" &&
-              facts.length === 0 &&
-              !snapshot?.dshMigrationAvailable &&
+            {shouldShowMemoryIntroHint({
+              scopeMode,
+              loading,
+              snapshotScope: snapshot?.scope,
+              expectedScope: USER_MEMORY_SCOPE,
+              factCount: facts.length,
+              hasDshMigration: Boolean(snapshot?.dshMigrationAvailable),
+              hasDismissHandler: Boolean(props.onDismissHint),
+            }) &&
               props.onDismissHint && (
                 <ContextualHintBanner
                   hintId={ONBOARDING_HINT_IDS.memoryIntro}
