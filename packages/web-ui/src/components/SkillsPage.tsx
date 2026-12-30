@@ -327,7 +327,8 @@ export function SkillsPage(props: {
               type="button"
               className="btn primary sm"
               disabled={syncing}
-              onClick={() => void handleSyncAllBots()}
+              data-onboarding-anchor="skills-install"
+            onClick={() => void handleSyncAllBots()}
             >
               <IconSparkles size={13} />
               <span>{syncing ? t("skills.syncing") : t("skills.syncBots")}</span>
@@ -502,7 +503,7 @@ export function SkillsPage(props: {
             </div>
           </div>
 
-          <div className="skills-list">
+          <div className="skills-list" data-onboarding-anchor="skills-list">
             {loading ? (
               <div className="skills-empty">
                 <div className="skills-empty-icon">

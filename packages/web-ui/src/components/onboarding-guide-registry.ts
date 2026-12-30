@@ -373,7 +373,7 @@ export const ONBOARDING_GUIDE_MODULES: readonly OnboardingGuideModuleDefinition[
         id: "approvalCard",
         titleKey: "onboarding:hub.modules.notificationsAndApprovals.steps.approvalCard.title",
         bodyKey: "onboarding:hub.modules.notificationsAndApprovals.steps.approvalCard.body",
-        target: { kind: "chat", anchor: "conversation-approval-card" },
+        target: { kind: "chat", anchor: "chat-composer" },
       },
       {
         id: "jumpToSession",

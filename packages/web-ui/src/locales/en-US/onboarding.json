@@ -358,7 +358,7 @@
       "notStarted": "Start"
     },
     "badge": {
-      "tourComingSoon": "Opens page · tour coming soon"
+      "tour": "Guided tour"
     },
     "meta": {
       "minutes": "~{{count}} min",
@@ -366,7 +366,6 @@
       "steps_other": "{{count}} steps"
     },
     "cardAria": "{{title}}, {{status}}",
-    "tourComingSoonToast": "Guided steps for \"{{title}}\" are coming soon — opening its page for you now.",
     "footer": {
       "quickStartTitle": "Want to replay the interactive showcase?",
       "quickStartDesc": "Quick Start includes the offline theater demo, engine check, and team templates — with zero model quota usage.",
@@ -558,5 +557,24 @@
         }
       }
     }
+  },
+  "tour": {
+    "dialogAria": "{{module}} walkthrough",
+    "exit": "Exit tour",
+    "prev": "Previous",
+    "next": "Next",
+    "skip": "Skip step",
+    "finish": "Finish tour",
+    "stepCount": "Step {{current}} of {{total}}",
+    "catalog": "Steps",
+    "catalogAria": "Tour step list",
+    "allModules": "All modules",
+    "backToHub": "All modules",
+    "nextModule": "Next module",
+    "observeHint": "Highlights only — never clicks for you · Esc to exit",
+    "fallbackBody": "This area isn't visible on the page right now. Switch a tab above, or skip to the next step.",
+    "completeTitle": "Module completed",
+    "completeBody": "You finished \"{{module}}\"! Your progress is saved — continue with another module or head back to the hub.",
+    "completeToast": "Finished \"{{title}}\" — progress saved."
   }
 }

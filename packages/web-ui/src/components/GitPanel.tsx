@@ -1028,7 +1028,7 @@ export function GitPanel(props: GitPanelProps) {
 
   if (pr) {
     return (
-      <div className="git-pane" ref={paneRef}>
+      <div className="git-pane" ref={paneRef} data-onboarding-anchor="git-panel-status">
         <div className="git-head-row">
           <button
             type="button"
@@ -1077,7 +1077,7 @@ export function GitPanel(props: GitPanelProps) {
                 : t("panel.pr.noCompareUrl")}
           </span>
         </div>
-        <button type="button" className="btn git-new" onClick={props.onWorktree}>
+        <button type="button" className="btn git-new" data-onboarding-anchor="git-panel-worktrees" onClick={props.onWorktree}>
           <IconGitFork size={14} />
           {t("common.worktreeSelect")}
         </button>
@@ -1095,12 +1095,13 @@ export function GitPanel(props: GitPanelProps) {
   }
 
   return (
-    <div className="git-pane" ref={paneRef}>
+    <div className="git-pane" ref={paneRef} data-onboarding-anchor="git-panel-status">
       {/* Top Row: Branch + Create PR */}
       <div className="git-head-row">
         <button
           type="button"
           className="git-branch-btn"
+          data-onboarding-anchor="git-panel-worktrees"
           onClick={props.onWorktree}
           title={`${git.directory}\n${t("panel.pr.worktreeTitle")}`}
         >
@@ -1531,7 +1532,7 @@ export function GitPanel(props: GitPanelProps) {
           {/* Staged Changes Section */}
           {(() => {
             const stagedSection = stagedChanges.length > 0 ? (
-              <div key="staged" className="git-section">
+              <div key="staged" className="git-section" data-onboarding-anchor="git-panel-diff">
                 <div className="git-section-header">
                   <button
                     type="button"

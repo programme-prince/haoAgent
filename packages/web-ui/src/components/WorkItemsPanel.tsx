@@ -191,7 +191,7 @@ export function WorkItemsPanel(props: {
 
   return (
     <div className="wi-board">
-      <div className="wi-toolbar">
+      <div className="wi-toolbar" data-onboarding-anchor="tasks-hub-filter">
         <div className="wi-toolbar-left">
           {props.activeChannel && (
             <div className="wi-segmented" role="group" aria-label={t("workItems.toolbar.scopeAria")}>
@@ -225,7 +225,7 @@ export function WorkItemsPanel(props: {
             {t("workItems.toolbar.includeClosed")}
           </label>
           {props.activeChannel && (
-            <button type="button" className="btn sm" onClick={() => setShowCreate((v) => !v)}>
+            <button type="button" className="btn sm" data-onboarding-anchor="tasks-hub-new" onClick={() => setShowCreate((v) => !v)}>
               <IconPlus size={12} />
               {showCreate ? t("workItems.toolbar.collapse") : t("workItems.toolbar.new")}
             </button>
@@ -237,7 +237,7 @@ export function WorkItemsPanel(props: {
       {createForm}
 
       {displayed.length === 0 ? (
-        <div className="wi-empty">
+        <div className="wi-empty" data-onboarding-anchor="tasks-hub-list">
           <div className="wi-empty-icon">
             <IconCheckSquare size={20} />
           </div>
@@ -279,7 +279,7 @@ export function WorkItemsPanel(props: {
           )}
         </div>
       ) : (
-        <div className="wi-list">
+        <div className="wi-list" data-onboarding-anchor="tasks-hub-list">
           {displayed.map((item) => {
             const status = STATUS_LABEL_KEYS[item.status] ? item.status : "in_progress";
             const unanswered = item.questions.filter((q) => !q.answer);

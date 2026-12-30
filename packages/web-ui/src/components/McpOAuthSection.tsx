@@ -95,7 +95,7 @@ export function McpOAuthSection(props: { onToast: (msg: string) => void }) {
   if (statuses.length === 0 && !loading && !loadError) return null;
 
   return (
-    <div className="settings-card">
+    <div className="settings-card" data-onboarding-anchor="settings-mcp-permissions">
       <div className="settings-card-head">
         <div>
           <div className="settings-card-title-row">

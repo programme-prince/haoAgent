@@ -1632,7 +1632,7 @@ export function SettingsPage(props: {
       </div>
 
       <div className="settings-body">
-        <aside className="settings-nav">
+        <aside className="settings-nav" data-onboarding-anchor="settings-nav">
           <button
             className={`settings-nav-item ${props.activeTab === "runtimes" ? "active" : ""}`}
             onClick={() => props.onTabChange("runtimes")}
@@ -1776,7 +1776,7 @@ export function SettingsPage(props: {
           )}
           {/* ── Tab 1: Agent CLIs ── */}
           {props.activeTab === "runtimes" && (
-            <div className="settings-section">
+            <div className="settings-section" data-onboarding-anchor="settings-runtimes">
               <div className="settings-section-head">
                 <div>
                   <h3>{ts("runtimes.title")}</h3>
@@ -1848,11 +1848,13 @@ export function SettingsPage(props: {
                 </button>
               </div>
 
-              <div className="cli-group-card">
+              <div className="cli-group-card" data-onboarding-anchor="settings-runtimes-list">
                 {installedRuntimes.length === 0 ? (
                   <div className="cli-empty-row">{ts("runtimes.emptyInstalled")}</div>
                 ) : (
-                  installedRuntimes.map((rt) => renderRuntimeRow(rt, true))
+                  <div data-onboarding-anchor="settings-runtime-auth" className="cli-installed-rows">
+                    {installedRuntimes.map((rt) => renderRuntimeRow(rt, true))}
+                  </div>
                 )}
               </div>
 
@@ -1932,7 +1934,7 @@ export function SettingsPage(props: {
             </div>
           )}
           {props.activeTab === "mcp" && (
-            <div className="settings-section">
+            <div className="settings-section" data-onboarding-anchor="settings-mcp">
               <div className="settings-section-head">
                 <div>
                   <h3>{ts("mcp.title")}</h3>
@@ -2017,7 +2019,7 @@ export function SettingsPage(props: {
               )}
 
               {/* Your servers */}
-              <div className="settings-card">
+              <div className="settings-card" data-onboarding-anchor="settings-mcp-servers">
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
@@ -2169,7 +2171,7 @@ export function SettingsPage(props: {
 
             if (!selectedBot) {
               return (
-                <div className="settings-section bots-settings-section">
+                <div className="settings-section bots-settings-section" data-onboarding-anchor="settings-bots">
                   <div className="settings-section-head">
                     <div>
                       <h3>{ts("bots.title")}</h3>
@@ -2238,7 +2240,7 @@ export function SettingsPage(props: {
                       <div className="cli-empty-row">{ts("bots.empty")}</div>
                     </div>
                   ) : (
-                    <div className="bot-ios-card">
+                    <div className="bot-ios-card" data-onboarding-anchor="settings-bots-list">
                       {props.bots.map((b) => {
                         const rtLabel = getRuntimeDisplayName(b.runtimeType);
                         return (
@@ -2442,7 +2444,7 @@ export function SettingsPage(props: {
             const totalConnectors = enabledGlobalMcpCount + (selectedBot.extraMcpServers?.length ?? 0);
 
             return (
-              <div className="settings-section bots-settings-section">
+              <div className="settings-section bots-settings-section" data-onboarding-anchor="settings-bots-list">
                 {/* Top Breadcrumb Bar: < Bots / {selectedBot.name} */}
                 <div className="bot-detail-breadcrumb">
                   <button

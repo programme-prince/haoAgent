@@ -26,7 +26,7 @@ export interface OnboardingHubViewProps {
   settings?: Pick<AppSettings, "onboarding" | "onboardingCompletedAt"> | null;
   onClose: () => void;
   onStartQuickStart: () => void;
-  /** P0: deep-links to the module's target page and shows a toast. P1: starts OnboardingTourOverlay. */
+  /** Starts the P1 real-page tour overlay on the module's target page. */
   onOpenTourModule: (module: OnboardingGuideModuleDefinition) => void;
 }
 
@@ -187,7 +187,7 @@ export function OnboardingHubView({
                     {t("onboarding:hub.meta.steps", { count: mod.steps.length })}
                   </span>
                   {mod.runner === "tour" && (
-                    <span className="onboarding-guide-tour-hint">{t("onboarding:hub.badge.tourComingSoon")}</span>
+                    <span className="onboarding-guide-tour-hint">{t("onboarding:hub.badge.tour")}</span>
                   )}
                 </div>
               </button>
