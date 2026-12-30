@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { uploadSshDroppedFiles, type UploadToRemoteFn } from "./ssh-terminal-drop.js";
-import { quotedPath } from "./terminal-files.js";
 
 describe("uploadSshDroppedFiles", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -35,7 +34,7 @@ describe("uploadSshDroppedFiles", () => {
     expect(res.quotedText).not.toContain("\r");
   });
 
-  it("falls back to /tmp when preferred cwd is not writable on remote host", async () => {
+  it("reports a preferred cwd failure instead of silently changing the upload target", async () => {
     class FakeReader {
       result: string | null = null;
       onload: (() => void) | null = null;
@@ -50,8 +49,8 @@ describe("uploadSshDroppedFiles", () => {
       if (dir === "/root/private") throw new Error("permission denied");
       return { dir: "/tmp", paths: ["/tmp/a.txt"] };
     });
-    const res = await uploadSshDroppedFiles([{ name: "a.txt", size: 1 } as unknown as File], "/root/private", upload);
-    expect(upload).toHaveBeenCalledTimes(2);
-    expect(res.quotedText).toBe(quotedPath("/tmp/a.txt", "shell"));
+    await expect(uploadSshDroppedFiles([{ name: "a.txt", size: 1 } as unknown as File], "/root/private", upload))
+      .rejects.toThrow("permission denied");
+    expect(upload).toHaveBeenCalledTimes(1);
   });
 });

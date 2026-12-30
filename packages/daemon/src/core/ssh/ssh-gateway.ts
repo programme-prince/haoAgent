@@ -6,12 +6,15 @@ import type { WebSocket } from "ws";
 import { browseRemoteDirectory, createRemoteDirectory, createRemoteWorkspaceFs, type WorkspaceFs } from "../workspace-fs.js";
 import {
   TERMINAL_DROP_MAX_FILES,
+  TERMINAL_DROP_MAX_BATCH_BYTES,
+  RemoteUploadError,
   resolveTerminalDropTargetDir,
   uploadFilesToRemoteDir,
   validateTerminalDropFile,
 } from "../../terminal-drop-upload.js";
 import { WslHostBackend } from "../wsl/wsl-host-backend.js";
 import {
+  formatMessage,
   RemoteGitCloneInputSchema, RemoteMkdirInputSchema,
   SshControlMessageSchema, SshPtyMessageSchema, type HostKeyDecision, type SshControlEvent,
   type ResolvedUiLocale, type SshControlMessage, type SshDesktopAccess, type SshPrompt, type TerminalDescriptor, type TerminalEvent,
@@ -379,7 +382,7 @@ export class SshGateway {
       if (uploadMatch && req.method === "POST") {
         const id = uploadMatch[1];
         try {
-          const raw = await body(req, 6 * 1024 * 1024) as {
+          const raw = await body(req, 128 * 1024 * 1024) as {
             dir?: unknown;
             files?: Array<{ name?: unknown; dataBase64?: unknown }>;
           } | null;
@@ -389,7 +392,13 @@ export class SshGateway {
             return send(res, 400, { error: locale === "en-US" ? "You can upload up to 20 files at once" : "单次最多上传 20 个文件" });
           }
           // Validate all names/sizes upfront so a bad item never leaves partial writes.
-          for (const item of rawFiles) validateTerminalDropFile(item);
+          let batchBytes = 0;
+          for (const item of rawFiles) {
+            batchBytes += validateTerminalDropFile(item).buf.length;
+            if (batchBytes > TERMINAL_DROP_MAX_BATCH_BYTES) {
+              throw new SshError("config", formatMessage("server.fileTooLargePreview", locale), "server.fileTooLargePreview");
+            }
+          }
           const result = await this.withWorkspaceFs(id, async (fsImpl) => {
             const dir = await resolveTerminalDropTargetDir(fsImpl, raw?.dir);
             return uploadFilesToRemoteDir(fsImpl, dir, rawFiles.map(f => ({
@@ -400,7 +409,9 @@ export class SshGateway {
           return send(res, 200, result);
         } catch (error) {
           return send(res, 400, {
-            error: error instanceof SshError ? error.message : (locale === "en-US" ? "Remote upload failed" : "远程文件上传失败"),
+            error: error instanceof SshError || error instanceof RemoteUploadError
+              ? error.message
+              : (locale === "en-US" ? "Remote upload failed" : "远程文件上传失败"),
           });
         }
       }

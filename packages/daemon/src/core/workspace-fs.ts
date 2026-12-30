@@ -28,6 +28,8 @@ export interface WorkspaceFs {
   realpath(target: string): Promise<string>;
   readFile(target: string): Promise<Buffer>;
   writeFile(target: string, data: Buffer | string): Promise<void>;
+  /** Create a file only when the target does not already exist. */
+  writeFileExclusive?(target: string, data: Buffer | string): Promise<void>;
   mkdir(target: string): Promise<void>;
   rename(oldPath: string, newPath: string): Promise<void>;
   unlink(target: string): Promise<void>;
@@ -85,6 +87,9 @@ export function createLocalWorkspaceFs(): WorkspaceFs {
     },
     async writeFile(target: string, data: Buffer | string) {
       await fs.writeFile(target, data);
+    },
+    async writeFileExclusive(target: string, data: Buffer | string) {
+      await fs.writeFile(target, data, { flag: "wx" });
     },
     async mkdir(target: string) {
       await fs.mkdir(target);
@@ -178,6 +183,12 @@ export function createRemoteWorkspaceFs(sftp: SFTPWrapper): WorkspaceFs {
       const buf = typeof data === "string" ? Buffer.from(data, "utf8") : data;
       await sftpCall<void>("writeFile", (cb) =>
         sftp.writeFile(target, buf, cb as Parameters<SFTPWrapper["writeFile"]>[2])
+      );
+    },
+    async writeFileExclusive(target: string, data: Buffer | string) {
+      const buf = typeof data === "string" ? Buffer.from(data, "utf8") : data;
+      await sftpCall<void>("writeFileExclusive", (cb) =>
+        sftp.writeFile(target, buf, { flag: "wx" } as never, cb as never)
       );
     },
     async mkdir(target: string) {

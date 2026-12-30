@@ -263,6 +263,10 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                     ? t("fileEditorPane.readonlyUnboundWorkspaceHint")
                     : readonlyReason === "group-fallback" || readonlyReason === "group-managed" || readonlyReason === "group-attachment"
                       ? t("fileEditorPane.readonlyGroupArtifactHint")
+                      : readonlyReason === "protected-path"
+                        ? t("fileEditorPane.readonlyProtectedPathHint")
+                        : readonlyReason === "link-or-hardlink"
+                          ? t("fileEditorPane.readonlyLinkHint")
                       : undefined
               }
             >

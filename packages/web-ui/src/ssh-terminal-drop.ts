@@ -25,8 +25,7 @@ function readFileAsBase64(file: File): Promise<string> {
 }
 
 /**
- * Uploads dropped local files to the remote SSH host via SFTP (with fallback to /tmp
- * when the session's starting cwd is unavailable) and returns shell-quoted absolute
+ * Uploads dropped local files to the remote SSH host via SFTP and returns shell-quoted absolute
  * paths safe for bash/zsh/sh. Never appends Enter/newlines — callers only paste text.
  */
 export async function uploadSshDroppedFiles(
@@ -50,11 +49,7 @@ export async function uploadSshDroppedFiles(
   const preferredDir = cwd && validRemoteCwd(cwd) && cwd !== "/" ? cwd : undefined;
   let result: SshRemoteUploadResult;
   if (preferredDir) {
-    try {
-      result = await upload(preferredDir, payload);
-    } catch {
-      result = await upload("/tmp", payload);
-    }
+    result = await upload(preferredDir, payload);
   } else {
     result = await upload("/tmp", payload);
   }

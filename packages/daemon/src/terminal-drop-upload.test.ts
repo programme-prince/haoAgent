@@ -82,6 +82,29 @@ describe("SSH terminal drop upload helpers", () => {
     const big = Buffer.alloc(TERMINAL_DROP_MAX_FILE_BYTES + 1).toString("base64");
     await expect(uploadFilesToRemoteDir(fsImpl, "/tmp", [{ name: "big.bin", dataBase64: big }])).rejects.toThrow(/15MB/);
   });
+
+  it("rejects symlink upload directories and removes files written before a later failure", async () => {
+    const fsImpl = fakeRemoteFs();
+    const originalWrite = fsImpl.writeFile.bind(fsImpl);
+    let writes = 0;
+    fsImpl.writeFile = async (target, data) => {
+      writes++;
+      if (writes === 2) throw new Error("disk full");
+      await originalWrite(target, data);
+    };
+    await expect(uploadFilesToRemoteDir(fsImpl, "/home/dev/proj", [
+      { name: "one.txt", dataBase64: "MQ==" },
+      { name: "two.txt", dataBase64: "Mg==" },
+    ])).rejects.toThrow("disk full");
+    expect(fsImpl.files.has("/home/dev/proj/one.txt")).toBe(false);
+
+    const symlinkFs = fakeRemoteFs();
+    const originalLstat = symlinkFs.lstat.bind(symlinkFs);
+    symlinkFs.lstat = async (target) => target === "/tmp" ? {
+      isDirectory: true, isFile: false, isSymbolicLink: true, size: 0, mtimeMs: 0,
+    } : originalLstat(target);
+    await expect(resolveTerminalDropTargetDir(symlinkFs, "/tmp")).rejects.toThrow();
+  });
 });
 
 describe("POST /api/v1/remote-hosts/:id/upload", () => {
@@ -115,6 +138,16 @@ describe("POST /api/v1/remote-hosts/:id/upload", () => {
       const ok = await fetch(url, { method: "POST", headers, body: JSON.stringify(payload) });
       expect(ok.status).toBe(200);
       expect(await ok.json()).toMatchObject({ dir: "/tmp", paths: ["/tmp/测试 a.txt"] });
+
+      const medium = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          dir: "/tmp",
+          files: [{ name: "medium.bin", dataBase64: Buffer.alloc(5 * 1024 * 1024).toString("base64") }],
+        }),
+      });
+      expect(medium.status).toBe(200);
 
       // Over-limit size rejected before any partial write.
       const countBefore = memFs.files.size;

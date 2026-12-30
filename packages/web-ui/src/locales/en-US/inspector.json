@@ -204,7 +204,9 @@
     "loadingEditor": "Loading editor…",
     "readonlyScopeOutsideWorkspaceHint": "Opened from a non-bound workspace view (e.g. group files). To edit, switch to the Files - Project view or open it from the session workspace.",
     "readonlyUnboundWorkspaceHint": "This session has no explicitly bound workspace (subsession / inferred directory). File is preview-only.",
-    "readonlyGroupArtifactHint": "Group config files, attachments, and group-dir delivery snapshots cannot be edited directly."
+    "readonlyGroupArtifactHint": "Group config files, attachments, and group-dir delivery snapshots cannot be edited directly.",
+    "readonlyProtectedPathHint": "Protected paths such as .git files or alternate data streams are preview-only.",
+    "readonlyLinkHint": "Symbolic links and hard-linked files are preview-only."
   },
   "fileTreeMenu": {
     "menuAria": "File actions",
