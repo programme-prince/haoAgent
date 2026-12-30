@@ -94,7 +94,7 @@ async function runFixture(fixture: string) {
 }
 
 const fixtureSource = `
-  import React, { useRef, useState } from "react";
+  import React, { useRef } from "react";
   import { createRoot } from "react-dom/client";
   import { flushSync } from "react-dom";
   import "./src/test-setup.ts";
@@ -102,12 +102,7 @@ const fixtureSource = `
   import { ChatSearchBar } from "./src/components/ChatSearchBar.tsx";
   import { MessageRevisionOverlay } from "./src/components/MessageRevisionOverlay.tsx";
   import { MarkdownContent } from "./src/components/MarkdownContent.tsx";
-  import {
-    applyChatSearchHighlights,
-    clearChatSearchHighlights,
-    isFindShortcut,
-    shouldYieldFindShortcut,
-  } from "./src/chat-search.ts";
+  import { useChatSearch } from "./src/use-chat-search.ts";
 
   const h = React.createElement;
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -117,72 +112,40 @@ const fixtureSource = `
     content, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), status: "done", attachments: [],
   });
   const messages = [
-    makeMsg("m1", "Alpha beta gamma", "user"),
+    makeMsg("m1", "Alpha beta alpha", "user"),
     makeMsg("m2", "**Alpha** code", "bot"),
-    makeMsg("m3", "Nothing here", "bot"),
+    makeMsg("m3", "ş dotted İ **Mixed** case" + String.fromCharCode(10, 10) + "next paragraph", "bot"),
     makeMsg("m4", "ALPHA final", "bot"),
   ];
 
-  let writeCalls = [];
+  const writeCalls = [];
+  const locates = [];
+  const otherActions = [];
+  let finishWrite;
+  let rejectWrite;
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
-    value: { writeText: async (t) => { writeCalls.push(t); } },
+    value: { writeText: (text) => {
+      writeCalls.push(text);
+      return new Promise((resolve, reject) => {
+        finishWrite = resolve;
+        rejectWrite = reject;
+      });
+    } },
   });
 
-  function SearchHost() {
-    const [query, setQuery] = useState("");
-    const [open, setOpen] = useState(false);
-    const [index, setIndex] = useState(0);
-    const [total, setTotal] = useState(0);
+  function SearchHost({ channel }) {
     const scrollRef = useRef(null);
-    const highlightRef = useRef(null);
-
-    React.useEffect(() => {
-      const onKey = (e) => {
-        if (!isFindShortcut(e) || shouldYieldFindShortcut(e.target)) return;
-        e.preventDefault();
-        setOpen(true);
-      };
-      window.addEventListener("keydown", onKey, true);
-      return () => window.removeEventListener("keydown", onKey, true);
-    }, []);
-
-    React.useEffect(() => {
-      if (!open || !scrollRef.current) return;
-      const prev = highlightRef.current;
-      highlightRef.current = null;
-      prev?.clear();
-      clearChatSearchHighlights(scrollRef.current);
-      const matches = query.trim()
-        ? Array.from(scrollRef.current.querySelectorAll("[data-msg-id]")).filter(el =>
-            (el.textContent || "").toLowerCase().includes(query.trim().toLowerCase())
-          ).map(el => ({ messageId: el.dataset.msgId, count: 1 }))
-        : [];
-      const nextIndex = matches.length === 0 ? -1 : Math.min(Math.max(0, index), matches.length - 1);
-      const activeId = nextIndex >= 0 && matches[nextIndex] ? matches[nextIndex].messageId : null;
-      const hnd = applyChatSearchHighlights(scrollRef.current, query, activeId, 0);
-      highlightRef.current = hnd;
-      setTotal(hnd.matches.length);
-      if (nextIndex !== index) setIndex(nextIndex);
-    }, [open, query, index]);
-
+    const chatSearch = useChatSearch({
+      visibleChatId: channel,
+      loadedChannelId: channel,
+      scrollRef,
+      onLocate: ({ row, range }) => {
+        locates.push([row.dataset.msgId, range.startOffset, range.toString()]);
+      },
+    });
     return h("div", { className: "chat-stage", style: { position: "relative", height: "200px" } },
-      h(ChatSearchBar, {
-        open, query,
-        current: index >= 0 ? index + 1 : 0,
-        total,
-        onQueryChange: setQuery,
-        onNext: () => setIndex(i => (i + 1) % Math.max(1, highlightRef.current?.matches.length ?? 1)),
-        onPrev: () => setIndex(i => Math.max(0, i - 1)),
-        onClose: () => {
-          highlightRef.current?.clear();
-          highlightRef.current = null;
-          clearChatSearchHighlights(scrollRef.current);
-          setOpen(false);
-          setQuery("");
-          setIndex(0);
-        },
-      }),
+      h(ChatSearchBar, { ...chatSearch, partialScope: true }),
       h("div", { ref: scrollRef, style: { height: "200px", overflowY: "auto" } },
         messages.map(m => h("div", { key: m.id, "data-msg-id": m.id, className: "msg-row" },
           h("div", { className: "msg-bot-text" }, h(MarkdownContent, { content: m.content }))
@@ -196,14 +159,18 @@ const fixtureSource = `
         scrollContainerRef: scrollRef,
         inspectedRevision: null,
         onCloseInspectedRevision: () => {},
-        onSideChat: () => {},
-        onQuoteSelection: () => {},
+        onSideChat: () => otherActions.push("side chat"),
+        onQuoteSelection: (_, text) => otherActions.push(text),
         onMoveQuestionToComposer: () => {},
         onMessageUpdated: () => {},
         onRevertRevision: async () => {},
-        onNotify: () => {},
+        onNotify: (text) => otherActions.push(text),
       }),
-      h("div", { className: "monaco-editor" }, h("input", { id: "monaco-input", defaultValue: "alpha" })),
+      h("textarea", { id: "composer", defaultValue: "draft text" }),
+      h("div", { className: "monaco-editor" }, h("input", { id: "monaco-input" })),
+      h("div", { className: "term-dock" }, h("input", { id: "terminal-input" })),
+      h("div", { className: "browser-pane" }, h("input", { id: "browser-input" })),
+      h("div", { contentEditable: true }, h("span", { id: "editable" }, "Rich text")),
     );
   }
 
@@ -212,98 +179,153 @@ const fixtureSource = `
 
   async function run() {
     const result = {};
-    flushSync(() => root.render(h(SearchHost)));
-
-    // 1. Ctrl+F opens search, Monaco Ctrl+F is left to Monaco.
-    window.dispatchEvent(key({ key: "f", ctrlKey: true }));
-    await sleep(120);
-    result.ctrlFOpens = !!document.querySelector(".chat-search-bar");
-    const input = document.querySelector(".chat-search-input");
-
-    // Type alpha -> matches m1, m2, m4 (3 message groups).
+    const render = (channel) => flushSync(() => root.render(h(SearchHost, { channel })));
+    const bar = () => document.querySelector(".chat-search-bar");
+    const input = () => document.querySelector(".chat-search-input");
+    const count = () => document.querySelector(".chat-search-count")?.textContent.trim();
+    const allHighlights = () => CSS.highlights.get("msg-search-match");
+    const activeHighlight = () => CSS.highlights.get("msg-search-current-match");
+    const cleared = () => !allHighlights() && !activeHighlight() && !document.querySelector("[data-chat-search-current]");
+    const send = (target, init) => {
+      const event = key(init);
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const find = (target = document.activeElement) => send(target, { key: "f", ctrlKey: true });
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-    setter.call(input, "alpha");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await sleep(120);
-    result.countAlpha = document.querySelector(".chat-search-count").textContent.trim();
-    result.caseInsensitiveMatches = result.countAlpha === "1 / 3";
+    const query = async (text) => {
+      setter.call(input(), text);
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+      await sleep(60);
+    };
 
-    // Enter -> next.
-    input.dispatchEvent(key({ key: "Enter" }));
-    await sleep(50);
-    result.afterEnter = document.querySelector(".chat-search-count").textContent.trim();
+    render("ch1");
+    result.yielded = ["monaco-input", "terminal-input", "browser-input", "editable"].map((id) => {
+      const el = document.getElementById(id);
+      return !find(el);
+    });
+    const composer = document.getElementById("composer");
+    composer.focus();
+    composer.setSelectionRange(0, 5);
+    result.ctrlKUntouched = !send(composer, { key: "k", ctrlKey: true });
+    result.composerOpens = find(composer);
+    await sleep(100);
+    result.focusesSearch = document.activeElement === input() && input().value === "";
+    await query("alpha");
+    result.countAlpha = count();
+    result.highlights = allHighlights()?.size;
+    result.scopeHintVisible = Boolean(document.querySelector(".chat-search-scope-note"));
 
-    // Shift+Enter -> prev.
-    input.dispatchEvent(key({ key: "Enter", shiftKey: true }));
-    await sleep(50);
-    result.afterShiftEnter = document.querySelector(".chat-search-count").textContent.trim();
-
-    // Arrow buttons navigate.
-    document.querySelector('[aria-label="' + (await import("./src/locales/zh-CN/editor.json")).default.chatSearch.next + '"]').click();
-    await sleep(50);
-    result.afterNextButton = document.querySelector(".chat-search-count").textContent.trim();
-
-    // No match -> localized empty label, Esc clears highlights.
-    setter.call(input, "zzzznotfound");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await sleep(150);
-    result.noMatchText = document.querySelector(".chat-search-count").textContent.trim();
-
-    setter.call(input, "alpha");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await sleep(150);
-    const activeHighlights = (window.CSS && CSS.highlights && CSS.highlights.get("msg-search-match"))
-      ? CSS.highlights.get("msg-search-match").size
-      : document.querySelectorAll("mark.msg-search-mark").length;
-    result.highlightedBeforeEsc = activeHighlights > 0 && document.querySelectorAll(".msg-search-current").length === 1;
-    input.dispatchEvent(key({ key: "Escape" }));
-    await sleep(80);
-    result.closedOnEsc = !document.querySelector(".chat-search-bar");
-    result.clearedOnEsc =
-      document.querySelectorAll("mark.msg-search-mark, .msg-search-current").length === 0 &&
-      !(window.CSS && CSS.highlights && CSS.highlights.get("msg-search-match"));
-
-    // Cmd+F (metaKey) reopens, and Ctrl+F inside Monaco yields to the editor.
-    window.dispatchEvent(key({ key: "f", metaKey: true }));
-    await sleep(80);
-    result.cmdFOpens = !!document.querySelector(".chat-search-bar");
-    const monacoInput = document.querySelector("#monaco-input");
-    monacoInput.focus();
-    const monacoEvt = key({ key: "f", ctrlKey: true });
-    monacoInput.dispatchEvent(monacoEvt);
-    await sleep(50);
-    result.monacoCtrlFNotPrevented = !monacoEvt.defaultPrevented;
-
-    // 2. Selection toolbar Copy button.
-    await i18n.changeLanguage("zh-CN");
-    await sleep(40);
-    const row = document.querySelector('[data-msg-id="m2"]');
-    const target = row.querySelector(".msg-bot-text");
-    const sel = window.getSelection();
-    const range = document.createRange();
-    range.selectNodeContents(target);
-    sel.removeAllRanges();
-    sel.addRange(range);
-    row.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    await sleep(80);
-
-    const toolbar = document.querySelector(".msg-selection-toolbar");
-    result.toolbarExists = !!toolbar;
-    const copyBtn = toolbar?.querySelector(".msg-selection-btn");
-    result.firstButtonLabel = copyBtn?.textContent?.trim();
-    // mousedown preventDefault prevents native selection collapse on click
-    const mdEvt = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
-    copyBtn?.dispatchEvent(mdEvt);
-    result.mousedownPrevented = mdEvt.defaultPrevented;
-    copyBtn?.click();
+    send(input(), { key: "Enter" });
     await sleep(60);
-    result.copiedLabel = copyBtn?.textContent?.trim();
-    result.clipboardWrites = writeCalls;
-    await sleep(1050);
-    result.toolbarDismissedAfterCopy = !document.querySelector(".msg-selection-toolbar") || !window.getSelection()?.toString();
+    result.afterEnter = count();
+    result.secondOccurrence = locates.at(-1);
+    send(input(), { key: "Enter", shiftKey: true });
+    await sleep(60);
+    result.afterShiftEnter = count();
+    send(input(), { key: "ArrowUp" });
+    await sleep(60);
+    result.afterWrap = count();
+    bar().querySelector(".chat-search-nav-btn + .chat-search-nav-btn").click();
+    await sleep(60);
+    result.afterNextButton = count();
 
-    // English labels
-    result.enCopy = (await import("./src/locales/en-US/editor.json")).default.revision.toolbar.copy;
+    await query("mixed case");
+    result.inlineRange = locates.at(-1);
+    await query("casenext");
+    result.noMatchText = count();
+    await query("mixed");
+    result.unicodeOffset = locates.at(-1);
+    send(input(), { key: "Escape", isComposing: true });
+    result.compositionEscapePreserved = !!bar();
+    send(input(), { key: "Escape" });
+    await sleep(60);
+    result.closedOnEsc = !bar() && cleared();
+    result.restoredComposer = document.activeElement === composer && composer.value === "draft text";
+
+    send(composer, { key: "f", metaKey: true });
+    await sleep(60);
+    result.cmdFOpens = !!bar();
+    await query("alpha");
+    input().setSelectionRange(1, 2);
+    result.repeatFindPrevented = find(input());
+    await sleep(60);
+    result.refocusesExistingQuery = input().selectionStart === 0 && input().selectionEnd === 5;
+    window.dispatchEvent(new Event("blur"));
+    await sleep(60);
+    result.clearedOnBlur = !bar() && cleared();
+
+    find(composer);
+    await sleep(60);
+    await query("alpha");
+    render("ch2");
+    result.clearedOnSwitch = !bar() && cleared();
+    find(composer);
+    await sleep(60);
+    const highlightDescriptor = Object.getOwnPropertyDescriptor(window, "Highlight");
+    Object.defineProperty(window, "Highlight", { configurable: true, value: undefined });
+    const firstRow = document.querySelector('[data-msg-id="m1"]');
+    const firstText = firstRow.querySelector("p").firstChild;
+    await query("alpha");
+    result.fallback = count() === "1 / 4" && firstRow.matches("[data-chat-search-match]") &&
+      firstRow.querySelector("p").firstChild === firstText;
+    firstText.data = "Alpha streamed";
+    await sleep(100);
+    result.updatedFromDom = count() === "1 / 3";
+    send(input(), { key: "Escape" });
+    await sleep(60);
+    result.cleanedFallback = !document.querySelector("[data-chat-search-match], [data-chat-search-current]") &&
+      firstRow.querySelector("p").firstChild === firstText;
+    Object.defineProperty(window, "Highlight", highlightDescriptor);
+
+    await i18n.changeLanguage("zh-CN");
+    const row = document.querySelector('[data-msg-id="m2"]');
+    const select = (node, start, end) => {
+      const range = document.createRange();
+      if (start === undefined) range.selectNodeContents(node);
+      else {
+        range.setStart(node, start);
+        range.setEnd(node, end);
+      }
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      node.parentElement.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    };
+    const button = () => document.querySelector(".msg-selection-toolbar .msg-selection-btn");
+    const target = row.querySelector(".msg-bot-text p").lastChild;
+    select(target, 0, target.length);
+    await sleep(60);
+    result.firstButtonLabel = button()?.textContent.trim();
+    const mdEvt = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    button()?.dispatchEvent(mdEvt);
+    result.mousedownPrevented = mdEvt.defaultPrevented;
+    button()?.click();
+    select(firstText, 0, 5);
+    await sleep(60);
+    finishWrite();
+    await sleep(950);
+    result.newSelectionSurvivesEarlierCopy = getSelection().toString() === "Alpha" &&
+      button()?.textContent.trim() === "复制";
+
+    button()?.click();
+    rejectWrite();
+    await sleep(60);
+    result.failedCopyKeepsToolbar = getSelection().toString() === "Alpha" &&
+      button()?.textContent.trim() === "复制";
+    button()?.click();
+    finishWrite();
+    await sleep(60);
+    result.copiedLabel = button()?.textContent.trim();
+    await sleep(950);
+    result.toolbarDismissedAfterCopy = !button() && getSelection().toString() === "Alpha";
+    result.clipboardWrites = writeCalls;
+    result.otherActions = otherActions;
+
+    find(composer);
+    await sleep(60);
+    result.prefillsFromChatSelection = input()?.value === "Alpha";
+    root.unmount();
+    result.clearedOnUnmount = cleared() && !find(document.body);
 
     return result;
   }
@@ -319,23 +341,42 @@ it("verifies Ctrl+F chat search navigation, Esc cleanup, and selection Copy butt
   if (!chrome) return context.skip("Chromium not found; set CHROME_BIN to run chat search browser tests.");
   const res = await runFixture(fixtureSource);
   expect(res.error).toBeUndefined();
-  expect(res.ctrlFOpens).toBe(true);
-  expect(res.caseInsensitiveMatches).toBe(true);
-  expect(res.countAlpha).toBe("1 / 3");
-  expect(res.afterEnter).toBe("2 / 3");
-  expect(res.afterShiftEnter).toBe("1 / 3");
-  expect(res.afterNextButton).toBe("2 / 3");
-  expect(res.noMatchText).toBe("无匹配");
-  expect(res.highlightedBeforeEsc).toBe(true);
-  expect(res.closedOnEsc).toBe(true);
-  expect(res.clearedOnEsc).toBe(true);
-  expect(res.cmdFOpens).toBe(true);
-  expect(res.monacoCtrlFNotPrevented).toBe(true);
-  expect(res.toolbarExists).toBe(true);
-  expect(res.firstButtonLabel).toContain("复制");
-  expect(res.mousedownPrevented).toBe(true);
-  expect(res.copiedLabel).toContain("已复制");
-  expect(res.clipboardWrites).toEqual(["Alpha code"]);
-  expect(res.toolbarDismissedAfterCopy).toBe(true);
-  expect(res.enCopy).toBe("Copy");
+  expect(res).toEqual({
+    yielded: [true, true, true, true],
+    ctrlKUntouched: true,
+    composerOpens: true,
+    focusesSearch: true,
+    countAlpha: "1 / 4",
+    highlights: 4,
+    scopeHintVisible: true,
+    afterEnter: "2 / 4",
+    secondOccurrence: ["m1", 11, "alpha"],
+    afterShiftEnter: "1 / 4",
+    afterWrap: "4 / 4",
+    afterNextButton: "1 / 4",
+    inlineRange: ["m3", 0, "Mixed case"],
+    noMatchText: "无匹配",
+    unicodeOffset: ["m3", 0, "Mixed"],
+    compositionEscapePreserved: true,
+    closedOnEsc: true,
+    restoredComposer: true,
+    cmdFOpens: true,
+    repeatFindPrevented: true,
+    refocusesExistingQuery: true,
+    clearedOnBlur: true,
+    clearedOnSwitch: true,
+    fallback: true,
+    updatedFromDom: true,
+    cleanedFallback: true,
+    firstButtonLabel: "复制",
+    mousedownPrevented: true,
+    newSelectionSurvivesEarlierCopy: true,
+    failedCopyKeepsToolbar: true,
+    copiedLabel: "已复制",
+    toolbarDismissedAfterCopy: true,
+    clipboardWrites: [" code", "Alpha", "Alpha"],
+    otherActions: ["复制失败"],
+    prefillsFromChatSelection: true,
+    clearedOnUnmount: true,
+  });
 }, 60_000);

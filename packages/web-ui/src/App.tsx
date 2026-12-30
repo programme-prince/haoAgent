@@ -198,15 +198,8 @@ import { ChatColumnResize } from "./components/ChatColumnResize.js";
 import { Collapsible } from "./components/Collapsible.js";
 import { MessageJumpRail } from "./components/MessageJumpRail.js";
 import { ChatSearchBar } from "./components/ChatSearchBar.js";
-import {
-  applyChatSearchHighlights,
-  clearChatSearchHighlights,
-  computeSearchMatches,
-  isFindShortcut,
-  shouldYieldFindShortcut,
-  type ChatSearchHighlightHandle,
-  type ChatSearchMatchGroup,
-} from "./chat-search.js";
+import type { ChatSearchMatch } from "./chat-search.js";
+import { useChatSearch } from "./use-chat-search.js";
 import { animateScrollTop, cancelScrollAnimation } from "./smooth-scroll.js";
 import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
@@ -1352,19 +1345,6 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     setComposerCollapsed(false);
     requestAnimationFrame(() => composerRef.current?.focus());
   }, []);
-
-  const [chatSearchOpen, setChatSearchOpen] = useState(false);
-  const [chatSearchQuery, setChatSearchQuery] = useState("");
-  const [chatSearchMatches, setChatSearchMatches] = useState<ChatSearchMatchGroup[]>([]);
-  const [chatSearchIndex, setChatSearchIndex] = useState(-1);
-  const [chatSearchFocusNonce, setChatSearchFocusNonce] = useState(0);
-  const chatSearchHighlightsRef = useRef<ChatSearchHighlightHandle | null>(null);
-  const chatSearchQueryRef = useRef(chatSearchQuery);
-  chatSearchQueryRef.current = chatSearchQuery;
-  const chatSearchMatchesRef = useRef(chatSearchMatches);
-  chatSearchMatchesRef.current = chatSearchMatches;
-  const chatSearchIndexRef = useRef(chatSearchIndex);
-  chatSearchIndexRef.current = chatSearchIndex;
 
   const collapseComposer = () => {
     setShowMentionMenu(false);
@@ -4690,152 +4670,42 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     return () => { live = false; };
   }, [searchTarget, activeChannelId, loadedChannelId, recentHit, historicalHit, tc]);
 
-  const scrollToSearchMatch = useCallback((messageId: string) => {
+  const scrollToSearchMatch = ({ row, range }: ChatSearchMatch) => {
     const container = chatScrollRef.current;
-    if (!container) return;
-    const el = container.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(messageId)}"]`);
-    if (!el) return;
+    if (!container || !container.contains(row)) return;
+    const channelId = visibleChatIdRef.current;
+    const containerTop = container.getBoundingClientRect().top;
+    const barBottom = chatStageRef.current?.querySelector(".chat-search-bar")?.getBoundingClientRect().bottom;
+    const inset = Math.max(0, (barBottom ?? containerTop) - containerTop) + 8;
+    const rect = range.getClientRects()[0] ?? row.getBoundingClientRect();
+    const targetTop = container.scrollTop + rect.top - containerTop - inset;
+    const isUserMessage = userMessages.some((message) => message.id === row.dataset.msgId);
     pendingRestoreChannelRef.current = "";
-    autoFollowRef.current = false;
-    if (userMessages.some((m) => m.id === messageId)) setActiveJumpMsgId(messageId);
-    const containerRect = container.getBoundingClientRect();
-    const elRect = el.getBoundingClientRect();
-    // Keep matched message below the floating search bar (~76px offset from stage top).
-    const targetTop = elRect.top - containerRect.top + container.scrollTop - 76;
-    animateScrollTop(container, targetTop, {
+    return animateScrollTop(container, targetTop, {
       onStart: () => {
+        autoFollowRef.current = false;
         programmaticScrollRef.current = true;
+        if (isUserMessage) setActiveJumpMsgId(row.dataset.msgId ?? "");
       },
       onComplete: (interrupted) => {
         programmaticScrollRef.current = false;
+        if (visibleChatIdRef.current !== channelId || chatScrollRef.current !== container) return;
         const nearBottom = isNearBottom(container.scrollHeight, container.scrollTop, container.clientHeight);
-        autoFollowRef.current = nearBottom;
-        setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
+        autoFollowRef.current = interrupted && nearBottom;
+        setShowScrollBottom(!nearBottom);
         saveVisibleChatScroll(container);
-        if (interrupted) syncActiveJumpMessage(container);
+        if (interrupted || !isUserMessage) syncActiveJumpMessage(container);
       },
     });
-  }, [userMessages, saveVisibleChatScroll]);
+  };
 
-  // Keep Ctrl+F / Cmd+F working inside chat inputs while leaving Monaco, terminal and rich editors to their own find UI.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!isFindShortcut(e)) return;
-      if (e.isComposing || e.defaultPrevented || e.repeat) return;
-      if (shouldYieldFindShortcut(e.target)) return;
-      if (document.querySelector('[aria-modal="true"], .modal-backdrop')) return;
-      if (showSettingsRef.current) return;
-      if (visibleChatIdRef.current !== activeChannelId || !activeChannelId || workspaceView !== "chat") return;
-      if (activeFileTabId || isBrowserFull) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const prefill = !chatSearchOpen ? (window.getSelection()?.toString() ?? "").trim() : "";
-      setChatSearchOpen(true);
-      setChatSearchFocusNonce((n) => n + 1);
-      if (prefill && prefill.length <= 200) setChatSearchQuery(prefill);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [activeChannelId, activeFileTabId, chatSearchOpen, isBrowserFull, workspaceView]);
-
-  const closeChatSearch = useCallback(() => {
-    chatSearchHighlightsRef.current?.clear();
-    chatSearchHighlightsRef.current = null;
-    clearChatSearchHighlights(chatScrollRef.current);
-    setChatSearchOpen(false);
-    setChatSearchQuery("");
-    setChatSearchMatches([]);
-    setChatSearchIndex(-1);
-    composerRef.current?.focus();
-  }, []);
-
-  // Reset search bar and clear highlights when switching conversations or leaving chat view.
-  useEffect(() => {
-    chatSearchHighlightsRef.current?.clear();
-    chatSearchHighlightsRef.current = null;
-    setChatSearchOpen(false);
-    setChatSearchQuery("");
-    setChatSearchMatches([]);
-    setChatSearchIndex(-1);
-  }, [activeChannelId]);
-
-  useEffect(() => {
-    if (!visibleChatId && chatSearchOpen) closeChatSearch();
-  }, [visibleChatId, chatSearchOpen, closeChatSearch]);
-
-  useEffect(() => () => {
-    chatSearchHighlightsRef.current?.clear();
-    chatSearchHighlightsRef.current = null;
-  }, []);
-
-  // Live search across currently loaded/rendered message bodies as query or message stream changes.
-  useEffect(() => {
-    if (!chatSearchOpen) return;
-    const container = chatScrollRef.current;
-    const trimmed = chatSearchQuery.trim();
-    if (!container || !trimmed || loadedChannelId !== activeChannelId) {
-      chatSearchHighlightsRef.current?.clear();
-      chatSearchHighlightsRef.current = null;
-      setChatSearchMatches([]);
-      setChatSearchIndex(-1);
-      return;
-    }
-
-    // Compute once against the live DOM; refresh highlights after Markdown/streaming changes settle.
-    const run = () => {
-      const prevMatches = chatSearchMatchesRef.current;
-      const previousIndex = chatSearchIndexRef.current;
-      const prevActiveId =
-        prevMatches.length > 0 ? prevMatches[Math.min(previousIndex, prevMatches.length - 1)]?.messageId ?? null : null;
-      const precomputed = computeSearchMatches(container, trimmed);
-      if (precomputed.groups.length === 0) {
-        chatSearchHighlightsRef.current?.clear();
-        chatSearchHighlightsRef.current = null;
-        setChatSearchMatches([]);
-        setChatSearchIndex(-1);
-        return;
-      }
-      const preservedIdx = prevActiveId
-        ? precomputed.groups.findIndex((g) => g.messageId === prevActiveId)
-        : -1;
-      const startIndex = preservedIdx >= 0 ? preservedIdx : 0;
-      const activeMsgId = precomputed.groups[startIndex]?.messageId ?? null;
-      const handle = applyChatSearchHighlights(container, trimmed, activeMsgId, 0, precomputed);
-      chatSearchHighlightsRef.current?.clear();
-      chatSearchHighlightsRef.current = handle;
-      setChatSearchMatches(handle.matches);
-      setChatSearchIndex(startIndex);
-      if (!prevActiveId || preservedIdx < 0) {
-        if (activeMsgId) scrollToSearchMatch(activeMsgId);
-      }
-    };
-
-    const timer = window.setTimeout(run, 30);
-    return () => window.clearTimeout(timer);
-  }, [
-    chatSearchOpen,
-    chatSearchQuery,
+  const chatSearch = useChatSearch({
+    visibleChatId,
     loadedChannelId,
-    activeChannelId,
-    olderMessages.length,
-    messages,
-    scrollToSearchMatch,
-  ]);
+    scrollRef: chatScrollRef,
+    onLocate: scrollToSearchMatch,
+  });
 
-  const stepChatSearch = useCallback((delta: number) => {
-    const matches = chatSearchMatchesRef.current;
-    const container = chatScrollRef.current;
-    const query = chatSearchQueryRef.current.trim();
-    if (!container || !query || matches.length === 0) return;
-    const nextIndex = ((chatSearchIndexRef.current + delta) % matches.length + matches.length) % matches.length;
-    const activeMsgId = matches[nextIndex]?.messageId ?? null;
-    const handle = applyChatSearchHighlights(container, query, activeMsgId, 0);
-    chatSearchHighlightsRef.current?.clear();
-    chatSearchHighlightsRef.current = handle;
-    setChatSearchMatches(handle.matches);
-    setChatSearchIndex(nextIndex);
-    if (activeMsgId) scrollToSearchMatch(activeMsgId);
-  }, [scrollToSearchMatch]);
 
   const saveProject = async (project: ProjectRecord) => {
     const result = await api.updateProject(project);
@@ -8461,24 +8331,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               <div ref={chatStageRef} className={`chat-stage ${chatFxVisualOn ? "bgfx-on" : ""}`}>
                 {activeChannel && <ChatColumnResize />}
                 {activeChannel && (
-                  <ChatSearchBar
-                    open={chatSearchOpen}
-                    query={chatSearchQuery}
-                    current={chatSearchIndex >= 0 ? chatSearchIndex + 1 : 0}
-                    total={chatSearchMatches.length}
-                    partialScope={hasMoreOlder}
-                    focusNonce={chatSearchFocusNonce}
-                    onQueryChange={(q) => {
-                      chatSearchMatchesRef.current = [];
-                      chatSearchIndexRef.current = -1;
-                      setChatSearchMatches([]);
-                      setChatSearchIndex(-1);
-                      setChatSearchQuery(q);
-                    }}
-                    onNext={() => stepChatSearch(1)}
-                    onPrev={() => stepChatSearch(-1)}
-                    onClose={closeChatSearch}
-                  />
+                  <ChatSearchBar {...chatSearch} partialScope={hasMoreOlder} />
                 )}
                 {activeChannel && !child && (
                   <button

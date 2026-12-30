@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { IconChevronDown, IconChevronUp, IconClose, IconSearch } from "../icons.js";
+import "./ChatSearchBar.css";
 
 export function ChatSearchBar(props: {
   open: boolean;
@@ -14,11 +15,9 @@ export function ChatSearchBar(props: {
   onPrev: () => void;
   onClose: () => void;
 }) {
-  const { t } = useTranslation("editor");
+  const { t, i18n } = useTranslation("editor");
+  const numberFormat = new Intl.NumberFormat(i18n.language);
   const inputRef = useRef<HTMLInputElement>(null);
-  const onCloseRef = useRef(props.onClose);
-  onCloseRef.current = props.onClose;
-
   useEffect(() => {
     if (!props.open) return;
     const frame = requestAnimationFrame(() => {
@@ -28,29 +27,13 @@ export function ChatSearchBar(props: {
     return () => cancelAnimationFrame(frame);
   }, [props.open, props.focusNonce]);
 
-  // Allow Esc to close search from anywhere in chat (outside Monaco/terminal/modals).
-  useEffect(() => {
-    if (!props.open) return;
-    const onWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
-      const el = e.target instanceof Element ? e.target : null;
-      if (el?.closest(".chat-search-bar, .monaco-editor, .monaco-diff-editor, .xterm, .term-dock")) return;
-      if (el?.closest('[aria-modal="true"]') || document.querySelector('[aria-modal="true"]')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      onCloseRef.current();
-    };
-    window.addEventListener("keydown", onWindowKeyDown, true);
-    return () => window.removeEventListener("keydown", onWindowKeyDown, true);
-  }, [props.open]);
-
   if (!props.open) return null;
 
   const hasQuery = props.query.trim().length > 0;
   const scopeLabel = props.partialScope ? t("chatSearch.scopeHint") : "";
   const countText = hasQuery
     ? props.total > 0
-      ? t("chatSearch.count", { current: props.current, total: props.total })
+      ? t("chatSearch.count", { current: numberFormat.format(props.current), total: numberFormat.format(props.total) })
       : t("chatSearch.noMatches")
     : "";
 
@@ -60,7 +43,7 @@ export function ChatSearchBar(props: {
       role="search"
       aria-label={t("chatSearch.aria")}
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        if (e.key === "Escape" && !e.nativeEvent.isComposing) {
           e.preventDefault();
           e.stopPropagation();
           props.onClose();
@@ -77,23 +60,17 @@ export function ChatSearchBar(props: {
         aria-label={t("chatSearch.inputAria")}
         onChange={(e) => props.onQueryChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
-          if (e.key === "Enter") {
-            e.preventDefault();
-            if (e.shiftKey) props.onPrev();
-            else props.onNext();
-          } else if (e.key === "ArrowDown") {
-            e.preventDefault();
-            props.onNext();
-          } else if (e.key === "ArrowUp") {
-            e.preventDefault();
-            props.onPrev();
-          }
+          if (e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+          if (e.key !== "Enter" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === "ArrowUp" || (e.key === "Enter" && e.shiftKey)) props.onPrev();
+          else props.onNext();
         }}
       />
       <span
         className={`chat-search-count mono ${hasQuery && props.total === 0 ? "empty" : ""}`}
-        title={scopeLabel || t("chatSearch.scopeHint")}
+        title={scopeLabel || undefined}
         aria-live="polite"
       >
         {countText}

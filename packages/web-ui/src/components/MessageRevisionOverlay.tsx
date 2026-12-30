@@ -89,25 +89,6 @@ export interface InspectedRevisionState {
   rect: DOMRect;
 }
 
-/**
- * Writes already-captured plain selection text to the clipboard.
- * Kept synchronous-at-callsite so losing the DOM selection never truncates the payload.
- */
-export async function writeSelectionPlainText(
-  text: string,
-  write?: (value: string) => Promise<void>
-): Promise<boolean> {
-  const value = text.trim();
-  if (!value) return false;
-  const writer = write ?? ((v: string) => navigator.clipboard.writeText(v));
-  try {
-    await writer(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function MessageRevisionDrawer(props: {
   message: MessageRecord;
   busy?: boolean;
@@ -263,9 +244,11 @@ export function MessageRevisionOverlay(props: {
   onNotify: (msg: string) => void;
 }) {
   const { t } = useTranslation("editor");
-  const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorInfo | null>(null);
-  const [copied, setCopied] = useState(false);
-  const copyFeedbackTimerRef = useRef<number | null>(null);
+  const [selectionAnchor, setSelectionAnchor] = useState<(SelectionAnchorInfo & { plainText: string }) | null>(null);
+  const [copiedAnchor, setCopiedAnchor] = useState<typeof selectionAnchor>(null);
+  const currentAnchorRef = useRef(selectionAnchor);
+  currentAnchorRef.current = selectionAnchor;
+  const copied = Boolean(selectionAnchor && selectionAnchor === copiedAnchor);
   const [hoveredRevision, setHoveredRevision] = useState<{
     messageId: string;
     revisionId: string;
@@ -392,7 +375,8 @@ export function MessageRevisionOverlay(props: {
 
     const refreshSelection = () => {
       if (askDialog) return;
-      const anchor = extractSelectionAnchor(window.getSelection(), container);
+      const selection = window.getSelection();
+      const anchor = extractSelectionAnchor(selection, container);
       if (!anchor) {
         setSelectionAnchor(null);
         return;
@@ -402,7 +386,7 @@ export function MessageRevisionOverlay(props: {
         setSelectionAnchor(null);
         return;
       }
-      setSelectionAnchor(anchor);
+      if (selection) setSelectionAnchor({ ...anchor, plainText: selection.toString() });
     };
 
     const handleMouseUp = (e: MouseEvent) => {
@@ -454,12 +438,13 @@ export function MessageRevisionOverlay(props: {
   }, [askDialog]);
 
   useEffect(() => {
-    if (!selectionAnchor) setCopied(false);
-  }, [selectionAnchor]);
-
-  useEffect(() => () => {
-    if (copyFeedbackTimerRef.current !== null) window.clearTimeout(copyFeedbackTimerRef.current);
-  }, []);
+    if (!copied) return;
+    const timer = window.setTimeout(() => {
+      setSelectionAnchor((current) => current === copiedAnchor ? null : current);
+      setCopiedAnchor(null);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [copied, copiedAnchor]);
 
   const closeAskDialog = () => {
     setAskDialog(null);
@@ -531,32 +516,19 @@ export function MessageRevisionOverlay(props: {
     setSelectionAnchor(null);
   };
 
-  const handleCopyClick = () => {
-    if (!selectionAnchor) return;
-    // Capture synchronously before any async clipboard write or selection teardown.
-    const text = (window.getSelection()?.toString() || selectionAnchor.selectedText).trim();
-    if (!text) return;
-    if (copyFeedbackTimerRef.current !== null) {
-      window.clearTimeout(copyFeedbackTimerRef.current);
-      copyFeedbackTimerRef.current = null;
-    }
-    const finish = async () => {
-      const ok = await writeSelectionPlainText(text);
-      if (ok) {
-        setCopied(true);
-        copyFeedbackTimerRef.current = window.setTimeout(() => {
-          copyFeedbackTimerRef.current = null;
-          window.getSelection()?.removeAllRanges();
-          setCopied(false);
-          setSelectionAnchor(null);
-        }, 900);
-      } else {
-        window.getSelection()?.removeAllRanges();
-        setSelectionAnchor(null);
+  const handleCopyClick = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (!selectionAnchor?.plainText || copied) return;
+    const button = event.currentTarget;
+    try {
+      await navigator.clipboard.writeText(selectionAnchor.plainText);
+      if (button.isConnected && currentAnchorRef.current === selectionAnchor) {
+        setCopiedAnchor(selectionAnchor);
+      }
+    } catch {
+      if (button.isConnected && currentAnchorRef.current === selectionAnchor) {
         props.onNotify(t("revision.toolbar.copyFailed"));
       }
-    };
-    void finish();
+    }
   };
 
   const openAskForSelection = () => {
@@ -678,9 +650,23 @@ export function MessageRevisionOverlay(props: {
     : null;
 
   const selected = selectionAnchor && messageMap.get(selectionAnchor.messageId);
-  const toolbarPos = selectionAnchor
-    ? clampPopoverPosition(selectionAnchor.rect, 268, 34, true)
-    : null;
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar || !selectionAnchor) return;
+    const position = () => {
+      const { top, left } = clampPopoverPosition(selectionAnchor.rect, toolbar.offsetWidth, toolbar.offsetHeight, true);
+      toolbar.style.top = top + "px";
+      toolbar.style.left = left + "px";
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(toolbar);
+    window.addEventListener("resize", position);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+    };
+  }, [selectionAnchor]);
 
   const [askHeight, setAskHeight] = useState(210);
   useLayoutEffect(() => {
@@ -752,11 +738,10 @@ export function MessageRevisionOverlay(props: {
         </div>
       )}
 
-      {selectionAnchor && toolbarPos && !askDialog && (
+      {selectionAnchor && !askDialog && (
         <div
           ref={toolbarRef}
           className="msg-selection-toolbar"
-          style={{ top: toolbarPos.top, left: toolbarPos.left }}
           role="toolbar"
           aria-label={t("revision.toolbar.aria")}
           onMouseDown={(e) => e.preventDefault()}
