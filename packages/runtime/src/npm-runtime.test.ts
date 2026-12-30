@@ -138,6 +138,19 @@ describe("packaged Node.js and npm", () => {
     expect(withBundledNodeFallbackPath(env, bundled)).toEqual({
       PATH: [systemBin, layout.binDir].join(path.delimiter), OTHER: "keep",
     });
+    if (windows) {
+      const winEnv = { Path: systemBin, OTHER: "keep" };
+      const npmResult = withNpmAgentPath(winEnv, prefix, bundled);
+      expect(npmResult).toEqual({
+        Path: [systemBin, managedBin, layout.binDir].join(path.delimiter), OTHER: "keep",
+      });
+      expect(Object.keys(npmResult!).filter((k) => k.toUpperCase() === "PATH")).toEqual(["Path"]);
+      const bundledResult = withBundledNodeFallbackPath(winEnv, bundled);
+      expect(bundledResult).toEqual({
+        Path: [systemBin, layout.binDir].join(path.delimiter), OTHER: "keep",
+      });
+      expect(Object.keys(bundledResult!).filter((k) => k.toUpperCase() === "PATH")).toEqual(["Path"]);
+    }
     expect(withBundledNodeFallbackPath(undefined, {})).toBeUndefined();
   });
 

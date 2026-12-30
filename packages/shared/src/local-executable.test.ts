@@ -63,6 +63,8 @@ describe("local CLI discovery", () => {
     const parsed = parseLoginShellPathOutput(raw);
     expect(parsed).toBe("/opt/homebrew/bin:/usr/local/bin");
     expect(mergePathLists("/usr/bin:/usr/local/bin", parsed!, "linux")).toBe("/usr/bin:/usr/local/bin:/opt/homebrew/bin");
+    expect(mergePathLists("/usr/bin/:/", "/usr/bin:/:/opt/bin", "linux")).toBe("/usr/bin/:/:/opt/bin");
+    expect(mergePathLists("C:\\Tools\\;C:\\", "c:\\tools;c:\\;C:\\Node", "win32")).toBe("C:\\Tools\\;C:\\;C:\\Node");
   });
 
   it("searches caller-supplied extraDirs", () => {
@@ -198,6 +200,13 @@ describe("local CLI discovery", () => {
     );
     expect(explicitEnv.NPM_CONFIG_PREFIX).toBeUndefined();
     expect(explicitEnv.npm_config_prefix).toBe(path.join(home, "user-prefix"));
+
+    // 3b. Whitespace-only NPM_CONFIG_PREFIX does not block managed fallback
+    const whitespacePrefixEnv = applyTerminalRuntimeEnv(
+      { PATH: "", NPM_CONFIG_PREFIX: "   ", ...(win ? { PATHEXT: ".EXE;.CMD" } : {}) },
+      { home, bundledNodeDir: bundledRoot, managedNpmPrefix: managedPrefix },
+    );
+    expect(whitespacePrefixEnv.NPM_CONFIG_PREFIX).toBe(managedPrefix);
 
     // 4. Both system node and npm present outside bundled dir -> does not set NPM_CONFIG_PREFIX
     executable(sysDir, win ? "node.exe" : "node");

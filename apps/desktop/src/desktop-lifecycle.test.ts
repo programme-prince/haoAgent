@@ -147,8 +147,17 @@ describe("desktop lifecycle helpers", () => {
     const other = await isHealthyHaoAgentDaemon("127.0.0.1", 18790, {
       fetchImpl: async () => new Response(JSON.stringify({ ok: true, name: "other-app" }), { status: 200 }),
     });
+    let seenIpv6Url = "";
+    const ipv6Ok = await isHealthyHaoAgentDaemon("::1", 18790, {
+      fetchImpl: async (url) => {
+        seenIpv6Url = String(url);
+        return new Response(JSON.stringify({ ok: true, name: "haoAgent" }), { status: 200 });
+      },
+    });
     expect(ok).toBe(true);
     expect(other).toBe(false);
+    expect(ipv6Ok).toBe(true);
+    expect(seenIpv6Url).toBe("http://[::1]:18790/api/v1/health");
   });
 
   it("derives desktop runtime fallback env and validates daemon URL argv safely", () => {

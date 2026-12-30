@@ -28,7 +28,10 @@ export function mergePathLists(primary: string, secondary: string, platform: Nod
   for (const raw of [...primary.split(sep), ...secondary.split(sep)]) {
     const dir = raw.trim().replace(/^"(.*)"$/, "$1");
     if (!dir) continue;
-    const key = platform === "win32" ? dir.toLowerCase() : dir;
+    const stripped = dir.length > 1 ? dir.replace(/[\\/]+$/, "") : dir;
+    const key = platform === "win32"
+      ? (/^[a-zA-Z]:$/.test(stripped) ? `${stripped}\\` : stripped).toLowerCase()
+      : (stripped || "/");
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(dir);
@@ -303,8 +306,8 @@ export function applyTerminalRuntimeEnv(
 
   const result = { ...env };
   const explicitPrefix =
-    executableEnvValue(result, "NPM_CONFIG_PREFIX", windows) ||
-    executableEnvValue(result, "npm_config_prefix", windows);
+    executableEnvValue(result, "NPM_CONFIG_PREFIX", windows)?.trim() ||
+    executableEnvValue(result, "npm_config_prefix", windows)?.trim();
   if (managedPrefix && paths.isAbsolute(managedPrefix) && !explicitPrefix) {
     const hasSystemNode = hasExecutableOnPath("node", env, platform, excludeDirs);
     const hasSystemNpm = hasExecutableOnPath("npm", env, platform, excludeDirs);

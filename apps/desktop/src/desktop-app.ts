@@ -650,6 +650,10 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
       proc.off("message", onMessage);
       proc.off("error", onSpawnError);
       const detail = signal ? `signal=${signal}` : `code=${code ?? "unknown"}`;
+      console.warn(
+        `[haoAgent Desktop] Daemon exited early (${detail}) while starting on ${activeDaemonUrl}` +
+          (explicitDaemonPort !== undefined ? " (explicit HAOAGENT_PORT)." : ".")
+      );
       setBootStage({
         stage: "daemon_error",
         code: "exited",

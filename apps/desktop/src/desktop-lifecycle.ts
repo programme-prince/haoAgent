@@ -74,7 +74,8 @@ export async function isHealthyHaoAgentDaemon(
   const timeoutMs = options?.timeoutMs ?? 350;
   const fetchImpl = options?.fetchImpl ?? fetch;
   try {
-    const res = await fetchImpl(`http://${host}:${port}/api/v1/health`, {
+    const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    const res = await fetchImpl(`http://${urlHost}:${port}/api/v1/health`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return false;
