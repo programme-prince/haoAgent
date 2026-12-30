@@ -231,6 +231,8 @@ export interface RegisteredWorktree {
 
 export interface GitWorkspace {
   directory: string;
+  /** False when Git status is unavailable or the directory is not a repository. */
+  hasGit?: boolean;
   mainWorktree?: boolean;
   branch: string;
   upstream?: string;

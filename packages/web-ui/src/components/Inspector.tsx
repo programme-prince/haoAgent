@@ -107,13 +107,12 @@ export type InspectorTab = "overview" | "timeline" | "files" | "git" | "pr" | "a
  */
 export function resolveInspectorTab(
   activeTab: InspectorTab,
-  ctx: { isDm: boolean; projectSession: boolean; homeRequested: boolean; historyProject?: boolean },
+  ctx: { hasGitTabs: boolean; projectSession: boolean; homeRequested: boolean; historyProject?: boolean },
 ): InspectorTab {
   const fallback: InspectorTab = ctx.projectSession ? "files" : "overview";
   if (activeTab === "agent-history" && !(ctx.historyProject ?? ctx.projectSession)) return fallback;
-  const hasGitTabs = ctx.isDm || ctx.projectSession;
   const requested: InspectorTab =
-    !hasGitTabs && (activeTab === "git" || activeTab === "pr") ? fallback : activeTab;
+    !ctx.hasGitTabs && (activeTab === "git" || activeTab === "pr") ? fallback : activeTab;
   return ctx.projectSession && requested === "overview" && !ctx.homeRequested ? "files" : requested;
 }
 type InspectorSubview = null | "settings" | "memory" | "automations";
@@ -461,7 +460,6 @@ export function Inspector(props: {
   }, [openPopover]);
 
   const bot = inspectedBotId ? botMap.get(inspectedBotId) ?? null : null;
-  const dm = props.activeChannel?.type === "dm" ? props.activeChannel : null;
   const projectSession = Boolean(props.activeChannel?.projectId);
   const historyProject = props.projects?.find((project) => project.id === (props.historyProjectId ?? props.activeChannel?.projectId));
   const historyWorktree = !props.historyProjectId && props.activeChannel?.worktreeBranch ? props.activeChannel.workspaceRoot : undefined;
@@ -469,19 +467,19 @@ export function Inspector(props: {
   const projectBot = historyProject?.preferences?.botId;
   const historyBotId = [botMap.get(channelBot ?? ""), botMap.get(projectBot ?? ""), !props.historyProjectId ? bot : null, ...props.bots]
     .find((candidate) => candidate?.enabled)?.id;
-  const gitChannel = dm ?? (projectSession ? props.activeChannel : null);
+  const { git } = props;
+  const gitChannel = git.git && git.git.hasGit !== false ? props.activeChannel : null;
   // 记录用户在哪个会话里显式点过「主页」；切换会话后重置，项目会话重新默认到「文件」。
   const [homeRequestedChannelId, setHomeRequestedChannelId] = useState<string | null>(null);
   useEffect(() => {
     setHomeRequestedChannelId(null);
   }, [props.activeChannel?.id]);
-  const effectiveTab: InspectorTab = resolveInspectorTab(props.activeTab, {
-    isDm: Boolean(dm),
+  const effectiveTab = resolveInspectorTab(props.activeTab, {
+    hasGitTabs: Boolean(gitChannel),
     projectSession,
     historyProject: Boolean(historyProject),
     homeRequested: Boolean(props.activeChannel) && homeRequestedChannelId === props.activeChannel?.id,
   });
-  const { git } = props;
   const isFilesTab = !subview && effectiveTab === "files";
   const showingTimeline = !subview && effectiveTab === "timeline";
   const scrollViewKey = showingTimeline || isFilesTab

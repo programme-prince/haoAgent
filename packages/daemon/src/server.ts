@@ -131,6 +131,7 @@ import {
   type SharedMessageKey,
   buildGitAiAuthorTrailer,
   resolveUiLocale,
+  type GitWorkspace,
   type WsClientMessage,
 } from "@haoagent/shared";
 import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoagent/hub-mcp";
@@ -3525,13 +3526,23 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (gitMatch && (req.method === "GET" || req.method === "POST")) {
         const [, scope, key, action] = gitMatch;
         const id = decodeURIComponent(key);
+        const isReadStatus = req.method === "GET" && !action;
+        const emptyGitWorkspace = (directory: string): GitWorkspace => ({
+          hasGit: false,
+          directory,
+          branch: "",
+          ahead: 0,
+          behind: 0,
+          worktrees: [],
+          changes: [],
+        });
         let directory: string;
         let remoteGitTarget: { hostId: string; root: string } | null = null;
         if (scope === "channels") {
           const channel = collabEngine.getChannel(id);
           if (!channel) throw new Error("会话不存在");
           if (channel.hostId) remoteGitTarget = { hostId: channel.hostId, root: channel.workspaceRoot };
-          directory = previewRoot(channel);
+          directory = remoteGitTarget?.root ?? previewRoot(channel);
         } else if (scope === "projects") {
           const proj = db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(id) as
             | { root?: string; host_id?: string | null }
@@ -3540,7 +3551,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             remoteGitTarget = { hostId: proj.host_id, root: proj.root || "" };
             directory = proj.root || "";
           } else {
-            directory = localDirectory(proj?.root);
+            try {
+              directory = localDirectory(proj?.root);
+            } catch (error) {
+              if (isReadStatus && proj?.root && (error as NodeJS.ErrnoException).code === "ENOENT") {
+                return sendJson(res, 200, emptyGitWorkspace(proj.root));
+              }
+              throw error;
+            }
           }
         } else {
           const bot = botRegistry.getBot(id);
@@ -3549,18 +3567,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         if (remoteGitTarget) {
           if (!ssh.authorized(req)) {
+            if (isReadStatus) return sendJson(res, 200, emptyGitWorkspace(""));
             return sendError(res, req, 403, "server.remoteGitDesktopOnly", undefined, resolveRequestLocale(req));
           }
+          const { hostId, root } = remoteGitTarget;
           const runGit = (args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }) =>
-            ssh.execGit(remoteGitTarget.hostId, remoteGitTarget.root, args, options);
+            ssh.execGit(hostId, root, args, options);
           const withRemoteFs = <T>(fn: (fsImpl: ReturnType<typeof createRemoteWorkspaceFs>) => Promise<T>): Promise<T> =>
-            ssh.withWorkspaceFs(remoteGitTarget.hostId, fn);
+            ssh.withWorkspaceFs(hostId, fn);
           const loadWorkspace = (includeRegistered = false) =>
-            withRemoteFs((fsImpl) => remoteGitWorkspace(runGit, remoteGitTarget.root, { includeRegistered, fs: fsImpl }));
+            withRemoteFs((fsImpl) => remoteGitWorkspace(runGit, root, { includeRegistered, fs: fsImpl }));
           try {
             if (req.method === "GET") {
               if (!action) {
-                return sendJson(res, 200, await loadWorkspace(scope === "projects"));
+                try {
+                  return sendJson(res, 200, await loadWorkspace(scope === "projects"));
+                } catch (error) {
+                  if (error instanceof CodedError && error.code === "remote.notGitRepository") {
+                    return sendJson(res, 200, emptyGitWorkspace(root));
+                  }
+                  throw error;
+                }
               }
               if (action === "diff") {
                 const sectionParam = url.searchParams.get("section");
@@ -3572,7 +3599,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                     runGit,
                     url.searchParams.get("path") || "",
                     { section, base, commit },
-                    { root: remoteGitTarget.root, fs: fsImpl }
+                    { root, fs: fsImpl }
                   )
                 );
                 return sendJson(res, 200, { diff });
@@ -3629,7 +3656,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         try {
           if (req.method === "GET") {
-            if (!action) return sendJson(res, 200, await gitWorkspace(directory, scope === "projects"));
+            if (!action) {
+              try {
+                return sendJson(res, 200, await gitWorkspace(directory, scope === "projects"));
+              } catch (error) {
+                if (error instanceof CodedError && (error.code === "remote.localNotGitRepository" ||
+                    (error.code === "core.gitOrDirNotFound" && !fs.existsSync(directory)))) {
+                  return sendJson(res, 200, emptyGitWorkspace(directory));
+                }
+                throw error;
+              }
+            }
             if (action === "diff") {
               const sectionParam = url.searchParams.get("section");
               const section = sectionParam === "staged" || sectionParam === "unstaged" ? sectionParam : "all";

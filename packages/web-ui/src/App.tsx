@@ -5235,10 +5235,11 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
   // Only a finished bot message can change the project tree; user edits and streaming do not.
   const lastDone = [...messages].reverse().find(m => m.senderType === "bot" && m.status !== "streaming")?.id;
   // The Git changes tab renders from this shared fetch, so keep it alive while that tab is open.
+  const gitEnabled = !activeChannel?.hostId || activeChannelRemoteHost?.state === "connected";
   const git = useGitWorkspace(
     isChatWorkspace && (showInspector || !activeFileTab || activeFileTab.scope === "git-changes")
       ? activeChannel?.id : undefined,
-    workspaceDir, `${lastDone ?? ""}|${projectRefresh}`);
+    workspaceDir, `${lastDone ?? ""}|${projectRefresh}`, gitEnabled);
   const canReadProjectTree = !child || !activeChannel?.hostId || activeChannelRemoteHost?.state === "connected";
   useEffect(() => {
     if (!dmId || !canReadProjectTree) return;
@@ -9212,11 +9213,13 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
             const isHidden = showSettings || workspaceView !== "chat" || isBrowserFull || tab !== activeFileTab;
             if (tab.scope === "git-changes" && tab.channelId) {
               const targetChannel = channelMap.get(tab.channelId);
+              const targetHostId = targetChannel?.hostId;
               return (
                 <GitChangesTabHost
                   key={tab.tabId}
                   tab={tab}
                   channel={targetChannel}
+                  gitEnabled={!targetHostId || remote.hosts.some(host => host.id === targetHostId && host.state === "connected")}
                   onAnnotate={targetChannel ? anchor => annotate(targetChannel, anchor) : undefined}
                   sharedGit={tab.channelId === activeChannelId ? git : undefined}
                   hidden={isHidden}
@@ -9914,6 +9917,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
 function GitChangesTabHost(props: {
   tab: OpenFileTab;
   channel?: ChannelRecord;
+  gitEnabled: boolean;
   sharedGit?: ReturnType<typeof useGitWorkspace>;
   reviewDefaults?: import("@haoagent/shared").GitPreferences["reviewDefaults"];
   onAnnotate?: Annotate;
@@ -9924,7 +9928,8 @@ function GitChangesTabHost(props: {
   const ownGit = useGitWorkspace(
     props.sharedGit ? undefined : props.tab.channelId,
     props.channel?.workspaceRoot || "",
-    ""
+    "",
+    props.gitEnabled
   );
   const git = props.sharedGit ?? ownGit;
   return (

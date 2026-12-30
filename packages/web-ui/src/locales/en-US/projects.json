@@ -213,6 +213,7 @@
     "newRemoteBranchPlaceholder": "New remote Worktree branch (e.g. feature/foo)",
     "create": "Create",
     "readingRepo": "Reading repository…",
+    "notGitRepository": "The current directory is not a Git repository",
     "showInSidebar": "Show in sidebar",
     "removeProject": "Remove project",
     "cancel": "Cancel",

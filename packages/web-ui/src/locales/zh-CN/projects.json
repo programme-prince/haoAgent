@@ -213,6 +213,7 @@
     "newRemoteBranchPlaceholder": "新建远程 Worktree 分支（如 feature/foo）",
     "create": "新建",
     "readingRepo": "正在读取仓库…",
+    "notGitRepository": "当前目录不是 Git 仓库",
     "showInSidebar": "在侧栏中显示",
     "removeProject": "移除项目",
     "cancel": "取消",

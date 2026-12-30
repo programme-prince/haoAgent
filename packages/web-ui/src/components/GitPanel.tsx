@@ -9,7 +9,7 @@ import type {
   GitRefList,
   GitWorkspace,
 } from "@haoagent/shared";
-import { api } from "../api.js";
+import { api, ApiError } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
 import {
   IconCheck,
@@ -69,7 +69,12 @@ export function GitMark({ change }: { change: GitChange }) {
   );
 }
 
-export function useGitWorkspace(channelId: string | undefined, directory: string, trigger: string) {
+export function useGitWorkspace(
+  channelId: string | undefined,
+  directory: string,
+  trigger: string,
+  enabled = true
+) {
   const [result, setResult] = useState<{
     id: string;
     directory: string;
@@ -77,39 +82,55 @@ export function useGitWorkspace(channelId: string | undefined, directory: string
     error?: string;
   }>();
   const [revision, refresh] = React.useReducer((n) => n + 1, 0);
-
   useEffect(() => {
-    if (!channelId) return;
+    if (!channelId || !enabled) {
+      setResult(undefined);
+      return;
+    }
     let request = 0;
+    let disposed = false;
+    let lastLoad = 0;
     const load = () => {
+      lastLoad = Date.now();
       const token = ++request;
       api
         .gitWorkspace("channels", channelId)
         .then((git) => {
-          if (token === request) setResult({ id: channelId, directory, git });
+          if (!disposed && token === request) {
+            setResult({ id: channelId, directory, git });
+          }
         })
         .catch((e) => {
-          if (token === request) setResult({ id: channelId, directory, error: e.message });
+          if (disposed || token !== request) return;
+          // Remote Git is desktop-only: non-authorized windows fail closed silently.
+          if (e instanceof ApiError && e.code === "server.remoteGitDesktopOnly") {
+            setResult({ id: channelId, directory });
+          } else {
+            setResult({ id: channelId, directory, error: e.message });
+          }
         });
     };
     load();
-    window.addEventListener("focus", load);
-    return () => {
-      request++;
-      window.removeEventListener("focus", load);
+    const onFocus = () => {
+      if (Date.now() - lastLoad >= 1000) load();
     };
-  }, [channelId, directory, trigger, revision]);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [channelId, directory, trigger, revision, enabled]);
 
   const applyGit = useCallback(
     (git: GitWorkspace) => {
-      if (!channelId) return;
+      if (!channelId || !enabled) return;
       setResult({ id: channelId, directory, git });
     },
-    [channelId, directory]
+    [channelId, directory, enabled]
   );
 
   const current =
-    result?.id === channelId && result?.directory === directory ? result : undefined;
+    enabled && result?.id === channelId && result?.directory === directory ? result : undefined;
   const marks = useMemo(() => {
     const map = new Map<string, GitChange>();
     for (const change of current?.git?.changes || []) {
@@ -991,6 +1012,8 @@ export function GitPanel(props: GitPanelProps) {
       {t("panel.pr.createPr")}
     </a>
   );
+
+  if (git?.hasGit === false) return null;
 
   if (pr) {
     return (
