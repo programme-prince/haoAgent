@@ -80,8 +80,118 @@ export default async function beforePack(context) {
   await stages.get(output);
 }
 
-export async function afterPack(context) {
-  const root = path.join(context.packager.getResourcesDir(context.appOutDir), "node-runtime");
+export const REQUIRED_UNPACKED_TERMINAL_FILES = [
+  "package.json",
+  "dist/terminal-host.js",
+  "dist/terminal-daemon.js",
+  "dist/terminal-redaction.js",
+  "dist/desktop-locale.js",
+  "node_modules/@haoagent/shared/package.json",
+  "node_modules/@haoagent/shared/dist/local-executable.js",
+  "node_modules/@haoagent/shared/dist/constants.js",
+  "node_modules/node-pty/package.json",
+];
+
+function resolvePackagedElectronBinary(appOutDir, platform, productFilename) {
+  const name = productFilename || "haoAgent";
+  if (platform === "win32") return path.join(appOutDir, `${name}.exe`);
+  if (platform === "darwin" || platform === "mas") {
+    return path.join(appOutDir, `${name}.app`, "Contents", "MacOS", name);
+  }
+  return path.join(appOutDir, name);
+}
+
+function defaultSmokeExec(file, args, options) {
+  return new Promise((resolve) => {
+    execFile(file, args, options, (error, stdout, stderr) => {
+      resolve({
+        code: error ? (typeof error.code === "number" ? error.code : null) : 0,
+        signal: error?.signal ?? null,
+        error,
+        stdout: String(stdout ?? ""),
+        stderr: String(stderr ?? ""),
+      });
+    });
+  });
+}
+
+function buildCleanRunAsNodeEnv(baseEnv = process.env) {
+  const env = { ...baseEnv, ELECTRON_RUN_AS_NODE: "1" };
+  delete env.HAOAGENT_PTY_STATE_DIR;
+  delete env.HAOAGENT_PTY_PIPE;
+  delete env.HAOAGENT_PTY_TOKEN;
+  return env;
+}
+
+export async function verifyUnpackedTerminalRuntime(resourcesDir, options = {}) {
+  const unpackedDir = path.join(resourcesDir, "app.asar.unpacked");
+  await Promise.all(REQUIRED_UNPACKED_TERMINAL_FILES.map(async (relPath) => {
+    const fullPath = path.join(unpackedDir, relPath);
+    await access(fullPath).catch(() => {
+      throw new Error(`Unpacked terminal runtime dependency missing from app.asar.unpacked: ${relPath} (${fullPath})`);
+    });
+  }));
+
+  if (options.skipSmoke) return;
+
+  const platform = options.platform === "mas" ? "darwin" : (options.platform ?? process.platform);
+  const arch = options.arch;
+  const isNative = platform === process.platform && (!arch || arch === process.arch);
+
+  let runtimeExecPath = options.runtimeExecPath;
+  if (!runtimeExecPath) {
+    if (!options.appOutDir || !isNative) {
+      return;
+    }
+    const candidate = resolvePackagedElectronBinary(options.appOutDir, platform, options.productFilename);
+    const exists = await access(candidate).then(() => true, () => false);
+    if (!exists) {
+      throw new Error(`Packaged Electron binary not found for terminal smoke test: ${candidate}`);
+    }
+    runtimeExecPath = candidate;
+  }
+
+  const runExec = options.execImpl ?? defaultSmokeExec;
+  const env = buildCleanRunAsNodeEnv(options.env);
+  const daemonPath = path.join(unpackedDir, "dist", "terminal-daemon.js");
+  const hostPath = path.join(unpackedDir, "dist", "terminal-host.js");
+
+  // terminal-daemon.js exits immediately with code 2 when HAOAGENT_PTY_* vars are unset,
+  // AFTER all static ESM imports have been resolved and evaluated.
+  const daemonRes = await runExec(runtimeExecPath, [daemonPath], {
+    env,
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  if (daemonRes.signal || daemonRes.code !== 2) {
+    const detail = [daemonRes.stderr, daemonRes.stdout, daemonRes.error?.message].filter(Boolean).join("\n").trim();
+    throw new Error(
+      `terminal-daemon.js unpacked smoke test failed (expected exit code 2, got code=${String(daemonRes.code)}, signal=${String(daemonRes.signal)})${detail ? `:\n${detail}` : ""}`
+    );
+  }
+
+  // terminal-host.js only attaches IPC listeners at module top level, so dynamic import
+  // safely validates its full ESM graph (including node-pty and @haoagent/shared/local-executable).
+  const hostRes = await runExec(
+    runtimeExecPath,
+    ["--input-type=module", "-e", "await import(process.env.HAOAGENT_VERIFY_HOST_URL); process.exit(0);"],
+    {
+      env: { ...env, HAOAGENT_VERIFY_HOST_URL: pathToFileURL(hostPath).href },
+      timeout: 15_000,
+      windowsHide: true,
+    },
+  );
+  if (hostRes.signal || hostRes.code !== 0) {
+    const detail = [hostRes.stderr, hostRes.stdout, hostRes.error?.message].filter(Boolean).join("\n").trim();
+    throw new Error(
+      `terminal-host.js unpacked smoke test failed (expected exit code 0, got code=${String(hostRes.code)}, signal=${String(hostRes.signal)})${detail ? `:\n${detail}` : ""}`
+    );
+  }
+}
+
+export async function afterPack(context, options = {}) {
+  const resourcesDir = context.packager.getResourcesDir(context.appOutDir);
+  const root = path.join(resourcesDir, "node-runtime");
   const windows = context.electronPlatformName === "win32";
   const npm = path.join(root, ...(windows ? [] : ["lib"]), "node_modules", "npm");
   const required = [
@@ -94,6 +204,19 @@ export async function afterPack(context) {
   await Promise.all(required.map(async (file) => {
     await access(file).catch(() => { throw new Error(`Bundled Node.js resource missing from desktop package: ${file}`); });
   }));
+
+  let arch = typeof context.arch === "string" ? context.arch : undefined;
+  if (typeof context.arch === "number") {
+    const { Arch } = await import("electron-builder");
+    arch = Arch[context.arch];
+  }
+  await verifyUnpackedTerminalRuntime(resourcesDir, {
+    appOutDir: context.appOutDir,
+    platform: context.electronPlatformName,
+    arch,
+    productFilename: context.packager.appInfo?.productFilename,
+    ...options,
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

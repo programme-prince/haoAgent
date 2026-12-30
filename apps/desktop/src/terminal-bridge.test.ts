@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readFileSync, rmSync } from "node:fs";
 import type { BrowserWindow } from "electron";
-import { parseClipboardImage, registerTerminalBridge, saveClipboardImage, validTerminalAction, validTerminalStart } from "./terminal-bridge.js";
+import { parseClipboardImage, registerTerminalBridge, relaunchAsAdminWithLockRelease, saveClipboardImage, validTerminalAction, validTerminalStart } from "./terminal-bridge.js";
 import { TerminalDaemonClient } from "./terminal-daemon-client.js";
 import type { TerminalStart } from "@haoagent/shared";
 
@@ -137,5 +137,60 @@ describe("desktop terminal", () => {
     await manager.shutdown();
     await expect(start(contents, frame)).rejects.toThrow("无法在此页面");
     expect(manager.count).toBe(0);
+  });
+
+  it("releases single-instance lock before launching elevated process and schedules quit on success", async () => {
+    const order: string[] = [];
+    let scheduledFn: (() => void) | undefined;
+    let scheduledDelay = -1;
+    const res = await relaunchAsAdminWithLockRelease({
+      releaseSingleInstanceLock: () => { order.push("release"); },
+      reacquireSingleInstanceLock: () => { order.push("reacquire"); return true; },
+      launchElevated: async () => {
+        order.push("launch");
+        return { ok: true };
+      },
+      quit: () => { order.push("quit"); },
+      schedule: (fn, ms) => {
+        order.push("schedule");
+        scheduledFn = fn;
+        scheduledDelay = ms;
+      },
+    });
+    expect(res).toEqual({ ok: true });
+    expect(order).toEqual(["release", "launch", "schedule"]);
+    expect(scheduledDelay).toBe(400);
+    scheduledFn?.();
+    expect(order).toEqual(["release", "launch", "schedule", "quit"]);
+  });
+
+  it("reacquires single-instance lock and skips quit when elevated launch fails or throws", async () => {
+    const order: string[] = [];
+    const cancelled = await relaunchAsAdminWithLockRelease({
+      releaseSingleInstanceLock: () => { order.push("release"); },
+      reacquireSingleInstanceLock: () => { order.push("reacquire"); return true; },
+      launchElevated: async () => {
+        order.push("launch");
+        return { ok: false, error: "UAC cancelled" };
+      },
+      quit: () => { order.push("quit"); },
+      schedule: () => { order.push("schedule"); },
+    });
+    expect(cancelled).toEqual({ ok: false, error: "UAC cancelled" });
+    expect(order).toEqual(["release", "launch", "reacquire"]);
+
+    const threwOrder: string[] = [];
+    const threw = await relaunchAsAdminWithLockRelease({
+      releaseSingleInstanceLock: () => { threwOrder.push("release"); },
+      reacquireSingleInstanceLock: () => { threwOrder.push("reacquire"); return true; },
+      launchElevated: async () => {
+        threwOrder.push("launch");
+        throw new Error("spawn EACCES");
+      },
+      quit: () => { threwOrder.push("quit"); },
+      schedule: () => { threwOrder.push("schedule"); },
+    });
+    expect(threw).toEqual({ ok: false, error: "spawn EACCES" });
+    expect(threwOrder).toEqual(["release", "launch", "reacquire"]);
   });
 });

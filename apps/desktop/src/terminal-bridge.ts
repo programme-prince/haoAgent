@@ -255,6 +255,37 @@ export interface RegisterTerminalBridgeOptions {
   runtimeEnv?: { bundledNodeDir?: string; managedNpmPrefix?: string };
 }
 
+export interface RelaunchAsAdminDeps {
+  releaseSingleInstanceLock(): void;
+  reacquireSingleInstanceLock?(): boolean;
+  launchElevated(): Promise<{ ok: boolean; error?: string }>;
+  quit(): void;
+  quitDelayMs?: number;
+  schedule?(fn: () => void, ms: number): unknown;
+}
+
+export async function relaunchAsAdminWithLockRelease(
+  deps: RelaunchAsAdminDeps,
+): Promise<{ ok: boolean; error?: string }> {
+  // Release the single-instance lock before spawning the elevated process so the
+  // new admin instance does not exit immediately while the old process shuts down.
+  deps.releaseSingleInstanceLock();
+  let result: { ok: boolean; error?: string };
+  try {
+    result = await deps.launchElevated();
+  } catch (err) {
+    result = { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+  if (!result.ok) {
+    deps.reacquireSingleInstanceLock?.();
+    return result;
+  }
+  const delayMs = deps.quitDelayMs ?? 400;
+  const schedule = deps.schedule ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  schedule(() => deps.quit(), delayMs);
+  return result;
+}
+
 export function registerTerminalBridge(
   win: BrowserWindow,
   entry: string,
@@ -405,21 +436,27 @@ export function registerTerminalBridge(
     if (!trusted(event) || process.platform !== "win32") {
       return { ok: false, error: dtCurrent("browser.relaunchAdminWindowsOnly") };
     }
+    const { app } = await import("electron");
     const exePath = process.execPath.replace(/'/g, "''");
-    return new Promise<{ ok: boolean; error?: string }>((resolve) => {
-      execFile(
-        join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
-        ["-NoProfile", "-Command", `Start-Process -FilePath '${exePath}' -Verb RunAs`],
-        { windowsHide: true },
-        (err) => {
-          if (err) {
-            resolve({ ok: false, error: err.message });
-          } else {
-            resolve({ ok: true });
-            void import("electron").then(({ app }) => setTimeout(() => app.quit(), 400)).catch(() => {});
-          }
-        }
-      );
+    return relaunchAsAdminWithLockRelease({
+      releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
+      reacquireSingleInstanceLock: () => app.requestSingleInstanceLock(),
+      launchElevated: () =>
+        new Promise<{ ok: boolean; error?: string }>((resolve) => {
+          execFile(
+            join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+            ["-NoProfile", "-Command", `Start-Process -FilePath '${exePath}' -Verb RunAs`],
+            { windowsHide: true },
+            (err) => {
+              if (err) {
+                resolve({ ok: false, error: err.message });
+              } else {
+                resolve({ ok: true });
+              }
+            }
+          );
+        }),
+      quit: () => app.quit(),
     });
   });
   contents.ipc.handle("haoagent:ssh-control", event =>

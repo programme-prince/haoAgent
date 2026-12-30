@@ -14,6 +14,7 @@ import {
   extractDeviceCode,
   extractLoginUrl,
   extractSemver,
+  formatCopyableLoginCommand,
   resolveManifestPlatform,
   RuntimeManager,
   selectInstallFailureHint,
@@ -289,6 +290,54 @@ describe("RuntimeManager CLI install/update", () => {
     expect(res.command).toContain(relocatedPath);
     manager.cancelLogin("codex-app");
     spawnSpy.mockRestore();
+  });
+
+  it("omits PATH/Path from copyable login command while keeping isolation vars and spawn env PATH", async () => {
+    const fakePath = isWin ? "C:\\FakeSystem\\Bin;C:\\Another\\Dir" : "/fake/system/bin:/another/dir";
+    const codexHome = path.join(root, "isolated-codex-home");
+    const formatted = formatCopyableLoginCommand("codex login", [
+      [isWin ? "Path" : "PATH", fakePath],
+      ["PATH", fakePath],
+      ["CODEX_HOME", codexHome],
+      ["XDG_DATA_HOME", path.join(root, "xdg-data")],
+    ]);
+    expect(formatted).toContain("CODEX_HOME");
+    expect(formatted).toContain(codexHome);
+    expect(formatted).toContain("XDG_DATA_HOME");
+    expect(formatted).not.toContain(fakePath);
+    expect(formatted).not.toMatch(/(?:\$env:)?PATH=/i);
+
+    const fakeChild = {
+      stdout: { on: vi.fn() },
+      stderr: { on: vi.fn() },
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        if (event === "close") queueMicrotask(() => cb(0));
+        return fakeChild;
+      }),
+      kill: vi.fn(),
+      pid: 999998,
+    };
+    const spawnSpy = vi.spyOn(processTools, "spawnCli").mockReturnValue(fakeChild as unknown as ReturnType<typeof processTools.spawnCli>);
+    const manager = new RuntimeManager();
+    try {
+      const inputPathKey = isWin ? "Path" : "PATH";
+      const res = await manager.launchLogin("codex-app", path.join(root, isWin ? "codex.exe" : "codex"), {
+        mode: "link",
+        env: {
+          [inputPathKey]: fakePath,
+          CODEX_HOME: codexHome,
+        },
+      });
+      expect(res.command).not.toContain(fakePath);
+      expect(res.command).not.toMatch(/(?:\$env:)?PATH=/i);
+
+      const spawnEnv = spawnSpy.mock.calls[0]?.[2]?.env as Record<string, string | undefined>;
+      expect(spawnEnv[inputPathKey]).toContain(fakePath);
+      expect(spawnEnv.CODEX_HOME).toBe(codexHome);
+    } finally {
+      manager.cancelLogin("codex-app");
+      spawnSpy.mockRestore();
+    }
   });
 
   it("resets codex-store discovery cache when invalidating codex-app health cache", () => {
