@@ -16,6 +16,8 @@
     "desktopOnly": "请通过本机桌面主窗口确认或修改 Hook。",
     "workspaceNotRegistered": "请选择已注册的工作区。",
     "workspaceNotTrusted": "请先信任该工作区。",
+    "workspaceNotInTrustList": "该工作区不在信任清单中。",
+    "useWorkspaceTrustSettings": "请在 Hooks 设置中管理工作区信任。",
     "unsafePath": "Hook 配置必须位于真实的工作区目录，且不能使用符号链接。",
     "invalidRule": "Hook 规则、操作或修订号无效。",
     "dispatchBlocked": "dispatch.before Hook {{hookId}} 已阻止本次运行：{{reason}}",

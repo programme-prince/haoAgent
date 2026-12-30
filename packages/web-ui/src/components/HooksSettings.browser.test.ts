@@ -85,6 +85,9 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
     let refreshes = 0;
     let trusted = false;
     let trustedList = ["/tmp/legacy-unregistered"];
+    let finishUntrust;
+    let delayUntrust = false;
+    const workspaceLoads = [];
     const inlineSecretToken = "INLINE_PAYLOAD_MARKER_FOR_COLLAPSE_CHECK";
     const longScript = "const fs=require('fs');/* " + inlineSecretToken + " " + "x".repeat(260) + " */process.exit(0);";
     const hook = {
@@ -146,16 +149,17 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
       value: { writeText: async (text) => { copiedTexts.push(text); } },
     });
 
-    api.listProjects = async () => ({ projects: [{ root: "/tmp/project" }] });
-    api.listChannels = async () => ({ channels: [{ workspaceRoot: "/tmp/project" }] });
-    api.listHooks = async () => {
+    api.listHooks = async (workspaceRoot) => {
       refreshes++;
+      workspaceLoads.push(workspaceRoot);
+      const workspaceTrusted = trusted && workspaceRoot === "/tmp/project";
       return {
         events: ["dispatch.before", "turn.completed", "subsession.completed", "worktree.created", "approval.requested", "board.card_moved"],
-        rules: [...hooksState.map((h) => ({ ...h, source: "global" })), ...(trusted ? [wsRule] : [])],
-        hooks: [...hooksState, ...(trusted ? [wsRule] : [])],
+        rules: [...hooksState.map((h) => ({ ...h, source: "global" })), ...(workspaceTrusted ? [wsRule] : [])],
+        hooks: [...hooksState, ...(workspaceTrusted ? [wsRule] : [])],
         trustedWorkspaces: [...trustedList],
-        workspaceTrusted: trusted,
+        workspaces: [{ root: "/tmp/project", trusted }, { root: "/tmp/Project", trusted: false }],
+        workspaceTrusted,
       };
     };
     api.getHooksLog = async () => ({
@@ -204,19 +208,26 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
     api.reloadHooks = async () => ({ count: 1 });
     api.trustHookWorkspace = async (ws, next) => {
       actionCalls.push(["trust", ws, next]);
+      if (delayUntrust && ws === "/tmp/project" && !next) {
+        await new Promise((resolve) => { finishUntrust = resolve; });
+      }
       if (ws === "/tmp/project") trusted = next;
       trustedList = next ? [...new Set([...trustedList, ws])] : trustedList.filter((item) => item !== ws);
       return { ok: true, trusted: next };
     };
 
     function waitFor(check) {
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         const observer = new MutationObserver(test);
+        const timeout = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error("Timed out waiting for " + check));
+        }, 2000);
         function test() {
           const result = check();
-          if (result) { observer.disconnect(); resolve(result); }
+          if (result) { clearTimeout(timeout); observer.disconnect(); resolve(result); }
         }
-        observer.observe(document.querySelector("#app"), { childList: true, subtree: true, characterData: true, attributes: true });
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
         test();
       });
     }
@@ -339,11 +350,28 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
       // Filter to Workspace, then Untrust from the trusted list -> must reset filter so global card stays visible
       buttonByText("Workspace", document.querySelector(".hooks-filter-bar")).click();
       await waitFor(() => document.querySelectorAll('.hooks-item[data-scope="global"]').length === 0);
+      delayUntrust = true;
       trustedSection.querySelector('.hooks-trusted-item[data-workspace-root="/tmp/project"] button').click();
+      await waitFor(() => Boolean(finishUntrust));
+      const workspaceSelect = document.querySelector(".hooks-workspace-bar .ins-compact-select");
+      const workspaceOption = (root) => [...document.querySelectorAll('[role="option"]')].find((option) => option.textContent.includes(root));
+      workspaceSelect.click();
+      await waitFor(() => Boolean(workspaceOption("/tmp/Project")));
+      const alternateWorkspaceBadge = workspaceOption("/tmp/Project").querySelector(".ins-pop-opt-badge").textContent;
+      const trustedWorkspaceBadge = workspaceOption("/tmp/project").querySelector(".ins-pop-opt-badge").textContent;
+      workspaceOption("/tmp/Project").click();
+      await waitFor(() => workspaceLoads.at(-1) === "/tmp/Project");
+      finishUntrust();
+      await waitFor(() => trustedSection.querySelectorAll(".hooks-trusted-item").length === 0);
       await waitFor(() => !document.querySelector(".hooks-filter-bar"));
       const globalCardsAfterUntrust = document.querySelectorAll('.hooks-item[data-scope="global"]').length;
+      const workspaceReloadAfterUntrust = workspaceLoads.at(-1);
 
       // Re-trust to verify zh-CN rendering with filter bar
+      workspaceSelect.click();
+      await waitFor(() => Boolean(workspaceOption("/tmp/project")));
+      flushSync(() => workspaceOption("/tmp/project").click());
+      await waitFor(() => !buttonByText("Trust workspace").disabled);
       buttonByText("Trust workspace").click();
       await waitFor(() => document.querySelectorAll('.hooks-item[data-scope="workspace"]').length === 1);
 
@@ -379,6 +407,9 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
         wsScopeFilterVisible,
         wsCardSummary,
         globalCardsAfterUntrust,
+        alternateWorkspaceBadge,
+        trustedWorkspaceBadge,
+        workspaceReloadAfterUntrust,
         initialTrustedText,
         initialTrustedCount,
         trustedEmptyAfterLegacy,
@@ -440,6 +471,9 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
   expect(result.wsCardSummary).toBe("Bash · bootstrap.sh");
   // Untrusting from the trusted list while filtered to Workspace resets filter so global hook stays visible
   expect(result.globalCardsAfterUntrust).toBe(1);
+  expect(result.alternateWorkspaceBadge).toBe("Untrusted");
+  expect(result.trustedWorkspaceBadge).toBe("Trusted");
+  expect(result.workspaceReloadAfterUntrust).toBe("/tmp/Project");
   expect(result.initialTrustedCount).toBe(1);
   expect(result.initialTrustedText).toContain("Trusted workspaces");
   expect(result.initialTrustedText).toContain("/tmp/legacy-unregistered");
@@ -480,11 +514,9 @@ it("shows clean empty states when no hooks, logs, or audit records exist", async
     import { api } from "./src/api.ts";
     import { HooksSettings } from "./src/components/HooksSettings.tsx";
 
-    api.listProjects = async () => ({ projects: [] });
-    api.listChannels = async () => ({ channels: [] });
     api.listHooks = async () => ({
       events: ["dispatch.before", "turn.completed", "subsession.completed", "worktree.created", "approval.requested", "board.card_moved"],
-      rules: [], hooks: [], trustedWorkspaces: [], workspaceTrusted: false,
+      rules: [], hooks: [], trustedWorkspaces: [], workspaceTrusted: false, workspaces: [],
     });
     api.getHooksLog = async () => ({ entries: [] });
     api.getHooksAudit = async () => ({ entries: [] });
@@ -523,8 +555,6 @@ it("keeps narrow-screen hook card metadata compact without vertical gap or overf
     import { api } from "./src/api.ts";
     import { HooksSettings } from "./src/components/HooksSettings.tsx";
 
-    api.listProjects = async () => ({ projects: [{ root: "/tmp/project" }] });
-    api.listChannels = async () => ({ channels: [] });
     api.listHooks = async () => ({
       events: ["dispatch.before", "turn.completed", "subsession.completed", "worktree.created", "approval.requested", "board.card_moved"],
       rules: [],
@@ -533,7 +563,9 @@ it("keeps narrow-screen hook card metadata compact without vertical gap or overf
         timeoutMs: 10000, enabled: true, scope: "global", createdBy: "haohao",
         createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-29T00:00:00.000Z", revision: 1, riskLevel: "medium",
       }],
-      trustedWorkspaces: ["/tmp/a-very-long-unregistered-workspace-path-that-should-wrap-cleanly-without-overflowing-the-card-layout/project"], workspaceTrusted: false,
+      trustedWorkspaces: ["/tmp/a-very-long-unregistered-workspace-path-that-should-wrap-cleanly-without-overflowing-the-card-layout/project"],
+      workspaceTrusted: false,
+      workspaces: [{ root: "/tmp/project", trusted: false }],
     });
     api.getHooksLog = async () => ({ entries: [] });
     api.getHooksAudit = async () => ({ entries: [] });

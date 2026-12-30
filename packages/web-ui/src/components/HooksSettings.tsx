@@ -42,11 +42,6 @@ function getBaseName(raw: string): string {
   return parts[parts.length - 1] ?? trimmed;
 }
 
-function normalizeWorkspacePathKey(raw: string): string {
-  const normalized = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  return normalized.toLowerCase();
-}
-
 function normalizeRuntimeName(command: string): { key: string; base: string; label: string } | null {
   const base = getBaseName(command).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
   if (base === "node" || base === "nodejs") return { key: "node", base, label: "Node.js" };
@@ -247,14 +242,16 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
   const onToastRef = useRef(props.onToast);
   onToastRef.current = props.onToast;
   const loadSeqRef = useRef(0);
+  const selectedWsRef = useRef("");
+  const trustSavingRef = useRef(false);
   const copyTimerRef = useRef<number | undefined>(undefined);
 
   const [rules, setRules] = useState<UserHookRuleWithSource[]>([]);
   const [effectiveHooks, setEffectiveHooks] = useState<StoredHookRule[]>([]);
   const [trustedWorkspaces, setTrustedWorkspaces] = useState<string[]>([]);
-  const [workspaceTrusted, setWorkspaceTrusted] = useState(false);
-  const [workspaces, setWorkspaces] = useState<string[]>([]);
+  const [workspaces, setWorkspaces] = useState<{ root: string; trusted: boolean }[]>([]);
   const [selectedWs, setSelectedWs] = useState("");
+  const [loadedWs, setLoadedWs] = useState("");
   const [logs, setLogs] = useState<HookExecutionLogEntry[]>([]);
   const [audit, setAudit] = useState<HookAuditEntry[]>([]);
   const [restoreEntry, setRestoreEntry] = useState<HookAuditEntry>();
@@ -298,74 +295,71 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
     }
   };
 
-  const loadWorkspaces = useCallback(async () => {
-    try {
-      const [projRes, chRes] = await Promise.all([api.listProjects(), api.listChannels()]);
-      const set = new Set<string>();
-      for (const p of projRes.projects ?? []) {
-        if (!p.hostId && p.root?.trim()) set.add(p.root.trim());
-      }
-      for (const c of chRes.channels ?? []) {
-        if (!c.hostId && c.workspaceRoot?.trim()) set.add(c.workspaceRoot.trim());
-      }
-      const list = [...set].sort((a, b) => a.localeCompare(b));
-      setWorkspaces(list);
-      setSelectedWs((prev) => prev || list[0] || "");
-    } catch {
-      // Ignore optional workspace fetch failure.
-    }
+  const selectWorkspace = useCallback((root: string) => {
+    if (root === selectedWsRef.current) return;
+    selectedWsRef.current = root;
+    loadSeqRef.current++;
+    setSelectedWs(root);
   }, []);
 
-  const loadHooks = useCallback(async (ws?: string) => {
+  const loadHooks = useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    const ws = selectedWsRef.current;
     setLoading(true);
     try {
-      const [hooksRes, logRes, auditRes, offersRes] = await Promise.all([
+      const [hooks, log, auditResult, offers] = await Promise.allSettled([
         api.listHooks(ws || undefined),
         api.getHooksLog(),
         api.getHooksAudit(100),
         api.listOffers({ status: "pending", allPending: true }),
       ]);
       if (seq !== loadSeqRef.current) return;
-      setRules(hooksRes.rules);
-      setEffectiveHooks(hooksRes.hooks ?? []);
-      setTrustedWorkspaces(hooksRes.trustedWorkspaces);
-      setWorkspaceTrusted(hooksRes.workspaceTrusted);
-      setLogs(logRes.entries);
-      setAudit(auditRes.entries);
-      setPendingOffers(offersRes.offers.filter((offer) => offer.kind === "hook_change"));
+      if (hooks.status === "fulfilled") {
+        const result = hooks.value;
+        const choices = [...result.workspaces].sort((a, b) => a.root.localeCompare(b.root));
+        setRules(result.rules);
+        setEffectiveHooks(result.hooks ?? []);
+        setTrustedWorkspaces(result.trustedWorkspaces);
+        setWorkspaces(choices);
+        setLoadedWs(ws);
+        if (!choices.some(({ root }) => root === ws)) selectWorkspace(choices[0]?.root ?? "");
+      }
+      if (log.status === "fulfilled") setLogs(log.value.entries);
+      if (auditResult.status === "fulfilled") setAudit(auditResult.value.entries);
+      if (offers.status === "fulfilled") setPendingOffers(offers.value.offers.filter((offer) => offer.kind === "hook_change"));
+      const failed = [hooks, log, auditResult, offers].find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       onToastRef.current(err instanceof Error ? err.message : t("hooks.toasts.loadFailed"));
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [t]);
+  }, [selectWorkspace, t]);
 
   const resolveOffer = async (offer: OfferRecord, decision: "accept" | "reject") => {
     await api.decideOffer(offer.id, decision);
     onToastRef.current(decision === "accept" ? t("hooks.toasts.offerAccepted") : t("hooks.toasts.offerRejected"));
-    await loadHooks(selectedWs);
+    await loadHooks();
   };
 
   useEffect(() => {
-    void loadWorkspaces();
-  }, [loadWorkspaces]);
-
-  useEffect(() => {
-    void loadHooks(selectedWs);
-    const refreshHooks = () => void loadHooks(selectedWs);
+    void loadHooks();
+    const refreshHooks = () => void loadHooks();
     window.addEventListener("haoagent:hooks-changed", refreshHooks);
     return () => window.removeEventListener("haoagent:hooks-changed", refreshHooks);
   }, [loadHooks, selectedWs]);
 
-  const workspaceRules = rules.filter((r) => r.source === "workspace");
-  const globalEffectiveCount = effectiveHooks.filter((h) => h.scope === "global").length;
-  const workspaceEffectiveCount = effectiveHooks.filter((h) => h.scope === "workspace").length;
+  const workspaceTrusted = workspaces.some(({ root, trusted }) => root === selectedWs && trusted);
+  const workspaceLoaded = loadedWs === selectedWs;
+  const workspaceRules = workspaceLoaded ? rules.filter((r) => r.source === "workspace") : [];
+  const currentHooks = workspaceLoaded ? effectiveHooks : effectiveHooks.filter((h) => h.scope === "global");
+  const globalEffectiveCount = currentHooks.filter((h) => h.scope === "global").length;
+  const workspaceEffectiveCount = currentHooks.filter((h) => h.scope === "workspace").length;
   const activeScopeFilter: ScopeFilter = workspaceEffectiveCount > 0 ? scopeFilter : "all";
   const filteredEffectiveHooks = activeScopeFilter === "all"
-    ? effectiveHooks
-    : effectiveHooks.filter((h) => h.scope === activeScopeFilter);
+    ? currentHooks
+    : currentHooks.filter((h) => h.scope === activeScopeFilter);
 
   useEffect(() => {
     if (workspaceEffectiveCount === 0 && scopeFilter !== "all") {
@@ -380,7 +374,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
     (hook.scope !== "workspace" || entry.workspaceRoot === hook.workspaceRoot),
   );
 
-  const failedEffectiveCount = effectiveHooks.filter((hook) => {
+  const failedEffectiveCount = currentHooks.filter((hook) => {
     const latest = latestExecutionFor(hook);
     return latest != null && !latest.ok;
   }).length;
@@ -406,7 +400,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
     try {
       await change();
       onToastRef.current(t("hooks.toasts.saved"));
-      await loadHooks(selectedWs);
+      await loadHooks();
       return true;
     } catch (err) {
       onToastRef.current(err instanceof Error ? err.message : t("hooks.toasts.saveFailed"));
@@ -440,27 +434,27 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
     try {
       await api.reloadHooks();
       props.onToast(t("hooks.toasts.reloaded"));
-      await loadHooks(selectedWs);
+      await loadHooks();
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : t("hooks.toasts.loadFailed"));
     }
   };
 
   const setWorkspaceTrust = async (workspaceRoot: string, trusted: boolean) => {
-    if (!workspaceRoot || trustSaving) return;
+    if (!workspaceRoot || trustSavingRef.current) return;
+    trustSavingRef.current = true;
     setTrustSaving(true);
     try {
       await api.trustHookWorkspace(workspaceRoot, trusted);
-      await loadHooks(selectedWs);
       props.onToast(trusted ? t("hooks.toasts.trusted") : t("hooks.toasts.untrusted"));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : t("hooks.toasts.saveFailed"));
     } finally {
+      await loadHooks();
+      trustSavingRef.current = false;
       setTrustSaving(false);
     }
   };
-
-  const trustedKeys = new Set(trustedWorkspaces.map(normalizeWorkspacePathKey));
 
   return (
     <div className="settings-section hooks-settings">
@@ -525,12 +519,12 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
           <div>
             <div className="settings-card-title-row">
               <span className="settings-card-title">{t("hooks.effectiveTitle")}</span>
-              {effectiveHooks.length > 0 && (
-                <span className="hooks-count-badge">{effectiveHooks.length}</span>
+              {currentHooks.length > 0 && (
+                <span className="hooks-count-badge">{currentHooks.length}</span>
               )}
             </div>
             <p className="settings-card-desc">{t("hooks.effectiveDesc")}</p>
-            {effectiveHooks.length > 0 && (
+            {currentHooks.length > 0 && (
               <div className="hooks-header-stats">
                 <span>{t("hooks.globalCount", { count: globalEffectiveCount })}</span>
                 <span>·</span>
@@ -657,9 +651,9 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
             </div>
           )}
 
-          {loading && effectiveHooks.length === 0 ? (
+          {loading && currentHooks.length === 0 ? (
             <div className="hooks-state-text">{t("hooks.loading")}</div>
-          ) : effectiveHooks.length === 0 ? (
+          ) : currentHooks.length === 0 ? (
             <div className="hooks-state-box">
               <div className="hooks-hint-text">{t("hooks.emptyEffective")}</div>
               {!addOpen && (
@@ -833,7 +827,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
           <div className="hooks-trusted-section" data-testid="hooks-trusted-section">
             <div className="hooks-trusted-head">
               <span className="hooks-trusted-title">{t("hooks.trustedListTitle")}</span>
-              <span className="hooks-count-badge">{trustedWorkspaces.length}</span>
+              <span className="hooks-count-badge">{trustedWorkspaces.length.toLocaleString(locale)}</span>
             </div>
             {trustedWorkspaces.length === 0 ? (
               <p className="hooks-hint-text">{t("hooks.trustedListEmpty")}</p>
@@ -867,21 +861,21 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                   <InspectorCompactSelect
                     ariaLabel={t("hooks.workspaceTitle")}
                     value={selectedWs}
-                    options={workspaces.map((ws) => ({
-                      value: ws,
-                      label: ws,
-                      badge: trustedKeys.has(normalizeWorkspacePathKey(ws))
+                    options={workspaces.map(({ root, trusted }) => ({
+                      value: root,
+                      label: root,
+                      badge: trusted
                         ? t("hooks.trustedStatus")
                         : t("hooks.untrustedStatus"),
                     }))}
-                    onChange={(val) => setSelectedWs(val)}
+                    onChange={selectWorkspace}
                   />
                 </div>
                 {!workspaceTrusted ? (
                   <button
                     type="button"
                     className="btn sm"
-                    disabled={trustSaving}
+                    disabled={trustSaving || !selectedWs}
                     onClick={() => void setWorkspaceTrust(selectedWs, true)}
                   >
                     {t("hooks.trust")}
@@ -892,7 +886,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
               </div>
               {!workspaceTrusted ? (
                 <div className="hooks-hint-text">{t("hooks.untrustedHint")}</div>
-              ) : workspaceRules.length === 0 ? (
+              ) : !workspaceLoaded ? null : workspaceRules.length === 0 ? (
                 <div className="hooks-hint-text">{t("hooks.emptyWorkspace")}</div>
               ) : (
                 <div className="hooks-item-list">
@@ -1006,7 +1000,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                 onConfirm={async () => {
                   await api.restoreHook(restoreEntry.id);
                   setRestoreEntry(undefined);
-                  await loadHooks(selectedWs);
+                  await loadHooks();
                 }}
                 onReject={async () => setRestoreEntry(undefined)}
               >
@@ -1128,7 +1122,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
               className="btn sm"
               title={t("hooks.refreshLog")}
               aria-label={t("hooks.refreshLog")}
-              onClick={() => void loadHooks(selectedWs)}
+              onClick={() => void loadHooks()}
             >
               <IconRefresh size={14} />
             </button>
