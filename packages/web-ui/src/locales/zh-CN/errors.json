@@ -663,7 +663,13 @@
     "remoteExecDirOutOfBounds": "命令执行目录超出远程工作区范围",
     "terminalBotNotInSession": "当前 Bot 不属于目标会话，拒绝访问终端",
     "itemVersionConflictWithId": "VERSION_CONFLICT: 工作项 {{id}} 当前版本为 v{{current}}（传入 expected_version=v{{expected}}），请先调用 get_item 重新读取最新状态后再决定是否更新。",
-    "itemVersionConflictClose": "VERSION_CONFLICT: 工作项 {{id}} 当前版本为 v{{current}}（传入 expected_version=v{{expected}}），请先重读后再关闭。"
+    "itemVersionConflictClose": "VERSION_CONFLICT: 工作项 {{id}} 当前版本为 v{{current}}（传入 expected_version=v{{expected}}），请先重读后再关闭。",
+    "sendToBotModelNotFound": "目标引擎「{{runtime}}」的可用模型列表中未找到模型「{{model}}」。请先调用 list_available_models(runtime_type=\"{{runtime}}\") 查看可用模型后再派发。",
+    "sendToBotModelWrongRuntime": "模型「{{model}}」属于引擎「{{owner}}」，不属于目标引擎「{{runtime}}」。请将 runtime_type 改为「{{owner}}」，或先调用 list_available_models 选择目标引擎下的模型。",
+    "sendToBotModelCatalogWarning": "暂时无法获取引擎「{{runtime}}」的可用模型列表，未能预先校验模型「{{model}}」，已继续派发并由运行时自身兜底处理（若模型不存在运行时会回退默认模型）。",
+    "sendToBotOverrideReceipt": "本次执行已应用会话级覆盖配置：引擎 {{detail}}（未修改 Bot 全局默认配置）",
+    "sendToBotReuseConfigNote": "已更新该复用会话自身的持久配置以应用本次覆盖，后续继续复用该会话时将沿用；未修改目标 Bot 的全局默认配置。",
+    "sendToBotRuntimeSwitchDefaultModelNote": "引擎已从「{{from}}」切换为「{{to}}」且未指定模型，将使用该引擎默认模型（原引擎模型不会沿用）。"
   },
   "runtime": {
     "auth": {

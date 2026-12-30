@@ -2,6 +2,7 @@ import {
   CodedError,
   formatMessage,
   HOOK_EVENTS,
+  INTERACTIVE_RUNTIME_TYPES,
   normalizeReasoningEffort,
   type ApprovalPolicy,
   AutomationRecord,
@@ -200,6 +201,10 @@ export interface HubBackendBridge {
       mirrorToChannel?: boolean;
       itemId?: string;
       workspaceRoot?: string;
+      runtimeType?: InteractiveRuntimeType;
+      model?: string;
+      reasoningEffort?: ReasoningEffort;
+      approvalPolicy?: ApprovalPolicy;
     }
   ): Promise<Record<string, unknown>>;
   dispatchSubsession(
@@ -653,7 +658,7 @@ export const HUB_MCP_TOOLS = [
   {
     name: "send_to_bot",
     description:
-      "向另一个 Bot 发送消息或委派任务。在已绑定项目的群聊中，默认会路由到左侧项目下该 Bot 的独立主会话执行（控制面与执行面分离），群聊仅保留派活胶囊与精炼交付回执。并行派活请传 wait_reply=false（配合 notify_on_complete=true），同批任务完成后自动合并回调唤醒你；返工/追问请传 session_mode='reuse' 或 target_session_id 或相同 item_id 复用会话；并行写入任务请先 create_worktree 并传 workspace_root，只读调研/审查传 expected_write=false。注意：如果你是被 send_to_bot 唤醒的被委派方，直接输出回复正文即可，切勿反向调用 send_to_bot。",
+      "向另一个 Bot 发送消息或委派任务。在已绑定项目的群聊中，默认会路由到左侧项目下该 Bot 的独立主会话执行（控制面与执行面分离），群聊仅保留派活胶囊与精炼交付回执。并行派活请传 wait_reply=false（配合 notify_on_complete=true），同批任务完成后自动合并回调唤醒你；返工/追问请传 session_mode='reuse' 或 target_session_id 或相同 item_id 复用会话；可用 runtime_type/model/reasoning_effort 直接覆盖本次执行会话的引擎与模型（不改 Bot 全局默认配置）。并行写入任务请先 create_worktree 并传 workspace_root，只读调研/审查传 expected_write=false。注意：如果你是被 send_to_bot 唤醒的被委派方，直接输出回复正文即可，切勿反向调用 send_to_bot。",
     inputSchema: {
       type: "object",
       required: ["target_bot_id", "message"],
@@ -698,6 +703,27 @@ export const HUB_MCP_TOOLS = [
         workspace_root: {
           type: "string",
           description: "可选：指定目标 Bot 本次任务执行的工作目录绝对路径（例如通过 create_worktree 创建的独立 Worktree 路径）",
+        },
+        runtime_type: {
+          type: "string",
+          enum: INTERACTIVE_RUNTIME_TYPES,
+          description:
+            "可选：覆盖目标 Bot 本次执行会话使用的 Agent 引擎（不传则用目标 Bot 默认配置，绝不修改 Bot 全局默认配置）。派前建议先调 list_available_models 确认可用引擎与挂载模型",
+        },
+        model: {
+          type: "string",
+          description:
+            "可选：覆盖目标 Bot 本次执行会话使用的模型 ID（不传则用目标 Bot 默认模型，绝不修改 Bot 全局默认配置）。派前建议先调 list_available_models 确认目标引擎下的可用模型；若复用已有会话，会持久化到该会话的模型设置",
+        },
+        reasoning_effort: {
+          type: "string",
+          description:
+            "可选：按目标模型原生支持的档位覆盖本次会话思考模式（从 list_available_models 返回的该模型 efforts 中选择，如 none / minimal / low / medium / high / xhigh / max / persistent 等；若模型不支持调节则不要传）",
+        },
+        approval_policy: {
+          type: "string",
+          enum: ["ask-all", "auto-safe", "full-auto"],
+          description: "可选：覆盖目标执行会话的权限策略（如只读审查用 auto-safe）；不传则沿用会话默认权限",
         },
       },
     },
@@ -2496,6 +2522,25 @@ export class HubMcpHandler {
           typeof recentRaw === "number" && Number.isFinite(recentRaw)
             ? Math.max(0, Math.min(15, Math.floor(recentRaw)))
             : undefined;
+        const rtRaw = typeof args.runtime_type === "string" ? args.runtime_type.trim() : "";
+        let runtimeType: InteractiveRuntimeType | undefined;
+        if (rtRaw) {
+          if (!INTERACTIVE_RUNTIME_TYPES.includes(rtRaw as InteractiveRuntimeType)) {
+            throw new Error(t(`不支持的 runtime_type: ${rtRaw}`, `Unsupported runtime_type: ${rtRaw}`));
+          }
+          runtimeType = rtRaw as InteractiveRuntimeType;
+        } else if (args.runtime_type !== undefined && args.runtime_type !== null && args.runtime_type !== "") {
+          throw new Error(t("runtime_type 必须是字符串", "runtime_type must be a string"));
+        }
+        const polRaw = typeof args.approval_policy === "string" ? args.approval_policy.trim() : "";
+        if (polRaw && polRaw !== "ask-all" && polRaw !== "auto-safe" && polRaw !== "full-auto") {
+          throw new Error(t(`不支持的 approval_policy: ${polRaw}`, `Unsupported approval_policy: ${polRaw}`));
+        }
+        const approvalPolicy = polRaw ? (polRaw as ApprovalPolicy) : undefined;
+        const model = typeof args.model === "string" ? args.model.trim() || undefined : undefined;
+        const reasoningEffort = normalizeReasoningEffort(args.reasoning_effort, {
+          canonicalizeAliases: true,
+        });
         return this.bridge.sendToBot(ctx, {
           targetBotId,
           message,
@@ -2510,6 +2555,10 @@ export class HubMcpHandler {
           mirrorToChannel: typeof args.mirror_to_channel === "boolean" ? args.mirror_to_channel : undefined,
           itemId: typeof args.item_id === "string" ? args.item_id.trim() || undefined : undefined,
           workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root.trim() || undefined : undefined,
+          runtimeType,
+          model,
+          reasoningEffort,
+          approvalPolicy,
         });
       }
       case "list_available_models": {
