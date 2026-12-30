@@ -18,6 +18,7 @@ import {
   MAGPIE_GITHUB_URL,
   MAGPIE_URL,
   ONBOARDING_STEPS,
+  isAllowedOnboardingExternalUrl,
   pickRecommendedOnboardingModel,
   pickRecommendedOnboardingRuntime,
   shouldAutoOpenOnboarding,
@@ -33,6 +34,7 @@ function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     notifications: cloneDefaultNotificationPreferences(),
     subsessionRouting: cloneDefaultSubsessionRouting(),
     composerAssist: cloneDefaultComposerAssist(),
+    onboardingDismissed: false,
     ...overrides,
   };
 }
@@ -86,15 +88,27 @@ const sampleRuntimes: RuntimeHealthInfo[] = [
 const emptyBots: BotConfig[] = [];
 
 describe("onboarding utilities", () => {
-  it("exposes verified CC Switch and Magpie URLs", () => {
+  it("exposes verified CC Switch and Magpie URLs with strict allowlist", () => {
     expect(CC_SWITCH_URL).toBe("https://ccswitch.io");
     expect(CC_SWITCH_GITHUB_URL).toBe("https://github.com/farion1231/cc-switch");
     expect(MAGPIE_URL).toBe("https://usemagpie.ai");
     expect(MAGPIE_GITHUB_URL).toBe("https://github.com/yetone/magpie");
+
+    expect(isAllowedOnboardingExternalUrl(CC_SWITCH_URL)).toBe(true);
+    expect(isAllowedOnboardingExternalUrl(MAGPIE_URL)).toBe(true);
+    expect(isAllowedOnboardingExternalUrl("http://ccswitch.io")).toBe(false);
+    expect(isAllowedOnboardingExternalUrl("https://evil.example/ccswitch.io")).toBe(false);
+    expect(isAllowedOnboardingExternalUrl("javascript:alert(1)")).toBe(false);
   });
 
   it("controls auto-open timing based on persisted settings and guards", () => {
     expect(shouldAutoOpenOnboarding({ settings: undefined })).toBe(false);
+    // Fail-safe: missing onboardingDismissed on legacy/partial settings must not auto-open
+    expect(
+      shouldAutoOpenOnboarding({
+        settings: makeSettings({ onboardingDismissed: undefined }),
+      })
+    ).toBe(false);
     expect(shouldAutoOpenOnboarding({ settings: makeSettings() })).toBe(true);
     expect(
       shouldAutoOpenOnboarding({
@@ -264,6 +278,28 @@ describe("OnboardingWizard rendering & i18n", () => {
     expect(failedHtml).toContain("npm ERR! network timeout");
     expect(failedHtml).toContain("重试安装");
     expect(failedHtml).toContain("打开引擎设置页手动处理");
+
+    // 5. Failed install on secondary runtime shows error class, ellipsis, and tooltip
+    const longErr = "E".repeat(100);
+    const otherFailedHtml = renderToStaticMarkup(
+      <OnboardingWizard
+        runtimes={sampleRuntimes}
+        bots={emptyBots}
+        cliUpdates={makeCliUpdates({
+          actionLogs: {
+            "codex-app": { action: "install", ok: false, text: longErr, visible: true },
+          },
+        })}
+        initialStep="engines"
+        onRefreshRuntimes={async () => true}
+        onCreateBot={async (input) => ({ bot: input as unknown as BotConfig })}
+        onOpenRuntimeSettings={() => {}}
+        onComplete={() => {}}
+      />
+    );
+    expect(otherFailedHtml).toContain("onboarding-engine-row-sub is-error");
+    expect(otherFailedHtml).toContain(`${"E".repeat(80)}…`);
+    expect(otherFailedHtml).toContain(`title="${longErr}"`);
   });
 
   it("renders loading skeleton on engines step before runtimes finish loading", async () => {
@@ -323,6 +359,10 @@ describe("OnboardingWizard rendering & i18n", () => {
       />
     );
     expect(html).toContain('id="onboarding-create-bot-form"');
+    expect(html).toContain('for="onboarding-bot-engine"');
+    expect(html).toContain('id="onboarding-bot-engine"');
+    expect(html).toContain('for="onboarding-bot-model"');
+    expect(html).toContain('id="onboarding-bot-model"');
     expect(html).toContain('value="Assistant"');
     expect(html).toContain("opencode/gpt-free");
     expect(html).toContain("Create &amp; start chatting");

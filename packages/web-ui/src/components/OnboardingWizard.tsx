@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   ApprovalPolicy,
@@ -45,6 +45,7 @@ import {
   MAGPIE_GITHUB_URL,
   MAGPIE_URL,
   ONBOARDING_STEPS,
+  isAllowedOnboardingExternalUrl,
   isRuntimeReadyForChat,
   pickRecommendedOnboardingModel,
   pickRecommendedOnboardingRuntime,
@@ -69,6 +70,7 @@ export interface OnboardingWizardProps {
 
 function openSafeExternal(url: string, e: React.MouseEvent<HTMLAnchorElement>) {
   e.preventDefault();
+  if (!isAllowedOnboardingExternalUrl(url)) return;
   openExternalUrlFallback(url);
 }
 
@@ -101,6 +103,8 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
   const [finishing, setFinishing] = useState(false);
+  const createInFlightRef = useRef(false);
+  const createdBotRef = useRef<BotConfig | null>(null);
 
   const currentStep = ONBOARDING_STEPS[stepIndex]!;
   const runtimeMap = useMemo(
@@ -148,6 +152,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (creating || finishing) return;
       if (skipChoice !== null) {
         setSkipChoice(null);
         return;
@@ -156,7 +161,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [skipChoice]);
+  }, [skipChoice, creating, finishing]);
 
   const goToStep = (nextIdx: number) => {
     const clamped = Math.max(0, Math.min(ONBOARDING_STEPS.length - 1, nextIdx));
@@ -213,14 +218,32 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 
   const handleCreateFirstBot = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (createInFlightRef.current || creating || finishing) return;
+    if (createdBotRef.current) {
+      createInFlightRef.current = true;
+      setFinishing(true);
+      try {
+        await props.onComplete({ createdBot: createdBotRef.current, skipped: false });
+      } finally {
+        createInFlightRef.current = false;
+        setFinishing(false);
+      }
+      return;
+    }
     const trimmedName = botName.trim();
     if (!trimmedName) {
       setCreateError(t("onboarding:createBot.errors.nameRequired"));
       return;
     }
+    if (!isRuntimeReadyForChat(activeBotRuntime)) {
+      setCreateError(t("onboarding:createBot.noEngineCard.heading"));
+      return;
+    }
     const cleanRole = botRole.trim() || defaultRole;
+    createInFlightRef.current = true;
     setCreating(true);
     setCreateError("");
+    let createdBot: BotConfig;
     try {
       const runtimeConfig: CreateBotInput["runtimeConfig"] = {};
       if (selectedModel.trim()) runtimeConfig.model = selectedModel.trim();
@@ -240,13 +263,23 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
         extraMcpServers: [],
       };
       const res = await props.onCreateBot(input);
-      props.onToast?.(t("onboarding:createBot.createdToast", { name: res.bot.name }));
-      await props.onComplete({ createdBot: res.bot, skipped: false });
+      createdBot = res.bot;
+      createdBotRef.current = createdBot;
+      props.onToast?.(t("onboarding:createBot.createdToast", { name: createdBot.name }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setCreateError(t("onboarding:createBot.errors.createFailed", { error: msg }));
-    } finally {
+      createInFlightRef.current = false;
       setCreating(false);
+      return;
+    }
+    setCreating(false);
+    setFinishing(true);
+    try {
+      await props.onComplete({ createdBot, skipped: false });
+    } finally {
+      createInFlightRef.current = false;
+      setFinishing(false);
     }
   };
 
@@ -542,9 +575,14 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
                                     : t("onboarding:engines.others.statusNotInstalled")}
                                 </span>
                               </div>
-                              <span className="onboarding-engine-row-sub">
+                              <span
+                                className={`onboarding-engine-row-sub${log && !log.ok ? " is-error" : ""}`}
+                                title={log && !log.ok ? log.text : undefined}
+                              >
                                 {log && !log.ok
-                                  ? log.text.slice(0, 80)
+                                  ? log.text.length > 80
+                                    ? `${log.text.slice(0, 80)}…`
+                                    : log.text
                                   : rt.version
                                     ? rt.version.split(" ")[0]
                                     : t(`modals:runtime.${rt.type}.subtitle`, {
@@ -870,7 +908,10 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
                       id="onboarding-bot-name"
                       type="text"
                       value={botName}
-                      onChange={(e) => setBotName(e.target.value)}
+                      onChange={(e) => {
+                        setBotName(e.target.value);
+                        if (createError) setCreateError("");
+                      }}
                       placeholder={t("onboarding:createBot.namePlaceholder")}
                       maxLength={40}
                     />
@@ -880,8 +921,10 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
                   </div>
 
                   <div className="onboarding-field">
-                    <label>{t("onboarding:createBot.engineLabel")}</label>
+                    <label htmlFor="onboarding-bot-engine">{t("onboarding:createBot.engineLabel")}</label>
                     <FormSelect
+                      id="onboarding-bot-engine"
+                      showIcon
                       ariaLabel={t("onboarding:createBot.engineLabel")}
                       value={selectedRuntime}
                       popoverTitle={t("onboarding:createBot.engineLabel")}
@@ -896,6 +939,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
                         setSelectedRuntime(value as RuntimeType);
                         setRuntimeTouched(true);
                         setModelTouched(false);
+                        if (createError) setCreateError("");
                       }}
                     />
                   </div>
@@ -916,8 +960,9 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
                 </div>
 
                 <div className="onboarding-field">
-                  <label>{t("onboarding:createBot.modelLabel")}</label>
+                  <label htmlFor="onboarding-bot-model">{t("onboarding:createBot.modelLabel")}</label>
                   <FormCombobox
+                    id="onboarding-bot-model"
                     ariaLabel={t("onboarding:createBot.modelLabel")}
                     value={selectedModel}
                     onChange={(value) => {
@@ -981,7 +1026,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
           <nav className="onboarding-step-list" aria-label={t("onboarding:navAria")}>
             {ONBOARDING_STEPS.map((stepId, idx) => {
               const isActive = idx === stepIndex;
-              const isDone = idx < stepIndex || (idx <= visitedMax && idx < stepIndex);
+              const isDone = idx !== stepIndex && idx <= visitedMax;
               return (
                 <button
                   key={stepId}

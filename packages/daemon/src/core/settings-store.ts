@@ -197,6 +197,9 @@ export class SettingsStore {
     if (!row) return defaultSettings();
     try {
       const parsed = JSON.parse(row.value_json) as Partial<AppSettings>;
+      const hasOnboardingField =
+        Object.prototype.hasOwnProperty.call(parsed, "onboardingDismissed") ||
+        Object.prototype.hasOwnProperty.call(parsed, "onboardingCompletedAt");
       return {
         developerMode: Boolean(parsed.developerMode),
         defaultWorkspaceRoot: typeof parsed.defaultWorkspaceRoot === "string" ? parsed.defaultWorkspaceRoot : "",
@@ -220,7 +223,9 @@ export class SettingsStore {
         ...(typeof parsed.onboardingCompletedAt === "string" && parsed.onboardingCompletedAt.trim()
           ? { onboardingCompletedAt: parsed.onboardingCompletedAt.trim() }
           : {}),
-        onboardingDismissed: Boolean(parsed.onboardingDismissed),
+        // Legacy persisted settings written before onboarding existed must not
+        // interrupt upgrading users with the first-run wizard.
+        onboardingDismissed: hasOnboardingField ? Boolean(parsed.onboardingDismissed) : true,
         uiLocale: normalizeUiLocalePref(parsed.uiLocale),
         agentLanguage: normalizeAgentLanguagePref(parsed.agentLanguage),
       };
@@ -318,6 +323,58 @@ export class SettingsStore {
       )
       .run(JSON.stringify(next), now);
     return next;
+  }
+
+  /**
+   * Initialize onboarding visibility once so upgrading users (existing settings,
+   * bots, messages, or projects) are never interrupted by the first-run wizard,
+   * while brand-new installs keep onboarding enabled across restarts until
+   * completed or skipped.
+   *
+   * Must be called before `botRegistry.seedDefaultsIfEmpty`.
+   */
+  ensureOnboardingState(options?: { persistFreshState?: boolean }): void {
+    const row = this.db
+      .prepare("SELECT value_json FROM app_settings WHERE key = 'app'")
+      .get() as { value_json: string } | undefined;
+
+    if (row) {
+      try {
+        const parsed = JSON.parse(row.value_json) as Record<string, unknown>;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          (Object.prototype.hasOwnProperty.call(parsed, "onboardingDismissed") ||
+            Object.prototype.hasOwnProperty.call(parsed, "onboardingCompletedAt"))
+        ) {
+          return;
+        }
+      } catch {
+        // Fall through to mark state safely as dismissed for legacy corrupt rows.
+      }
+      this.updateSettings({ onboardingDismissed: true });
+      return;
+    }
+
+    const hasExistingData = (table: "bots" | "messages" | "projects"): boolean => {
+      try {
+        const foundRow = this.db.prepare(`SELECT 1 AS found FROM ${table} LIMIT 1`).get() as
+          | { found: number }
+          | undefined;
+        return Boolean(foundRow?.found);
+      } catch {
+        return false;
+      }
+    };
+
+    if (hasExistingData("bots") || hasExistingData("messages") || hasExistingData("projects")) {
+      this.updateSettings({ onboardingDismissed: true });
+      return;
+    }
+
+    if (options?.persistFreshState) {
+      this.updateSettings({ onboardingDismissed: false });
+    }
   }
 
   setChromeRelayToken(token: string): void {

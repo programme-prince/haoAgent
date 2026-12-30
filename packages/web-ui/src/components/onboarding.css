@@ -548,6 +548,10 @@
   color: var(--color-muted);
 }
 
+.onboarding-engine-row-sub.is-error {
+  color: var(--color-error);
+}
+
 /* External tool cards */
 .onboarding-tool-card {
   display: flex;

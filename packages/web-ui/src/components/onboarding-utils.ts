@@ -5,6 +5,17 @@ export const CC_SWITCH_GITHUB_URL = "https://github.com/farion1231/cc-switch";
 export const MAGPIE_URL = "https://usemagpie.ai";
 export const MAGPIE_GITHUB_URL = "https://github.com/yetone/magpie";
 
+export const ALLOWED_ONBOARDING_EXTERNAL_URLS: ReadonlySet<string> = new Set([
+  CC_SWITCH_URL,
+  CC_SWITCH_GITHUB_URL,
+  MAGPIE_URL,
+  MAGPIE_GITHUB_URL,
+]);
+
+export function isAllowedOnboardingExternalUrl(url: string): boolean {
+  return ALLOWED_ONBOARDING_EXTERNAL_URLS.has(url);
+}
+
 export const ONBOARDING_STEPS = [
   "welcome",
   "team",
@@ -33,7 +44,7 @@ export function shouldAutoOpenOnboarding(params: {
   if (params.startupOverlayActive) return false;
   if (params.isChildWindow) return false;
   if (params.sessionDismissed) return false;
-  if (params.settings.onboardingDismissed === true) return false;
+  if (params.settings.onboardingDismissed !== false) return false;
   if (typeof params.settings.onboardingCompletedAt === "string" && params.settings.onboardingCompletedAt.trim()) {
     return false;
   }

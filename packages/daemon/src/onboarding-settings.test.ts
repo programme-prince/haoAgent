@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { openDaemonDatabase } from "./db/schema.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
 describe("onboarding settings persistence", () => {
@@ -69,5 +70,81 @@ describe("onboarding settings persistence", () => {
     };
     expect(cleared.settings.onboardingCompletedAt).toBeUndefined();
     expect(cleared.settings.onboardingDismissed).toBe(false);
+  });
+
+  it("auto-dismisses onboarding for upgrading users with legacy app_settings JSON", async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-onboarding-legacy-settings-"));
+    const dbPath = path.join(tmpDir, "haoagent.db");
+    const db = openDaemonDatabase(dbPath);
+    db.prepare(
+      `INSERT INTO app_settings (key, value_json, updated_at) VALUES ('app', ?, ?)`
+    ).run(JSON.stringify({ developerMode: false, uiLocale: "zh-CN" }), new Date().toISOString());
+    db.close();
+
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath,
+      seedDefaults: true,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+
+    const settings = daemon.settingsStore.getSettings();
+    expect(settings.onboardingDismissed).toBe(true);
+    expect(settings.onboardingCompletedAt).toBeUndefined();
+  });
+
+  it("auto-dismisses onboarding when existing bots exist without app_settings row", async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-onboarding-legacy-bots-"));
+    const dbPath = path.join(tmpDir, "haoagent.db");
+    const now = new Date().toISOString();
+    const db = openDaemonDatabase(dbPath);
+    db.prepare(
+      `INSERT INTO bots (id, name, role, persona_path, memory_path, runtime_type, created_at, updated_at)
+       VALUES ('legacy-bot', 'Legacy Bot', 'assistant', '', '', 'opencode', ?, ?)`
+    ).run(now, now);
+    db.close();
+
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath,
+      seedDefaults: true,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+
+    expect(daemon.settingsStore.getSettings().onboardingDismissed).toBe(true);
+  });
+
+  it("keeps onboarding enabled across restarts on a truly fresh install until dismissed", async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-onboarding-fresh-"));
+    const dbPath = path.join(tmpDir, "haoagent.db");
+
+    // First launch seeds default bots and records onboardingDismissed: false
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath,
+      seedDefaults: true,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+    expect(daemon.botRegistry.listBots().length).toBeGreaterThan(0);
+    expect(daemon.settingsStore.getSettings().onboardingDismissed).toBe(false);
+    await daemon.close();
+    daemon = undefined;
+
+    // Second launch before finishing onboarding must not misclassify seeded bots as legacy
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath,
+      seedDefaults: true,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+    expect(daemon.settingsStore.getSettings().onboardingDismissed).toBe(false);
   });
 });
