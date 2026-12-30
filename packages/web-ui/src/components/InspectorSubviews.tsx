@@ -8,6 +8,7 @@ import {
   INTERACTIVE_RUNTIME_TYPES,
   normalizeRuntimeApprovalPolicy,
   RUNTIME_SHORT_LABELS,
+  GROUP_SCAFFOLD_FILES,
   supportsRuntimeApprovalPolicy,
   type ApprovalPolicy,
   type AutomationMode,
@@ -1732,7 +1733,7 @@ export function InspectorGroupSettingsSubview(props: {
       <div className="ins-settings-group">
         <div className="ins-section-label">{t("subviews.groupSettings.sectionFiles")}</div>
         <div className="ins-group-box">
-          {["README.md", "group.json", "transcript.jsonl"].map((file) => (
+          {GROUP_SCAFFOLD_FILES.map((file) => (
             <button
               key={file}
               type="button"

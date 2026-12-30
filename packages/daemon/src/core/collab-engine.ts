@@ -668,6 +668,28 @@ export function resolveEffectiveModel(input: {
   return undefined;
 }
 
+function ensureGroupDirectory(channelId: string, dataDir: string): string | undefined {
+  const groupDir = getGroupDir(channelId, dataDir);
+  const parent = path.dirname(groupDir);
+  fs.mkdirSync(parent, { recursive: true });
+  const expected = getGroupDir(channelId, fs.realpathSync(dataDir));
+  if (path.relative(path.dirname(expected), fs.realpathSync(parent))) return;
+  fs.mkdirSync(groupDir, { recursive: true });
+  if (path.relative(expected, fs.realpathSync(groupDir)) === "") return groupDir;
+}
+
+function syncGroupScaffoldFile(file: string, content: string): void {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) return;
+  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${crypto.randomUUID()}.tmp`);
+  fs.writeFileSync(temp, content, { encoding: "utf8", flag: "wx" });
+  try {
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
 export class CollabEngine implements HubBackendBridge {
   private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController; cwd?: string; dispatchId?: string }>();
   private readonly removingWorktrees = new Set<string>();
@@ -1818,18 +1840,18 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
-  ensureGroupScaffold(channelId: string): void {
-    if (!this.dataDir) return;
+  ensureGroupScaffold(channelId: string): boolean {
+    if (!this.dataDir) return false;
     const channel = this.getChannel(channelId);
-    if (!channel || channel.type !== "group") return;
+    if (!channel || channel.type !== "group") return false;
 
-    const groupDir = getGroupDir(channelId, this.dataDir);
+    const groupDir = ensureGroupDirectory(channelId, this.dataDir);
+    if (!groupDir) return false;
     const defaultWs = getGroupWorkspaceDir(channelId, this.dataDir);
-    fs.mkdirSync(groupDir, { recursive: true });
     fs.mkdirSync(defaultWs, { recursive: true });
 
     const effectiveWs = channel.workspaceRoot || defaultWs;
-    if (effectiveWs !== defaultWs) {
+    if (!channel.hostId && effectiveWs !== defaultWs) {
       try {
         fs.mkdirSync(effectiveWs, { recursive: true });
       } catch {
@@ -1842,7 +1864,7 @@ export class CollabEngine implements HubBackendBridge {
       id,
       name: this.botRegistry.getBot(id)?.name ?? id,
     }));
-    fs.writeFileSync(
+    syncGroupScaffoldFile(
       groupJsonPath,
       JSON.stringify(
         {
@@ -1858,12 +1880,11 @@ export class CollabEngine implements HubBackendBridge {
         },
         null,
         2
-      ) + "\n",
-      "utf-8"
+      ) + "\n"
     );
 
     const readmePath = path.join(groupDir, "README.md");
-    if (!fs.existsSync(readmePath)) {
+    if (!fs.lstatSync(readmePath, { throwIfNoEntry: false })) {
       fs.writeFileSync(
         readmePath,
         `# ${channel.name}\n\n` +
@@ -1872,11 +1893,12 @@ export class CollabEngine implements HubBackendBridge {
           `- \`workspace/\`：群内所有 Bot 共享的项目与产出文件目录\n` +
           `- \`transcript.jsonl\`：结构化 JSONL 对话流水归档（主存储为 SQLite \`haoagent.db\`）\n` +
           `- \`group.json\`：群聊成员、主控 Bot 与工作区配置\n`,
-        "utf-8"
+        { encoding: "utf8", flag: "wx" }
       );
     }
 
     this.syncGroupChatLog(channelId);
+    return true;
   }
 
   syncGroupChatLog(channelId: string): void {
@@ -1884,8 +1906,8 @@ export class CollabEngine implements HubBackendBridge {
     const channel = this.getChannel(channelId);
     if (!channel || channel.type !== "group") return;
 
-    const groupDir = getGroupDir(channelId, this.dataDir);
-    fs.mkdirSync(groupDir, { recursive: true });
+    const groupDir = ensureGroupDirectory(channelId, this.dataDir);
+    if (!groupDir) return;
 
     const messages = this.listMessages(channelId, 1000);
     const lines = messages
@@ -1904,10 +1926,9 @@ export class CollabEngine implements HubBackendBridge {
         })
       );
 
-    fs.writeFileSync(
+    syncGroupScaffoldFile(
       path.join(groupDir, "transcript.jsonl"),
-      lines.length > 0 ? lines.join("\n") + "\n" : "",
-      "utf-8"
+      lines.length > 0 ? lines.join("\n") + "\n" : ""
     );
   }
 
