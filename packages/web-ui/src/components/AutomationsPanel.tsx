@@ -32,6 +32,8 @@ export function AutomationsPanel(props: {
   bots: BotConfig[];
   runtimes?: RuntimeHealthInfo[];
   refreshSignal?: number;
+  /** Pure UI signal from the onboarding tour to expand the create form (never submits anything). */
+  createFormOpenSignal?: number;
   onJumpToSession?: (channelId: string) => void;
   onToast: (msg: string) => void;
 }) {
@@ -62,6 +64,9 @@ export function AutomationsPanel(props: {
 
   const [automations, setAutomations] = useState<AutomationRecord[]>([]);
   const [showCreate, setShowCreate] = useState(false);
+  useEffect(() => {
+    if (props.createFormOpenSignal) setShowCreate(true);
+  }, [props.createFormOpenSignal]);
   const [name, setName] = useState("");
   const [selectedBotId, setSelectedBotId] = useState(initialBotId);
   const [selectedRuntime, setSelectedRuntime] = useState<string>("");

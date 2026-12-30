@@ -21,6 +21,18 @@ export interface OnboardingTourOverlayProps {
   onExited?: (module: OnboardingGuideModuleDefinition) => void;
 }
 
+/** Resolve a step-specific fallback string, falling back to the generic notice if missing. */
+export function resolveStepFallbackText(
+  fallbackKey: string | undefined,
+  translate: (key: string) => string
+): string {
+  if (fallbackKey) {
+    const text = translate(fallbackKey);
+    if (text && text !== fallbackKey) return text;
+  }
+  return translate("onboarding:tour.fallbackBody");
+}
+
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -333,7 +345,9 @@ export function OnboardingTourOverlay({ tour, onExited }: OnboardingTourOverlayP
             {tour.targetMissing && (
               <div className="onboarding-tour-fallback" role="status" data-testid="onboarding-tour-fallback">
                 <IconAlertCircle size={14} />
-                <p>{t("onboarding:tour.fallbackBody")}</p>
+                <p data-testid="onboarding-tour-fallback-text">
+                  {resolveStepFallbackText(currentStep?.fallbackKey, t as unknown as (key: string) => string)}
+                </p>
                 <button
                   type="button"
                   className="btn xs"

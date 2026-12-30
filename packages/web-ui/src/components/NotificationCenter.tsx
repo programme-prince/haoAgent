@@ -67,6 +67,8 @@ export function NotificationCenter(props: {
   onOpenNotification: (notification: NotificationRecord) => void;
   onOpenSettings: () => void;
   showToast: (msg: string) => void;
+  /** Raised above the onboarding tour scrim when a tour step focuses inside this panel. */
+  elevated?: boolean;
 }) {
   const { open, onClose, anchorRef, notifications } = props;
   const { t } = useTranslation("projects");
@@ -136,7 +138,8 @@ export function NotificationCenter(props: {
       className="notif-popover"
       role="dialog"
       aria-label={t("notifications.dialogAria")}
-      style={{ left: pos.left, top: pos.top }}
+      data-onboarding-anchor="notification-center"
+      style={{ left: pos.left, top: pos.top, ...(props.elevated ? { zIndex: 1310 } : {}) }}
     >
       <div className="notif-header">
         <div className="notif-header-title">
@@ -212,7 +215,7 @@ export function NotificationCenter(props: {
         </button>
       </div>
 
-      <div className="notif-list">
+      <div className="notif-list" data-onboarding-anchor="notification-list">
         {visibleItems.length === 0 ? (
           <div className="notif-empty">
             <IconBell size={22} />

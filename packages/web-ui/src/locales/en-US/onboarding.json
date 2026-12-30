@@ -392,7 +392,7 @@
       },
       "teamCollaboration": {
         "title": "Multi-Bot Collaboration",
-        "description": "Meet the orchestrator, dispatch capsules, subsessions, and automatic summaries in group chats.",
+        "description": "Meet the orchestrator, dispatch capsules, subsessions, and starter missions for your first team run.",
         "steps": {
           "orchestrator": {
             "title": "Meet your orchestrator",
@@ -400,7 +400,7 @@
           },
           "dispatchCapsule": {
             "title": "Read dispatch capsules",
-            "body": "Delegated tasks appear as dispatch capsules — click one to inspect its details."
+            "body": "When work is delegated, subtasks appear as dispatch capsules in the message stream — click one to inspect its prompt and result."
           },
           "subsessions": {
             "title": "Track subsessions",
@@ -409,6 +409,11 @@
           "collabReport": {
             "title": "Review summaries & decisions",
             "body": "The lead Bot summarizes finished work and asks you to decide via confirmation cards."
+          },
+          "starterMissions": {
+            "title": "Start with a mission card",
+            "body": "When a chat has no messages yet, starter mission cards appear below the welcome header. Clicking one only fills the composer — press Enter yourself to send.",
+            "fallback": "Starter mission cards only appear on the welcome screen of a conversation with no messages yet. Open a new or empty chat to see them below the welcome title."
           }
         }
       },
@@ -422,7 +427,8 @@
           },
           "authStatus": {
             "title": "Check readiness",
-            "body": "A green status means an engine is ready; unauthenticated ones link to configuration."
+            "body": "A green status means an engine is ready; unauthenticated ones link to configuration.",
+            "fallback": "No installed agent CLIs were detected on this machine yet, so the auth-status list is hidden. Install OpenCode or another engine from the Installable group above to see login status here."
           },
           "createBot": {
             "title": "Create custom Bots",
@@ -454,7 +460,8 @@
         "steps": {
           "pickTemplate": {
             "title": "Start from templates",
-            "body": "Pick templates like daily Git digests or PR patrols to prefill common settings."
+            "body": "Pick templates like daily Git digests or PR patrols to prefill common settings.",
+            "fallback": "You already have automations, so starter templates (shown only for an empty list) are hidden. Use the New button above and its template button to prefill the form."
           },
           "schedule": {
             "title": "Set a schedule",
@@ -462,7 +469,8 @@
           },
           "runStatus": {
             "title": "Inspect run history",
-            "body": "Review status and summaries of each run, or trigger one manually anytime."
+            "body": "Review status and summaries of each run, or trigger one manually anytime.",
+            "fallback": "Create an automation to populate this list with pause/resume switches, next-run times, and run history. The tour never creates one for you."
           }
         }
       },
@@ -480,7 +488,8 @@
           },
           "permissions": {
             "title": "Understand permission boundaries",
-            "body": "Sensitive MCP tool calls still go through approval cards for your confirmation."
+            "body": "Sensitive MCP tool calls still go through approval cards for your confirmation.",
+            "fallback": "The OAuth authorization card appears only when remote HTTP MCP servers support OAuth. Sensitive MCP tool calls still go through your approval policy."
           }
         }
       },
@@ -494,11 +503,13 @@
           },
           "worktrees": {
             "title": "Use isolated worktrees",
-            "body": "Different tasks run in separate branches and folders without touching your main checkout."
+            "body": "Different tasks run in separate branches and folders without touching your main checkout.",
+            "fallback": "This chat isn't linked to a Git repository (or no project folder is selected), so the branch/worktree header isn't shown. Once bound, click the branch button to create or switch isolated worktrees."
           },
           "diffReview": {
             "title": "Review diffs & open PRs",
-            "body": "Inspect changes, request reviews, and create pull requests from the Git panel."
+            "body": "Inspect changes, request reviews, and create pull requests from the Git panel.",
+            "fallback": "No Git repository is linked to this chat, so there is no diff list yet. With a Git project, staged and unstaged changes appear here with a View All diff review and PR flow."
           }
         }
       },
@@ -512,11 +523,13 @@
           },
           "loginTakeover": {
             "title": "You take over at logins",
-            "body": "At login walls, QR scans, or 2FA prompts, the Bot pauses and asks you to take over."
+            "body": "While a Bot controls the browser, a status pill appears in the top-right bar; at login walls or 2FA, a takeover prompt card asks you to step in.",
+            "fallback": "No Bot is controlling the browser right now, so the takeover status pill is hidden (its position is in the top-right toolbar). Start a browser task yourself to see it — the tour never launches browser automation for you."
           },
           "captchaHandback": {
             "title": "Hand back & auto-resume",
-            "body": "Click hand back to Bot once done, and it resumes from where it left off."
+            "body": "Click hand back to Bot once done, and it resumes from where it left off.",
+            "fallback": "The hand-back button appears only during human takeover or Bot control. After finishing a CAPTCHA or login, click resume so the Bot continues — no action needed from the tour."
           }
         }
       },
@@ -526,15 +539,16 @@
         "steps": {
           "unreadCenter": {
             "title": "Notification center",
-            "body": "The bell badge tracks unread updates and pending items in one place."
+            "body": "Switch between Actionable and All at the top of the notification panel; unread dots and counts surface what needs attention. The panel opens right above the dimmed backdrop."
           },
           "approvalCard": {
             "title": "Unified approval cards",
-            "body": "Commands, file writes, and other sensitive actions appear as cards above the composer."
+            "body": "Approvals for commands, file writes, and other sensitive actions appear as unified cards right above the composer, with Allow and Deny actions.",
+            "fallback": "There are no pending approvals in this chat, so no card is mounted above the composer. That is the exact spot where Allow / Deny cards appear when a Bot asks permission."
           },
           "jumpToSession": {
             "title": "Jump back to context",
-            "body": "Click any notification to return to the exact session that raised it."
+            "body": "Click any notification (or its Go answer / View action) in this list to jump straight back to the session and context that raised it."
           }
         }
       },
@@ -544,15 +558,15 @@
         "steps": {
           "userFacts": {
             "title": "Personal facts",
-            "body": "Your preferences, background, and key decisions are shared across all Bots."
+            "body": "Memory groups organize items into Private vault, Experiences, and Identity / Preferences / Decisions / General categories (click headers to expand). Items under Global personal memory are shared across all Bots."
           },
           "botExperience": {
             "title": "Bot-specific experience",
-            "body": "Each Bot can also save role-specific lessons and pitfalls visible only to itself."
+            "body": "The Experiences group holds lessons learned from tasks. Switch the scope bar above to a specific Bot to view only its experience — switching scope never mutates data."
           },
           "privacyBoundary": {
             "title": "Privacy boundaries",
-            "body": "Locked private items stay inaccessible unless you explicitly grant access."
+            "body": "Items in the Private vault group stay encrypted and masked by default. A Bot can read plaintext only after you explicitly grant one-time or session access."
           }
         }
       }

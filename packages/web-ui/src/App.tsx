@@ -229,6 +229,7 @@ import {
 import { StarterMissionCards } from "./components/StarterMissionCards.js";
 import { OnboardingTourOverlay } from "./components/OnboardingTourOverlay.js";
 import { useOnboardingTour } from "./components/useOnboardingTour.js";
+import { mergeGuideStatePatches, planTourTargetNavigation } from "./components/onboarding-tour-controller.js";
 import type { OnboardingGuideTarget } from "./components/onboarding-guide-registry.js";
 import {
   appendDismissedHint,
@@ -788,6 +789,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [inspectorSubviewRequest, setInspectorSubviewRequest] = useState<{ subview: "memory"; nonce: number } | null>(null);
+  const [automationsCreateOpenSignal, setAutomationsCreateOpenSignal] = useState(0);
   const [historyProjectId, setHistoryProjectId] = useState<string>();
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("runtimes");
@@ -1734,15 +1736,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
 
   const scheduleGuideProgressPatch = useCallback((patch: OnboardingGuideStatePatch) => {
     const pending = guidePendingPatchRef.current;
-    const mergedProgress: NonNullable<OnboardingGuideStatePatch["progress"]> = { ...(pending.progress ?? {}) };
-    for (const [modId, entry] of Object.entries(patch.progress ?? {})) {
-      mergedProgress[modId] = { ...(mergedProgress[modId] ?? {}), ...(entry ?? {}) };
-    }
-    guidePendingPatchRef.current = {
-      ...pending,
-      ...patch,
-      ...(Object.keys(mergedProgress).length > 0 ? { progress: mergedProgress } : {}),
-    };
+    guidePendingPatchRef.current = mergeGuideStatePatches(pending, patch);
     applyOnboardingSettingsLocal({
       guide: patch,
     });
@@ -1788,61 +1782,45 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   }, [settingsCompletedAt, settingsOnboarding, hasQuickStartCompletedAt, scheduleGuideProgressPatch]);
 
   const handleNavigateTourTarget = useCallback((target: OnboardingGuideTarget) => {
-    const goWorkspace = (view: WorkspaceView) => {
-      closeSettings();
-      setShowNotifications(false);
-      setActiveFileTabId("");
-      setWorkspaceView(view);
-      if (view === "chat") setActiveBrowserTabId("");
-    };
-    if (target.kind === "settings") {
-      setShowNotifications(false);
-      setActiveFileTabId("");
-      openSettings(
-        target.tab,
-        target.tab === "bots" && target.anchor === "settings-bots-list" ? "" : undefined
-      );
-    } else if (target.kind === "browser") {
-      closeSettings();
-      setShowNotifications(false);
-      setWorkspaceView("chat");
+    // Pure UI-only preparation: opens tabs/panels/forms but never submits data or calls models.
+    const plan = planTourTargetNavigation(target);
+    if (plan.closeSettings) closeSettings();
+    setShowNotifications(plan.showNotifications);
+    if (plan.closeNotifications && !plan.showNotifications) setShowNotifications(false);
+    if (plan.settingsTab) {
+      openSettings(plan.settingsTab as SettingsTab, plan.settingsTab === "bots" && target.anchor === "settings-bots-list" ? "" : undefined);
+    }
+    if (plan.openBrowser) {
       openBrowserTabRef.current();
-    } else if (target.kind === "memory") {
-      goWorkspace("chat");
-      setShowSidebar(true);
-      setShowInspector(true);
+    }
+    if (plan.workspaceView) {
+      setActiveFileTabId("");
+      setWorkspaceView(plan.workspaceView);
+      if (plan.workspaceView === "chat") {
+        setActiveBrowserTabId("");
+      }
+      if (plan.workspaceView === "tasks" && target.anchor.startsWith("tasks-hub-")) {
+        setTasksTab("items");
+      }
+    }
+    if (plan.showSidebar) setShowSidebar(true);
+    if (plan.showInspector) setShowInspector(true);
+    if (plan.inspectorTab) setInspectorTab(plan.inspectorTab);
+    if (plan.closeSidePanel) setSideSource(undefined);
+    if (plan.collapseExpandedPanes) {
+      terminals.setExpanded("");
+      toolOutputs.setExpanded("");
+    }
+    if (plan.inspectorSubview === "memory") {
       setInspectorSubviewRequest((previous) => ({
         subview: "memory",
         nonce: (previous?.nonce ?? 0) + 1,
       }));
-    } else if (target.kind === "rail") {
-      closeSettings();
-      setShowNotifications(false);
-      setWorkspaceView("chat");
-    } else if (target.kind === "workspace") {
-      goWorkspace(target.view);
-      if (target.view === "tasks" && target.anchor.startsWith("tasks-hub-")) {
-        setTasksTab("items");
-      }
-      if (target.view === "chat") {
-        setShowSidebar(true);
-      }
-    } else {
-      // chat anchors
-      goWorkspace("chat");
-      if (target.anchor === "chat-composer" || target.anchor === "chat-message-stream") {
-        setActiveBrowserTabId("");
-      }
-      if (target.anchor === "sidebar-projects") {
-        setShowSidebar(true);
-      }
-      if (target.anchor.startsWith("git-panel-")) {
-        setShowSidebar(true);
-        setShowInspector(true);
-        setInspectorTab("git");
-      }
     }
-  }, []);
+    if (plan.openAutomationsCreate) {
+      setAutomationsCreateOpenSignal((n) => n + 1);
+    }
+  }, [terminals, toolOutputs]);
 
   const tour = useOnboardingTour({
     guide: systemInfo?.settings.onboarding?.guide,
@@ -8420,6 +8398,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                   bots={bots}
                   runtimes={runtimes}
                   refreshSignal={automationsRefreshSignal}
+                  createFormOpenSignal={automationsCreateOpenSignal}
                   onJumpToSession={jumpToSession}
                   onToast={showToastMsg}
                 />
@@ -10238,6 +10217,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
 
       <NotificationCenter
         open={showNotifications}
+        elevated={Boolean(tour.activeModule)}
         anchorRef={bellBtnRef}
         notifications={notifications}
         bots={bots}

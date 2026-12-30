@@ -129,9 +129,31 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
   const stateRef = useRef({ activeModule, stepIndex, completedStepIds, showCompletion });
   stateRef.current = { activeModule, stepIndex, completedStepIds, showCompletion };
 
+  const safeSchedule = useCallback((patch: Parameters<UseOnboardingTourOptions["onScheduleProgress"]>[0]) => {
+    try {
+      const ret = cbRef.current.onScheduleProgress(patch) as unknown;
+      if (ret && typeof (ret as Promise<unknown>).catch === "function") {
+        (ret as Promise<unknown>).catch(() => {});
+      }
+    } catch {
+      // Offline / storage failures must never block guide navigation or exit.
+    }
+  }, []);
+
+  const safeFlush = useCallback(() => {
+    try {
+      const ret = cbRef.current.onFlushProgress() as unknown;
+      if (ret && typeof (ret as Promise<unknown>).catch === "function") {
+        (ret as Promise<unknown>).catch(() => {});
+      }
+    } catch {
+      // Exiting the tour must always succeed even if persistence fails.
+    }
+  }, []);
+
   const persistStep = useCallback(
     (mod: OnboardingGuideModuleDefinition, stepId: string, doneIds: string[]) => {
-      cbRef.current.onScheduleProgress({
+      safeSchedule({
         lastModuleId: mod.id,
         progress: {
           [mod.id]: {
@@ -141,7 +163,7 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
         },
       });
     },
-    []
+    [safeSchedule]
   );
 
   const openModule = useCallback(
@@ -165,14 +187,18 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
       setCompletedStepIds(initialDone);
       setShowCompletion(false);
       setTargetMissing(false);
-      cbRef.current.onNavigateTarget(firstStep.target);
+      try {
+        cbRef.current.onNavigateTarget(firstStep.target);
+      } catch {
+        // Navigation errors degrade into target-missing fallback UI.
+      }
       persistStep(mod, firstStep.id, initialDone);
     },
     [persistStep]
   );
 
   const closeTour = useCallback(() => {
-    cbRef.current.onFlushProgress();
+    safeFlush();
     stateRef.current = {
       activeModule: null,
       stepIndex: 0,
@@ -184,20 +210,20 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
     setPopoverPos(null);
     setTargetMissing(false);
     setShowCompletion(false);
-  }, []);
+  }, [safeFlush]);
 
   const returnToHub = useCallback(() => {
-    cbRef.current.onFlushProgress();
+    safeFlush();
     closeTour();
     cbRef.current.onReturnToHub();
-  }, [closeTour]);
+  }, [closeTour, safeFlush]);
 
   const completeModuleNow = useCallback(
     (mod: OnboardingGuideModuleDefinition, currentStepIdx: number, doneIds: string[]) => {
       const resolution = resolveStepAdvance(mod, currentStepIdx, mod.steps.length, doneIds);
       const completedAt = new Date().toISOString();
       const stepId = mod.steps[mod.steps.length - 1]?.id ?? "done";
-      cbRef.current.onScheduleProgress({
+      safeSchedule({
         lastModuleId: mod.id,
         progress: {
           [mod.id]: {
@@ -207,7 +233,7 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
           },
         },
       });
-      cbRef.current.onFlushProgress();
+      safeFlush();
       cbRef.current.onModuleCompleted?.(mod);
       lastFoundRectRef.current = null;
       setTargetRect(null);
@@ -220,7 +246,7 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
         showCompletion: true,
       };
     },
-    []
+    [safeSchedule, safeFlush]
   );
 
   const goToStep = useCallback(
@@ -249,7 +275,11 @@ export function useOnboardingTour(options: UseOnboardingTourOptions): UseOnboard
         showCompletion: false,
       };
       setStepIndex(clamped);
-      cbRef.current.onNavigateTarget(step.target);
+      try {
+        cbRef.current.onNavigateTarget(step.target);
+      } catch {
+        // Navigation errors degrade into target-missing fallback UI.
+      }
       persistStep(mod, step.id, stateRef.current.completedStepIds);
     },
     [persistStep]

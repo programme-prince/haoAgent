@@ -88,6 +88,7 @@ export function StarterMissionCards({
       className="starter-missions"
       aria-label={t("starterMissions.aria")}
       data-testid="starter-mission-cards"
+      data-onboarding-anchor="starter-mission-cards"
     >
       <div className="starter-missions-head">
         <span className="starter-missions-title">
