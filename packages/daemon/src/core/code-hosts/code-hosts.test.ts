@@ -54,7 +54,7 @@ function makeFakeGitHostService(status: GitHostStatus = makeGitHostStatus()): Gi
 }
 
 describe("CodeHostRegistry", () => {
-  it("default registry registers only GitHubProvider in G1", () => {
+  it("default registry registers only GitHubProvider when no CredentialStore is passed", () => {
     const registry = createDefaultCodeHostRegistry({ gitHosts: makeFakeGitHostService() });
     expect(registry.has("github")).toBe(true);
     expect(registry.has("gitee")).toBe(false);
@@ -541,6 +541,6 @@ describe("/api/v1/code-hosts/* route aliases", () => {
     expect(refreshRes.status).toBe(200);
     expect(fakeService.detectGitHubStatus).toHaveBeenLastCalledWith({ refresh: true });
     expect(daemon.codeHostRegistry.has("github")).toBe(true);
-    expect(daemon.codeHostRegistry.has("gitee")).toBe(false);
+    expect(daemon.codeHostRegistry.has("gitee")).toBe(true);
   });
 });

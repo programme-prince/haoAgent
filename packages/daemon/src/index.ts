@@ -22,6 +22,7 @@ export * from "./core/collab-engine.js";
 export * from "./core/approval-hub.js";
 export * from "./core/event-bus.js";
 export * from "./core/settings-store.js";
+export * from "./core/credential-store.js";
 export * from "./core/search-telemetry.js";
 export * from "./core/ai-account-store.js";
 export * from "./core/ai-account-quota.js";
@@ -53,7 +54,9 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
         : "safeStorage";
     if (activeDaemon) {
       try {
-        activeDaemon.memoryStore.setPrivacyKey(parsePrivacyKeyString(msg.keyBase64), mode);
+        const parsedKey = parsePrivacyKeyString(msg.keyBase64);
+        activeDaemon.memoryStore.setPrivacyKey(parsedKey, mode);
+        activeDaemon.credentialStore.setKey(parsedKey, mode);
       } catch (err) {
         console.error("[haoAgent Daemon] failed to apply IPC privacy key:", err);
       }

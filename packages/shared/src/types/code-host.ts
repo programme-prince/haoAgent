@@ -187,6 +187,7 @@ export interface CodeHostPullView {
 export type GitHostProvider = CodeHostProviderId;
 
 export type GitHostState =
+  | "checking"
   | "not_installed"
   | "not_configured"
   | "logged_out"
@@ -213,6 +214,7 @@ export interface GitHostStatus {
   missingScopes: string[]; // required scopes only
   checkedAt: string; // ISO timestamp
   message?: string; // sanitized error summary (no tokens)
+  insecureStorage?: boolean; // true when stored credential uses dev_keyfile encryption
 }
 
 export interface GitHostsStatusResponse {

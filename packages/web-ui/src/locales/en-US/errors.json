@@ -21,7 +21,22 @@
     "accountSwitched": "GitHub account changed; watching paused. Switch back or unlink and re-bind.",
     "ciFailureTitle": "PR #{{number}} CI failed ({{attempts}}/{{maxRetries}} auto-fix attempts)",
     "ciFixPromptHeader": "[PR CI Auto-Fix {{attempt}}/{{maxRetries}}]",
-    "ciFixPromptBody": "The following CI checks have finished and failed. Please investigate, fix the code, run relevant checks, and push the update:"
+    "ciFixPromptBody": "The following CI checks have finished and failed. Please investigate, fix the code, run relevant checks, and push the update:",
+    "credentialKeyNotReady": "Encryption key is not ready yet. Open haoAgent desktop and try again.",
+    "tokenInvalid": "Token is invalid or expired. Check it and try again.",
+    "tokenRequired": "Please enter a personal access token.",
+    "tokenFromEnv": "The current token comes from the GITEE_TOKEN environment variable and cannot be disconnected here.",
+    "notImplemented": "This code hosting capability is not implemented yet.",
+    "giteeInvalidRepo": "Invalid Gitee repository identifier",
+    "giteeInvalidPullUrl": "Please enter a complete Gitee PR URL",
+    "giteeInvalidIssueUrl": "Please enter a complete Gitee Issue URL",
+    "giteeInvalidHost": "Invalid Gitee host (only gitee.com is currently supported).",
+    "giteeRateLimited": "Gitee rate limit exceeded. Please refresh later.",
+    "giteeLoginRequired": "Connect a Gitee personal access token or verify that it is still valid.",
+    "giteeForbidden": "Unable to access this resource: it may not exist, lack permission, or be an unsupported private enterprise repository.",
+    "giteeOffline": "Unable to connect to Gitee. Check your network and try again.",
+    "giteeInvalidRequest": "Invalid Gitee request parameters.",
+    "giteeReadFailed": "Failed to read from Gitee. Please try again later."
   },
   "imDispatch": {
     "started": "Assigned to {{bot}} · {{title}}",

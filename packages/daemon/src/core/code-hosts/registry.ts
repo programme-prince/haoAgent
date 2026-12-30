@@ -1,6 +1,8 @@
 import { formatMessage, type ResolvedUiLocale } from "@haoagent/shared";
+import type { CredentialStore } from "../credential-store.js";
 import { createGitHostService, type GitHostService } from "../git-hosts.js";
 import type { GitHubReader } from "../github-read.js";
+import { createGiteeProvider, type GiteeProvider } from "./gitee/index.js";
 import { createGitHubProvider } from "./github-provider.js";
 import {
   CodeHostError,
@@ -78,13 +80,19 @@ export class CodeHostRegistry {
 export interface DefaultCodeHostRegistryOptions {
   gitHosts?: GitHostService;
   githubReader?: GitHubReader;
+  credentialStore?: CredentialStore;
+  giteeFetchImpl?: typeof fetch;
+  giteeEnv?: NodeJS.ProcessEnv;
+  giteeBaseUrl?: string;
+  giteeRetryDelayMs?: number;
+  giteeTimeoutMs?: number;
   locale?: ResolvedUiLocale;
+  getLocale?: () => ResolvedUiLocale;
 }
 
 /**
  * Builds the default registry.
- * G1 scope: only GitHubProvider is registered.
- * G2/G3 will register GiteeProvider here once credential storage & API client land.
+ * Registers GitHubProvider always, and GiteeProvider when a CredentialStore is supplied.
  */
 export function createDefaultCodeHostRegistry(
   options: DefaultCodeHostRegistryOptions = {}
@@ -98,7 +106,17 @@ export function createDefaultCodeHostRegistry(
       locale: options.locale,
     })
   );
-  // Reserved slot for G2/G3:
-  // registry.register(createGiteeProvider({ ... }));
+  if (options.credentialStore) {
+    const giteeProvider: GiteeProvider = createGiteeProvider({
+      credentialStore: options.credentialStore,
+      baseUrl: options.giteeBaseUrl,
+      fetchImpl: options.giteeFetchImpl,
+      env: options.giteeEnv,
+      retryDelayMs: options.giteeRetryDelayMs,
+      timeoutMs: options.giteeTimeoutMs,
+      getLocale: options.getLocale ?? (options.locale ? () => options.locale! : undefined),
+    });
+    registry.register(giteeProvider);
+  }
   return registry;
 }

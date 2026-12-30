@@ -436,6 +436,19 @@ CREATE TABLE IF NOT EXISTS github_pulls (
     revision TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS code_host_credentials (
+    provider           TEXT NOT NULL,
+    host               TEXT NOT NULL,
+    login              TEXT NOT NULL,
+    kind               TEXT NOT NULL,
+    ciphertext         TEXT NOT NULL,
+    refresh_ciphertext TEXT,
+    expires_at         TEXT,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    PRIMARY KEY (provider, host)
+);
+
 CREATE TABLE IF NOT EXISTS work_items (
     id                  TEXT PRIMARY KEY,
     channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
