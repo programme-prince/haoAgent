@@ -975,13 +975,26 @@ function isBotJson(botDir: string, fullPath: string): boolean {
   return (process.platform === "win32" ? name.toLowerCase() : name) === "bot.json";
 }
 
-function isGroupConfigRelPath(relPath: string): boolean {
+function normalizeGroupRootRelPath(relPath: string): string {
   // Mirror resolveSafeBotPath normalization (strip leading/trailing slashes and
   // Windows trailing dots/spaces) so `/group.json`, `\\GROUP.JSON`, etc. cannot
   // bypass managed read-only protection or custom-workspace isolation.
   const cleaned = relPath.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
-  const normalized = (process.platform === "win32" ? cleaned.replace(/[. ]+$/, "") : cleaned).toLowerCase();
+  return (process.platform === "win32" ? cleaned.replace(/[. ]+$/, "") : cleaned).toLowerCase();
+}
+
+function isGroupConfigRelPath(relPath: string): boolean {
+  const normalized = normalizeGroupRootRelPath(relPath);
   return normalized === "group.json" || normalized === "transcript.jsonl";
+}
+
+/**
+ * Files pinned in Group Settings -> "Group History & Config" (plus group scaffold
+ * README.md). They always live in the group-specific directory, never in a custom
+ * project workspace, so they are read from groupDir and served read-only.
+ */
+function isGroupScaffoldRelPath(relPath: string): boolean {
+  return normalizeGroupRootRelPath(relPath) === "readme.md" || isGroupConfigRelPath(relPath);
 }
 
 function saveBotJson(
@@ -4181,6 +4194,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           } else {
             const custom = channel.workspaceRoot &&
               path.resolve(channel.workspaceRoot) !== path.resolve(getGroupWorkspaceDir(id, dataDir));
+            // With a custom workspace, file-action operates on workspaceRoot (the
+            // project's own files); groupDir config files are never in this root.
+            // Under groupDir, group.json / transcript.jsonl stay app-managed.
             dir = custom ? channel.workspaceRoot : getGroupDir(id, dataDir);
             managed = custom ? [] : ["group.json", "transcript.jsonl"];
           }
@@ -4770,26 +4786,31 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const useCustomDir = !groupAttachment &&
             Boolean(channel.workspaceRoot) &&
             path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-          const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
-          // Group config files must never fall back into (or be served from
-          // behind) a custom project workspace view.
-          const isGroupConfigFile = isGroupConfigRelPath(relPath);
-          const candidatePrimary = resolveSafeBotPath(browseDir, relPath);
-          if (candidatePrimary && fs.existsSync(candidatePrimary)) {
-            fullPath = candidatePrimary;
-            containmentDir = browseDir;
-          } else if (useCustomDir && !isGroupConfigFile) {
-            // Delivered artifacts live under the group dir even when the group
-            // binds a custom project workspace, so fall back for those reads.
-            const candidateGroup = resolveSafeBotPath(groupDir, relPath);
-            if (candidateGroup && fs.existsSync(candidateGroup)) {
-              fullPath = candidateGroup;
-              containmentDir = groupDir;
+          // Group scaffold/config files always come from groupDir, never from a
+          // custom project workspace's same-named files.
+          if (!groupAttachment && isGroupScaffoldRelPath(relPath)) {
+            containmentDir = groupDir;
+            fullPath = resolveSafeBotPath(groupDir, relPath);
+          } else {
+            const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
+            const isGroupConfigFile = isGroupConfigRelPath(relPath);
+            const candidatePrimary = resolveSafeBotPath(browseDir, relPath);
+            if (candidatePrimary && fs.existsSync(candidatePrimary)) {
+              fullPath = candidatePrimary;
+              containmentDir = browseDir;
+            } else if (useCustomDir && !isGroupConfigFile) {
+              // Delivered artifacts live under the group dir even when the group
+              // binds a custom project workspace, so fall back for those reads.
+              const candidateGroup = resolveSafeBotPath(groupDir, relPath);
+              if (candidateGroup && fs.existsSync(candidateGroup)) {
+                fullPath = candidateGroup;
+                containmentDir = groupDir;
+              }
             }
-          }
-          if (!fullPath) {
-            fullPath = candidatePrimary;
-            containmentDir = browseDir;
+            if (!fullPath) {
+              fullPath = candidatePrimary;
+              containmentDir = browseDir;
+            }
           }
         } else {
           const botId = channel.memberBotIds[0];
@@ -4948,13 +4969,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (channel.type === "dm" && !workspaceFile) return sendError(res, req, 400, "server.workspaceRequired", undefined, resolveRequestLocale(req));
         const normRel = relPath.replace(/\\/g, "/");
         const isGroupConfigFile = isGroupConfigRelPath(relPath);
-        let browseDir = workspaceFile ? previewRoot(channel) : useCustomDir ? channel.workspaceRoot : groupDir;
+        const isScaffoldFile =
+          channel.type === "group" && !workspaceFile && !groupAttachment && isGroupScaffoldRelPath(relPath);
+        let browseDir = isScaffoldFile || workspaceFile
+          ? isScaffoldFile ? groupDir : previewRoot(channel)
+          : useCustomDir ? channel.workspaceRoot : groupDir;
         let fullPath = resolveSafeBotPath(browseDir, relPath);
         let fellBackToGroupDir = false;
         if (
           !workspaceFile &&
           channel.type === "group" &&
           useCustomDir &&
+          !isScaffoldFile &&
           !isGroupConfigFile &&
           (!fullPath || !fs.existsSync(fullPath))
         ) {
@@ -4971,10 +4997,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const format = documentFormat(fullPath);
         if (format && req.method === "PUT") return sendError(res, req, 403, "server.documentPreviewOnly", undefined, resolveRequestLocale(req));
 
-        const isManagedReadonly =
-          !workspaceFile &&
-          (!useCustomDir || fellBackToGroupDir) &&
-          isGroupConfigFile;
+        // group.json / transcript.jsonl are rewritten by the engine; scaffold
+        // README.md also belongs to the app-maintained group metadata and is
+        // served read-only from groupDir so project READMEs are never shadowed.
+        const isManagedReadonly = !workspaceFile && (
+          isScaffoldFile ||
+          (isGroupConfigFile && (!useCustomDir || groupAttachment))
+        );
         // Files reached via the group-dir fallback are read-only: saving must
         // never silently create a ghost file inside the user's project workspace
         // or rewrite a historical delivery snapshot.
@@ -6252,15 +6281,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             : useCustomDir ? channel.workspaceRoot : groupDir;
         if (scope !== "workspace" && channel.type === "group" && useCustomDir) {
           const decodedRel = decodeRelPathSegments(chPreviewMatch[3]);
-          const isGroupConfigFile = isGroupConfigRelPath(decodedRel ?? "");
-          const primaryCandidate = decodedRel ? resolveSafeBotPath(baseDir, decodedRel) : null;
-          if (!primaryCandidate || !fs.existsSync(primaryCandidate)) {
-            if (!isGroupConfigFile) {
-              // Delivered artifacts live under the group dir even when the
-              // group binds a custom project workspace, so fall back for reads.
-              const groupCandidate = decodedRel ? resolveSafeBotPath(groupDir, decodedRel) : null;
-              if (groupCandidate && fs.existsSync(groupCandidate)) {
-                baseDir = groupDir;
+          const isScaffoldFile = Boolean(decodedRel) && isGroupScaffoldRelPath(decodedRel!);
+          if (isScaffoldFile) {
+            baseDir = groupDir;
+          } else {
+            const isGroupConfigFile = Boolean(decodedRel) && isGroupConfigRelPath(decodedRel!);
+            const primaryCandidate = decodedRel ? resolveSafeBotPath(baseDir, decodedRel) : null;
+            if (!primaryCandidate || !fs.existsSync(primaryCandidate)) {
+              if (!isGroupConfigFile) {
+                // Delivered artifacts live under the group dir even when the
+                // group binds a custom project workspace, so fall back for reads.
+                const groupCandidate = decodedRel ? resolveSafeBotPath(groupDir, decodedRel) : null;
+                if (groupCandidate && fs.existsSync(groupCandidate)) {
+                  baseDir = groupDir;
+                }
               }
             }
           }

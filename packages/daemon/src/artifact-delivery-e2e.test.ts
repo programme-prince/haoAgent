@@ -246,13 +246,18 @@ describe("send_artifact workspace delivery E2E", () => {
     expect(fs.readFileSync(path.join(getGroupWorkspaceDir(group.id, tmpDir), "artifacts", "snapshot.html"), "utf-8"))
       .toBe("<html><body>Group Snapshot</body></html>");
 
-    // Leading-slash / mixed-case variants of group.json / transcript.jsonl must
-    // never leak from the group dir behind a custom workspace view.
+    // Leading-slash / mixed-case variants of group.json / transcript.jsonl resolve
+    // to the group dir (never a custom workspace's same-named file), read-only.
+    fs.writeFileSync(path.join(groupProject, "group.json"), "project decoy");
     for (const badRel of ["/group.json", "\\GROUP.JSON", "/transcript.jsonl"]) {
       const fRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(badRel)}`);
-      expect(fRes.status).toBe(404);
+      expect(fRes.status).toBe(200);
+      const fJson = (await fRes.json()) as { readonly: boolean; content: string };
+      expect(fJson.readonly).toBe(true);
+      expect(fJson.content).not.toBe("project decoy");
       const rRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=${encodeURIComponent(badRel)}`);
-      expect(rRes.status).toBe(404);
+      expect(rRes.status).toBe(200);
+      expect(await rRes.text()).not.toBe("project decoy");
     }
 
     // In a default group (no custom workspace), leading-slash variants must
