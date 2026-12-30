@@ -1143,7 +1143,7 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     "haoagent:browser-headless-op",
     async (
       event,
-      payload: { channelId?: string; partition?: string; op?: BrowserAgentOpPayload } | undefined
+      payload: { channelId?: string; spaceId?: string; partition?: string; op?: BrowserAgentOpPayload } | undefined
     ) => {
       verifySender(event);
       if (!payload?.channelId || !payload?.op) {
@@ -1152,6 +1152,7 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       const safePartition = sanitizeWebviewPartition(payload.partition);
       return executeHeadlessBrowserOp({
         channelId: payload.channelId,
+        spaceId: typeof payload.spaceId === "string" ? payload.spaceId : undefined,
         partition: safePartition,
         op: payload.op,
       });

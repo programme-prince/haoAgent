@@ -202,6 +202,14 @@ import { ProjectRuns } from "./project-runs.js";
 import { TerminalAuthStore } from "./terminal-auth-store.js";
 import { BrowserControlStore } from "./browser-control-store.js";
 import { buildDefaultBrowserPromptHint, evaluateDaemonBrowserOp } from "./browser-op-guard.js";
+import { extractBrowserWorkflowCandidate } from "./browser-workflow-candidate.js";
+import {
+  BROWSER_BATCH_TIMEOUT_MS,
+  DEFAULT_BROWSER_SECURITY_GUARD,
+  type BrowserBatchResult,
+  type BrowserBatchStep,
+  type BrowserBatchStepTrace,
+} from "@haoagent/shared";
 import { syncBotSkills } from "./skills-sync.js";
 import {
   applyRevisionPatches,
@@ -1021,6 +1029,10 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   private readonly activeRearviewRunIds = new Map<string, string>();
+  private readonly recentBrowserSteps = new Map<
+    string,
+    { origin: string; steps: BrowserBatchStep[]; traces: BrowserBatchStepTrace[]; updatedAt: number }
+  >();
   private almaExtensions: {
     boardEngine?: { onChannelTurnFinished: (channelId: string, lastReply: string) => void };
     referenceService?: {
@@ -1040,6 +1052,14 @@ export class CollabEngine implements HubBackendBridge {
         reply: string;
         toolCallsInTurn: number;
       }) => Promise<unknown>;
+      recordCandidate?: (input: {
+        channelId: string;
+        botId?: string;
+        name: string;
+        description: string;
+        markdown: string;
+        toolCallCount: number;
+      }) => unknown;
     };
     rearviewLedger?: {
       startRun: (localChannelId?: string) => string;
@@ -11016,13 +11036,46 @@ export class CollabEngine implements HubBackendBridge {
       channel?.workspaceRoot,
       this.dataDir ? path.join(this.dataDir, "browser-downloads", ctx.channelId) : undefined,
     ].filter((r): r is string => Boolean(r));
+    const spaceId = params.payload.spaceId?.trim() || undefined;
     const tab = params.tabId
       ? this.browserControlStore.getTab(params.tabId)
-      : this.browserControlStore.listTabs(ctx.channelId)[0];
+      : this.browserControlStore.resolveDefaultTab(ctx.channelId, spaceId, ctx.botId);
+
+    // P1-3: Finish a Task Space (closes only agent-opened tabs in that Space; never closes user tabs)
+    if (params.payload.action === "finish_space") {
+      const targetSpace = spaceId || ctx.botId;
+      const plan = this.browserControlStore.planFinishSpace(
+        ctx.channelId,
+        targetSpace,
+        params.payload.keepTabIds
+      );
+      const closedTabIds: string[] = [];
+      for (const closeTabId of plan.closeTabIds) {
+        const closeRes = await this.browserControlStore.dispatchOperation({
+          channelId: ctx.channelId,
+          botId: ctx.botId,
+          traceId: ctx.traceId,
+          tabId: closeTabId,
+          spaceId: targetSpace,
+          payload: { action: "close_tab", spaceId: targetSpace },
+        });
+        if (closeRes.ok) closedTabIds.push(closeTabId);
+      }
+      return {
+        ok: true,
+        data: {
+          spaceId: targetSpace,
+          closedTabIds,
+          keptTabIds: plan.keptTabIds,
+          protectedUserTabIds: plan.protectedUserTabIds,
+          note: "Task Space isolates tabs only and shares cookies within the same profile; switch profile for account isolation.",
+        },
+      };
+    }
 
     // Module C: Human takeover request — suspend until user clicks "Done, resume AI"
     if (params.payload.action === "request_takeover") {
-      const targetTab = tab ?? this.browserControlStore.listTabs(ctx.channelId)[0];
+      const targetTab = tab ?? this.browserControlStore.resolveDefaultTab(ctx.channelId, spaceId, ctx.botId);
       const tabId = params.tabId || targetTab?.tabId;
       const kind = params.payload.takeoverKind ?? "manual_confirm";
       const reason = (params.payload.takeoverReason || "").trim() || "需要您在内置浏览器中完成操作后交还控制权";
@@ -11155,18 +11208,153 @@ export class CollabEngine implements HubBackendBridge {
       }
     }
 
-    const res = await this.browserControlStore.dispatchOperation({
-      channelId: ctx.channelId,
-      botId: ctx.botId,
-      traceId: ctx.traceId,
-      tabId: params.tabId,
-      payload: {
-        ...params.payload,
+    const isBatch = params.payload.action === "batch";
+    const guardCfg = browserPrefs?.securityGuard;
+    const res = await this.browserControlStore.dispatchOperation(
+      {
         channelId: ctx.channelId,
-        workspaceRoots,
-        ...(approvedByUser ? { approvedByUser: true } : {}),
+        botId: ctx.botId,
+        traceId: ctx.traceId,
+        tabId: params.tabId,
+        spaceId,
+        payload: {
+          ...params.payload,
+          ...(spaceId ? { spaceId } : {}),
+          channelId: ctx.channelId,
+          workspaceRoots,
+          ...(approvedByUser ? { approvedByUser: true } : {}),
+          ...(isBatch
+            ? {
+                sensitiveDomains:
+                  guardCfg?.sensitiveDomains ?? DEFAULT_BROWSER_SECURITY_GUARD.sensitiveDomains,
+                requireApprovalForEval: Boolean(guardCfg?.requireApprovalForEval),
+              }
+            : {}),
+        },
       },
-    });
+      isBatch ? BROWSER_BATCH_TIMEOUT_MS + 5_000 : undefined
+    );
+
+    // P2-5: Record redacted reusable workflow candidates into skill-candidates (pending user review).
+    const workflowKey = `${ctx.channelId}::${spaceId || ctx.botId}`;
+    if (isBatch) {
+      const batchData = (res.data && typeof res.data === "object" ? res.data : undefined) as
+        | Partial<BrowserBatchResult>
+        | undefined;
+      if (
+        res.ok &&
+        batchData &&
+        !batchData.stoppedEarly &&
+        !batchData.dialog &&
+        !batchData.takeoverSignal &&
+        !(batchData.securityBlocks && batchData.securityBlocks.length > 0) &&
+        Array.isArray(params.payload.steps) &&
+        Array.isArray(batchData.steps)
+      ) {
+        try {
+          const finalUrl = batchData.url || res.effects?.url || tab?.url || "";
+          const origin = finalUrl ? new URL(finalUrl).origin : "";
+          const candidate = extractBrowserWorkflowCandidate({
+            origin,
+            finalUrl,
+            finalTitle: batchData.title || res.effects?.title,
+            steps: params.payload.steps,
+            traces: batchData.steps,
+          });
+          if (candidate) {
+            this.almaExtensions.afterTurnPipeline?.recordCandidate?.({
+              channelId: ctx.channelId,
+              botId: ctx.botId,
+              name: candidate.name,
+              description: candidate.description,
+              markdown: candidate.markdown,
+              toolCallCount: candidate.toolCallCount,
+            });
+          }
+        } catch {
+          // Non-fatal candidate extraction failure
+        }
+      }
+      this.recentBrowserSteps.delete(workflowKey);
+    } else if (
+      params.payload.action === "navigate" ||
+      params.payload.action === "click" ||
+      params.payload.action === "type" ||
+      params.payload.action === "select" ||
+      params.payload.action === "scroll" ||
+      params.payload.action === "eval"
+    ) {
+      const hasIssue =
+        !res.ok ||
+        Boolean(res.effects?.dialog) ||
+        Boolean(res.effects?.takeoverSignal) ||
+        Boolean(res.effects?.securityBlocks?.length);
+      if (hasIssue) {
+        this.recentBrowserSteps.delete(workflowKey);
+      } else {
+        const currentUrl = res.effects?.url || (typeof (res.data as { url?: unknown } | undefined)?.url === "string" ? String((res.data as { url?: string }).url) : "") || tab?.url || "";
+        let origin = "";
+        try {
+          const parsed = new URL(currentUrl);
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") origin = parsed.origin;
+        } catch {
+          origin = "";
+        }
+        if (origin) {
+          const prev = this.recentBrowserSteps.get(workflowKey);
+          const buf =
+            prev && prev.origin === origin && Date.now() - prev.updatedAt < 10 * 60_000
+              ? prev
+              : { origin, steps: [], traces: [], updatedAt: Date.now() };
+          const step: BrowserBatchStep = {
+            op: params.payload.action,
+            navAction: params.payload.navAction,
+            url: params.payload.url,
+            target: params.payload.target,
+            clickAction: params.payload.clickAction,
+            text: params.payload.text,
+            clear: params.payload.clear,
+            pressKey: params.payload.pressKey,
+            value: params.payload.value,
+            checked: params.payload.checked,
+            direction: params.payload.direction,
+            amount: params.payload.amount,
+            expression: params.payload.expression,
+          };
+          buf.steps.push(step);
+          buf.traces.push({ index: buf.traces.length, op: step.op, ok: true, durationMs: 0 });
+          buf.updatedAt = Date.now();
+          if (buf.steps.length > 12) {
+            buf.steps.shift();
+            buf.traces.shift();
+          }
+          this.recentBrowserSteps.set(workflowKey, buf);
+          if (buf.steps.length >= 3) {
+            try {
+              const candidate = extractBrowserWorkflowCandidate({
+                origin,
+                finalUrl: currentUrl,
+                finalTitle: res.effects?.title,
+                steps: buf.steps,
+                traces: buf.traces,
+              });
+              if (candidate) {
+                this.almaExtensions.afterTurnPipeline?.recordCandidate?.({
+                  channelId: ctx.channelId,
+                  botId: ctx.botId,
+                  name: candidate.name,
+                  description: candidate.description,
+                  markdown: candidate.markdown,
+                  toolCallCount: candidate.toolCallCount,
+                });
+              }
+            } catch {
+              // Non-fatal candidate extraction failure
+            }
+          }
+        }
+      }
+    }
     return { ...res } as Record<string, unknown>;
   }
 

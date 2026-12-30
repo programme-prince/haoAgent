@@ -137,4 +137,61 @@ describe("browser-op-guard", () => {
       }).action
     ).toBe("allow");
   });
+
+  it("validates browser_batch step limit, file:// blocking, invalid ops, and simulated-URL eval approval", () => {
+    const tooMany = Array.from({ length: 21 }, () => ({ op: "wait" as const, ms: 5 }));
+    expect(
+      evaluateDaemonBrowserOp({
+        payload: { action: "batch", steps: tooMany },
+        workspaceRoots: [],
+      })
+    ).toMatchObject({ action: "block", rule: "batch_step_limit" });
+
+    expect(
+      evaluateDaemonBrowserOp({
+        payload: {
+          action: "batch",
+          steps: [
+            { op: "navigate", url: "https://example.com" },
+            { op: "navigate", url: "file:///etc/passwd" },
+          ],
+        },
+        workspaceRoots: [],
+      })
+    ).toMatchObject({ action: "block", rule: "file_protocol" });
+
+    expect(
+      evaluateDaemonBrowserOp({
+        payload: {
+          action: "batch",
+          steps: [{ op: "batch" as unknown as "wait" }],
+        },
+        workspaceRoots: [],
+      })
+    ).toMatchObject({ action: "block", rule: "invalid_batch_op" });
+
+    // Navigating to a sensitive domain then calling eval triggers aggregated approval
+    const evalApproval = evaluateDaemonBrowserOp({
+      payload: {
+        action: "batch",
+        steps: [
+          { op: "navigate", url: "https://stripe.com/dashboard" },
+          { op: "eval", expression: "document.title" },
+        ],
+      },
+      currentUrl: "https://example.com",
+      workspaceRoots: [],
+      prefs: {
+        securityGuard: {
+          networkPolicy: "balanced",
+          requireApprovalForEval: false,
+          uploadWorkspaceGuard: true,
+          blockedDomains: [],
+          sensitiveDomains: ["stripe.com"],
+        },
+      },
+    });
+    expect(evalApproval.action).toBe("approve");
+    expect(evalApproval.rule).toBe("sensitive_domain_eval");
+  });
 });

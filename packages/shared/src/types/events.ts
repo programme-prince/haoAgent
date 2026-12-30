@@ -302,6 +302,7 @@ export type WsServerEvent =
   | { type: "terminal.op_requested"; op: TerminalBotOperationRequest }
   | { type: "terminal.control_updated"; terminalId: string; controlOwner: TerminalControlOwner; updatedBy: string }
   | { type: "browser.op_requested"; op: BrowserAgentOpRequest }
+  | { type: "browser.op_fallback_requested"; op: BrowserAgentOpRequest }
   | { type: "browser.tabs_updated"; channelId: string; tabs: BrowserTabDescriptor[] }
   | { type: "browser.control_updated"; tabId: string; controlOwner: BrowserControlOwner; updatedBy: string }
   | { type: "browser.cursor_event"; cursor: BrowserCursorEvent }

@@ -4,8 +4,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { WebContents } from "electron";
-import type { BrowserAgentOpPayload, BrowserAgentOpResult, BrowserEffects } from "@haoagent/shared";
-import { BrowserDialogOpenedError, getOrCreateCdpSession, type CdpGuestSession } from "./cdp-session.js";
+import {
+  BROWSER_BATCH_MAX_STEPS,
+  BROWSER_BATCH_TIMEOUT_MS,
+  type BrowserAgentOpPayload,
+  type BrowserAgentOpResult,
+  type BrowserBatchOp,
+  type BrowserBatchResult,
+  type BrowserBatchStepTrace,
+  type BrowserEffects,
+  type BrowserSnapshotScope,
+} from "@haoagent/shared";
+import {
+  BrowserDialogOpenedError,
+  BrowserStaleRefError,
+  getOrCreateCdpSession,
+  type CdpGuestSession,
+} from "./cdp-session.js";
 import {
   cancelDownload,
   getRecentDownloadsForGuest,
@@ -17,9 +32,12 @@ import { getManagedProxyPartition } from "./proxy-manager.js";
 import { checkHostDnsRebinding, evaluateUrlSecurity, listSecurityBlockEvents } from "./security-guard.js";
 import {
   DOM_CLICKABLE_FALLBACK_SCRIPT,
+  MAX_IFRAME_COUNT,
+  MAX_IFRAME_DEPTH,
   buildAxSnapshot,
   detectAuthNotice,
   detectTakeoverSignal,
+  type FrameSnapshotInput,
   type RawAxNode,
 } from "./snapshot-engine.js";
 
@@ -80,43 +98,234 @@ async function waitForLoadComplete(guest: WebContents, timeoutMs = 10_000): Prom
   });
 }
 
+interface CdpFrameTreeNode {
+  frame: {
+    id: string;
+    parentId?: string;
+    url?: string;
+    name?: string;
+  };
+  childFrames?: CdpFrameTreeNode[];
+}
+
+function matchesSensitiveDomainList(urlStr: string, patterns: string[] | undefined): string | null {
+  if (!urlStr || !patterns?.length) return null;
+  let hostname = "";
+  let hostAndPath = "";
+  try {
+    const parsed = new URL(urlStr);
+    hostname = parsed.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "");
+    hostAndPath = `${hostname}${parsed.pathname.toLowerCase()}`;
+  } catch {
+    return null;
+  }
+  for (const raw of patterns) {
+    const pattern = raw.trim().toLowerCase();
+    if (!pattern) continue;
+    if (pattern.startsWith("*.")) {
+      const suffix = pattern.slice(2);
+      if (suffix && (hostname === suffix || hostname.endsWith(`.${suffix}`))) return raw;
+    } else if (pattern.includes("/")) {
+      if (hostAndPath === pattern || hostAndPath.startsWith(`${pattern}/`)) return raw;
+    } else if (hostname === pattern || hostname.endsWith(`.${pattern}`)) {
+      return raw;
+    }
+  }
+  return null;
+}
+
+async function computeFrameViewportOffset(
+  session: CdpGuestSession,
+  frameId: string | undefined,
+  mainFrameId?: string,
+  parentByFrameId?: Map<string, string>
+): Promise<{ ox: number; oy: number }> {
+  if (!frameId || frameId === mainFrameId) return { ox: 0, oy: 0 };
+  let ox = 0;
+  let oy = 0;
+  let current: string | undefined = frameId;
+  for (let depth = 0; depth < MAX_IFRAME_DEPTH && current && current !== mainFrameId; depth += 1) {
+    const owner = await session
+      .send<{ backendNodeId?: number }>("DOM.getFrameOwner", { frameId: current })
+      .catch(() => ({ backendNodeId: undefined }));
+    if (owner.backendNodeId) {
+      const box = await session
+        .send<{ model?: { content?: number[]; border?: number[] } }>("DOM.getBoxModel", {
+          backendNodeId: owner.backendNodeId,
+        })
+        .catch(() => ({ model: undefined }));
+      const pts = box.model?.content ?? box.model?.border;
+      if (pts && pts.length >= 8) {
+        ox += Math.min(pts[0], pts[2], pts[4], pts[6]);
+        oy += Math.min(pts[1], pts[3], pts[5], pts[7]);
+      }
+    }
+    current = parentByFrameId?.get(current);
+  }
+  return { ox, oy };
+}
+
+async function collectFrameMetadata(session: CdpGuestSession): Promise<{
+  mainFrameId?: string;
+  parentByFrameId: Map<string, string>;
+  childFrames: FrameSnapshotInput[];
+}> {
+  const parentByFrameId = new Map<string, string>();
+  const childFrames: FrameSnapshotInput[] = [];
+  const res = await session
+    .send<{ frameTree?: CdpFrameTreeNode }>("Page.getFrameTree")
+    .catch(() => ({ frameTree: undefined }));
+  const rootTree = res.frameTree;
+  const mainFrameId = rootTree?.frame?.id;
+
+  const attachedByFrameId = new Map<string, string>();
+  const attachedSessions = session.getChildSessions();
+  for (const child of attachedSessions) {
+    if (child.frameId) attachedByFrameId.set(child.frameId, child.sessionId);
+  }
+
+  if (rootTree) {
+    const queue: Array<{ node: CdpFrameTreeNode; depth: number }> = [];
+    for (const child of rootTree.childFrames ?? []) {
+      queue.push({ node: child, depth: 1 });
+    }
+    while (queue.length > 0 && childFrames.length < MAX_IFRAME_COUNT) {
+      const item = queue.shift()!;
+      if (item.depth > MAX_IFRAME_DEPTH) continue;
+      const f = item.node.frame;
+      if (f.parentId) parentByFrameId.set(f.id, f.parentId);
+
+      const owner = await session
+        .send<{ backendNodeId?: number }>("DOM.getFrameOwner", { frameId: f.id })
+        .catch(() => ({ backendNodeId: undefined }));
+
+      const oopifSessionId = attachedByFrameId.get(f.id);
+      let nodes: RawAxNode[] = [];
+      let unattached = false;
+      if (oopifSessionId) {
+        const axRes = await session
+          .send<{ nodes?: RawAxNode[] }>("Accessibility.getFullAXTree", undefined, undefined, oopifSessionId)
+          .catch(() => null);
+        if (axRes?.nodes) nodes = axRes.nodes;
+        else unattached = true;
+      } else {
+        const axRes = await session
+          .send<{ nodes?: RawAxNode[] }>("Accessibility.getFullAXTree", { frameId: f.id })
+          .catch(() => null);
+        if (axRes?.nodes && axRes.nodes.length > 0) nodes = axRes.nodes;
+        else {
+          // Cross-origin frame without an attached OOPIF session — record honest boundary.
+          unattached = true;
+        }
+      }
+
+      childFrames.push({
+        frameId: f.id,
+        url: f.url || "",
+        name: f.name,
+        depth: item.depth,
+        cdpSessionId: oopifSessionId,
+        parentOwnerBackendDOMNodeId: owner.backendNodeId,
+        unattached,
+        nodes,
+      });
+
+      for (const grand of item.node.childFrames ?? []) {
+        queue.push({ node: grand, depth: item.depth + 1 });
+      }
+    }
+  }
+
+  // Also include any attached OOPIF target not present in Page.getFrameTree
+  for (const child of attachedSessions) {
+    if (childFrames.length >= MAX_IFRAME_COUNT) break;
+    const key = child.frameId || child.targetId;
+    if (childFrames.some((f) => f.frameId === key || f.cdpSessionId === child.sessionId)) continue;
+    const axRes = await session
+      .send<{ nodes?: RawAxNode[] }>("Accessibility.getFullAXTree", undefined, undefined, child.sessionId)
+      .catch(() => null);
+    childFrames.push({
+      frameId: key,
+      url: child.url || "",
+      depth: 1,
+      cdpSessionId: child.sessionId,
+      unattached: !axRes?.nodes,
+      nodes: axRes?.nodes ?? [],
+    });
+  }
+
+  return { mainFrameId, parentByFrameId, childFrames };
+}
+
 async function resolveNodeCenter(
   session: CdpGuestSession,
   target: string
-): Promise<{ x: number; y: number; backendDOMNodeId?: number; objectId?: string; label?: string }> {
+): Promise<{
+  x: number;
+  y: number;
+  backendDOMNodeId?: number;
+  objectId?: string;
+  label?: string;
+  frameId?: string;
+  cdpSessionId?: string;
+}> {
   const trimmed = target.trim();
   if (!trimmed) throw new Error(dtCurrent("browser.targetRequired"));
 
   let backendDOMNodeId: number | undefined;
   let objectId: string | undefined;
   let label: string | undefined;
+  let frameId: string | undefined;
+  let cdpSessionId: string | undefined;
 
   if (trimmed.startsWith("@e")) {
-    const ref = session.getRefs().get(trimmed);
+    const resolvedRef = session.resolveRef(trimmed);
+    if (resolvedRef.stale) {
+      throw new BrowserStaleRefError(trimmed);
+    }
+    const ref = resolvedRef.ref;
     if (!ref) {
       throw new Error(dtCurrent("browser.refNotFound", { ref: trimmed }));
     }
     label = ref.name || ref.role;
+    frameId = ref.frameId;
+    cdpSessionId = ref.cdpSessionId;
     if (ref.backendDOMNodeId) {
       backendDOMNodeId = ref.backendDOMNodeId;
-      const resolved = await session.send<{ object?: { objectId?: string } }>("DOM.resolveNode", {
-        backendNodeId: ref.backendDOMNodeId,
-      });
+      const resolved = await session.send<{ object?: { objectId?: string } }>(
+        "DOM.resolveNode",
+        { backendNodeId: ref.backendDOMNodeId },
+        undefined,
+        cdpSessionId
+      );
       objectId = resolved.object?.objectId;
     } else if (ref.selector) {
-      const doc = await session.send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 1 });
-      const found = await session.send<{ nodeId: number }>("DOM.querySelector", {
-        nodeId: doc.root.nodeId,
-        selector: ref.selector,
-      });
+      const doc = await session.send<{ root: { nodeId: number } }>(
+        "DOM.getDocument",
+        { depth: 1 },
+        undefined,
+        cdpSessionId
+      );
+      const found = await session.send<{ nodeId: number }>(
+        "DOM.querySelector",
+        { nodeId: doc.root.nodeId, selector: ref.selector },
+        undefined,
+        cdpSessionId
+      );
       if (!found.nodeId) throw new Error(dtCurrent("browser.elementNotFound", { ref: trimmed, selector: ref.selector }));
-      const described = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", {
-        nodeId: found.nodeId,
-      });
+      const described = await session.send<{ node: { backendNodeId: number } }>(
+        "DOM.describeNode",
+        { nodeId: found.nodeId },
+        undefined,
+        cdpSessionId
+      );
       backendDOMNodeId = described.node.backendNodeId;
-      const resolved = await session.send<{ object?: { objectId?: string } }>("DOM.resolveNode", {
-        backendNodeId: backendDOMNodeId,
-      });
+      const resolved = await session.send<{ object?: { objectId?: string } }>(
+        "DOM.resolveNode",
+        { backendNodeId: backendDOMNodeId },
+        undefined,
+        cdpSessionId
+      );
       objectId = resolved.object?.objectId;
     } else {
       throw new Error(dtCurrent("browser.refMissingNode", { ref: trimmed }));
@@ -142,34 +351,95 @@ async function resolveNodeCenter(
   }
 
   if (backendDOMNodeId) {
-    await session.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: backendDOMNodeId }).catch(() => {});
+    await session
+      .send("DOM.scrollIntoViewIfNeeded", { backendNodeId: backendDOMNodeId }, undefined, cdpSessionId)
+      .catch(() => {});
+  }
+
+  let ox = 0;
+  let oy = 0;
+  if (frameId) {
+    const treeRes = await session
+      .send<{ frameTree?: CdpFrameTreeNode }>("Page.getFrameTree")
+      .catch(() => ({ frameTree: undefined }));
+    const mainFrameId = treeRes.frameTree?.frame?.id;
+    if (mainFrameId && frameId !== mainFrameId) {
+      const parentByFrameId = new Map<string, string>();
+      const walk = (node: CdpFrameTreeNode) => {
+        for (const child of node.childFrames ?? []) {
+          parentByFrameId.set(child.frame.id, node.frame.id);
+          walk(child);
+        }
+      };
+      if (treeRes.frameTree) walk(treeRes.frameTree);
+      const off = await computeFrameViewportOffset(session, frameId, mainFrameId, parentByFrameId);
+      ox = off.ox;
+      oy = off.oy;
+    }
   }
 
   const quadsRes = await session
-    .send<{ quads?: number[][] }>("DOM.getContentQuads", { backendNodeId: backendDOMNodeId })
+    .send<{ quads?: number[][] }>("DOM.getContentQuads", { backendNodeId: backendDOMNodeId }, undefined, cdpSessionId)
     .catch(() => ({ quads: undefined }));
 
   const quad = quadsRes.quads?.[0];
   if (quad && quad.length >= 8) {
-    const x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4;
-    const y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
-    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label };
+    const x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4 + ox;
+    const y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4 + oy;
+    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label, frameId, cdpSessionId };
   }
 
   const boxRes = await session
-    .send<{ model?: { content?: number[]; border?: number[] } }>("DOM.getBoxModel", {
-      backendNodeId: backendDOMNodeId,
-    })
+    .send<{ model?: { content?: number[]; border?: number[] } }>(
+      "DOM.getBoxModel",
+      { backendNodeId: backendDOMNodeId },
+      undefined,
+      cdpSessionId
+    )
     .catch(() => ({ model: undefined }));
 
   const box = boxRes.model?.border ?? boxRes.model?.content;
   if (box && box.length >= 8) {
-    const x = (box[0] + box[2] + box[4] + box[6]) / 4;
-    const y = (box[1] + box[3] + box[5] + box[7]) / 4;
-    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label };
+    const x = (box[0] + box[2] + box[4] + box[6]) / 4 + ox;
+    const y = (box[1] + box[3] + box[5] + box[7]) / 4 + oy;
+    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label, frameId, cdpSessionId };
   }
 
   throw new Error(dtCurrent("browser.boundsUnavailable", { target: trimmed }));
+}
+
+async function computeViewportVisibleKeys(
+  session: CdpGuestSession,
+  nodes: RawAxNode[],
+  mainFrameId?: string
+): Promise<Set<string> | undefined> {
+  const vpRes = await session
+    .send<{ result?: { value?: { w: number; h: number } } }>("Runtime.evaluate", {
+      expression: "({ w: window.innerWidth || 0, h: window.innerHeight || 0 })",
+      returnByValue: true,
+    })
+    .catch(() => null);
+  const vw = vpRes?.result?.value?.w ?? 0;
+  const vh = vpRes?.result?.value?.h ?? 0;
+  if (vw <= 0 || vh <= 0) return undefined;
+
+  const visible = new Set<string>();
+  for (const n of nodes) {
+    if (typeof n.backendDOMNodeId !== "number" || n.ignored) continue;
+    const quads = await session
+      .send<{ quads?: number[][] }>("DOM.getContentQuads", { backendNodeId: n.backendDOMNodeId })
+      .catch(() => ({ quads: undefined }));
+    const q = quads.quads?.[0];
+    if (!q || q.length < 8) continue;
+    const minX = Math.min(q[0], q[2], q[4], q[6]);
+    const maxX = Math.max(q[0], q[2], q[4], q[6]);
+    const minY = Math.min(q[1], q[3], q[5], q[7]);
+    const maxY = Math.max(q[1], q[3], q[5], q[7]);
+    if (maxX > 0 && minX < vw && maxY > 0 && minY < vh) {
+      visible.add(`:${n.frameId ?? mainFrameId ?? "main"}:${n.backendDOMNodeId}`);
+    }
+  }
+  return visible;
 }
 
 async function captureSnapshot(
@@ -180,26 +450,47 @@ async function captureSnapshot(
     maxChars?: number;
     delta?: boolean;
     selector?: string;
+    scope?: BrowserSnapshotScope;
+    root?: string;
   }
 ) {
+  const scope: BrowserSnapshotScope = opts.scope ?? "full_page";
   let rootBackendDOMNodeId: number | undefined;
-  const trimmedSelector = opts.selector?.trim();
-  if (trimmedSelector) {
-    const doc = await session.send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 1 });
-    const found = await session.send<{ nodeId: number }>("DOM.querySelector", {
-      nodeId: doc.root.nodeId,
-      selector: trimmedSelector,
-    });
-    if (!found.nodeId) {
-      throw new Error(dtCurrent("browser.selectorNotFound", { selector: trimmedSelector }));
+  let rootFrameId: string | undefined;
+
+  const rootTarget = (scope === "subtree" ? opts.root : undefined)?.trim() || opts.selector?.trim();
+  if (rootTarget) {
+    if (rootTarget.startsWith("@e")) {
+      const resolvedRef = session.resolveRef(rootTarget);
+      if (resolvedRef.stale) throw new BrowserStaleRefError(rootTarget);
+      if (!resolvedRef.ref?.backendDOMNodeId) {
+        throw new Error(dtCurrent("browser.refNotFound", { ref: rootTarget }));
+      }
+      rootBackendDOMNodeId = resolvedRef.ref.backendDOMNodeId;
+      rootFrameId = resolvedRef.ref.frameId;
+    } else {
+      const doc = await session.send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 1 });
+      const found = await session.send<{ nodeId: number }>("DOM.querySelector", {
+        nodeId: doc.root.nodeId,
+        selector: rootTarget,
+      });
+      if (!found.nodeId) {
+        throw new Error(dtCurrent("browser.selectorNotFound", { selector: rootTarget }));
+      }
+      const described = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", {
+        nodeId: found.nodeId,
+      });
+      rootBackendDOMNodeId = described.node.backendNodeId;
     }
-    const described = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", {
-      nodeId: found.nodeId,
-    });
-    rootBackendDOMNodeId = described.node.backendNodeId;
   }
 
   const res = await session.send<{ nodes: RawAxNode[] }>("Accessibility.getFullAXTree");
+  const { mainFrameId, childFrames } = await collectFrameMetadata(session);
+  const visibleNodeKeys =
+    scope === "viewport"
+      ? await computeViewportVisibleKeys(session, res.nodes ?? [], mainFrameId)
+      : undefined;
+
   const prevText = session.getLastSnapshotText();
   const built = buildAxSnapshot(res.nodes ?? [], {
     interactiveOnly: opts.interactiveOnly,
@@ -208,10 +499,16 @@ async function captureSnapshot(
     previousText: prevText,
     delta: opts.delta,
     rootBackendDOMNodeId,
+    rootFrameId,
+    scope,
+    visibleNodeKeys,
+    refRegistry: session.getRefRegistry(),
+    childFrames,
+    mainFrameId,
   });
 
   let finalText = built.text;
-  if (!opts.delta && !trimmedSelector && built.text !== "unchanged") {
+  if (!opts.delta && !rootTarget && scope === "full_page" && built.text !== "unchanged") {
     const fallbackRes = await session
       .send<{ result?: { value?: Array<{ selector: string; text: string }> } }>("Runtime.evaluate", {
         expression: DOM_CLICKABLE_FALLBACK_SCRIPT,
@@ -220,12 +517,11 @@ async function captureSnapshot(
       .catch(() => ({ result: { value: undefined } }));
     const extras = fallbackRes.result?.value;
     if (Array.isArray(extras) && extras.length > 0 && !built.truncated) {
-      let extraCounter = built.refCount;
+      const refRegistry = session.getRefRegistry();
       const extraLines: string[] = [];
       for (const item of extras.slice(0, 15)) {
-        extraCounter += 1;
-        const refKey = `@e${extraCounter}`;
-        built.refs.set(refKey, { role: "clickable", name: item.text, selector: item.selector });
+        const refKey = refRegistry.allocate({ role: "clickable", name: item.text, selector: item.selector });
+        built.refs.set(refKey, { role: "clickable", name: item.text, selector: item.selector, documentEpoch: refRegistry.getEpoch() });
         extraLines.push(`[${refKey}] clickable "${item.text}" (${item.selector})`);
       }
       if (extraLines.length > 0) {
@@ -243,6 +539,9 @@ async function captureSnapshot(
         interactiveOnly: opts.interactiveOnly,
         maxDepth: opts.maxDepth,
         maxChars: opts.maxChars,
+        scope,
+        childFrames,
+        mainFrameId,
       }).text
     );
   }
@@ -253,6 +552,8 @@ async function captureSnapshot(
     refCount: built.refs.size,
     truncated: built.truncated,
     hasPasswordField: built.hasPasswordField,
+    scope,
+    iframeCount: childFrames.length,
   };
 }
 
@@ -377,7 +678,8 @@ const GUEST_SET_TEXT_FN = `function(text, clear) {
 async function dispatchPressKey(
   session: CdpGuestSession,
   rawKey: string,
-  targetObjectId?: string
+  targetObjectId?: string,
+  cdpSessionId?: string
 ): Promise<void> {
   const parts = rawKey.split("+").map((p) => p.trim()).filter(Boolean);
   let altKey = false;
@@ -433,15 +735,25 @@ async function dispatchPressKey(
     shiftKey,
   };
   if (targetObjectId) {
-    await session.send("Runtime.callFunctionOn", {
-      objectId: targetObjectId,
-      arguments: [{ value: initPayload }],
-      functionDeclaration: fnDecl,
-    });
+    await session.send(
+      "Runtime.callFunctionOn",
+      {
+        objectId: targetObjectId,
+        arguments: [{ value: initPayload }],
+        functionDeclaration: fnDecl,
+      },
+      undefined,
+      cdpSessionId
+    );
   } else {
-    await session.send("Runtime.evaluate", {
-      expression: `(${fnDecl}).call(document.activeElement || document.body, ${JSON.stringify(initPayload)})`,
-    });
+    await session.send(
+      "Runtime.evaluate",
+      {
+        expression: `(${fnDecl}).call(document.activeElement || document.body, ${JSON.stringify(initPayload)})`,
+      },
+      undefined,
+      cdpSessionId
+    );
   }
 }
 
@@ -485,7 +797,7 @@ export async function fillCredentialsViaCdp(
 export async function executeBrowserAgentOp(
   guest: WebContents,
   op: BrowserAgentOpPayload,
-  options?: { isTakenOver?: boolean | (() => boolean) }
+  options?: { isTakenOver?: boolean | (() => boolean); skipEffects?: boolean }
 ): Promise<BrowserAgentOpResult> {
   const takenOver =
     typeof options?.isTakenOver === "function" ? options.isTakenOver() : Boolean(options?.isTakenOver);
@@ -497,12 +809,220 @@ export async function executeBrowserAgentOp(
   }
   const session = getOrCreateCdpSession(guest);
   const opStartedAt = Date.now();
+  const skipEffects = Boolean(options?.skipEffects);
   markGuestAgentActive(guest.id);
   const prevUrl = guest.getURL();
   const prevTitle = guest.getTitle();
 
   try {
     switch (op.action) {
+      case "batch": {
+        const steps = op.steps;
+        if (!Array.isArray(steps) || steps.length === 0) {
+          return { ok: false, code: "invalid_params", error: dtCurrent("browser.batchInvalidSteps") };
+        }
+        if (steps.length > BROWSER_BATCH_MAX_STEPS) {
+          return {
+            ok: false,
+            code: "batch_step_limit",
+            error: dtCurrent("browser.batchStepLimit", { max: BROWSER_BATCH_MAX_STEPS, count: steps.length }),
+          };
+        }
+        const stopOnError = op.stopOnError !== false;
+        const finalSnapshot = op.finalSnapshot !== false;
+        const deadline = opStartedAt + BROWSER_BATCH_TIMEOUT_MS;
+        const traces: BrowserBatchStepTrace[] = [];
+        const collectedBlocks: NonNullable<BrowserBatchResult["securityBlocks"]> = [];
+        let stoppedEarly = false;
+        let stopReason: string | undefined;
+        let dialog: BrowserBatchResult["dialog"] = null;
+        let takeoverSignal: BrowserBatchResult["takeoverSignal"] = null;
+        let lastSnapshotData: { snapshot?: string; refCount?: number; truncated?: boolean } | undefined;
+
+        for (let i = 0; i < steps.length; i += 1) {
+          if (Date.now() > deadline) {
+            stoppedEarly = true;
+            stopReason = "batch_timeout";
+            break;
+          }
+          const isNowTakenOver =
+            typeof options?.isTakenOver === "function" ? options.isTakenOver() : Boolean(options?.isTakenOver);
+          if (isNowTakenOver) {
+            stoppedEarly = true;
+            stopReason = "human_takeover";
+            break;
+          }
+          if (session.getActiveDialog()) {
+            dialog = session.getActiveDialog();
+            stoppedEarly = true;
+            stopReason = "dialog_opened";
+            break;
+          }
+
+          const step = steps[i];
+          const stepStart = Date.now();
+
+          // Guard mid-batch redirects into sensitive domains when eval was not explicitly approved.
+          if (step.op === "eval" && !op.approvedByUser) {
+            const curUrl = guest.isDestroyed() ? "" : guest.getURL();
+            const matchedDomain = matchesSensitiveDomainList(curUrl, op.sensitiveDomains);
+            if (op.requireApprovalForEval || matchedDomain) {
+              traces.push({
+                index: i,
+                op: step.op,
+                ok: false,
+                durationMs: Date.now() - stepStart,
+                code: "eval_approval_required",
+                error: dtCurrent("browser.batchEvalApprovalRequired", { domain: matchedDomain || curUrl }),
+              });
+              stoppedEarly = true;
+              stopReason = "eval_approval_required";
+              break;
+            }
+          }
+
+          const stepPayload: BrowserAgentOpPayload = {
+            action: step.op,
+            navAction: step.navAction,
+            url: step.url,
+            target: step.target,
+            clickAction: step.clickAction,
+            text: step.text,
+            clear: step.clear,
+            pressKey: step.pressKey,
+            value: step.value,
+            checked: step.checked,
+            direction: step.direction,
+            amount: step.amount,
+            urlContains: step.urlContains,
+            selector: step.selector,
+            ms: step.ms,
+            timeoutMs: step.timeoutMs,
+            interactiveOnly: step.interactiveOnly,
+            scope: step.scope,
+            root: step.root,
+            delta: step.delta,
+            maxDepth: step.maxDepth,
+            maxChars: step.maxChars,
+            expression: step.expression,
+            approvedByUser: op.approvedByUser,
+            channelId: op.channelId,
+            workspaceRoots: op.workspaceRoots,
+          };
+
+          const stepRes = await executeBrowserAgentOp(guest, stepPayload, {
+            isTakenOver: options?.isTakenOver,
+            skipEffects: step.op !== "snapshot",
+          });
+
+          const stepBlocks = listSecurityBlockEvents().filter(
+            (b) => b.guestId === session.guestId && b.at >= stepStart
+          );
+          if (stepBlocks.length > 0) collectedBlocks.push(...stepBlocks);
+
+          traces.push({
+            index: i,
+            op: step.op,
+            ok: stepRes.ok,
+            durationMs: Date.now() - stepStart,
+            ...(stepRes.code ? { code: stepRes.code } : {}),
+            ...(stepRes.error ? { error: stepRes.error } : {}),
+            ...(stepRes.data !== undefined ? { data: stepRes.data } : {}),
+          });
+
+          if (step.op === "snapshot" && stepRes.ok && stepRes.data && typeof stepRes.data === "object") {
+            const sd = stepRes.data as { snapshot?: string; refCount?: number; truncated?: boolean };
+            lastSnapshotData = sd;
+          }
+
+          if (stepRes.code === "browser_dialog_opened" || stepRes.effects?.dialog || session.getActiveDialog()) {
+            dialog = stepRes.effects?.dialog ?? session.getActiveDialog();
+            stoppedEarly = true;
+            stopReason = "dialog_opened";
+            break;
+          }
+          if (stepRes.code === "human_takeover") {
+            stoppedEarly = true;
+            stopReason = "human_takeover";
+            break;
+          }
+          if (stepRes.code === "security_blocked" || stepRes.code === "lan_approval_required" || stepBlocks.length > 0) {
+            stoppedEarly = true;
+            stopReason = "security_blocked";
+            break;
+          }
+          if (step.op === "navigate" && !guest.isDestroyed()) {
+            const navSig = detectTakeoverSignal(guest.getURL(), guest.getTitle(), "", false);
+            if (navSig) {
+              takeoverSignal = navSig;
+              stoppedEarly = true;
+              stopReason = "takeover_signal";
+              break;
+            }
+          }
+          if (!stepRes.ok && stopOnError) {
+            stoppedEarly = true;
+            stopReason = stepRes.code || "step_error";
+            break;
+          }
+        }
+
+        const curUrl = guest.isDestroyed() ? prevUrl : guest.getURL();
+        const curTitle = guest.isDestroyed() ? prevTitle : guest.getTitle();
+        if (finalSnapshot && !dialog && !guest.isDestroyed() && stopReason !== "human_takeover") {
+          try {
+            const snap = await captureSnapshot(session, {
+              interactiveOnly: true,
+              maxChars: op.maxChars ?? 12_000,
+              scope: op.scope ?? "full_page",
+              root: op.root,
+            });
+            lastSnapshotData = {
+              snapshot: snap.text,
+              refCount: snap.refCount,
+              truncated: snap.truncated,
+            };
+            const snapSig = detectTakeoverSignal(curUrl, curTitle, snap.text, snap.hasPasswordField);
+            if (snapSig && !takeoverSignal) takeoverSignal = snapSig;
+          } catch {
+            // ignore transient snapshot error at batch end
+          }
+        }
+
+        const batchResult: BrowserBatchResult = {
+          steps: traces,
+          executedCount: traces.length,
+          totalCount: steps.length,
+          stoppedEarly,
+          ...(stopReason ? { stopReason } : {}),
+          url: curUrl,
+          title: curTitle,
+          ...(lastSnapshotData?.snapshot !== undefined ? { snapshot: lastSnapshotData.snapshot } : {}),
+          ...(lastSnapshotData?.refCount !== undefined ? { refCount: lastSnapshotData.refCount } : {}),
+          ...(lastSnapshotData?.truncated !== undefined ? { truncated: lastSnapshotData.truncated } : {}),
+          ...(dialog ? { dialog } : {}),
+          ...(takeoverSignal ? { takeoverSignal } : {}),
+          ...(collectedBlocks.length > 0 ? { securityBlocks: collectedBlocks } : {}),
+        };
+
+        const allOk = !stoppedEarly && traces.every((t) => t.ok);
+        return {
+          ok: allOk,
+          ...(stopReason ? { code: stopReason } : {}),
+          data: batchResult,
+          effects: {
+            url: curUrl,
+            title: curTitle,
+            loading: guest.isDestroyed() ? false : guest.isLoadingMainFrame(),
+            urlChanged: curUrl !== prevUrl,
+            titleChanged: curTitle !== prevTitle,
+            dialog,
+            ...(takeoverSignal ? { takeoverSignal } : {}),
+            ...(collectedBlocks.length > 0 ? { securityBlocks: collectedBlocks } : {}),
+          },
+        };
+      }
+
       case "navigate": {
         const navAction = op.navAction ?? "goto";
         if (navAction === "goto") {
@@ -532,15 +1052,32 @@ export async function executeBrowserAgentOp(
               error: dnsDecision.reason || dtCurrent("browser.invalidUrl", { url: rawUrl }),
             };
           }
+          session.resetRefsForNavigation();
           await guest.loadURL(rawUrl).catch(() => {});
           await waitForLoadComplete(guest, 15_000);
         } else if (navAction === "back") {
-          if (guest.navigationHistory.canGoBack()) guest.navigationHistory.goBack();
+          if (guest.navigationHistory.canGoBack()) {
+            session.resetRefsForNavigation();
+            guest.navigationHistory.goBack();
+          }
         } else if (navAction === "forward") {
-          if (guest.navigationHistory.canGoForward()) guest.navigationHistory.goForward();
+          if (guest.navigationHistory.canGoForward()) {
+            session.resetRefsForNavigation();
+            guest.navigationHistory.goForward();
+          }
         } else if (navAction === "reload") {
+          session.resetRefsForNavigation();
           guest.reload();
           await waitForLoadComplete(guest, 15_000);
+        }
+        if (skipEffects) {
+          const curUrl = guest.isDestroyed() ? prevUrl : guest.getURL();
+          const curTitle = guest.isDestroyed() ? prevTitle : guest.getTitle();
+          return {
+            ok: true,
+            data: { url: curUrl, title: curTitle },
+            effects: { url: curUrl, title: curTitle, loading: false, urlChanged: curUrl !== prevUrl },
+          };
         }
         const effects = await settleAndCollectEffects(session, prevUrl, prevTitle, opStartedAt);
         return { ok: true, data: { url: effects.url, title: effects.title }, effects };
@@ -553,6 +1090,8 @@ export async function executeBrowserAgentOp(
           maxChars: op.maxChars,
           delta: op.delta,
           selector: op.selector,
+          scope: op.scope,
+          root: op.root,
         });
         const url = guest.getURL();
         const title = guest.getTitle();
@@ -566,6 +1105,8 @@ export async function executeBrowserAgentOp(
             snapshot: snap.text,
             refCount: snap.refCount,
             truncated: snap.truncated,
+            scope: snap.scope,
+            iframeCount: snap.iframeCount,
             authNotice,
             ...(takeoverSignal ? { takeoverSignal } : {}),
           },
@@ -595,12 +1136,16 @@ export async function executeBrowserAgentOp(
             });
           }
         }
-        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
         const verb = dtCurrent(clickAction === "hover" ? "browser.verbHover" : clickAction === "dblclick" ? "browser.verbDblclick" : "browser.verbClick");
+        const cursor = { x: pos.x, y: pos.y, kind: clickAction, label: dtCurrent("browser.botAction", { verb, target: pos.label || op.target || "" }) };
+        if (skipEffects) {
+          return { ok: true, data: { clicked: op.target, x: pos.x, y: pos.y }, cursor };
+        }
+        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
         return {
           ok: true,
           data: { clicked: op.target, x: pos.x, y: pos.y },
-          cursor: { x: pos.x, y: pos.y, kind: clickAction, label: dtCurrent("browser.botAction", { verb, target: pos.label || op.target || "" }) },
+          cursor,
           effects,
         };
       }
@@ -608,9 +1153,11 @@ export async function executeBrowserAgentOp(
       case "type": {
         let cursorPos: { x: number; y: number; label?: string } | undefined;
         let targetObjectId: string | undefined;
+        let targetSessionId: string | undefined;
         if (op.target) {
           const pos = await resolveNodeCenter(session, op.target);
           targetObjectId = pos.objectId;
+          targetSessionId = pos.cdpSessionId;
           cursorPos = { x: pos.x, y: pos.y, label: dtCurrent("browser.botTyping", { target: pos.label || op.target || "" }) };
         }
         // Strictly guest-DOM-scoped text injection (native prototype setter + InputEvent/change).
@@ -625,7 +1172,9 @@ export async function executeBrowserAgentOp(
                 arguments: [{ value: op.text }, { value: clearFlag }],
                 functionDeclaration: GUEST_SET_TEXT_FN,
                 returnByValue: true,
-              }
+              },
+              undefined,
+              targetSessionId
             );
             if (setRes.result?.value && !setRes.result.value.ok) {
               return { ok: false, error: localizeGuestError(setRes.result.value.error, dtCurrent("browser.notEditable")) };
@@ -636,7 +1185,9 @@ export async function executeBrowserAgentOp(
               {
                 expression: `(${GUEST_SET_TEXT_FN}).call(document.activeElement, ${JSON.stringify(op.text)}, ${JSON.stringify(clearFlag)})`,
                 returnByValue: true,
-              }
+              },
+              undefined,
+              targetSessionId
             );
             if (setRes.result?.value && !setRes.result.value.ok) {
               return { ok: false, error: localizeGuestError(setRes.result.value.error, dtCurrent("browser.focusedInputNotFound")) };
@@ -648,7 +1199,14 @@ export async function executeBrowserAgentOp(
           }
         }
         if (op.pressKey) {
-          await dispatchPressKey(session, op.pressKey, targetObjectId);
+          await dispatchPressKey(session, op.pressKey, targetObjectId, targetSessionId);
+        }
+        if (skipEffects) {
+          return {
+            ok: true,
+            data: { typed: Boolean(op.text), pressed: op.pressKey },
+            ...(cursorPos ? { cursor: { ...cursorPos, kind: "type" as const } } : {}),
+          };
         }
         const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
         return {
@@ -664,10 +1222,12 @@ export async function executeBrowserAgentOp(
         if (!pos.objectId) return { ok: false, error: dtCurrent("browser.controlNotFound") };
         const selRes = await session.send<{
           exceptionDetails?: { text?: string; exception?: { description?: string } };
-        }>("Runtime.callFunctionOn", {
-          objectId: pos.objectId,
-          arguments: [{ value: op.value ?? null }, { value: op.checked ?? null }],
-          functionDeclaration: `function(val, checked) {
+        }>(
+          "Runtime.callFunctionOn",
+          {
+            objectId: pos.objectId,
+            arguments: [{ value: op.value ?? null }, { value: op.checked ?? null }],
+            functionDeclaration: `function(val, checked) {
             if (this.tagName === 'SELECT' && val !== null) {
               const descriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
               if (descriptor && descriptor.set) descriptor.set.call(this, String(val));
@@ -682,8 +1242,11 @@ export async function executeBrowserAgentOp(
             }
             throw new Error("not_select_or_checkbox");
           }`,
-          returnByValue: true,
-        });
+            returnByValue: true,
+          },
+          undefined,
+          pos.cdpSessionId
+        );
         if (selRes.exceptionDetails) {
           const detail = selRes.exceptionDetails.exception?.description || selRes.exceptionDetails.text || "";
           const code = detail.includes("not_select_or_checkbox") ? "not_select_or_checkbox" : detail;
@@ -692,6 +1255,7 @@ export async function executeBrowserAgentOp(
             error: localizeGuestError(code, dtCurrent("browser.selectFailed")),
           };
         }
+        if (skipEffects) return { ok: true, data: { target: op.target } };
         const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
         return { ok: true, data: { target: op.target }, effects };
       }
@@ -708,6 +1272,7 @@ export async function executeBrowserAgentOp(
         await session.send("Runtime.evaluate", {
           expression: `window.scrollBy({ left: ${dx}, top: ${dy}, behavior: 'instant' })`,
         });
+        if (skipEffects) return { ok: true, data: { dx, dy } };
         await sleep(150);
         const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
         return { ok: true, data: { dx, dy }, effects };
@@ -859,18 +1424,24 @@ export async function executeBrowserAgentOp(
         const rawTarget = (op.target || op.selector || "").trim();
         let backendNodeId: number | undefined;
         let nodeId: number | undefined;
+        let uploadSessionId: string | undefined;
         if (rawTarget.startsWith("@e")) {
-          const ref = session.getRefs().get(rawTarget);
+          const resolvedRef = session.resolveRef(rawTarget);
+          if (resolvedRef.stale) throw new BrowserStaleRefError(rawTarget);
+          const ref = resolvedRef.ref;
           if (!ref) return { ok: false, error: dtCurrent("browser.refNotFound", { ref: rawTarget }) };
+          uploadSessionId = ref.cdpSessionId;
           if (ref.backendDOMNodeId) {
             backendNodeId = ref.backendDOMNodeId;
           } else if (ref.selector) {
-            const doc = (await session.send("DOM.getDocument", { depth: 1 })) as { root?: { nodeId?: number } };
+            const doc = (await session.send("DOM.getDocument", { depth: 1 }, undefined, uploadSessionId)) as { root?: { nodeId?: number } };
             if (doc?.root?.nodeId) {
-              const queried = (await session.send("DOM.querySelector", {
-                nodeId: doc.root.nodeId,
-                selector: ref.selector,
-              })) as { nodeId?: number };
+              const queried = (await session.send(
+                "DOM.querySelector",
+                { nodeId: doc.root.nodeId, selector: ref.selector },
+                undefined,
+                uploadSessionId
+              )) as { nodeId?: number };
               nodeId = queried?.nodeId;
             }
           }
@@ -884,9 +1455,9 @@ export async function executeBrowserAgentOp(
           if (!nodeId) return { ok: false, error: `File input not found: ${selector}` };
         }
         if (backendNodeId) {
-          await session.send("DOM.setFileInputFiles", { backendNodeId, files });
+          await session.send("DOM.setFileInputFiles", { backendNodeId, files }, undefined, uploadSessionId);
         } else if (nodeId) {
-          await session.send("DOM.setFileInputFiles", { nodeId, files });
+          await session.send("DOM.setFileInputFiles", { nodeId, files }, undefined, uploadSessionId);
         } else {
           return { ok: false, error: `File input not found: ${rawTarget || 'input[type="file"]'}` };
         }
@@ -985,6 +1556,9 @@ export async function executeBrowserAgentOp(
         return { ok: false, error: dtCurrent("browser.unsupportedAction", { action: op.action }) };
     }
   } catch (err) {
+    if (err instanceof BrowserStaleRefError) {
+      return { ok: false, code: err.code, error: err.message };
+    }
     if (err instanceof BrowserDialogOpenedError) {
       return {
         ok: false,

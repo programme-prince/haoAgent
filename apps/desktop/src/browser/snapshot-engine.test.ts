@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { PageRefRegistry } from "./cdp-session.js";
 import {
   MASKED_PASSWORD_VALUE,
+  MAX_IFRAME_COUNT,
+  MAX_IFRAME_DEPTH,
   buildAxSnapshot,
   computeSnapshotDelta,
   detectAuthNotice,
   detectTakeoverSignal,
+  type FrameSnapshotInput,
   type RawAxNode,
 } from "./snapshot-engine.js";
 
@@ -79,5 +83,136 @@ describe("snapshot-engine", () => {
     expect(
       detectTakeoverSignal("https://docs.example.com", "Docs", "Welcome to the docs", false)
     ).toBeNull();
+  });
+
+  it("prunes zero-width text, duplicate StaticText, and anonymous wrapper containers while preserving interactive labels", () => {
+    const nodes: RawAxNode[] = [
+      { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["wrap1", "wrapEmpty"] },
+      { nodeId: "wrapEmpty", role: { value: "generic" }, childIds: [] },
+      { nodeId: "wrap1", role: { value: "generic" }, childIds: ["wrap2"] },
+      { nodeId: "wrap2", role: { value: "none" }, childIds: ["btn", "wsText", "uniqueText"] },
+      { nodeId: "btn", role: { value: "button" }, name: { value: "Save\u200B" }, backendDOMNodeId: 10, childIds: ["dupText"] },
+      { nodeId: "dupText", role: { value: "StaticText" }, name: { value: "Save" } },
+      { nodeId: "wsText", role: { value: "StaticText" }, name: { value: "   \u200B\uFEFF  " } },
+      { nodeId: "uniqueText", role: { value: "StaticText" }, name: { value: "Helper note" } },
+    ];
+    const res = buildAxSnapshot(nodes, { interactiveOnly: false });
+    expect(res.text).toContain('[@e1] button "Save"');
+    expect(res.text).toContain('statictext "Helper note"');
+    expect(res.text).not.toContain('statictext "Save"');
+    expect(res.text).not.toContain("generic");
+    expect(res.text).not.toContain("\u200B");
+    expect(res.text.split("\n").length).toBe(2);
+  });
+
+  it("keeps @eN refs stable across snapshots of the same document and tombstones them on navigation", () => {
+    const registry = new PageRefRegistry();
+    const nodes1: RawAxNode[] = [
+      { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["a", "b"] },
+      { nodeId: "a", role: { value: "button" }, name: { value: "First" }, backendDOMNodeId: 101 },
+      { nodeId: "b", role: { value: "button" }, name: { value: "Second" }, backendDOMNodeId: 102 },
+    ];
+    const s1 = buildAxSnapshot(nodes1, { refRegistry: registry, mainFrameId: "main" });
+    registry.commitSnapshot(s1.refs);
+    expect(s1.text).toContain('[@e1] button "First"');
+    expect(s1.text).toContain('[@e2] button "Second"');
+
+    // Insert a brand-new button BEFORE First — First & Second MUST keep @e1 and @e2!
+    const nodes2: RawAxNode[] = [
+      { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["new0", "a", "b"] },
+      { nodeId: "new0", role: { value: "button" }, name: { value: "Banner Close" }, backendDOMNodeId: 200 },
+      { nodeId: "a", role: { value: "button" }, name: { value: "First" }, backendDOMNodeId: 101 },
+      { nodeId: "b", role: { value: "button" }, name: { value: "Second" }, backendDOMNodeId: 102 },
+    ];
+    const s2 = buildAxSnapshot(nodes2, { refRegistry: registry, mainFrameId: "main" });
+    registry.commitSnapshot(s2.refs);
+    expect(s2.text).toContain('[@e3] button "Banner Close"');
+    expect(s2.text).toContain('[@e1] button "First"');
+    expect(s2.text).toContain('[@e2] button "Second"');
+
+    registry.resetForNavigation();
+    expect(registry.resolve("@e1")).toEqual({ stale: true });
+    expect(registry.resolve("@e2")).toEqual({ stale: true });
+    expect(registry.resolve("@e999")).toEqual({ stale: false });
+  });
+
+  it("stitches same-origin and OOPIF iframes without backendDOMNodeId collision, masks passwords, and enforces limits", () => {
+    const registry = new PageRefRegistry();
+    const mainNodes: RawAxNode[] = [
+      { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["topBtn", "frameSame", "frameOopif"] },
+      { nodeId: "topBtn", role: { value: "button" }, name: { value: "Top" }, backendDOMNodeId: 10 },
+      { nodeId: "frameSame", role: { value: "iframe" }, backendDOMNodeId: 50 },
+      { nodeId: "frameOopif", role: { value: "iframe" }, backendDOMNodeId: 60 },
+    ];
+    const childFrames: FrameSnapshotInput[] = [
+      {
+        frameId: "f_same",
+        url: "https://example.com/embed",
+        depth: 1,
+        parentOwnerBackendDOMNodeId: 50,
+        nodes: [
+          {
+            nodeId: "f1_pw",
+            role: { value: "textbox" },
+            name: { value: "PIN" },
+            value: { value: "987654" },
+            properties: [{ name: "inputType", value: { value: "password" } }],
+            // Same backendDOMNodeId as topBtn — must not collide!
+            backendDOMNodeId: 10,
+          },
+        ],
+      },
+      {
+        frameId: "f_oopif",
+        url: "https://pay.other.example/checkout",
+        depth: 1,
+        parentOwnerBackendDOMNodeId: 60,
+        unattached: true,
+        nodes: [],
+      },
+    ];
+    const snap = buildAxSnapshot(mainNodes, {
+      interactiveOnly: false,
+      refRegistry: registry,
+      mainFrameId: "main",
+      childFrames,
+    });
+    expect(snap.hasPasswordField).toBe(true);
+    expect(snap.text).toContain('[@e1] button "Top"');
+    expect(snap.text).toContain('[iframe url="https://example.com/embed" frameId="f_same"]');
+    expect(snap.text).toContain('[@e2] textbox "PIN"');
+    expect(snap.text).toContain(MASKED_PASSWORD_VALUE);
+    expect(snap.text).not.toContain("987654");
+    expect(snap.text).toContain('unattached="true"');
+    expect(snap.refs.get("@e1")?.frameId).toBe("main");
+    expect(snap.refs.get("@e2")?.frameId).toBe("f_same");
+
+    // Depth and count limits
+    const manyFrames: FrameSnapshotInput[] = Array.from({ length: MAX_IFRAME_COUNT + 5 }, (_, i) => ({
+      frameId: `f_${i}`,
+      url: `https://ad.example/${i}`,
+      depth: i === 0 ? MAX_IFRAME_DEPTH + 1 : 1,
+      nodes: [],
+    }));
+    const limited = buildAxSnapshot(mainNodes, { childFrames: manyFrames });
+    const iframeLines = limited.text.split("\n").filter((l) => l.includes("[iframe "));
+    expect(iframeLines.length).toBeLessThanOrEqual(MAX_IFRAME_COUNT);
+    expect(limited.text).not.toContain('frameId="f_0"');
+  });
+
+  it("filters interactive nodes outside viewport when scope=viewport", () => {
+    const nodes: RawAxNode[] = [
+      { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["inView", "offView"] },
+      { nodeId: "inView", role: { value: "button" }, name: { value: "Visible" }, backendDOMNodeId: 1 },
+      { nodeId: "offView", role: { value: "button" }, name: { value: "BelowFold" }, backendDOMNodeId: 2 },
+    ];
+    const snap = buildAxSnapshot(nodes, {
+      scope: "viewport",
+      mainFrameId: "main",
+      visibleNodeKeys: new Set([":main:1"]),
+    });
+    expect(snap.text).toContain("Visible");
+    expect(snap.text).not.toContain("BelowFold");
+    expect(snap.refCount).toBe(1);
   });
 });

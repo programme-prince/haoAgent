@@ -186,6 +186,52 @@ export class AfterTurnPipeline {
     return status ? all.filter((c) => c.status === status) : all;
   }
 
+  /**
+   * Record a pending skill candidate directly (e.g. from a redacted browser workflow).
+   * Deduplicates against existing pending candidates with the same channelId + name.
+   */
+  recordCandidate(input: {
+    channelId: string;
+    botId?: string;
+    name: string;
+    description: string;
+    markdown: string;
+    toolCallCount: number;
+  }): SkillCandidateDraft | null {
+    const cleanName = input.name.trim();
+    const cleanMarkdown = input.markdown.trim();
+    if (!cleanName || !cleanMarkdown) return null;
+    for (const existing of this.candidates.values()) {
+      if (
+        existing.status === "pending" &&
+        existing.channelId === input.channelId &&
+        existing.name === cleanName
+      ) {
+        return { ...existing };
+      }
+    }
+    const candidate: SkillCandidateDraft = {
+      id: `skc_${crypto.randomBytes(5).toString("hex")}`,
+      channelId: input.channelId,
+      ...(input.botId ? { botId: input.botId } : {}),
+      name: cleanName,
+      description: input.description.trim(),
+      markdown: input.markdown,
+      toolCallCount: Math.max(1, Math.round(input.toolCallCount)),
+      createdAt: new Date().toISOString(),
+      status: "pending",
+    };
+    this.candidates.set(candidate.id, candidate);
+    this.persistCandidate(candidate);
+    const snapshot = { ...candidate };
+    try {
+      this.deps.onCandidateUpdated?.(snapshot);
+    } catch {
+      // Non-fatal observer error.
+    }
+    return snapshot;
+  }
+
   resolveCandidate(
     id: string,
     status: "accepted" | "dismissed",

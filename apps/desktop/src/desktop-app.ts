@@ -27,7 +27,7 @@ import {
 } from "./desktop-control.js";
 import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
-import { disposeAllHeadlessGuests } from "./browser/headless-guest-pool.js";
+import { HeadlessFallbackBridge, disposeAllHeadlessGuests } from "./browser/headless-guest-pool.js";
 import { updateSecurityGuardConfig } from "./browser/security-guard.js";
 import { registerWorkspaceFileIpc } from "./workspace-ipc.js";
 import { registerDownloadFileIpc } from "./download-ipc.js";
@@ -48,6 +48,7 @@ const explicitDaemonPort = parseExplicitDaemonPort(process.env);
 let activeDaemonPort = explicitDaemonPort ?? DEFAULT_DAEMON_PORT;
 let activeDaemonUrl = `http://${DAEMON_HOST}:${activeDaemonPort}`;
 let daemonPortResolved = false;
+const headlessFallbackBridge = new HeadlessFallbackBridge();
 
 const runtimeFallbackEnv = resolveDesktopRuntimeFallbackEnv({
   env: process.env,
@@ -79,6 +80,7 @@ async function ensureDaemonPortResolved(): Promise<void> {
       : { ...process.env, HAOAGENT_PORT: undefined },
   });
   setActiveDaemonPort(resolution.port);
+  headlessFallbackBridge.start(activeDaemonUrl);
   daemonPortResolved = true;
   if (resolution.explicit) {
     console.log(`[haoAgent Desktop] Using explicit daemon port ${resolution.port} (${activeDaemonUrl}).`);
@@ -1154,6 +1156,7 @@ if (isPrimaryInstance) {
   });
 
   app.on("will-quit", () => {
+    headlessFallbackBridge.stop();
     disposeAllHeadlessGuests();
     if (isOwnedDaemonRunning(daemonProc) && daemonProc && !daemonProc.killed) {
       forceKillDaemon(daemonProc);

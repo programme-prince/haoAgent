@@ -559,17 +559,27 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
 
   // ── Embedded browser control tools ──
   browser_tabs: {
-    description: "List embedded browser tabs for the current session, or open / focus / close a tab.",
+    description:
+      "List embedded browser tabs for the current session, open / focus / close a tab, or finish a Task Space (closes only agent-opened tabs in that Space and never closes user tabs). Note: Task Space isolates tabs only and shares cookies within the same profile; switch profile for account isolation.",
     properties: {
       url: "Optional initial URL when action=open",
       tab_id: "Target tab ID for focus / close",
+      space_id: "Optional Task Space identifier (defaults to the current Bot ID; shares cookies within the same profile)",
+      keep_tab_ids: "Tab IDs to keep open when action=finish",
     },
   },
   browser_navigate: {
-    description: "Navigate an embedded browser tab to a URL, or go back / forward / reload. Auto-opens or reuses a tab when tab_id is omitted.",
+    description: "Navigate an embedded browser tab to a URL, or go back / forward / reload. Auto-opens or reuses the current Bot/Space tab when tab_id is omitted.",
+    properties: {
+      space_id: "Optional Task Space identifier (defaults to the current Bot ID)",
+    },
   },
   browser_snapshot: {
-    description: "Capture the page accessibility tree snapshot with @eN interactive element references (password inputs are masked).",
+    description: "Capture the page accessibility tree snapshot with same-origin iframe / attached OOPIF traversal, compact pruning, and stable @eN refs (password inputs are masked).",
+    properties: {
+      scope: "Snapshot scope: full_page (default), viewport (visible area only), or subtree (focused on root)",
+      root: "Root element ref (e.g. @e5) or CSS selector when scope=subtree",
+    },
   },
   browser_click: {
     description: "Click, double-click, or hover a page element (@eN ref or CSS selector), returning post-action effects.",
@@ -626,5 +636,15 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
   },
   browser_downloads: {
     description: "List, wait for, or cancel file downloads triggered in the current session's embedded browser.",
+  },
+  browser_batch: {
+    description:
+      "Execute a controlled sequence of browser steps in one call (up to 20 steps, 60s total timeout) to reduce round-trips and tokens. Every step enforces security guards and sensitive-domain eval approval; stops immediately on JS dialogs, security blocks, or CAPTCHA/login takeover signals and returns the step trace plus final snapshot.",
+    properties: {
+      space_id: "Optional Task Space identifier (defaults to the current Bot ID)",
+      steps: "Ordered list of steps (op: navigate/click/type/select/scroll/wait/snapshot/eval; max 20)",
+      stop_on_error: "Stop immediately when a step fails (default true)",
+      final_snapshot: "Capture a final accessibility snapshot after the batch completes (default true)",
+    },
   },
 };

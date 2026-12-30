@@ -10,14 +10,21 @@ import type {
 import type { DaemonEventBus } from "./event-bus.js";
 
 const DEFAULT_BROWSER_OP_TIMEOUT_MS = 30_000;
+const DEFAULT_HEADLESS_FALLBACK_DELAY_MS = 800;
 const HUMAN_TAKEOVER_ABORT_MESSAGE = "用户已人工接管此浏览器标签页，请等待用户交还控制权";
 
 interface PendingBrowserOp {
   tabId?: string;
   channelId: string;
+  botId: string;
+  spaceId?: string;
+  claimed: boolean;
   resolve: (result: BrowserAgentOpResult) => void;
   timer: NodeJS.Timeout;
+  fallbackTimer?: NodeJS.Timeout;
 }
+
+const NON_FALLBACK_ACTIONS = new Set(["focus_tab", "list_tabs"]);
 
 /**
  * In-memory registry & operation dispatcher for live embedded browser tabs
@@ -29,8 +36,89 @@ export class BrowserControlStore {
   private readonly downloadsById = new Map<string, BrowserDownloadRecord>();
   private readonly downloadWaiters = new Map<string, Array<(rec: BrowserDownloadRecord) => void>>();
   private readonly takeoverApprovalByTab = new Map<string, string>();
+  private fallbackHandler: ((op: BrowserAgentOpRequest) => Promise<BrowserAgentOpResult | null>) | null = null;
+  private fallbackDelayMs = DEFAULT_HEADLESS_FALLBACK_DELAY_MS;
 
-  constructor(private readonly bus: DaemonEventBus) {}
+  constructor(
+    private readonly bus: DaemonEventBus,
+    options?: { fallbackDelayMs?: number }
+  ) {
+    if (typeof options?.fallbackDelayMs === "number" && options.fallbackDelayMs >= 0) {
+      this.fallbackDelayMs = options.fallbackDelayMs;
+    }
+  }
+
+  setFallbackHandler(handler: ((op: BrowserAgentOpRequest) => Promise<BrowserAgentOpResult | null>) | null): void {
+    this.fallbackHandler = handler;
+  }
+
+  setFallbackDelayMs(delayMs: number): void {
+    this.fallbackDelayMs = Math.max(0, delayMs);
+  }
+
+  /**
+   * Resolve the default tab for a `(channelId, spaceId, botId)` tuple.
+   * - Explicit `spaceId`: matches strictly tabs belonging to that Task Space.
+   * - Omitted `spaceId`: prefers tabs owned by `botId`, falls back to legacy
+   *   unowned tabs (no `spaceId`/`ownerBotId`), and never steals another Bot's tab.
+   */
+  resolveDefaultTab(channelId: string, spaceId?: string, botId?: string): BrowserTabDescriptor | undefined {
+    const channelTabs = this.listTabs(channelId);
+    if (channelTabs.length === 0) return undefined;
+    const explicitSpace = spaceId?.trim();
+    if (explicitSpace) {
+      return channelTabs.find((t) => t.spaceId === explicitSpace);
+    }
+    const cleanBotId = botId?.trim();
+    if (cleanBotId) {
+      const owned = channelTabs.find((t) => t.spaceId === cleanBotId || t.ownerBotId === cleanBotId);
+      if (owned) return owned;
+      // Preserve backward compatibility for user/legacy unowned tabs, never hijack another Bot's tab.
+      return channelTabs.find((t) => !t.spaceId && !t.ownerBotId);
+    }
+    return channelTabs[0];
+  }
+
+  /**
+   * Collect agent-opened tabs belonging to a Task Space for cleanup.
+   * Never touches tabs where `openedBy !== "agent"` (protects user tabs).
+   */
+  planFinishSpace(
+    channelId: string,
+    spaceId: string,
+    keepTabIds?: string[]
+  ): { closeTabIds: string[]; keptTabIds: string[]; protectedUserTabIds: string[] } {
+    const keepSet = new Set((keepTabIds ?? []).filter(Boolean));
+    const closeTabIds: string[] = [];
+    const keptTabIds: string[] = [];
+    const protectedUserTabIds: string[] = [];
+    const targetSpace = spaceId.trim();
+    for (const tab of this.listTabs(channelId)) {
+      const matchesSpace = tab.spaceId === targetSpace || tab.ownerBotId === targetSpace;
+      if (!matchesSpace) continue;
+      if (tab.openedBy !== "agent") {
+        protectedUserTabIds.push(tab.tabId);
+        continue;
+      }
+      if (keepSet.has(tab.tabId)) {
+        keptTabIds.push(tab.tabId);
+        continue;
+      }
+      closeTabIds.push(tab.tabId);
+    }
+    return { closeTabIds, keptTabIds, protectedUserTabIds };
+  }
+
+  claimOperation(opId: string): boolean {
+    const pending = this.pendingOps.get(opId);
+    if (!pending) return false;
+    pending.claimed = true;
+    if (pending.fallbackTimer) {
+      clearTimeout(pending.fallbackTimer);
+      pending.fallbackTimer = undefined;
+    }
+    return true;
+  }
 
   syncTabs(channelId: string, incoming: BrowserTabDescriptor[]): BrowserTabDescriptor[] {
     const incomingIds = new Set<string>();
@@ -112,13 +200,16 @@ export class BrowserControlStore {
 
   private abortOpsForTab(tabId: string, error: string, code = "tab_aborted"): void {
     const tab = this.tabsById.get(tabId);
-    const defaultTabId = tab ? this.listTabs(tab.channelId)[0]?.tabId : undefined;
     for (const [opId, pending] of this.pendingOps.entries()) {
       const matchesExplicit = pending.tabId === tabId;
       const matchesImplicitDefault =
-        !pending.tabId && tab && defaultTabId === tabId && pending.channelId === tab.channelId;
+        !pending.tabId &&
+        tab &&
+        pending.channelId === tab.channelId &&
+        this.resolveDefaultTab(pending.channelId, pending.spaceId, pending.botId)?.tabId === tabId;
       if (matchesExplicit || matchesImplicitDefault) {
         clearTimeout(pending.timer);
+        if (pending.fallbackTimer) clearTimeout(pending.fallbackTimer);
         this.pendingOps.delete(opId);
         pending.resolve({ ok: false, code, error });
       }
@@ -131,14 +222,22 @@ export class BrowserControlStore {
       botId: string;
       traceId?: string;
       tabId?: string;
+      spaceId?: string;
       payload: BrowserAgentOpPayload;
     },
     timeoutMs = DEFAULT_BROWSER_OP_TIMEOUT_MS
   ): Promise<BrowserAgentOpResult> {
+    const effectiveSpaceId = params.spaceId?.trim() || params.payload.spaceId?.trim() || undefined;
     if (params.payload.action === "list_tabs") {
+      const tabs = this.listTabs(params.channelId);
       return Promise.resolve({
         ok: true,
-        data: { tabs: this.listTabs(params.channelId) },
+        data: {
+          tabs: effectiveSpaceId
+            ? tabs.filter((t) => t.spaceId === effectiveSpaceId || t.ownerBotId === effectiveSpaceId)
+            : tabs,
+          ...(effectiveSpaceId ? { spaceId: effectiveSpaceId } : {}),
+        },
       });
     }
 
@@ -158,8 +257,8 @@ export class BrowserControlStore {
           error: "用户正在人工接管此浏览器标签页，已暂停 AI 操作，请等待用户恢复",
         });
       }
-    } else if (params.payload.action !== "open_tab") {
-      const defaultTab = this.listTabs(params.channelId)[0];
+    } else if (params.payload.action !== "open_tab" && params.payload.action !== "finish_space") {
+      const defaultTab = this.resolveDefaultTab(params.channelId, effectiveSpaceId, params.botId);
       if (defaultTab && defaultTab.controlOwner === "human_takeover") {
         return Promise.resolve({
           ok: false,
@@ -176,13 +275,16 @@ export class BrowserControlStore {
       channelId: params.channelId,
       botId: params.botId,
       traceId: params.traceId,
-      payload: params.payload,
+      payload: effectiveSpaceId ? { ...params.payload, spaceId: effectiveSpaceId } : params.payload,
       requestedAt: new Date().toISOString(),
     };
 
     return new Promise<BrowserAgentOpResult>((resolve) => {
       const timer = setTimeout(() => {
-        if (this.pendingOps.delete(opId)) {
+        const entry = this.pendingOps.get(opId);
+        if (entry) {
+          if (entry.fallbackTimer) clearTimeout(entry.fallbackTimer);
+          this.pendingOps.delete(opId);
           resolve({
             ok: false,
             code: "timeout",
@@ -191,12 +293,42 @@ export class BrowserControlStore {
         }
       }, timeoutMs);
 
-      this.pendingOps.set(opId, {
+      const pending: PendingBrowserOp = {
         tabId: params.tabId,
         channelId: params.channelId,
+        botId: params.botId,
+        spaceId: effectiveSpaceId,
+        claimed: false,
         resolve,
         timer,
-      });
+      };
+
+      if (!NON_FALLBACK_ACTIONS.has(params.payload.action)) {
+        pending.fallbackTimer = setTimeout(() => {
+          const entry = this.pendingOps.get(opId);
+          if (!entry || entry.claimed) return;
+          entry.fallbackTimer = undefined;
+          // Emit fallback signal for headless main-process pool when no renderer claims within 800ms.
+          this.bus.emit(params.channelId, params.traceId || "browser-op", {
+            type: "browser.op_fallback_requested",
+            op,
+          });
+          if (this.fallbackHandler) {
+            void this.fallbackHandler(op)
+              .then((fallbackResult) => {
+                if (fallbackResult && this.pendingOps.has(opId)) {
+                  this.completeOperation(opId, fallbackResult);
+                }
+              })
+              .catch(() => {
+                // Leave op pending until timeout or late completion
+              });
+          }
+        }, this.fallbackDelayMs);
+        pending.fallbackTimer.unref?.();
+      }
+
+      this.pendingOps.set(opId, pending);
 
       this.bus.emit(params.channelId, params.traceId || "browser-op", {
         type: "browser.op_requested",
@@ -209,6 +341,7 @@ export class BrowserControlStore {
     const pending = this.pendingOps.get(opId);
     if (!pending) return false;
     clearTimeout(pending.timer);
+    if (pending.fallbackTimer) clearTimeout(pending.fallbackTimer);
     this.pendingOps.delete(opId);
 
     // Phase 4: broadcast cursor ripple animation when an action reports coordinates
@@ -301,6 +434,7 @@ export class BrowserControlStore {
   clear(): void {
     for (const pending of this.pendingOps.values()) {
       clearTimeout(pending.timer);
+      if (pending.fallbackTimer) clearTimeout(pending.fallbackTimer);
       pending.resolve({ ok: false, error: "Daemon 正在关闭" });
     }
     this.pendingOps.clear();

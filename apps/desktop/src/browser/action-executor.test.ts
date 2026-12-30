@@ -2,16 +2,27 @@ import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { WebContents } from "electron";
 import { executeBrowserAgentOp } from "./action-executor.js";
+import { getOrCreateCdpSession } from "./cdp-session.js";
 
-function createMockGuest(id: number) {
-  const sent: Array<{ method: string; params?: Record<string, unknown> }> = [];
+function createMockGuest(
+  id: number,
+  options?: {
+    url?: () => string;
+    title?: () => string;
+    onSend?: (method: string, params?: Record<string, unknown>, sessionId?: string) => unknown;
+  }
+) {
+  const sent: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   const guest = {
     id,
     isDestroyed: () => false,
     isLoadingMainFrame: () => false,
-    getURL: () => "https://example.com",
-    getTitle: () => "Example",
+    getURL: () => options?.url?.() ?? "https://example.com",
+    getTitle: () => options?.title?.() ?? "Example",
+    loadURL: async () => undefined,
     once: () => undefined,
+    removeListener: () => undefined,
     capturePage: async () => ({
       toPNG: () => Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
       getSize: () => ({ width: 100, height: 80 }),
@@ -19,10 +30,22 @@ function createMockGuest(id: number) {
     debugger: {
       isAttached: () => false,
       attach: () => undefined,
-      on: () => undefined,
-      removeListener: () => undefined,
-      sendCommand: async (method: string, params?: Record<string, unknown>) => {
-        sent.push({ method, params });
+      detach: () => undefined,
+      on: (ev: string, fn: (...args: unknown[]) => void) => {
+        const list = listeners.get(ev) ?? [];
+        list.push(fn);
+        listeners.set(ev, list);
+      },
+      removeListener: (ev: string, fn: (...args: unknown[]) => void) => {
+        const list = listeners.get(ev) ?? [];
+        listeners.set(ev, list.filter((x) => x !== fn));
+      },
+      sendCommand: async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+        sent.push({ method, params, ...(sessionId ? { sessionId } : {}) });
+        if (options?.onSend) {
+          const custom = options.onSend(method, params, sessionId);
+          if (custom !== undefined) return custom;
+        }
         if (method === "Accessibility.getFullAXTree") {
           return {
             nodes: [
@@ -38,11 +61,20 @@ function createMockGuest(id: number) {
         if (method === "DOM.getBoxModel") {
           return { model: { content: [10, 10, 60, 10, 60, 40, 10, 40] } };
         }
+        if (method === "DOM.resolveNode") {
+          return { object: { objectId: "obj_1" } };
+        }
         return {};
       },
     },
   };
-  return { guest: guest as unknown as WebContents, sent };
+  return {
+    guest: guest as unknown as WebContents,
+    sent,
+    emitDebugger: (ev: string, ...args: unknown[]) => {
+      for (const fn of listeners.get(ev) ?? []) fn(...args);
+    },
+  };
 }
 
 describe("executeBrowserAgentOp takeover guard", () => {
@@ -106,5 +138,181 @@ describe("executeBrowserAgentOp takeover guard", () => {
     if (shot.screenshotPath && fs.existsSync(shot.screenshotPath)) {
       fs.rmSync(shot.screenshotPath, { force: true });
     }
+  });
+});
+
+describe("P1-4 lazy Runtime.enable", () => {
+  it("does not send Runtime.enable during normal snapshot/click/eval, only when explicitly requested", async () => {
+    const { guest, sent } = createMockGuest(9010);
+    const snap = await executeBrowserAgentOp(guest, { action: "snapshot" });
+    expect(snap.ok).toBe(true);
+    const evalRes = await executeBrowserAgentOp(guest, { action: "eval", expression: "1 + 1" });
+    expect(evalRes.ok).toBe(true);
+    expect(sent.some((c) => c.method === "Runtime.enable")).toBe(false);
+
+    const session = getOrCreateCdpSession(guest);
+    expect(session.isRuntimeEnabled()).toBe(false);
+    await session.enableRuntime();
+    expect(session.isRuntimeEnabled()).toBe(true);
+    expect(sent.filter((c) => c.method === "Runtime.enable")).toHaveLength(1);
+  });
+});
+
+describe("P0-1 browser_batch", () => {
+  it("executes steps sequentially and returns trace plus final snapshot", async () => {
+    const { guest, sent } = createMockGuest(9020, {
+      onSend: (method) => {
+        if (method === "Runtime.callFunctionOn") return { result: { value: { ok: true } } };
+        return undefined;
+      },
+    });
+    const res = await executeBrowserAgentOp(guest, {
+      action: "batch",
+      steps: [
+        { op: "snapshot" },
+        { op: "click", target: "@e1" },
+        { op: "wait", ms: 10 },
+      ],
+      finalSnapshot: true,
+    });
+    expect(res.ok).toBe(true);
+    const data = res.data as { executedCount: number; totalCount: number; stoppedEarly: boolean; snapshot?: string };
+    expect(data.executedCount).toBe(3);
+    expect(data.totalCount).toBe(3);
+    expect(data.stoppedEarly).toBe(false);
+    expect(data.snapshot).toContain("Submit");
+    expect(sent.some((c) => c.method === "Input.dispatchMouseEvent" && c.params?.type === "mousePressed")).toBe(true);
+  });
+
+  it("rejects batches exceeding 20 steps", async () => {
+    const { guest } = createMockGuest(9021);
+    const steps = Array.from({ length: 21 }, () => ({ op: "wait" as const, ms: 5 }));
+    const res = await executeBrowserAgentOp(guest, { action: "batch", steps });
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe("batch_step_limit");
+  });
+
+  it("stops early when a JS dialog opens or human takeover begins mid-batch", async () => {
+    let takenOver = false;
+    const { guest } = createMockGuest(9022, {
+      onSend: (method) => {
+        if (method === "Runtime.evaluate") {
+          // Trigger takeover right after step 1 runs so step 2 must abort
+          takenOver = true;
+          return { result: { value: 1 } };
+        }
+        return undefined;
+      },
+    });
+    const res = await executeBrowserAgentOp(
+      guest,
+      {
+        action: "batch",
+        steps: [
+          { op: "eval", expression: "1" },
+          { op: "wait", ms: 5 },
+          { op: "wait", ms: 5 },
+        ],
+      },
+      {
+        isTakenOver: () => takenOver,
+      }
+    );
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe("human_takeover");
+    expect((res.data as { stoppedEarly: boolean; executedCount: number }).stoppedEarly).toBe(true);
+    expect((res.data as { executedCount: number }).executedCount).toBe(1);
+
+    const dialogMock = createMockGuest(9023, {
+      onSend: (method) => {
+        if (method === "Runtime.evaluate") {
+          dialogMock.emitDebugger("message", {}, "Page.javascriptDialogOpening", {
+            type: "alert",
+            message: "Boom",
+          });
+        }
+        return undefined;
+      },
+    });
+    const dRes = await executeBrowserAgentOp(dialogMock.guest, {
+      action: "batch",
+      steps: [
+        { op: "eval", expression: "alert('Boom')" },
+        { op: "wait", ms: 5 },
+      ],
+    });
+    expect(dRes.ok).toBe(false);
+    expect(dRes.code).toBe("dialog_opened");
+    expect((dRes.data as { executedCount: number }).executedCount).toBe(1);
+  });
+
+  it("blocks unapproved eval on a sensitive domain mid-batch", async () => {
+    const { guest } = createMockGuest(9024, { url: () => "https://stripe.com/dashboard" });
+    const res = await executeBrowserAgentOp(guest, {
+      action: "batch",
+      sensitiveDomains: ["stripe.com"],
+      steps: [{ op: "eval", expression: "document.title" }],
+    });
+    expect(res.ok).toBe(false);
+    expect(res.code).toBe("eval_approval_required");
+  });
+});
+
+describe("P0-2 stale ref & iframe offset click", () => {
+  it("returns STALE_REF after navigation and applies iframe offset for child-frame refs", async () => {
+    const { guest, emitDebugger } = createMockGuest(9030, {
+      onSend: (method, params) => {
+        if (method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: "main", url: "https://example.com" },
+              childFrames: [{ frame: { id: "f_child", parentId: "main", url: "https://example.com/inner" } }],
+            },
+          };
+        }
+        if (method === "DOM.getFrameOwner" && params?.frameId === "f_child") {
+          return { backendNodeId: 500 };
+        }
+        if (method === "Accessibility.getFullAXTree" && params?.frameId === "f_child") {
+          return {
+            nodes: [
+              { nodeId: "child_btn", role: { value: "button" }, name: { value: "InnerBtn" }, backendDOMNodeId: 77 },
+            ],
+          };
+        }
+        if (method === "Accessibility.getFullAXTree" && !params?.frameId) {
+          return {
+            nodes: [
+              { nodeId: "root", role: { value: "RootWebArea" }, childIds: ["ifr"] },
+              { nodeId: "ifr", role: { value: "iframe" }, backendDOMNodeId: 500 },
+            ],
+          };
+        }
+        if (method === "DOM.getBoxModel" && params?.backendNodeId === 500) {
+          // Iframe starts at (100, 200)
+          return { model: { content: [100, 200, 500, 200, 500, 400, 100, 400] } };
+        }
+        if (method === "DOM.getContentQuads" && params?.backendNodeId === 77) {
+          // Button center inside iframe is (30, 20) -> viewport (130, 220)
+          return { quads: [[10, 10, 50, 10, 50, 30, 10, 30]] };
+        }
+        return undefined;
+      },
+    });
+
+    const snap = await executeBrowserAgentOp(guest, { action: "snapshot" });
+    expect(snap.ok).toBe(true);
+    expect(String((snap.data as { snapshot?: string })?.snapshot)).toContain('InnerBtn');
+
+    const click = await executeBrowserAgentOp(guest, { action: "click", target: "@e1" });
+    expect(click.ok).toBe(true);
+    expect((click.data as { x: number; y: number }).x).toBe(130);
+    expect((click.data as { x: number; y: number }).y).toBe(220);
+
+    // Simulate top-level navigation -> old @e1 becomes STALE_REF
+    emitDebugger("message", {}, "Page.frameNavigated", { frame: { id: "main" } });
+    const staleClick = await executeBrowserAgentOp(guest, { action: "click", target: "@e1" });
+    expect(staleClick.ok).toBe(false);
+    expect(staleClick.code).toBe("STALE_REF");
   });
 });

@@ -1,6 +1,23 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_BROWSER_SECURITY_GUARD, type BrowserAgentOpPayload, type BrowserPreferences } from "@haoagent/shared";
+import {
+  BROWSER_BATCH_MAX_STEPS,
+  DEFAULT_BROWSER_SECURITY_GUARD,
+  type BrowserAgentOpPayload,
+  type BrowserBatchOp,
+  type BrowserPreferences,
+} from "@haoagent/shared";
+
+const ALLOWED_BATCH_OPS = new Set<BrowserBatchOp>([
+  "navigate",
+  "click",
+  "type",
+  "select",
+  "scroll",
+  "wait",
+  "snapshot",
+  "eval",
+]);
 
 const SENSITIVE_UPLOAD_BASENAME_RE =
   /^(?:\.env(?:\..+)?|id_rsa.*|id_dsa.*|id_ecdsa.*|id_ed25519.*|.*\.pem|.*\.key|.*\.p12|.*\.pfx|credentials(?:\.json)?|\.npmrc|\.pypirc|\.netrc|kubeconfig|authorized_keys|known_hosts)$/i;
@@ -80,6 +97,109 @@ export function evaluateDaemonBrowserOp(params: {
 }): BrowserOpGuardEvaluation {
   const { payload, currentUrl, workspaceRoots, prefs } = params;
   const guard = prefs?.securityGuard;
+
+  // P0-1: Pre-flight security evaluation for controlled browser_batch steps
+  if (payload.action === "batch") {
+    const steps = payload.steps;
+    if (!Array.isArray(steps) || steps.length === 0) {
+      return {
+        action: "block",
+        rule: "invalid_batch_steps",
+        reason: "Batch steps must be a non-empty array.",
+      };
+    }
+    if (steps.length > BROWSER_BATCH_MAX_STEPS) {
+      return {
+        action: "block",
+        rule: "batch_step_limit",
+        reason: `Batch step count exceeds limit (max ${BROWSER_BATCH_MAX_STEPS}, received ${steps.length}).`,
+      };
+    }
+    let effectiveUrl = currentUrl;
+    const approvals: Array<{ stepIndex: number; op: string; rule?: string; reason?: string; detail?: Record<string, unknown> }> = [];
+    for (let i = 0; i < steps.length; i += 1) {
+      const step = steps[i];
+      if (!step || typeof step !== "object" || !ALLOWED_BATCH_OPS.has(step.op)) {
+        return {
+          action: "block",
+          rule: "invalid_batch_op",
+          reason: `Batch step ${i + 1} uses unsupported op: ${String((step as { op?: unknown })?.op ?? "")}`,
+          detail: { stepIndex: i },
+        };
+      }
+      const stepPayload: BrowserAgentOpPayload = {
+        action: step.op,
+        navAction: step.navAction,
+        url: step.url,
+        target: step.target,
+        clickAction: step.clickAction,
+        text: step.text,
+        clear: step.clear,
+        pressKey: step.pressKey,
+        value: step.value,
+        checked: step.checked,
+        direction: step.direction,
+        amount: step.amount,
+        urlContains: step.urlContains,
+        selector: step.selector,
+        ms: step.ms,
+        timeoutMs: step.timeoutMs,
+        interactiveOnly: step.interactiveOnly,
+        scope: step.scope,
+        root: step.root,
+        delta: step.delta,
+        maxDepth: step.maxDepth,
+        maxChars: step.maxChars,
+        expression: step.expression,
+      };
+      const stepEval = evaluateDaemonBrowserOp({
+        payload: stepPayload,
+        currentUrl: effectiveUrl,
+        workspaceRoots,
+        prefs,
+      });
+      if (stepEval.action === "block") {
+        return {
+          action: "block",
+          rule: stepEval.rule,
+          reason: `Batch step ${i + 1} (${step.op}) blocked: ${stepEval.reason ?? ""}`,
+          detail: { ...(stepEval.detail ?? {}), stepIndex: i, op: step.op },
+        };
+      }
+      if (stepEval.action === "approve") {
+        approvals.push({
+          stepIndex: i,
+          op: step.op,
+          rule: stepEval.rule,
+          reason: stepEval.reason,
+          detail: stepEval.detail,
+        });
+      }
+      if (
+        step.op === "navigate" &&
+        step.navAction !== "back" &&
+        step.navAction !== "forward" &&
+        step.navAction !== "reload" &&
+        typeof step.url === "string" &&
+        step.url.trim()
+      ) {
+        effectiveUrl = step.url.trim();
+      }
+    }
+    if (approvals.length > 0) {
+      const first = approvals[0];
+      return {
+        action: "approve",
+        rule: first.rule || "batch_approval_required",
+        reason: `Batch requires approval for ${approvals.length} step(s) (first: step ${first.stepIndex + 1}, ${first.reason ?? first.op})`,
+        detail: {
+          guardKind: "batch",
+          approvals: approvals.slice(0, 10),
+        },
+      };
+    }
+    return { action: "allow" };
+  }
 
   // L1: Block file:// navigation outright for Bot actions
   if (payload.action === "navigate" && payload.navAction !== "back" && payload.navAction !== "forward" && payload.navAction !== "reload") {
