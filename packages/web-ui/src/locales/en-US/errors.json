@@ -1,5 +1,28 @@
 {
   "FEISHU_ACCOUNT_IN_USE": "This Feishu app is still referenced by {{count}} channel mapping(s). Remove those mappings first.",
+  "codeHost": {
+    "invalidRepo": "Invalid GitHub repository identifier",
+    "invalidPullUrl": "Please enter a complete GitHub PR URL",
+    "invalidIssueUrl": "Please enter a complete GitHub Issue URL",
+    "invalidUrl": "Please enter a complete PR or Issue URL",
+    "invalidJobId": "Invalid Job ID",
+    "invalidRunId": "Invalid Run ID",
+    "missingCheckId": "Missing check job ID",
+    "invalidPullNumber": "Invalid PR number",
+    "invalidIssueNumber": "Invalid Issue number",
+    "emptyComment": "Comment cannot be empty",
+    "rateLimited": "GitHub rate limit exceeded. Please refresh later.",
+    "loginRequired": "Ensure GitHub CLI is installed and signed in to github.com",
+    "forbidden": "Unable to read: resource not found or access denied",
+    "offline": "Unable to connect to GitHub. Check your network and try again.",
+    "readFailed": "Failed to read from GitHub. Please try again later.",
+    "genericReadFailed": "Read failed. Please try again.",
+    "linkStateChanged": "Link state changed. Please refresh and try again.",
+    "accountSwitched": "GitHub account changed; watching paused. Switch back or unlink and re-bind.",
+    "ciFailureTitle": "PR #{{number}} CI failed ({{attempts}}/{{maxRetries}} auto-fix attempts)",
+    "ciFixPromptHeader": "[PR CI Auto-Fix {{attempt}}/{{maxRetries}}]",
+    "ciFixPromptBody": "The following CI checks have finished and failed. Please investigate, fix the code, run relevant checks, and push the update:"
+  },
   "imDispatch": {
     "started": "Assigned to {{bot}} · {{title}}",
     "result": "{{status}} · {{bot}} · {{title}}",

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { BotConfig, ChannelRecord, WorkItemRecord, WorkItemStatus } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconCheckSquare, IconGithub, IconPlus } from "../icons.js";
-import { GitHubIssueForm } from "./GitHubIssueForm.js";
+import { CodeHostIssueForm } from "./CodeHostIssueForm.js";
 import "./work-items.css";
 import "./contextual-hint.css";
 
@@ -233,7 +233,7 @@ export function WorkItemsPanel(props: {
         </div>
       </div>
 
-      {props.activeChannel && <GitHubIssueForm channel={props.activeChannel} bots={props.bots} items={items} onImported={locate} />}
+      {props.activeChannel && <CodeHostIssueForm channel={props.activeChannel} bots={props.bots} items={items} onImported={locate} />}
       {createForm}
 
       {displayed.length === 0 ? (

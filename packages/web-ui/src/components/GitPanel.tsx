@@ -39,7 +39,7 @@ import {
   type GitFileTreeNode,
 } from "./git-utils.js";
 import "./git-panel.css";
-import { GitHubPullPanel } from "./GitHubPullPanel.js";
+import { CodeHostPullPanel } from "./CodeHostPullPanel.js";
 import { ContextualHintBanner } from "./ContextualHintBanner.js";
 import { ONBOARDING_HINT_IDS } from "./onboarding-utils.js";
 
@@ -657,7 +657,7 @@ export function GitPanel(props: GitPanelProps) {
 
   if (!git && pr) {
     return (
-      <GitHubPullPanel
+      <CodeHostPullPanel
         channelId={channelId}
         onAnalyze={props.onAnalyzePull}
         onFile={props.onFile}
@@ -1051,7 +1051,7 @@ export function GitPanel(props: GitPanelProps) {
             <IconRefresh size={14} />
           </button>
         </div>
-        <GitHubPullPanel
+        <CodeHostPullPanel
           channelId={channelId}
           repo={git.githubRepo}
           branch={git.branch}

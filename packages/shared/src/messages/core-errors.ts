@@ -158,9 +158,30 @@ export const ZH_CN_CORE_ERRORS = {
   "core.gitFileStatusChanged": "文件状态已变化，请刷新",
   "core.gitPreviewTextOnly": "仅预览 512 KB 以内的普通文本文件",
 
-  // github-pulls.ts
+  // github-pulls.ts / code-hosts
   "core.prLinkChanged": "PR 关联已变化，请刷新",
   "core.prUnlinkFirst": "请先解除此会话已有的 PR 关联",
+  "codeHost.invalidRepo": "无效的 GitHub 仓库标识",
+  "codeHost.invalidPullUrl": "请输入完整的 GitHub PR 链接",
+  "codeHost.invalidIssueUrl": "请输入完整的 GitHub Issue 链接",
+  "codeHost.invalidUrl": "请输入完整的 PR 或 Issue 链接",
+  "codeHost.invalidJobId": "无效的 Job ID",
+  "codeHost.invalidRunId": "无效的 Run ID",
+  "codeHost.missingCheckId": "缺少检查任务 ID",
+  "codeHost.invalidPullNumber": "无效的 PR 编号",
+  "codeHost.invalidIssueNumber": "无效的 Issue 编号",
+  "codeHost.emptyComment": "评论内容不能为空",
+  "codeHost.rateLimited": "GitHub 已限流，请稍后刷新",
+  "codeHost.loginRequired": "请确认已安装 GitHub CLI 并登录 github.com",
+  "codeHost.forbidden": "无法读取，资源不存在或当前账号无权限",
+  "codeHost.offline": "无法连接 GitHub，请检查网络后重试",
+  "codeHost.readFailed": "GitHub 读取失败，请稍后重试",
+  "codeHost.genericReadFailed": "读取失败，请重试",
+  "codeHost.linkStateChanged": "关联状态已变化，请刷新后再试",
+  "codeHost.accountSwitched": "GitHub 账号已切换，关注已暂停。请切回原账号或解除后重新关联",
+  "codeHost.ciFailureTitle": "PR #{{number}} CI 失败（已自动修复 {{attempts}}/{{maxRetries}} 次）",
+  "codeHost.ciFixPromptHeader": "[PR CI 自动修复 {{attempt}}/{{maxRetries}}]",
+  "codeHost.ciFixPromptBody": "以下 CI Check 已全部结束且失败，请排查原因、修复代码并运行相关验证后提交更新：",
 
   // group-context-compactor.ts
   "core.statusCardObjectRequired": "状态卡更新内容必须是 JSON 对象",
@@ -404,9 +425,30 @@ export const EN_US_CORE_ERRORS: Record<keyof typeof ZH_CN_CORE_ERRORS, string> =
   "core.gitFileStatusChanged": "File status changed. Please refresh.",
   "core.gitPreviewTextOnly": "Only regular text files up to 512 KB can be previewed",
 
-  // github-pulls.ts
+  // github-pulls.ts / code-hosts
   "core.prLinkChanged": "PR link changed. Please refresh.",
   "core.prUnlinkFirst": "Unlink the existing PR from this session first",
+  "codeHost.invalidRepo": "Invalid GitHub repository identifier",
+  "codeHost.invalidPullUrl": "Please enter a complete GitHub PR URL",
+  "codeHost.invalidIssueUrl": "Please enter a complete GitHub Issue URL",
+  "codeHost.invalidUrl": "Please enter a complete PR or Issue URL",
+  "codeHost.invalidJobId": "Invalid Job ID",
+  "codeHost.invalidRunId": "Invalid Run ID",
+  "codeHost.missingCheckId": "Missing check job ID",
+  "codeHost.invalidPullNumber": "Invalid PR number",
+  "codeHost.invalidIssueNumber": "Invalid Issue number",
+  "codeHost.emptyComment": "Comment cannot be empty",
+  "codeHost.rateLimited": "GitHub rate limit exceeded. Please refresh later.",
+  "codeHost.loginRequired": "Ensure GitHub CLI is installed and signed in to github.com",
+  "codeHost.forbidden": "Unable to read: resource not found or access denied",
+  "codeHost.offline": "Unable to connect to GitHub. Check your network and try again.",
+  "codeHost.readFailed": "Failed to read from GitHub. Please try again later.",
+  "codeHost.genericReadFailed": "Read failed. Please try again.",
+  "codeHost.linkStateChanged": "Link state changed. Please refresh and try again.",
+  "codeHost.accountSwitched": "GitHub account changed; watching paused. Switch back or unlink and re-bind.",
+  "codeHost.ciFailureTitle": "PR #{{number}} CI failed ({{attempts}}/{{maxRetries}} auto-fix attempts)",
+  "codeHost.ciFixPromptHeader": "[PR CI Auto-Fix {{attempt}}/{{maxRetries}}]",
+  "codeHost.ciFixPromptBody": "The following CI checks have finished and failed. Please investigate, fix the code, run relevant checks, and push the update:",
 
   // group-context-compactor.ts
   "core.statusCardObjectRequired": "Status card update must be a JSON object",
