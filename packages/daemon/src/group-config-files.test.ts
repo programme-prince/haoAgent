@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getGroupDir, getGroupWorkspaceDir } from "@haoagent/shared";
+import { getGroupDir, GROUP_SCAFFOLD_FILES } from "@haoagent/shared";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
 describe("group config files with custom workspace binding", () => {
@@ -60,7 +60,7 @@ describe("group config files with custom workspace binding", () => {
     fs.writeFileSync(path.join(projectDir, "README.md"), "# Project README (not group README)");
     fs.writeFileSync(path.join(projectDir, "notes.txt"), "workspace notes");
     fs.writeFileSync(path.join(groupDir, "deliverable.md"), "group fallback deliverable");
-    return { bot, group, groupDir, groupWs: getGroupWorkspaceDir(group.id, tmpDir) };
+    return { group, groupDir };
   }
 
   it("reads README.md, group.json and transcript.jsonl from groupDir (readonly) for custom-workspace groups", async () => {
@@ -68,7 +68,7 @@ describe("group config files with custom workspace binding", () => {
     const channelFile = (rel: string, extra = "") =>
       `${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(rel)}${extra}`;
 
-    for (const rel of ["README.md", "group.json", "transcript.jsonl"]) {
+    for (const rel of GROUP_SCAFFOLD_FILES) {
       const expected = fs.readFileSync(path.join(groupDir, rel), "utf-8");
       for (const extra of ["", "&scope=channel"]) {
         const res = await fetch(channelFile(rel, extra));
@@ -85,22 +85,30 @@ describe("group config files with custom workspace binding", () => {
     expect(((await wsRes.json()) as { content: string }).content).toContain("Project README");
 
     // PUT must never overwrite group-managed files or write into custom workspace.
-    for (const rel of ["README.md", "group.json", "transcript.jsonl"]) {
-      const put = await fetch(channelFile(rel), {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: "tampered" }),
-      });
-      expect(put.status, `PUT ${rel}`).toBe(400);
-      expect(put.headers.get("content-type")).toContain("application/json");
+    for (const rel of GROUP_SCAFFOLD_FILES) {
+      const groupBefore = fs.readFileSync(path.join(groupDir, rel), "utf8");
+      const projectBefore = fs.readFileSync(path.join(projectDir, rel), "utf8");
+      for (const [locale, message] of [["zh-CN", "不支持手动覆盖"], ["en-US", "cannot be overwritten manually"]]) {
+        const put = await fetch(channelFile(rel, "&scope=channel"), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", "X-HaoAgent-Locale": locale },
+          body: JSON.stringify({ content: "tampered" }),
+        });
+        expect(put.status, `PUT ${rel}`).toBe(400);
+        expect(await put.json()).toMatchObject({
+          code: "server.managedFileReadOnly",
+          params: { path: rel },
+          error: expect.stringContaining(message),
+        });
+      }
+      expect(fs.readFileSync(path.join(groupDir, rel), "utf8")).toBe(groupBefore);
+      expect(fs.readFileSync(path.join(projectDir, rel), "utf8")).toBe(projectBefore);
     }
-    expect(fs.readFileSync(path.join(projectDir, "group.json"), "utf-8")).toBe("project-group-json");
-    expect(fs.readFileSync(path.join(projectDir, "README.md"), "utf-8")).toContain("Project README");
   });
 
   it("serves raw and static preview endpoints from groupDir while keeping workspace scope and ordinary files on custom workspace", async () => {
     const { group, groupDir } = await createGroupWithCustomWorkspace("rawpreview", true);
-    for (const rel of ["group.json", "transcript.jsonl", "README.md"]) {
+    for (const rel of GROUP_SCAFFOLD_FILES) {
       const expected = fs.readFileSync(path.join(groupDir, rel), "utf-8");
       const raw = await fetch(
         `${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=${encodeURIComponent(rel)}`
@@ -115,7 +123,7 @@ describe("group config files with custom workspace binding", () => {
       expect(await rawExplicit.text()).toBe(expected);
 
       const channelPreview = await fetch(
-        `${daemon.previewBaseUrl}/preview/channels/${group.id}/channel/${encodeURIComponent(rel)}`
+        `${daemon.previewBaseUrl}/preview/channels/${group.id}/channel/${encodeURIComponent("\\" + rel.toUpperCase())}`
       );
       expect(channelPreview.status).toBe(200);
       expect(await channelPreview.text()).toBe(expected);
@@ -144,19 +152,29 @@ describe("group config files with custom workspace binding", () => {
     const fallbackJson = (await fallbackFile.json()) as { content: string; readonly: boolean };
     expect(fallbackJson.content).toBe("group fallback deliverable");
     expect(fallbackJson.readonly).toBe(true);
+    const groupRaw = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=deliverable.md`);
+    const groupPreview = await fetch(`${daemon.previewBaseUrl}/preview/channels/${group.id}/channel/deliverable.md`);
+    expect(await groupRaw.text()).toBe(fallbackJson.content);
+    expect(await groupPreview.text()).toBe(fallbackJson.content);
+
+    const put = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=sub/notes.txt`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "new project notes" }),
+    });
+    expect(put.status).toBe(200);
+    expect(fs.readFileSync(path.join(projectDir, "sub", "notes.txt"), "utf8")).toBe("new project notes");
   });
 
   it("rejects path traversal and preserves default-workspace groups, file-action managed guard, and DMs", async () => {
     const { group, groupDir } = await createGroupWithCustomWorkspace("safety", true);
-    for (const bad of ["../group.json", "sub/../../README.md", "..\\group.json"]) {
+    for (const bad of ["../group.json", "sub/../../README.md", "..\\group.json", "README.md\0"]) {
       expect((await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(bad)}`)).status).toBe(400);
       expect((await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=${encodeURIComponent(bad)}`)).status).toBe(400);
       const prev = await fetch(`${daemon.previewBaseUrl}/preview/channels/${group.id}/channel/${encodeURIComponent(bad)}`);
       expect([400, 404]).toContain(prev.status);
     }
 
-    // groupDir-managed group.json / transcript.jsonl stay protected by file-action
-    // (tested via the groupDir-backed tree on a default-workspace group).
     const bot = daemon.botRegistry.getBot(group.memberBotIds[0])!;
     const defaultGroup = daemon.collabEngine.createChannel({
       type: "group",
@@ -167,13 +185,19 @@ describe("group config files with custom workspace binding", () => {
       maxHops: 4,
     });
     daemon.collabEngine.ensureGroupScaffold(defaultGroup.id);
-    for (const name of ["group.json", "transcript.jsonl"]) {
-      const del = await fetch(`${daemon.baseUrl}/api/v1/channels/${defaultGroup.id}/file-action`, {
+    const treeAction = (id: string, body: Record<string, unknown>) =>
+      fetch(`${daemon.baseUrl}/api/v1/channels/${id}/file-action`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete", path: name }),
+        body: JSON.stringify(body),
       });
+    for (const name of GROUP_SCAFFOLD_FILES) {
+      const del = await treeAction(defaultGroup.id, { action: "delete", path: name });
       expect(del.status).toBe(403);
+      expect(await del.json()).toMatchObject({ code: "core.fileManagedByApp" });
+      expect((await treeAction(group.id, { action: "delete", path: name })).status).toBe(200);
+      expect(fs.existsSync(path.join(projectDir, name))).toBe(false);
+      expect(fs.existsSync(path.join(groupDir, name))).toBe(true);
     }
     expect(fs.existsSync(path.join(getGroupDir(defaultGroup.id, tmpDir), "group.json"))).toBe(true);
 
@@ -187,5 +211,38 @@ describe("group config files with custom workspace binding", () => {
     const dmGet = await fetch(`${daemon.baseUrl}/api/v1/channels/${dmId}/file?path=README.md`);
     expect(dmGet.status).toBe(400);
     expect(fs.existsSync(path.join(groupDir, "group.json"))).toBe(true);
+  });
+
+  it("keeps group reads and writes inside their roots and leaves linked scaffold files untouched", async () => {
+    const { group, groupDir } = await createGroupWithCustomWorkspace("links", true);
+    const channel = `${daemon.baseUrl}/api/v1/channels/${group.id}`;
+    const preview = `${daemon.previewBaseUrl}/preview/channels/${group.id}/channel`;
+    const outside = fs.mkdtempSync(path.join(tmpDir, "outside-"));
+    const sentinel = path.join(outside, "sample.txt");
+    fs.writeFileSync(sentinel, "outside sample");
+    fs.symlinkSync(outside, path.join(projectDir, "linked"), "junction");
+    fs.unlinkSync(path.join(groupDir, "group.json"));
+    fs.linkSync(sentinel, path.join(groupDir, "group.json"));
+    for (const rel of ["group.json", "linked/sample.txt"]) {
+      expect((await fetch(`${channel}/file?path=${encodeURIComponent(rel)}`)).status).toBe(403);
+      expect((await fetch(`${channel}/file/raw?path=${encodeURIComponent(rel)}`)).status).toBe(403);
+      expect((await fetch(`${preview}/${encodeURIComponent(rel)}`)).status).toBe(403);
+    }
+    const denied = await fetch(`${channel}/file?path=linked/new.txt`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "unexpected" }),
+    });
+    expect(denied.status).toBe(403);
+    expect(fs.existsSync(path.join(outside, "new.txt"))).toBe(false);
+    expect(fs.readFileSync(sentinel, "utf8")).toBe("outside sample");
+    expect((await fetch(`${channel}/file?path=group.json&scope=group`)).status).toBe(403);
+    const workspace = await fetch(`${channel}/file?path=group.json&scope=workspace`);
+    expect(await workspace.json()).toMatchObject({ content: "project-group-json" });
+
+    fs.renameSync(groupDir, groupDir + "-backup");
+    fs.symlinkSync(outside, groupDir, "junction");
+    expect((await fetch(`${channel}/file?path=group.json`)).status).toBe(403);
+    expect(fs.existsSync(path.join(outside, "group.json"))).toBe(false);
   });
 });
