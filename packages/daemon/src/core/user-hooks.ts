@@ -158,15 +158,19 @@ export function normalizeWorkspaceKey(workspaceRoot: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-export function isRegisteredHookWorkspace(db: DatabaseSync, workspaceRoot: string): boolean {
-  if (!path.isAbsolute(workspaceRoot)) return false;
-  const key = normalizeWorkspaceKey(workspaceRoot);
+export function listRegisteredHookWorkspaces(db: DatabaseSync): string[] {
   const roots = db.prepare(`
     SELECT root FROM projects WHERE root <> '' AND COALESCE(host_id, '') = ''
     UNION
     SELECT workspace_root AS root FROM channels WHERE workspace_root <> '' AND COALESCE(host_id, '') = ''
   `).all() as Array<{ root: string }>;
-  return roots.some(({ root }) => path.isAbsolute(root) && normalizeWorkspaceKey(root) === key);
+  return roots.map(({ root }) => root).filter((root) => path.isAbsolute(root));
+}
+
+export function isRegisteredHookWorkspace(db: DatabaseSync, workspaceRoot: string): boolean {
+  if (!path.isAbsolute(workspaceRoot)) return false;
+  const key = normalizeWorkspaceKey(workspaceRoot);
+  return listRegisteredHookWorkspaces(db).some((root) => normalizeWorkspaceKey(root) === key);
 }
 
 export function validateHookRules(rules: unknown): { ok: true; rules: UserHookRule[] } | { ok: false; error: string } {
@@ -257,14 +261,27 @@ export class UserHooksRunner {
     this.onEmit = cb;
   }
 
-  trustWorkspace(workspaceRoot: string): void {
+  trustWorkspace(workspaceRoot: string, persist?: (workspaces: string[]) => void): void {
     const resolved = path.resolve(workspaceRoot);
     this.workspaceHookPath(resolved);
-    this.trustedWorkspaces.set(normalizeWorkspaceKey(resolved), resolved);
+    const key = normalizeWorkspaceKey(resolved);
+    if (persist) {
+      const next = new Map(this.trustedWorkspaces);
+      next.set(key, resolved);
+      persist([...next.values()]);
+    }
+    this.trustedWorkspaces.set(key, resolved);
   }
 
-  untrustWorkspace(workspaceRoot: string): boolean {
-    return this.trustedWorkspaces.delete(normalizeWorkspaceKey(workspaceRoot));
+  untrustWorkspace(workspaceRoot: string, persist?: (workspaces: string[]) => void): boolean {
+    const key = normalizeWorkspaceKey(workspaceRoot);
+    if (!this.trustedWorkspaces.has(key)) return false;
+    if (persist) {
+      const next = new Map(this.trustedWorkspaces);
+      next.delete(key);
+      persist([...next.values()]);
+    }
+    return this.trustedWorkspaces.delete(key);
   }
 
   isWorkspaceTrusted(workspaceRoot: string): boolean {

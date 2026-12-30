@@ -173,11 +173,19 @@ describe("M2 remote project P0", () => {
       ).status
     ).toBe(403);
 
-    // Remote group files/file/raw without desktop token -> 403
+    // The project tree and remote files still require a desktop token.
     expect((await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/files`)).status).toBe(403);
-    expect((await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=README.md`)).status).toBe(403);
     const file = `${daemon.baseUrl}/api/v1/channels/${group.id}/file`;
     const raw = `${file}/raw?path=`;
+    expect((await fetch(`${file}?path=README.md&scope=workspace`)).status).toBe(403);
+    const localScaffold = await fetch(`${file}?path=README.md`);
+    expect(localScaffold.status).toBe(200);
+    expect(await localScaffold.json()).toMatchObject({ readonly: true, content: expect.stringContaining(group.name) });
+    const scaffoldRaw = await fetch(raw + "README.md");
+    expect(scaffoldRaw.status).toBe(200);
+    const preview = await fetch(`${daemon.previewBaseUrl}/preview/channels/${group.id}/channel/README.md`);
+    expect(preview.status).toBe(200);
+    expect(await preview.text()).toBe(await scaffoldRaw.text());
     const denied = await fetch(`${raw}project.pdf`);
     expect(denied.status).toBe(403);
     expect(await denied.json()).toMatchObject({ code: "server.remoteFilesReadDesktopOnly" });

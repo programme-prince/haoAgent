@@ -301,12 +301,13 @@ describe("M3 remote file actions and M4 safe execGit", () => {
       memberBotIds: [bot.id],
     });
 
-    const putRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=README.md`, {
+    const putRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=README.md&scope=workspace`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content: "hi", originalContent: "" }),
     });
     expect(putRes.status).toBe(403);
+    expect(await putRes.json()).toMatchObject({ code: "server.remoteFilesReadDesktopOnly" });
 
     const actionRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file-action`, {
       method: "POST",

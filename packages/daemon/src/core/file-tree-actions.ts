@@ -10,17 +10,27 @@ function getTarget(root: string, relative: unknown, managedNames: readonly strin
       /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))) {
     throw new CodedError("core.filePathInvalid", undefined, 400);
   }
-  if (parts.length === 1 && managedNames.includes(parts[0].toLowerCase())) {
-    throw new CodedError("core.fileManagedByApp", undefined, 403);
-  }
   const target = path.join(root, ...parts);
+  const isManaged = (rel: string) => {
+    const name = rel.split(path.sep).join("/").toLowerCase();
+    return managedNames.some(managed => {
+      if (!managed.endsWith("/")) return name === managed;
+      return name + "/" === managed || name.startsWith(managed) || managed.startsWith(name + "/");
+    });
+  };
+  if (isManaged(parts.join("/"))) throw new CodedError("core.fileManagedByApp", undefined, 403);
   const parent = fs.realpathSync(path.dirname(target));
   const relativeParent = path.relative(root, parent);
   if (relativeParent === ".." || relativeParent.startsWith(".." + path.sep) || path.isAbsolute(relativeParent)) {
     throw new CodedError("core.fileOutsideDir", undefined, 403);
   }
-  if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink()) {
     throw new CodedError("core.symlinkNotEditable", undefined, 400);
+  }
+  if (managedNames.length && isManaged(path.relative(root, stat
+    ? fs.realpathSync.native(target) : path.join(parent, path.basename(target))))) {
+    throw new CodedError("core.fileManagedByApp", undefined, 403);
   }
   return target;
 }

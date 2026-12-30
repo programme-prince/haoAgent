@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from "react-i18next";
 import {
   RUNTIME_SHORT_LABELS,
+  GROUP_SCAFFOLD_FILES,
   type AutomationRecord,
   type BotConfig,
   type BotFileNode,
@@ -353,7 +354,7 @@ export function Inspector(props: {
   const fileSourceRef = useRef(fileSource);
   fileSourceRef.current = fileSource;
   const fileRequest = useRef(0);
-  const [listedFiles, setListedFiles] = useState<{ source: string; tree: BotFileNode[]; dir: string; managed: string[]; remote?: boolean } | null>(null);
+  const [listedFiles, setListedFiles] = useState<{ source: string; tree: BotFileNode[]; dir: string; managed: string[]; remote?: boolean; groupWorkspace?: boolean } | null>(null);
   const currentFiles = projectView ? props.project && { ...props.project, managed: [] as string[] } : listedFiles?.source === fileSource ? listedFiles : null;
   const fileTree = currentFiles?.tree ?? [];
   const fileDirPath = currentFiles?.dir ?? "";
@@ -572,8 +573,9 @@ export function Inspector(props: {
     try {
       const result = groupFileId ? await api.listChannelFiles(groupFileId) : await api.listBotFiles(inspectedBotId);
       if (fileRequest.current !== requestId || fileSourceRef.current !== fileSource) return;
-      const managed = "groupDir" in result
-        ? result.groupDir === result.dir ? ["group.json", "transcript.jsonl"] : []
+      const groupWorkspace = Boolean(groupFileId && "groupDir" in result && result.groupDir !== result.dir);
+      const managed = groupFileId
+        ? groupWorkspace ? [] : GROUP_SCAFFOLD_FILES.map(name => name.toLowerCase())
         : ["bot.json", "memory.md", "persona.md", "sessions", "memory"];
       const expandedSnapshot = expandedDirsRef.current;
       const hydrated = await hydrateExpandedLazyDirs(
@@ -591,7 +593,7 @@ export function Inspector(props: {
         }
       );
       if (fileRequest.current !== requestId || fileSourceRef.current !== fileSource) return;
-      setListedFiles({ source: fileSource, tree: hydrated.tree, dir: result.dir, managed, remote: "hostId" in result && Boolean(result.hostId) });
+      setListedFiles({ source: fileSource, tree: hydrated.tree, dir: result.dir, managed, groupWorkspace, remote: "hostId" in result && Boolean(result.hostId) });
       setFailedDirs(hydrated.failed);
     } catch {
       if (fileRequest.current === requestId) setListedFiles(null);
@@ -794,7 +796,11 @@ export function Inspector(props: {
 
   const openTreeFile = (relativePath: string, pin: boolean) => {
     if (projectView) props.onOpenChannelFile?.(props.activeChannel!, relativePath, pin, "workspace");
-    else if (groupFileChannel) props.onOpenChannelFile?.(groupFileChannel, relativePath, pin);
+    else if (groupFileChannel) {
+      const projectScaffoldName = listedFiles?.source === fileSource && listedFiles.groupWorkspace &&
+        GROUP_SCAFFOLD_FILES.some(name => name.toLowerCase() === relativePath.toLowerCase());
+      props.onOpenChannelFile?.(groupFileChannel, relativePath, pin, projectScaffoldName ? "workspace" : "channel");
+    }
     else if (bot) props.onOpenFile?.(bot, relativePath, pin);
   };
   const filteredTree = useMemo(

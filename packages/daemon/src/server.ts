@@ -80,6 +80,7 @@ import {
   getBotWorkspaceDir,
   getDataDir,
   getGroupDir,
+  GROUP_SCAFFOLD_FILES,
   getGroupsDir,
   getGroupWorkspaceDir,
   INTERACTIVE_RUNTIME_TYPES,
@@ -922,13 +923,7 @@ function sendPreviewError(res: ServerResponse, statusCode: number, message: stri
   res.end(message);
 }
 
-function serveStaticPreviewFile(res: ServerResponse, baseDir: string, rawRelPath: string): void {
-  const relPath = decodeRelPathSegments(rawRelPath);
-  if (!relPath) {
-    sendPreviewError(res, 400, "Invalid file path");
-    return;
-  }
-  const fullPath = resolveSafeBotPath(baseDir, relPath);
+function serveStaticPreviewFile(res: ServerResponse, baseDir: string, relPath: string | null, fullPath: string | null, managed = false): void {
   if (!fullPath) {
     sendPreviewError(res, 400, "Invalid file path");
     return;
@@ -942,7 +937,7 @@ function serveStaticPreviewFile(res: ServerResponse, baseDir: string, rawRelPath
     sendPreviewError(res, 400, "Target path is a directory");
     return;
   }
-  if (!isWithinRealDir(baseDir, fullPath, stat)) {
+  if (!isWithinRealDir(baseDir, fullPath, stat) || (managed && !isRegularScaffoldFile(fullPath))) {
     sendPreviewError(res, 403, "文件位于当前工作区外");
     return;
   }
@@ -976,13 +971,58 @@ function isBotJson(botDir: string, fullPath: string): boolean {
   return (process.platform === "win32" ? name.toLowerCase() : name) === "bot.json";
 }
 
-function isGroupConfigRelPath(relPath: string): boolean {
-  // Mirror resolveSafeBotPath normalization (strip leading/trailing slashes and
-  // Windows trailing dots/spaces) so `/group.json`, `\\GROUP.JSON`, etc. cannot
-  // bypass managed read-only protection or custom-workspace isolation.
-  const cleaned = relPath.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+function groupScaffoldFileName(relPath: string): string | undefined {
+  const cleaned = trimSlashes(relPath.replace(/\\/g, "/"));
   const normalized = (process.platform === "win32" ? cleaned.replace(/[. ]+$/, "") : cleaned).toLowerCase();
-  return normalized === "group.json" || normalized === "transcript.jsonl";
+  return GROUP_SCAFFOLD_FILES.find(name => name.toLowerCase() === normalized);
+}
+
+function isRegularScaffoldFile(file: string): boolean {
+  const stat = fs.lstatSync(file);
+  return stat.isFile() && stat.nlink === 1;
+}
+
+function isGroupScaffoldTarget(channelId: string, dataDir: string, fullPath: string): boolean {
+  const groupDir = fs.realpathSync.native(getGroupDir(channelId, dataDir));
+  return Boolean(groupScaffoldFileName(path.relative(groupDir, fs.realpathSync.native(fullPath))));
+}
+
+function resolveSafeGroupPath(root: string, relPath: string): string | null {
+  if (relPath.includes("\0") || (process.platform === "win32" &&
+      relPath.replace(/\\/g, "/").split("/").some(part => part.includes(":") || /^[. ]+$/.test(part)))) {
+    return null;
+  }
+  return resolveSafeBotPath(root, relPath);
+}
+
+function resolveGroupFile(channel: ChannelRecord, dataDir: string, relPath: string, groupAttachment: boolean) {
+  const groupDir = getGroupDir(channel.id, dataDir);
+  const scaffoldName = !groupAttachment && groupScaffoldFileName(relPath);
+  if (scaffoldName) {
+    return { dir: groupDir, file: path.join(groupDir, scaffoldName), managed: true, fallback: false };
+  }
+  const useCustomDir = !groupAttachment && channel.workspaceRoot &&
+    path.relative(getGroupWorkspaceDir(channel.id, dataDir), channel.workspaceRoot) !== "";
+  const dir = useCustomDir ? channel.workspaceRoot : groupDir;
+  const file = resolveSafeGroupPath(dir, relPath);
+  if (useCustomDir && file && !fs.existsSync(file)) {
+    const groupFile = resolveSafeGroupPath(groupDir, relPath);
+    if (groupFile && fs.existsSync(groupFile)) {
+      return { dir: groupDir, file: groupFile, managed: false, fallback: true };
+    }
+  }
+  return { dir, file, managed: false, fallback: false };
+}
+
+function groupFileParentIsContained(dir: string, file: string): boolean {
+  const root = fs.realpathSync(dir);
+  let parent = path.dirname(file);
+  while (!fs.existsSync(parent)) {
+    if (fs.lstatSync(parent, { throwIfNoEntry: false })) return false;
+    parent = path.dirname(parent);
+  }
+  const expected = path.resolve(root, path.relative(dir, parent));
+  return path.relative(expected, fs.realpathSync(parent)) === "";
 }
 
 function saveBotJson(
@@ -2827,6 +2867,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return;
         }
         const patch = UpdateAppSettingsInputSchema.parse(rawPatch);
+        if (patch.hooks?.trustedWorkspaces !== undefined) {
+          throw new CodedError("hooks.useWorkspaceTrustSettings", undefined, 400);
+        }
         const removeFeishuIds = patch.imGateways?.feishuApps?.remove ?? [];
         for (const accountId of removeFeishuIds) {
           const bound = imGatewayManager.listMappingsForAccount("feishu", accountId);
@@ -4182,6 +4225,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const workspaceScope = (body as { scope?: unknown } | null)?.scope === "workspace";
         let dir: string;
         let managed: string[];
+        let groupDir: string | undefined;
         if (fileActionMatch[1] === "bots") {
           if (!botRegistry.getBot(id)) return sendError(res, req, 404, "bot.notFound", undefined, resolveRequestLocale(req));
           dir = getBotDir(id, dataDir);
@@ -4218,11 +4262,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           } else {
             const custom = channel.workspaceRoot &&
               path.resolve(channel.workspaceRoot) !== path.resolve(getGroupWorkspaceDir(id, dataDir));
-            dir = custom ? channel.workspaceRoot : getGroupDir(id, dataDir);
-            managed = custom ? [] : ["group.json", "transcript.jsonl"];
+            groupDir = getGroupDir(id, dataDir);
+            dir = custom ? channel.workspaceRoot : groupDir;
+            managed = [];
           }
         }
         try {
+          if (groupDir) {
+            const realDir = fs.realpathSync(dir);
+            const realGroupDir = fs.realpathSync(groupDir);
+            const relativeGroupDir = path.relative(realDir, realGroupDir);
+            if (!relativeGroupDir) {
+              managed = GROUP_SCAFFOLD_FILES.map(name => name.toLowerCase());
+            } else if (containsDirectory(realDir, realGroupDir)) {
+              managed = [relativeGroupDir.split(path.sep).join("/").toLowerCase() + "/"];
+            }
+          }
           if (body && typeof body === "object" && Array.isArray((body as { paths?: unknown }).paths)) {
             return sendJson(res, 200, applyFileTreeBatchAction(dir, managed, body));
           }
@@ -4744,7 +4799,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
         const relPath = url.searchParams.get("path") || "";
-        const groupAttachment = channel.type === "group" && url.searchParams.get("scope") === "group";
+        const scope = url.searchParams.get("scope");
+        const workspaceFile = scope === "workspace";
+        const groupAttachment = channel.type === "group" && scope === "group";
+        const localScaffold = channel.type === "group" && !workspaceFile && !groupAttachment && groupScaffoldFileName(relPath);
         const attachmentDir = groupAttachment ? groupAttachmentDir(relPath) : undefined;
         if (groupAttachment && !attachmentDir) return sendError(res, req, 403, "workspace.outsideRoot");
         if (url.searchParams.get("download") === "1") {
@@ -4768,7 +4826,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           res.end(await fs.promises.readFile(fullPath));
           return;
         }
-        if (channel.hostId && !groupAttachment) {
+        if (channel.hostId && !groupAttachment && !localScaffold) {
           if (!ssh.authorized(req)) {
             return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
           }
@@ -4791,43 +4849,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             return sendError(res, req, 400, "server.remotePreviewReadFailed", undefined, resolveRequestLocale(req));
           }
         }
-        const workspaceFile = url.searchParams.get("scope") === "workspace";
         let fullPath: string | null = null;
         let containmentDir: string | null = null;
+        if (channel.type === "group" && !collabEngine.ensureGroupScaffold(channelId)) {
+          return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
+        }
         if (workspaceFile) {
-          if (channel.type === "group") {
-            collabEngine.ensureGroupScaffold(channelId);
-          }
           containmentDir = previewRoot(channel);
-          fullPath = resolveSafeBotPath(containmentDir, relPath);
+          fullPath = channel.type === "group" ? resolveSafeGroupPath(containmentDir, relPath) : resolveSafeBotPath(containmentDir, relPath);
         } else if (channel.type === "group") {
-          collabEngine.ensureGroupScaffold(channelId);
-          const groupDir = getGroupDir(channelId, dataDir);
-          const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
-          const useCustomDir = !groupAttachment &&
-            Boolean(channel.workspaceRoot) &&
-            path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-          const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
-          // Group config files must never fall back into (or be served from
-          // behind) a custom project workspace view.
-          const isGroupConfigFile = isGroupConfigRelPath(relPath);
-          const candidatePrimary = resolveSafeBotPath(browseDir, relPath);
-          if (candidatePrimary && fs.existsSync(candidatePrimary)) {
-            fullPath = candidatePrimary;
-            containmentDir = browseDir;
-          } else if (useCustomDir && !isGroupConfigFile) {
-            // Delivered artifacts live under the group dir even when the group
-            // binds a custom project workspace, so fall back for those reads.
-            const candidateGroup = resolveSafeBotPath(groupDir, relPath);
-            if (candidateGroup && fs.existsSync(candidateGroup)) {
-              fullPath = candidateGroup;
-              containmentDir = groupDir;
-            }
-          }
-          if (!fullPath) {
-            fullPath = candidatePrimary;
-            containmentDir = browseDir;
-          }
+          const resolved = resolveGroupFile(channel, dataDir, relPath, groupAttachment);
+          fullPath = resolved.file;
+          containmentDir = resolved.dir;
         } else {
           const botId = channel.memberBotIds[0];
           if (!botId) return sendJson(res, 400, { error: "Direct channel has no bot" });
@@ -4856,9 +4889,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (attachmentDir && containmentDir && !isWithinGroupAttachmentDir(containmentDir, attachmentDir, fullPath, stat)) {
           return sendError(res, req, 403, "workspace.outsideRoot");
         }
+        if (localScaffold && !isRegularScaffoldFile(fullPath)) {
+          return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
+        }
         const format = documentFormat(fullPath);
         if (format && containmentDir) return sendDocument(req, res, containmentDir, fullPath, stat, format);
-        if (workspaceFile && containmentDir && !isWithinRealDir(containmentDir, fullPath, stat)) {
+        if ((workspaceFile || channel.type === "group") && containmentDir && !isWithinRealDir(containmentDir, fullPath, stat)) {
           return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
         }
         if ((workspaceFile || groupAttachment) && stat.size > MAX_PREVIEW_FILE_BYTES) {
@@ -4881,11 +4917,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
         const relPath = url.searchParams.get("path") || "";
-        const groupAttachment = channel.type === "group" && url.searchParams.get("scope") === "group";
+        const scope = url.searchParams.get("scope");
+        const workspaceFile = scope === "workspace";
+        const groupAttachment = channel.type === "group" && scope === "group";
+        const localScaffold = channel.type === "group" && !workspaceFile && !groupAttachment && groupScaffoldFileName(relPath);
         const attachmentDir = groupAttachment ? groupAttachmentDir(relPath) : undefined;
         if (groupAttachment && req.method !== "GET") return sendError(res, req, 403, "server.artifactPreviewOnly", undefined, resolveRequestLocale(req));
         if (groupAttachment && !attachmentDir) return sendError(res, req, 403, "workspace.outsideRoot");
-        if (channel.hostId && !groupAttachment) {
+        if (channel.hostId && !groupAttachment && !localScaffold) {
           if (!ssh.authorized(req)) {
             return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
           }
@@ -4973,45 +5012,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             return sendError(res, req, 400, "server.remotePreviewReadFailed", undefined, resolveRequestLocale(req));
           }
         }
-        if (channel.type === "group") {
-          collabEngine.ensureGroupScaffold(channelId);
+        if (channel.type === "group" && !collabEngine.ensureGroupScaffold(channelId)) {
+          return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
         }
-        const groupDir = getGroupDir(channelId, dataDir);
-        const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
-        const useCustomDir = !groupAttachment &&
-          Boolean(channel.workspaceRoot) &&
-          path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-        const workspaceFile = url.searchParams.get("scope") === "workspace";
         if (channel.type === "dm" && !workspaceFile) return sendError(res, req, 400, "server.workspaceRequired", undefined, resolveRequestLocale(req));
         const normRel = relPath.replace(/\\/g, "/");
-        const isGroupConfigFile = isGroupConfigRelPath(relPath);
-        let browseDir = workspaceFile ? previewRoot(channel) : useCustomDir ? channel.workspaceRoot : groupDir;
-        let fullPath = resolveSafeBotPath(browseDir, relPath);
-        let fellBackToGroupDir = false;
-        if (
-          !workspaceFile &&
-          channel.type === "group" &&
-          useCustomDir &&
-          !isGroupConfigFile &&
-          (!fullPath || !fs.existsSync(fullPath))
-        ) {
-          // Delivered artifacts live under the group dir even when the group
-          // binds a custom project workspace, so fall back for those reads.
-          const fallbackGroupPath = resolveSafeBotPath(groupDir, relPath);
-          if (fallbackGroupPath && fs.existsSync(fallbackGroupPath)) {
-            browseDir = groupDir;
-            fullPath = fallbackGroupPath;
-            fellBackToGroupDir = true;
-          }
-        }
+        const workspaceDir = workspaceFile ? previewRoot(channel) : "";
+        const { dir: browseDir, file: fullPath, managed: isManagedReadonly, fallback: fellBackToGroupDir } = workspaceFile
+          ? {
+              dir: workspaceDir,
+              file: channel.type === "group" ? resolveSafeGroupPath(workspaceDir, relPath) : resolveSafeBotPath(workspaceDir, relPath),
+              managed: false,
+              fallback: false,
+            }
+          : resolveGroupFile(channel, dataDir, relPath, groupAttachment);
         if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
         const format = documentFormat(fullPath);
         if (format && req.method === "PUT") return sendError(res, req, 403, "server.documentPreviewOnly", undefined, resolveRequestLocale(req));
 
-        const isManagedReadonly =
-          !workspaceFile &&
-          (!useCustomDir || fellBackToGroupDir) &&
-          isGroupConfigFile;
         // Files reached via the group-dir fallback are read-only: saving must
         // never silently create a ghost file inside the user's project workspace
         // or rewrite a historical delivery snapshot.
@@ -5035,6 +5053,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const model3d = getModel3dInfo(fullPath);
           if (attachmentDir && !isWithinGroupAttachmentDir(browseDir, attachmentDir, fullPath, stat)) {
             return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
+          }
+          if (!workspaceFile && channel.type === "group") {
+            if (!isWithinRealDir(browseDir, fullPath, stat) || (isManagedReadonly && !isRegularScaffoldFile(fullPath))) {
+              return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
+            }
+            const target = fs.lstatSync(fullPath);
+            readonly ||= target.isSymbolicLink() || target.nlink !== 1 ||
+              !groupFileParentIsContained(browseDir, fullPath) || isGroupScaffoldTarget(channelId, dataDir, fullPath);
           }
           if (workspaceFile) {
             const relative = path.relative(fs.realpathSync(browseDir), fs.realpathSync(fullPath));
@@ -5133,6 +5159,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           const body = (await readJsonBody(req)) as { content?: string };
           const text = String(body.content ?? "");
+          const target = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+          if (!groupFileParentIsContained(browseDir, fullPath) || (target && (!target.isFile() || target.nlink !== 1))) {
+            return sendError(res, req, 403, "server.filePreviewOnly", undefined, resolveRequestLocale(req));
+          }
+          if (target && isGroupScaffoldTarget(channelId, dataDir, fullPath)) {
+            return sendError(res, req, 400, "server.managedFileReadOnly", { path: normRel }, resolveRequestLocale(req));
+          }
           fs.mkdirSync(path.dirname(fullPath), { recursive: true });
           fs.writeFileSync(fullPath, text, "utf-8");
           return sendJson(res, 200, { ok: true, path: normRel });
@@ -6261,7 +6294,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           sendPreviewError(res, 404, "Bot not found");
           return;
         }
-        serveStaticPreviewFile(res, getBotDir(botId, dataDir), botPreviewMatch[2]);
+        const dir = getBotDir(botId, dataDir);
+        const relPath = decodeRelPathSegments(botPreviewMatch[2]);
+        serveStaticPreviewFile(res, dir, relPath, relPath ? resolveSafeBotPath(dir, relPath) : null);
         return;
       }
 
@@ -6274,35 +6309,28 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           sendPreviewError(res, 404, "Channel not found");
           return;
         }
-        if (channel.type === "group") {
-          collabEngine.ensureGroupScaffold(channelId);
+        const relPath = decodeRelPathSegments(chPreviewMatch[3]);
+        if (!relPath) {
+          sendPreviewError(res, 400, "Invalid file path");
+          return;
         }
-        const groupDir = getGroupDir(channelId, dataDir);
-        const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
-        const useCustomDir =
-          Boolean(channel.workspaceRoot) &&
-          path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-        let baseDir = scope === "workspace"
-          ? previewRoot(channel)
-          : channel.type === "dm"
-            ? previewRoot(channel)
-            : useCustomDir ? channel.workspaceRoot : groupDir;
-        if (scope !== "workspace" && channel.type === "group" && useCustomDir) {
-          const decodedRel = decodeRelPathSegments(chPreviewMatch[3]);
-          const isGroupConfigFile = isGroupConfigRelPath(decodedRel ?? "");
-          const primaryCandidate = decodedRel ? resolveSafeBotPath(baseDir, decodedRel) : null;
-          if (!primaryCandidate || !fs.existsSync(primaryCandidate)) {
-            if (!isGroupConfigFile) {
-              // Delivered artifacts live under the group dir even when the
-              // group binds a custom project workspace, so fall back for reads.
-              const groupCandidate = decodedRel ? resolveSafeBotPath(groupDir, decodedRel) : null;
-              if (groupCandidate && fs.existsSync(groupCandidate)) {
-                baseDir = groupDir;
-              }
-            }
-          }
+        const groupChannelFile = channel.type === "group" && scope === "channel";
+        if (channel.hostId && !(groupChannelFile && groupScaffoldFileName(relPath))) {
+          sendPreviewError(res, 404, "Not found");
+          return;
         }
-        serveStaticPreviewFile(res, baseDir, chPreviewMatch[3]);
+        if (channel.type === "group" && !collabEngine.ensureGroupScaffold(channelId)) {
+          sendPreviewError(res, 403, formatMessage("workspace.outsideRoot", resolveRequestLocale(req)));
+          return;
+        }
+        if (groupChannelFile) {
+          const { dir, file, managed } = resolveGroupFile(channel, dataDir, relPath, false);
+          serveStaticPreviewFile(res, dir, relPath, file, managed);
+        } else {
+          const dir = previewRoot(channel);
+          const file = channel.type === "group" ? resolveSafeGroupPath(dir, relPath) : resolveSafeBotPath(dir, relPath);
+          serveStaticPreviewFile(res, dir, relPath, file);
+        }
         return;
       }
 

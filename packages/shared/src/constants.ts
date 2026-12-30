@@ -6,6 +6,7 @@ export const DEFAULT_DAEMON_HOST = "127.0.0.1";
 export const DEFAULT_DAEMON_PORT = 18790;
 export const DEFAULT_MAX_HOPS = 4;
 export const DEFAULT_MAX_BOT_TURNS = 20;
+export const GROUP_SCAFFOLD_FILES = ["README.md", "group.json", "transcript.jsonl"] as const;
 export const NO_REPLY_TOKEN = "NO_REPLY";
 export const EMPTY_REPLY_ERROR_CODE = "EMPTY_REPLY" as const;
 export const CODEX_THREAD_BUSY_ERROR_CODE = "CODEX_THREAD_BUSY" as const;
