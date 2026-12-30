@@ -1,0 +1,272 @@
+{
+  "dialogLabel": "haoAgent 新手引导",
+  "brandEyebrow": "HAOAGENT // 快速上手",
+  "navAria": "新手引导步骤",
+  "progressLabel": "第 {{current}} / {{total}} 步",
+  "actions": {
+    "skip": "跳过引导",
+    "back": "上一步",
+    "next": "下一步",
+    "finish": "先看看工作台",
+    "close": "关闭引导"
+  },
+  "steps": {
+    "welcome": {
+      "label": "欢迎使用",
+      "short": "认识 haoAgent"
+    },
+    "team": {
+      "label": "多 Bot 协作",
+      "short": "团队与群聊"
+    },
+    "engines": {
+      "label": "引擎与模型",
+      "short": "安装与配置"
+    },
+    "workspace": {
+      "label": "工作区与 Git",
+      "short": "Worktree 隔离"
+    },
+    "browser": {
+      "label": "内置浏览器",
+      "short": "自动化与接管"
+    },
+    "capabilities": {
+      "label": "记忆与自动化",
+      "short": "Skills / Hooks / 权限"
+    },
+    "createBot": {
+      "label": "创建首个 Bot",
+      "short": "立即开始"
+    }
+  },
+  "welcome": {
+    "badge": "本地多 Bot AI 工作台",
+    "title": "欢迎来到 haoAgent",
+    "subtitle": "把来自不同引擎与模型的 AI 助手组织在同一个桌面工作台里协作干活。所有会话、记忆、工作项与配置都保存在你自己的电脑上。",
+    "highlights": {
+      "local": {
+        "title": "数据本地托管",
+        "desc": "对话记录、长期记忆、工作项和项目配置全部存储在本地 SQLite 与文件目录中，不绑定单一云端。"
+      },
+      "multiEngine": {
+        "title": "多引擎自由组合",
+        "desc": "支持 OpenCode、Claude Code、Codex、Antigravity、Pi、DeepSeek Harness 与 ACP 通用协议。"
+      },
+      "readyNode": {
+        "title": "内置 Node.js 与终端",
+        "desc": "桌面端已内置 Node.js 与 npm 运行环境，新手无需手动折腾环境也能一键安装 OpenCode 立即开聊。"
+      }
+    },
+    "illustration": {
+      "caption": "多 Bot 协同 · 隔离工作区 · 本地记忆"
+    }
+  },
+  "team": {
+    "badge": "核心能力 1 / 5",
+    "title": "多 Bot 团队与群聊协作",
+    "subtitle": "不再让一个万能提示词硬扛所有任务。为不同专长创建独立 Bot，把它们拉进群聊像真实团队一样分工配合。",
+    "cards": {
+      "roles": {
+        "title": "专长角色与人设",
+        "desc": "每个 Bot 拥有独立的名称、职责定位、SOUL.md 人设与专属记忆，可分别绑定最擅长的引擎与模型。"
+      },
+      "groupDispatch": {
+        "title": "群聊 @ 接力与派活",
+        "desc": "在协作群聊里用 @ 点名或由主控 Bot 统一拆解任务，通过派活胶囊实时追踪子任务状态与异步回报。"
+      },
+      "workItems": {
+        "title": "工作项与进度跟踪",
+        "desc": "有明确交付物或需要人类拍板的任务会自动沉淀到工作项看板，与普通聊天和长期记忆清晰分离。"
+      },
+      "subsessions": {
+        "title": "分会话与多端联动",
+        "desc": "支持按复杂度动态路由到不同模型的分会话，并可在「IM 集成」中按需连接飞书等外部消息通知。"
+      }
+    },
+    "tip": "小技巧：你可以随时在右侧检查器或「设置 → Bots 设置」里调整 Bot 的职责、人设和默认模型。"
+  },
+  "engines": {
+    "badge": "核心能力 2 / 5 · 实操",
+    "title": "引擎与模型生态：接入 AI 大脑",
+    "subtitle": "haoAgent 本身不内置大模型，而是驱动你本机的智能体 CLI。不同引擎的上手门槛不同——推荐新手从 OpenCode 开始。",
+    "loading": "正在探测本机已安装的智能体 CLI…",
+    "recommendedBadge": "装上即可用 · 内置免费模型免登录",
+    "bundledNodeNote": "haoAgent 安装包已内置 Node.js 与 npm，无需电脑预装 Node，点击下方按钮即可一键安装。",
+    "opencode": {
+      "title": "OpenCode",
+      "desc": "开源终端编程智能体，安装后无需登录账号或配置 API Key，即可直接使用内置免费模型开始对话；后续也可随时切换多模型供应商。",
+      "installBtn": "一键安装 OpenCode",
+      "installingBtn": "正在安装 OpenCode…",
+      "readyBadge": "已就绪",
+      "nextCreateBtn": "下一步去创建 Bot",
+      "retryBtn": "重试安装",
+      "errorTitle": "安装失败",
+      "fallbackError": "安装过程中出现错误，请重试或打开引擎设置页手动处理。",
+      "openSettingsBtn": "打开引擎设置页手动处理"
+    },
+    "others": {
+      "sectionTitle": "其他常用引擎（Claude Code / Codex 等）",
+      "badge": "需自行配置模型或账号",
+      "guide": "OpenCode 装完即可直接用内置免费模型；Claude Code / Codex 等引擎装好后还需要配置模型供应商、API Key 或账号转发才能稳定对话。推荐使用第三方配置管理工具 CC Switch 或 Magpie 来管理多套 API / 中转配置并自动写入对应 CLI 的配置文件。",
+      "statusReady": "已安装",
+      "statusNotInstalled": "未安装",
+      "statusAuthReady": "已就绪",
+      "statusNeedConfig": "需配置",
+      "installBtn": "一键安装",
+      "installingBtn": "安装中…",
+      "manageScope": "还支持 Antigravity、Pi、DeepSeek Harness 与 ACP 通用协议，可在「设置 → 智能体 CLI」查看全部引擎。"
+    },
+    "tools": {
+      "sectionTitle": "推荐第三方配置管理工具（官网直达）",
+      "ccSwitch": {
+        "name": "CC Switch",
+        "domain": "ccswitch.io",
+        "desc": "多引擎 API / 中转配置一键切换管理，自动写入对应 CLI 配置文件。",
+        "officialBtn": "访问官网",
+        "githubBtn": "GitHub"
+      },
+      "magpie": {
+        "name": "Magpie",
+        "domain": "usemagpie.ai",
+        "desc": "把已有模型套餐 / 账号汇聚为统一接口供各 Agent 使用。",
+        "officialBtn": "访问官网",
+        "githubBtn": "GitHub"
+      },
+      "afterConfigNote": "下载安装 CC Switch 或 Magpie 并完成配置后，回到此页点击「刷新引擎状态」即可检测已安装的引擎；haoAgent 会自动识别它们写好的配置。"
+    },
+    "refreshBtn": "刷新引擎状态",
+    "refreshingBtn": "正在刷新…",
+    "openSettingsLink": "打开「智能体 CLI」设置",
+    "installSuccessToast": "{{name}} 已安装并刷新状态",
+    "refreshSuccessToast": "已刷新引擎状态",
+    "refreshFailedToast": "刷新引擎状态失败，请稍后重试",
+    "unavailableFallback": "当前环境未返回此引擎信息，请点击「刷新引擎状态」或前往引擎设置页查看。"
+  },
+  "workspace": {
+    "badge": "核心能力 3 / 5",
+    "title": "隔离工作区、Worktree 与 Git 协作",
+    "subtitle": "把代码项目安全交给多个 Bot 并行推进。每项任务都能在独立工作目录里开发与验证，不污染主分支。",
+    "cards": {
+      "binding": {
+        "title": "项目与目录绑定",
+        "desc": "给项目或单个 Bot 指定工作目录，在中央画布直接浏览文件树、编辑代码、查看改动与 Diff。"
+      },
+      "worktree": {
+        "title": "Git Worktree 并行隔离",
+        "desc": "多个 Bot 可同时在各自独立的受管 Worktree 与分支里并行开发，互不踩踏未提交修改。"
+      },
+      "pipeline": {
+        "title": "审查 → PR → CI → 合并",
+        "desc": "内置 Git 与 GitHub 协作面板，支持查看提交差异、发起审查、创建 PR、跟踪检查状态并完成合并。"
+      },
+      "terminal": {
+        "title": "内置终端与远程主机",
+        "desc": "支持多标签本地终端（PowerShell / Bash / WSL）以及通过 SSH 连接远程主机执行项目任务。"
+      }
+    },
+    "gitNote": "温馨提示：Git 分支、Worktree 与 PR 相关功能需要电脑已安装 Git；不安装 Git 也能正常使用聊天、记忆和浏览器等功能。"
+  },
+  "browser": {
+    "badge": "核心能力 4 / 5",
+    "title": "内置浏览器自动化与人工接管",
+    "subtitle": "让 Bot 像你一样查看和操作网页，并保留你在关键步骤的完全控制权。",
+    "cards": {
+      "preview": {
+        "title": "分屏预览与多标签浏览",
+        "desc": "可在聊天旁分屏打开本地预览或外部网页，也可以切换全屏标签页像浏览器一样自由查阅。"
+      },
+      "automation": {
+        "title": "网页读取与交互操作",
+        "desc": "Bot 可通过内置 browser_* 工具打开页面、读取快照、点击输入和截图核查，无需切出桌面端。"
+      },
+      "state": {
+        "title": "共享与导入登录态",
+        "desc": "支持按需管理浏览器 Profile 与导入已有登录状态，方便查阅需要登录的文档与站点。"
+      },
+      "takeover": {
+        "title": "登录墙 / 验证码人工接管",
+        "desc": "遇到扫码登录、2FA、支付或人机验证码时，会自动弹出接管卡片交给你操作，完成后 AI 自动继续。"
+      }
+    },
+    "safetyNote": "安全边界：遇到外部网页跳转或敏感操作时，haoAgent 会优先保障本机与账号安全，绝不尝试绕过验证码。"
+  },
+  "capabilities": {
+    "badge": "核心能力 5 / 5",
+    "title": "长期记忆、Skills、Hooks、定时任务与权限",
+    "subtitle": "不止于一次性的对话窗口——这套可扩展的能力底座让你的 AI 团队越用越懂你，同时始终在安全边界内工作。",
+    "cards": {
+      "memory": {
+        "title": "双层长期记忆",
+        "desc": "跨 Bot 共享的个人事实与各 Bot 专属经验均保存在本地 SQLite，并支持隐私保险库按需授权读取。"
+      },
+      "skillsMcp": {
+        "title": "Skills 与 MCP 服务器",
+        "desc": "通过本机技能库与 MCP 协议无缝接入外部工具、数据库与服务，自动发现本机已有 MCP 配置。"
+      },
+      "hooks": {
+        "title": "Hooks 自动化与工作区信任",
+        "desc": "管理受信任工作区与生命周期钩子，在关键工具调用前后执行自定义检查、格式化或安全守卫。"
+      },
+      "automations": {
+        "title": "定时任务与智能巡视",
+        "desc": "把周期提醒、一次性等待或只读巡检托管给后台 Daemon 定时触发，无需开着对话轮询等待。"
+      },
+      "permissions": {
+        "title": "统一权限与确认卡片",
+        "desc": "提供「请求批准 / 替我批准 / 完全权限」三档策略；所有敏感操作、拍板与提议都通过统一确认卡片交由你决定。"
+      },
+      "trace": {
+        "title": "运行轨迹与用量看板",
+        "desc": "随时回看工具调用活动、会话历史检索与各引擎 Token 用量统计，排查问题与控制成本一目了然。"
+      }
+    }
+  },
+  "createBot": {
+    "badge": "最后一步 · 闭环开始",
+    "title": "创建你的第一个 Bot",
+    "subtitle": "填好名字和角色，选一个已就绪的引擎，立刻开启你的第一段对话。也可以先进入工作台逛逛，随时再创建。",
+    "defaultName": "小助手",
+    "defaultRole": "通用全能助手，负责问答、调研、整理与日常开发协助",
+    "defaultPersona": "你是「{{name}}」，职责是：{{role}}。请以清晰、务实、专业的风格完成任务并维护你的专属记忆。",
+    "nameLabel": "Bot 名称",
+    "namePlaceholder": "例如：小助手",
+    "roleLabel": "角色 / 一句话人设（可选）",
+    "rolePlaceholder": "例如：通用全能助手，负责问答与开发协助",
+    "engineLabel": "所属引擎",
+    "engineReady": "已就绪",
+    "engineMissing": "未安装",
+    "modelLabel": "默认模型（可选）",
+    "modelDefaultOption": "使用引擎默认 / 免费模型",
+    "modelPlaceholder": "留空使用引擎默认模型",
+    "noEngineCard": {
+      "label": "选择接下来的操作",
+      "heading": "尚未检测到已安装的引擎",
+      "body": "你可以现在返回上一步一键安装 OpenCode（装上即可用），或者先进入工作台了解界面，稍后在「设置 → 智能体 CLI」完成安装。",
+      "goInstall": "返回安装 OpenCode（推荐）",
+      "exploreFirst": "暂不创建，先进入工作台",
+      "confirmBtn": "继续"
+    },
+    "submitBtn": "创建并开始使用",
+    "creatingBtn": "正在创建…",
+    "skipBotBtn": "先看看工作台",
+    "createdToast": "已创建 Bot「{{name}}」，祝使用愉快！",
+    "errors": {
+      "nameRequired": "请填写 Bot 名称",
+      "createFailed": "创建 Bot 失败：{{error}}"
+    },
+    "idHint": "将自动生成唯一标识：{{id}}"
+  },
+  "skipCard": {
+    "label": "跳过新手引导确认",
+    "heading": "要现在跳过引导吗？",
+    "body": "你可以随时在「设置 → 智能体 CLI」或空工作台底部重新打开新手引导。先选一个最适合你的下一步：",
+    "options": {
+      "engines": "先去安装或配置引擎（推荐）",
+      "createBot": "直接去创建第一个 Bot",
+      "skip": "跳过引导，直接进入工作台"
+    },
+    "cancel": "继续浏览",
+    "confirm": "确认"
+  }
+}

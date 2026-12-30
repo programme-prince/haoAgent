@@ -1,0 +1,272 @@
+{
+  "dialogLabel": "haoAgent Onboarding Guide",
+  "brandEyebrow": "HAOAGENT // QUICK START",
+  "navAria": "Onboarding steps",
+  "progressLabel": "Step {{current}} of {{total}}",
+  "actions": {
+    "skip": "Skip guide",
+    "back": "Back",
+    "next": "Next",
+    "finish": "Explore workbench",
+    "close": "Close guide"
+  },
+  "steps": {
+    "welcome": {
+      "label": "Welcome",
+      "short": "What is haoAgent"
+    },
+    "team": {
+      "label": "Multi-Bot Team",
+      "short": "Roles & group chat"
+    },
+    "engines": {
+      "label": "Engines & Models",
+      "short": "Install & configure"
+    },
+    "workspace": {
+      "label": "Workspace & Git",
+      "short": "Worktree isolation"
+    },
+    "browser": {
+      "label": "Built-in Browser",
+      "short": "Automation & takeover"
+    },
+    "capabilities": {
+      "label": "Memory & Tools",
+      "short": "Skills / Hooks / Safety"
+    },
+    "createBot": {
+      "label": "First Bot",
+      "short": "Get started"
+    }
+  },
+  "welcome": {
+    "badge": "Local Multi-Bot AI Workbench",
+    "title": "Welcome to haoAgent",
+    "subtitle": "Bring AI assistants from different engines and models together in one desktop workbench. Conversations, memories, work items, and settings stay on your own machine.",
+    "highlights": {
+      "local": {
+        "title": "Local-first storage",
+        "desc": "Chat history, long-term memory, work items, and project settings live in local SQLite and directories—no cloud lock-in."
+      },
+      "multiEngine": {
+        "title": "Mix and match engines",
+        "desc": "Works with OpenCode, Claude Code, Codex, Antigravity, Pi, DeepSeek Harness, and generic ACP agents."
+      },
+      "readyNode": {
+        "title": "Bundled Node.js & terminal",
+        "desc": "The desktop app ships with Node.js and npm built in—install OpenCode in one click and start chatting with zero local setup."
+      }
+    },
+    "illustration": {
+      "caption": "Multi-Bot teamwork · Isolated worktrees · Local memory"
+    }
+  },
+  "team": {
+    "badge": "Core Capability 1 / 5",
+    "title": "Multi-Bot Team & Group Chat",
+    "subtitle": "Move beyond a single catch-all prompt. Create specialized Bots with distinct roles and bring them into group chats to divide and conquer complex work.",
+    "cards": {
+      "roles": {
+        "title": "Specialized roles & personas",
+        "desc": "Each Bot has its own name, responsibility, SOUL.md persona, dedicated memory, and preferred engine and model."
+      },
+      "groupDispatch": {
+        "title": "Group @-handoffs & dispatch",
+        "desc": "Mention Bots with @ or let a master Bot delegate tasks via dispatch capsules with live progress and async completion callbacks."
+      },
+      "workItems": {
+        "title": "Work items & status tracking",
+        "desc": "Deliverables and decisions that need your input are tracked separately on the Work Items board so memory stays clean."
+      },
+      "subsessions": {
+        "title": "Subsessions & IM links",
+        "desc": "Route subtasks dynamically to the right model tier, and optionally connect external channels like Feishu in IM Integrations."
+      }
+    },
+    "tip": "Tip: Adjust any Bot's role, persona, and default model anytime in the inspector or Settings → Bot Settings."
+  },
+  "engines": {
+    "badge": "Core Capability 2 / 5 · Hands-on",
+    "title": "Engines & Model Ecosystem",
+    "subtitle": "haoAgent drives local agent CLIs instead of bundling a proprietary model. Different engines require different setup—OpenCode is the easiest place to start.",
+    "loading": "Detecting installed agent CLIs on this computer…",
+    "recommendedBadge": "Ready out of the box · Built-in free models, no login",
+    "bundledNodeNote": "haoAgent bundles Node.js and npm—no local Node install required. Click below for one-click setup.",
+    "opencode": {
+      "title": "OpenCode",
+      "desc": "Open-source terminal coding agent. After installing, you can chat immediately using built-in free models with no account or API key required, and switch providers later.",
+      "installBtn": "One-click install OpenCode",
+      "installingBtn": "Installing OpenCode…",
+      "readyBadge": "Ready",
+      "nextCreateBtn": "Next: Create your Bot",
+      "retryBtn": "Retry install",
+      "errorTitle": "Installation failed",
+      "fallbackError": "Something went wrong while installing. Retry or open Agent CLI settings to troubleshoot.",
+      "openSettingsBtn": "Open Agent CLI settings"
+    },
+    "others": {
+      "sectionTitle": "Other popular engines (Claude Code / Codex & more)",
+      "badge": "Provider setup required",
+      "guide": "OpenCode works right away with built-in free models. After installing Claude Code, Codex, or other engines, you still need to configure a model provider, API key, or account relay for reliable chat. We recommend CC Switch or Magpie to manage API / relay configs and write each CLI's config files automatically.",
+      "statusReady": "Installed",
+      "statusNotInstalled": "Not installed",
+      "statusAuthReady": "Ready",
+      "statusNeedConfig": "Needs setup",
+      "installBtn": "Install",
+      "installingBtn": "Installing…",
+      "manageScope": "Antigravity, Pi, DeepSeek Harness, and generic ACP agents are also supported—view all runtimes in Settings → Agent CLIs."
+    },
+    "tools": {
+      "sectionTitle": "Recommended config managers (official sites)",
+      "ccSwitch": {
+        "name": "CC Switch",
+        "domain": "ccswitch.io",
+        "desc": "One-click switcher for multi-engine API and relay configs—writes CLI config files automatically.",
+        "officialBtn": "Official site",
+        "githubBtn": "GitHub"
+      },
+      "magpie": {
+        "name": "Magpie",
+        "domain": "usemagpie.ai",
+        "desc": "Unifies existing model plans and accounts into a single endpoint for your agents.",
+        "officialBtn": "Official site",
+        "githubBtn": "GitHub"
+      },
+      "afterConfigNote": "After installing and configuring CC Switch or Magpie, return here and click Refresh Status to detect installed engines—haoAgent automatically reads the configs they write."
+    },
+    "refreshBtn": "Refresh status",
+    "refreshingBtn": "Refreshing…",
+    "openSettingsLink": "Open Agent CLI settings",
+    "installSuccessToast": "{{name}} installed and status refreshed",
+    "refreshSuccessToast": "Engine status refreshed",
+    "refreshFailedToast": "Failed to refresh engine status. Please try again.",
+    "unavailableFallback": "Runtime details are unavailable right now. Click Refresh status or check Agent CLI settings."
+  },
+  "workspace": {
+    "badge": "Core Capability 3 / 5",
+    "title": "Isolated Workspaces, Worktrees & Git",
+    "subtitle": "Let multiple Bots build in parallel safely. Every task runs in its own working directory so your main branch stays clean.",
+    "cards": {
+      "binding": {
+        "title": "Project & folder binding",
+        "desc": "Attach repositories or folders to projects and Bots—browse files, edit code, and inspect diffs directly in the main canvas."
+      },
+      "worktree": {
+        "title": "Git Worktree isolation",
+        "desc": "Bots work side by side in managed Git worktrees and branches without overwriting each other's uncommitted changes."
+      },
+      "pipeline": {
+        "title": "Review → PR → CI → Merge",
+        "desc": "Built-in Git and GitHub panels streamline reviewing diffs, opening pull requests, tracking checks, and merging."
+      },
+      "terminal": {
+        "title": "Integrated terminal & SSH",
+        "desc": "Run multi-tab local shells (PowerShell / Bash / WSL) or connect to remote hosts over SSH for remote project work."
+      }
+    },
+    "gitNote": "Good to know: Git branches, worktrees, and PR features require Git installed locally. Chat, memory, and browser tools work fine without Git."
+  },
+  "browser": {
+    "badge": "Core Capability 4 / 5",
+    "title": "Built-in Browser & Human Takeover",
+    "subtitle": "Let Bots inspect and interact with live web pages while keeping you firmly in control at sensitive checkpoints.",
+    "cards": {
+      "preview": {
+        "title": "Split preview & tabs",
+        "desc": "Open local previews or web pages beside your chat, or expand them into full tabs for comfortable browsing."
+      },
+      "automation": {
+        "title": "Page snapshots & actions",
+        "desc": "Bots can navigate, inspect snapshots, click, type, and capture screenshots via built-in browser_* tools."
+      },
+      "state": {
+        "title": "Shared & imported sessions",
+        "desc": "Manage browser profiles and import existing sign-in cookies to access authenticated docs and dashboards."
+      },
+      "takeover": {
+        "title": "Login & CAPTCHA takeover",
+        "desc": "When hitting a login wall, 2FA, checkout, or CAPTCHA, a takeover card hands control to you—then the Bot resumes automatically."
+      }
+    },
+    "safetyNote": "Safety boundary: haoAgent guards external navigation and sensitive actions, and never attempts to bypass CAPTCHAs."
+  },
+  "capabilities": {
+    "badge": "Core Capability 5 / 5",
+    "title": "Memory, Skills, Hooks, Automations & Safety",
+    "subtitle": "More than a chat window—an extensible local foundation that gets smarter over time while staying within clear permission boundaries.",
+    "cards": {
+      "memory": {
+        "title": "Dual-layer long-term memory",
+        "desc": "Shared user facts and per-Bot experiences live in local SQLite, with a private vault requiring explicit approval."
+      },
+      "skillsMcp": {
+        "title": "Skills & MCP servers",
+        "desc": "Extend Bots with local Skills and MCP tools, and auto-discover MCP server configs already set up on your computer."
+      },
+      "hooks": {
+        "title": "Hooks & workspace trust",
+        "desc": "Manage trusted workspaces and lifecycle hooks to run checks, formatters, or safety guards around tool calls."
+      },
+      "automations": {
+        "title": "Scheduled automations",
+        "desc": "Delegate recurring reminders, one-shot timers, and read-only look-around checks to the background daemon."
+      },
+      "permissions": {
+        "title": "Unified approvals & cards",
+        "desc": "Choose Ask-all, Auto-safe, or Full-auto permissions. Every sensitive action, question, and proposal uses a consistent prompt card."
+      },
+      "trace": {
+        "title": "Activity trace & usage",
+        "desc": "Audit tool runs, search past conversations, and monitor token usage across engines to stay in control of quality and cost."
+      }
+    }
+  },
+  "createBot": {
+    "badge": "Final Step · Ready to go",
+    "title": "Create your first Bot",
+    "subtitle": "Give it a name and role, choose a ready engine, and start your first conversation right away—or explore the workbench first.",
+    "defaultName": "Assistant",
+    "defaultRole": "General-purpose assistant for Q&A, research, notes, and coding help",
+    "defaultPersona": "You are \"{{name}}\". Your role is: {{role}}. Complete tasks clearly, pragmatically, and professionally while maintaining your own memories.",
+    "nameLabel": "Bot name",
+    "namePlaceholder": "e.g. Assistant",
+    "roleLabel": "Role / one-line persona (optional)",
+    "rolePlaceholder": "e.g. General-purpose assistant for Q&A and coding",
+    "engineLabel": "Engine",
+    "engineReady": "Ready",
+    "engineMissing": "Not installed",
+    "modelLabel": "Default model (optional)",
+    "modelDefaultOption": "Use engine default / free model",
+    "modelPlaceholder": "Leave blank for engine default",
+    "noEngineCard": {
+      "label": "Choose your next step",
+      "heading": "No installed engine detected yet",
+      "body": "Go back to install OpenCode in one click (ready with built-in free models), or explore the workbench now and configure an engine later in Settings → Agent CLIs.",
+      "goInstall": "Back to install OpenCode (recommended)",
+      "exploreFirst": "Skip for now and explore the workbench",
+      "confirmBtn": "Continue"
+    },
+    "submitBtn": "Create & start chatting",
+    "creatingBtn": "Creating…",
+    "skipBotBtn": "Explore workbench first",
+    "createdToast": "Created Bot \"{{name}}\". Enjoy haoAgent!",
+    "errors": {
+      "nameRequired": "Please enter a Bot name",
+      "createFailed": "Failed to create Bot: {{error}}"
+    },
+    "idHint": "Unique ID: {{id}}"
+  },
+  "skipCard": {
+    "label": "Confirm skipping onboarding",
+    "heading": "Skip the quick start guide for now?",
+    "body": "You can reopen this guide anytime from Settings → Agent CLIs or the bottom of an empty workspace. Pick what works best right now:",
+    "options": {
+      "engines": "Go install or configure an engine (recommended)",
+      "createBot": "Jump straight to creating my first Bot",
+      "skip": "Skip guide and open the workbench"
+    },
+    "cancel": "Keep exploring",
+    "confirm": "Confirm"
+  }
+}

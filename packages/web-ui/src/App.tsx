@@ -218,6 +218,8 @@ import { SshPassphraseDialog } from "./components/SshPassphraseDialog.js";
 import { ModelPicker } from "./components/ModelPicker.js";
 import { NotificationCenter } from "./components/NotificationCenter.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
+import { OnboardingWizard } from "./components/OnboardingWizard.js";
+import { shouldAutoOpenOnboarding } from "./components/onboarding-utils.js";
 import { BackgroundFxLayer } from "./bgfx/BackgroundFxLayer.js";
 import { useBgFxPrefs } from "./bgfx/prefs.js";
 import {
@@ -570,10 +572,13 @@ const ChatMessageRow = React.memo(function ChatMessageRow({ render, ...row }: Ch
   previous.revisionBusy === next.revisionBusy
 );
 
-export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}) {
+export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallbacks?: AppBootCallbacks; startupOverlayActive?: boolean } = {}) {
   const bootCallbacksRef = useRef(bootCallbacks);
   bootCallbacksRef.current = bootCallbacks;
   const [startupPreviewOpen, setStartupPreviewOpen] = useState(false);
+  const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
+  const [onboardingSessionDismissed, setOnboardingSessionDismissed] = useState(false);
+  const [hasAppliedRuntimes, setHasAppliedRuntimes] = useState(false);
   const { t } = useTranslation("common");
   const { t: tc } = useTranslation("chat");
   const { t: tm } = useTranslation("misc");
@@ -2770,6 +2775,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       });
       if (reqSeq === refreshRuntimesSeqRef.current) {
         hasAppliedRuntimesRef.current = true;
+        setHasAppliedRuntimes(true);
         runtimesRetryAttemptRef.current = 0;
         bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
       }
@@ -4208,6 +4214,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       if (reqSeq === refreshRuntimesSeqRef.current) {
         setRuntimes(rRes.runtimes);
         hasAppliedRuntimesRef.current = true;
+        setHasAppliedRuntimes(true);
         runtimesRetryAttemptRef.current = 0;
         clearRuntimesRetry();
         bootCallbacksRef.current?.onRuntimesReady?.(rRes.runtimes);
@@ -7954,6 +7961,7 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
               onBotDeleted={cleanupDeletedBotTabs}
               onToast={showToastMsg}
               onPreviewStartup={() => setStartupPreviewOpen(true)}
+              onOpenOnboarding={() => setManualOnboardingOpen(true)}
             />
           ) : workspaceView === "tasks" ? (
             <TasksHubView
@@ -8102,6 +8110,14 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                 <div className="composer-outer">{conversationPrompts}</div>
               )}
               <div className="empty-workspace-footer">
+                <button
+                  type="button"
+                  className="onboarding-empty-link"
+                  onClick={() => setManualOnboardingOpen(true)}
+                >
+                  <IconSparkles size={13} />
+                  <span>{tc("empty.openOnboarding")}</span>
+                </button>
                 <a
                   href={GITHUB_PROJECT_URL}
                   target="_blank"
@@ -9896,6 +9912,49 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
       <div role="status" aria-atomic="true">
         {toast && <div className="toast">{toast}</div>}
       </div>
+      {(manualOnboardingOpen ||
+        shouldAutoOpenOnboarding({
+          settings: systemInfo?.settings,
+          startupOverlayActive: startupOverlayActive || startupPreviewOpen,
+          isChildWindow: Boolean(child),
+          sessionDismissed: onboardingSessionDismissed,
+        })) && (
+        <OnboardingWizard
+          runtimes={runtimes}
+          runtimesLoading={!hasAppliedRuntimes}
+          bots={bots}
+          defaultApprovalPolicy={systemInfo?.settings.defaultApprovalPolicy ?? "ask-all"}
+          cliUpdates={cliUpdates}
+          onRefreshRuntimes={refreshRuntimes}
+          onCreateBot={async (input) => api.createBot(input)}
+          onOpenRuntimeSettings={() => {
+            setManualOnboardingOpen(false);
+            setOnboardingSessionDismissed(true);
+            openSettings("runtimes");
+          }}
+          onComplete={async ({ createdBot }) => {
+            const completedAt = new Date().toISOString();
+            setManualOnboardingOpen(false);
+            setOnboardingSessionDismissed(true);
+            try {
+              const res = await api.updateSettings({
+                onboardingCompletedAt: completedAt,
+                onboardingDismissed: true,
+              });
+              if (res?.settings) {
+                setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+              }
+            } catch (err) {
+              showToastMsg(err instanceof Error ? err.message : String(err));
+            }
+            if (createdBot) {
+              await refreshCore();
+              openChannelTab(`ch_dm_${createdBot.id}`);
+            }
+          }}
+          onToast={showToastMsg}
+        />
+      )}
       {startupPreviewOpen && (
         <StartupScreen
           prefs={readStartupPrefs()}

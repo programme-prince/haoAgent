@@ -12,6 +12,7 @@ import type enUSMemory from "../locales/en-US/memory.json";
 import type enUSMenu from "../locales/en-US/menu.json";
 import type enUSMisc from "../locales/en-US/misc.json";
 import type enUSModals from "../locales/en-US/modals.json";
+import type enUSOnboarding from "../locales/en-US/onboarding.json";
 import type enUSProjects from "../locales/en-US/projects.json";
 import type enUSSettings from "../locales/en-US/settings.json";
 import type enUSTerminal from "../locales/en-US/terminal.json";
@@ -38,6 +39,7 @@ declare module "i18next" {
       projects: typeof enUSProjects;
       editor: typeof enUSEditor;
       misc: typeof enUSMisc;
+      onboarding: typeof enUSOnboarding;
     };
   }
 }
