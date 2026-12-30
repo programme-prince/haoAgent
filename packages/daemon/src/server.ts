@@ -1,4 +1,10 @@
 import { WindowOccupancy } from "./core/window-occupancy.js";
+import {
+  evaluateChannelFileAccess,
+  hasProtectedWorkspaceSegment,
+  isStrictlyInsideDirectory,
+  type ChannelFileReadonlyReason,
+} from "./workspace-readonly.js";
 import { localRequest, SshGateway } from "./core/ssh/ssh-gateway.js";
 import { LOCAL_HISTORY_AGENTS, type AgentHistoryScope } from "@haoagent/shared";
 import { AgentHistoryError, AgentHistoryService } from "./agent-history/service.js";
@@ -990,6 +996,8 @@ function isBotJson(botDir: string, fullPath: string): boolean {
 
 function groupScaffoldFileName(relPath: string): string | undefined {
   const cleaned = trimSlashes(relPath.replace(/\\/g, "/"));
+  // Only root-level files are group config; subdirectories named README.md are ordinary files.
+  if (!cleaned || cleaned.includes("/")) return undefined;
   const normalized = (process.platform === "win32" ? cleaned.replace(/[. ]+$/, "") : cleaned).toLowerCase();
   return GROUP_SCAFFOLD_FILES.find(name => name.toLowerCase() === normalized);
 }
@@ -1000,8 +1008,12 @@ function isRegularScaffoldFile(file: string): boolean {
 }
 
 function isGroupScaffoldTarget(channelId: string, dataDir: string, fullPath: string): boolean {
-  const groupDir = fs.realpathSync.native(getGroupDir(channelId, dataDir));
-  return Boolean(groupScaffoldFileName(path.relative(groupDir, fs.realpathSync.native(fullPath))));
+  try {
+    const groupDir = fs.realpathSync.native(getGroupDir(channelId, dataDir));
+    return Boolean(groupScaffoldFileName(path.relative(groupDir, fs.realpathSync.native(fullPath))));
+  } catch {
+    return false;
+  }
 }
 
 function resolveSafeGroupPath(root: string, relPath: string): string | null {
@@ -4498,7 +4510,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendError(res, req, 415, "server.jsonRequestRequired", undefined, resolveRequestLocale(req));
         }
         const id = decodeURIComponent(fileUploadMatch[2]);
-        const body = (await readJsonBody(req)) as {
+        // Up to 20 files; allow generous JSON/base64 envelope up to ~128 MiB while
+        // enforcing the per-file 15 MiB decoded cap below.
+        const body = (await readJsonBody(req, 128 * 1024 * 1024)) as {
           dir?: unknown;
           scope?: unknown;
           files?: Array<{ name?: unknown; dataBase64?: unknown }>;
@@ -4526,12 +4540,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               return sendError(res, req, 403, "server.remoteFilesDesktopOnly", undefined, resolveRequestLocale(req));
             }
             try {
+              const locale = resolveRequestLocale(req);
+              if (rawDir.split("/").some(seg => !seg || seg === "." || seg === ".." || /[\x00-\x1f]/.test(seg))) {
+                return sendError(res, req, 400, "server.targetOutsideWorkspace", undefined, locale);
+              }
               const uploaded: string[] = [];
               await ssh.withWorkspaceFs(channel.hostId, async (fsImpl) => {
                 for (const item of rawFiles) {
                   const name = sanitizeName(item.name);
                   const buf = Buffer.from(String(item.dataBase64 ?? ""), "base64");
-                  if (buf.length > MAX_TREE_UPLOAD_BYTES) throw new Error(`文件过大：${name}`);
+                  if (buf.length > MAX_TREE_UPLOAD_BYTES) {
+                    throw new Error(locale === "en-US"
+                      ? `File "${name}" exceeds the 15 MB limit`
+                      : `文件「${name}」超过 15MB 限制`);
+                  }
                   let rel = rawDir ? `${rawDir}/${name}` : name;
                   let abs = resolveSafeRemotePath(channel.workspaceRoot, rel);
                   if (!abs) throw new Error(`路径无效：${rel}`);
@@ -5227,146 +5249,223 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const format = documentFormat(fullPath);
         if (format && req.method === "PUT") return sendError(res, req, 403, "server.documentPreviewOnly", undefined, resolveRequestLocale(req));
 
-        // Files reached via the group-dir fallback are read-only: saving must
-        // never silently create a ghost file inside the user's project workspace
-        // or rewrite a historical delivery snapshot.
-        if (!workspaceFile && req.method === "PUT" && fellBackToGroupDir) {
-          return sendError(res, req, 403, "server.artifactPreviewOnly", undefined, resolveRequestLocale(req));
-        }
-        if (req.method === "GET" || (workspaceFile && req.method === "PUT")) {
-          const body = req.method === "PUT" ? await readJsonBody(req) as { content?: unknown; originalContent?: unknown } : null;
-          if (req.method === "PUT" && (!body || typeof body.content !== "string" || typeof body.originalContent !== "string")) {
-            return sendError(res, req, 400, "server.originalContentRequired", undefined, resolveRequestLocale(req));
-          }
 
-          if (!fs.existsSync(fullPath)) {
-            return sendJson(res, 404, { error: `File not found: ${relPath}` });
+        const isPut = req.method === "PUT";
+        const body = isPut
+          ? await readJsonBody(req) as { content?: unknown; originalContent?: unknown }
+          : null;
+        if (isPut && (!body || typeof body.content !== "string")) {
+          return sendError(res, req, 400, "server.fileContentRequired", undefined, resolveRequestLocale(req));
+        }
+        if (isPut && workspaceFile && typeof body?.originalContent !== "string") {
+          return sendError(res, req, 400, "server.originalContentRequired", undefined, resolveRequestLocale(req));
+        }
+
+        const exists = fs.existsSync(fullPath);
+        if (isPut && (isManagedReadonly || isGroupScaffoldTarget(channelId, dataDir, fullPath))) {
+          return sendError(res, req, 400, "server.managedFileReadOnly", { path: normRel }, resolveRequestLocale(req));
+        }
+        if (!isPut && !exists) {
+          return sendJson(res, 404, { error: `File not found: ${relPath}` });
+        }
+
+        const parentContainedIn = (rootDir: string): boolean => {
+          try {
+            const rootReal = fs.realpathSync.native(rootDir);
+            let cur = path.dirname(fullPath);
+            while (!fs.existsSync(cur)) {
+              if (fs.lstatSync(cur, { throwIfNoEntry: false })) return false;
+              cur = path.dirname(cur);
+            }
+            const parentReal = fs.realpathSync.native(cur);
+            const rel = path.relative(rootReal, parentReal);
+            return rel === "" || (!rel.startsWith(".." + path.sep) && rel !== ".." && !path.isAbsolute(rel));
+          } catch {
+            return false;
           }
-          const stat = fs.statSync(fullPath);
-          if (stat.isDirectory()) {
-            return sendJson(res, 400, { error: "Target path is a directory" });
+        };
+        const realBoundRoot = (() => {
+          const candidate = channel.workspaceRoot || (channel.type === "group" ? getGroupWorkspaceDir(channelId, dataDir) : browseDir);
+          try { return fs.realpathSync.native(candidate); } catch { return path.resolve(candidate); }
+        })();
+        const realTargetOrResolved = (() => {
+          try { return fs.realpathSync.native(fullPath); } catch { return path.resolve(fullPath); }
+        })();
+        const insideBoundWorkspace = isStrictlyInsideDirectory(realBoundRoot, realTargetOrResolved) &&
+          !isGroupScaffoldTarget(channelId, dataDir, fullPath);
+        const groupDir = getGroupDir(channelId, dataDir);
+        const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
+        const hasCustomGroupWs = Boolean(channel.workspaceRoot) &&
+          path.resolve(channel.workspaceRoot!) !== path.resolve(defaultWs) &&
+          path.resolve(channel.workspaceRoot!) !== path.resolve(groupDir);
+        const insideLegacyGroupSharedRoot = !workspaceFile && channel.type === "group" && !groupAttachment &&
+          !isManagedReadonly && !fellBackToGroupDir && !hasCustomGroupWs &&
+          isStrictlyInsideDirectory(fs.realpathSync.native(groupDir), realTargetOrResolved) &&
+          !isGroupScaffoldTarget(channelId, dataDir, fullPath);
+        const parentOk = insideBoundWorkspace ? parentContainedIn(browseDir) && parentContainedIn(realBoundRoot)
+          : parentContainedIn(browseDir);
+        const parentId = channel.session?.parentSessionId;
+        const parent = parentId && collabEngine.getChannel(parentId);
+        const inferred = Boolean(parentId && !channel.projectId && !channel.worktreeBranch &&
+          (!parent || !parent.workspaceRoot || path.relative(parent.workspaceRoot, browseDir) !== ""));
+        const dmWorkspaceWritable = channel.type === "dm" && !channel.archived && !inferred;
+        const accessInput = (stat: fs.Stats | null) => {
+          const lstat = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+          const relSegments = path.relative(browseDir, realTargetOrResolved).split(path.sep);
+          return {
+            channelType: channel.type,
+            workspaceFile,
+            groupAttachment,
+            isManagedReadonly,
+            fellBackToGroupDir,
+            dmWorkspaceWritable: dmWorkspaceWritable,
+            insideBoundWorkspace: insideBoundWorkspace && parentOk,
+            insideLegacyGroupSharedRoot: insideLegacyGroupSharedRoot && parentContainedIn(groupDir),
+            isSymlink: Boolean(lstat?.isSymbolicLink()),
+            nlink: stat ? stat.nlink : (lstat?.nlink ?? 1),
+            isFile: stat ? stat.isFile() : (lstat ? lstat.isFile() : true),
+            protectedSegments: hasProtectedWorkspaceSegment(relSegments) || hasProtectedWorkspaceSegment(normRel.split("/")),
+          };
+        };
+
+        if (!exists) {
+          // New-file creation on PUT: allowed inside bound workspace or legacy shared group root,
+          // never through symlink escapes or into group attachments / group-managed files.
+          const access = evaluateChannelFileAccess(accessInput(null));
+          // scope=workspace previews are existing-workspace-file editors only (new files via file-action/file-upload);
+          // legacy group-scope PUT may still create new deliverables in groupDir / bound workspace.
+          if (workspaceFile || access.readonly || !parentContainedIn(browseDir) || groupAttachment || isManagedReadonly ||
+              fellBackToGroupDir) {
+            return sendError(res, req, 403, "server.filePreviewOnly", undefined, resolveRequestLocale(req));
           }
-          let readonly = groupAttachment || isManagedReadonly || fellBackToGroupDir;
-          const model3d = getModel3dInfo(fullPath);
-          if (attachmentDir && !isWithinGroupAttachmentDir(browseDir, attachmentDir, fullPath, stat)) {
+          const newContent = body?.content;
+          if (typeof newContent !== "string") {
+            return sendError(res, req, 400, "server.fileContentRequired", undefined, resolveRequestLocale(req));
+          }
+          if (newContent.includes("\0") || Buffer.byteLength(newContent) > MAX_WORKSPACE_FILE_BYTES) {
+            return sendError(res, req, 413, "server.fileSaveTooLarge", undefined, resolveRequestLocale(req));
+          }
+          fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+          fs.writeFileSync(fullPath, newContent, { encoding: "utf8", flag: "wx" });
+          return sendJson(res, 200, { ok: true, path: normRel });
+        }
+
+        const stat = fs.statSync(fullPath);
+        if (stat.isDirectory()) {
+          return sendJson(res, 400, { error: "Target path is a directory" });
+        }
+        if (attachmentDir && !isWithinGroupAttachmentDir(browseDir, attachmentDir, fullPath, stat)) {
+          return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
+        }
+        if (!workspaceFile && channel.type === "group") {
+          if (!isWithinRealDir(browseDir, fullPath, stat) || (isManagedReadonly && !isRegularScaffoldFile(fullPath))) {
             return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
           }
-          if (!workspaceFile && channel.type === "group") {
-            if (!isWithinRealDir(browseDir, fullPath, stat) || (isManagedReadonly && !isRegularScaffoldFile(fullPath))) {
-              return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
-            }
-            const target = fs.lstatSync(fullPath);
-            readonly ||= target.isSymbolicLink() || target.nlink !== 1 ||
-              !groupFileParentIsContained(browseDir, fullPath) || isGroupScaffoldTarget(channelId, dataDir, fullPath);
+        }
+        if (workspaceFile) {
+          const relative = path.relative(fs.realpathSync(browseDir), fs.realpathSync(fullPath));
+          if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative)) {
+            return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
           }
-          if (workspaceFile) {
-            const relative = path.relative(fs.realpathSync(browseDir), fs.realpathSync(fullPath));
-            if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile()) {
-              return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
-            }
-            const maxBytes = getImageMime(fullPath) || model3d || format ? MAX_PREVIEW_FILE_BYTES : MAX_WORKSPACE_FILE_BYTES;
-            if (stat.size > maxBytes) return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
-            // A task can mention a different repository. Only edit explicitly bound workspaces.
-            const parentId = channel.session?.parentSessionId;
-            const parent = parentId && collabEngine.getChannel(parentId);
-            const inferred = parentId && !channel.projectId && !channel.worktreeBranch &&
-              (!parent || !parent.workspaceRoot || path.relative(parent.workspaceRoot, browseDir) !== "");
-            readonly = channel.type !== "dm" || channel.archived || Boolean(inferred) || stat.nlink !== 1 ||
-              fs.lstatSync(fullPath).isSymbolicLink() || normRel.split("/").some(part => /^\.git$/i.test(part) || part.includes(":")) ||
-              relative.split(path.sep).some(part => /^\.git$/i.test(part));
-            if (body && (readonly || getImageMime(fullPath) || model3d)) return sendError(res, req, 403, "server.filePreviewOnly", undefined, resolveRequestLocale(req));
+          const maxBytes = getImageMime(fullPath) || getModel3dInfo(fullPath) || format ? MAX_PREVIEW_FILE_BYTES : MAX_WORKSPACE_FILE_BYTES;
+          if (stat.size > maxBytes) return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
+        }
+
+        const access = evaluateChannelFileAccess(accessInput(stat));
+        const readonly = access.readonly;
+        const readonlyReason = access.reason;
+        if (isPut) {
+          const putBody = body as { content: string; originalContent?: unknown } | null;
+          if (!putBody || typeof putBody.content !== "string") {
+            return sendError(res, req, 400, "server.fileContentRequired", undefined, resolveRequestLocale(req));
           }
-          const mime = getImageMime(fullPath);
-          if (mime) {
-            if (stat.size > MAX_PREVIEW_FILE_BYTES) {
-              return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
-            }
-            const b64 = (await readFileBytesWithRetry(fullPath)).toString("base64");
-            return sendJson(res, 200, {
-              path: relPath,
-              name: path.basename(fullPath),
-              readonly: true,
-              isImage: true,
-              dataUrl: `data:${mime};base64,${b64}`,
-              content: "",
-            });
+          if (readonly) return sendError(res, req, 403, "server.filePreviewOnly", undefined, resolveRequestLocale(req));
+          if (getImageMime(fullPath) || getModel3dInfo(fullPath)) {
+            return sendError(res, req, 403, "server.filePreviewOnly", undefined, resolveRequestLocale(req));
           }
-          if (model3d || format) {
-            if (format && !isWithinRealDir(browseDir, fullPath, stat)) {
-              return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
-            }
-            if (stat.size > MAX_PREVIEW_FILE_BYTES) {
-              return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
-            }
-            return sendJson(res, 200, {
-              path: relPath,
-              name: path.basename(fullPath),
-              readonly: true,
-              isImage: false,
-              ...(model3d ? { isModel3d: true, modelFormat: model3d.format } : { documentFormat: format }),
-              fileSize: stat.size,
-              rawUrl: `/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${workspaceFile ? "&scope=workspace" : groupAttachment ? "&scope=group" : ""}`,
-              content: "",
-            });
+          if (putBody.content.includes("\0") || Buffer.byteLength(putBody.content) > MAX_WORKSPACE_FILE_BYTES) {
+            return sendError(res, req, 413, "server.fileSaveTooLarge", undefined, resolveRequestLocale(req));
           }
-          if (stat.size > MAX_WORKSPACE_FILE_BYTES) {
-            return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
-          }
-          let bytes: Buffer;
-          try {
-            bytes = await readFileBytesWithRetry(fullPath);
-          } catch (err) {
-            if (isTransientFileLockError(err)) {
-              return sendError(res, req, 409, "server.fileBusy", undefined, resolveRequestLocale(req));
-            }
-            throw err;
-          }
-          const content = bytes.toString("utf8");
-          if (isBinaryOrUnsupportedText(bytes, content)) {
+          const currentHead = fs.readFileSync(fullPath);
+          if (isBinaryOrUnsupportedText(currentHead, currentHead.toString("utf8")) || putBody.content.includes("\uFFFD")) {
             return sendError(res, req, 415, "server.fileFormatDesktopOnly", undefined, resolveRequestLocale(req));
           }
-          if (body && typeof body.content === "string") {
-            if (body.originalContent !== content) return sendError(res, req, 409, "server.diskFileConflict", undefined, resolveRequestLocale(req));
-            if (body.content.includes("\0") || Buffer.byteLength(body.content) > 12 * 1024 * 1024) {
-              return sendError(res, req, 413, "server.fileSaveTooLarge", undefined, resolveRequestLocale(req));
+          if (workspaceFile || typeof putBody.originalContent === "string") {
+            const currentBytes = await readFileBytesWithRetry(fullPath);
+            if (putBody.originalContent !== currentBytes.toString("utf8")) {
+              return sendError(res, req, 409, "server.diskFileConflict", undefined, resolveRequestLocale(req));
             }
-            fs.writeFileSync(fullPath, body.content, "utf8");
-            return sendJson(res, 200, { ok: true, path: normRel });
           }
-          const htmlFile = !groupAttachment && isHtmlFile(fullPath);
+          fs.writeFileSync(fullPath, putBody.content, "utf8");
+          return sendJson(res, 200, { ok: true, path: normRel });
+        }
+
+        const model3d = getModel3dInfo(fullPath);
+        const mime = getImageMime(fullPath);
+        if (mime) {
+          if (stat.size > MAX_PREVIEW_FILE_BYTES) {
+            return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
+          }
+          const b64 = (await readFileBytesWithRetry(fullPath)).toString("base64");
           return sendJson(res, 200, {
             path: relPath,
             name: path.basename(fullPath),
-            readonly,
-            isImage: false,
-            ...(htmlFile
-              ? {
-                  isHtml: true,
-                  previewUrl: `${getPreviewOrigin()}/preview/channels/${encodeURIComponent(channelId)}/${workspaceFile ? "workspace" : "channel"}/${encodeRelPathSegments(relPath)}`,
-                  localFileUrl: pathToFileURL(fullPath).href,
-                }
-              : {}),
-            content,
+            readonly: true,
+            isImage: true,
+            dataUrl: `data:${mime};base64,${b64}`,
+            content: "",
           });
         }
-
-        if (req.method === "PUT") {
-          if (isManagedReadonly) {
-            return sendError(res, req, 400, "server.managedFileReadOnly", { path: normRel }, resolveRequestLocale(req));
+        if (model3d || format) {
+          if (format && !isWithinRealDir(browseDir, fullPath, stat)) {
+            return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
           }
-          const body = (await readJsonBody(req)) as { content?: string };
-          const text = String(body.content ?? "");
-          const target = fs.lstatSync(fullPath, { throwIfNoEntry: false });
-          if (!groupFileParentIsContained(browseDir, fullPath) || (target && (!target.isFile() || target.nlink !== 1))) {
-            return sendError(res, req, 403, "server.filePreviewOnly", undefined, resolveRequestLocale(req));
+          if (stat.size > MAX_PREVIEW_FILE_BYTES) {
+            return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
           }
-          if (target && isGroupScaffoldTarget(channelId, dataDir, fullPath)) {
-            return sendError(res, req, 400, "server.managedFileReadOnly", { path: normRel }, resolveRequestLocale(req));
-          }
-          fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-          fs.writeFileSync(fullPath, text, "utf-8");
-          return sendJson(res, 200, { ok: true, path: normRel });
+          return sendJson(res, 200, {
+            path: relPath,
+            name: path.basename(fullPath),
+            readonly: true,
+            isImage: false,
+            ...(model3d ? { isModel3d: true, modelFormat: model3d.format } : { documentFormat: format }),
+            fileSize: stat.size,
+            rawUrl: `/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${workspaceFile ? "&scope=workspace" : groupAttachment ? "&scope=group" : ""}`,
+            content: "",
+          });
         }
+        if (stat.size > MAX_WORKSPACE_FILE_BYTES) {
+          return sendError(res, req, 413, "server.fileTooLargePreview", undefined, resolveRequestLocale(req));
+        }
+        let bytes: Buffer;
+        try {
+          bytes = await readFileBytesWithRetry(fullPath);
+        } catch (err) {
+          if (isTransientFileLockError(err)) {
+            return sendError(res, req, 409, "server.fileBusy", undefined, resolveRequestLocale(req));
+          }
+          throw err;
+        }
+        const content = bytes.toString("utf8");
+        if (isBinaryOrUnsupportedText(bytes, content)) {
+          return sendError(res, req, 415, "server.fileFormatDesktopOnly", undefined, resolveRequestLocale(req));
+        }
+        const htmlFile = !groupAttachment && isHtmlFile(fullPath);
+        return sendJson(res, 200, {
+          path: relPath,
+          name: path.basename(fullPath),
+          readonly,
+          ...(readonly && readonlyReason ? { readonlyReason } : {}),
+          isImage: false,
+          ...(htmlFile
+            ? {
+                isHtml: true,
+                previewUrl: `${getPreviewOrigin()}/preview/channels/${encodeURIComponent(channelId)}/${workspaceFile ? "workspace" : "channel"}/${encodeRelPathSegments(relPath)}`,
+                localFileUrl: pathToFileURL(fullPath).href,
+              }
+            : {}),
+          content,
+        });
       }
 
       // ── 会话文件上传 API ──

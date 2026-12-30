@@ -546,7 +546,16 @@
       "unsafePathTitle": "无法插入路径",
       "unsafePathBody": "无法安全插入此路径，请使用其他 Shell 或检查文件名",
       "sshDropTitle": "无法插入本地路径",
-      "sshDropBody": "SSH 终端暂不支持拖入本地文件。"
+      "sshDropBody": "正在通过 SFTP 上传本地文件并插入远程路径。",
+      "sshDropUploading": "正在上传 {{count}} 个文件到远程主机…",
+      "sshDropDone": "已上传并将远程路径插入终端",
+      "sshDropFailedTitle": "无法上传文件到 SSH 主机",
+      "sshDropFailed": "上传到远程主机失败：{{error}}",
+      "sshDropTooMany": "单次最多拖入 {{count}} 个文件",
+      "sshDropUploading_one": "正在上传 {{count}} 个文件到远程主机…",
+      "sshDropUploading_other": "正在上传 {{count}} 个文件到远程主机…",
+      "sshDropTooMany_one": "单次最多拖入 {{count}} 个文件",
+      "sshDropTooMany_other": "单次最多拖入 {{count}} 个文件"
     },
     "ops": {
       "notRunning": "终端未运行",
