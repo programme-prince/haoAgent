@@ -8188,7 +8188,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 >
                   <IconSparkles size={13} />
                   <span>
-                    {!systemInfo?.settings.onboardingCompletedAt && systemInfo?.settings.onboarding?.lastStep
+                    {!systemInfo?.settings.onboardingCompletedAt &&
+                    systemInfo?.settings.onboarding?.lastStep &&
+                    ONBOARDING_STEPS.indexOf(systemInfo.settings.onboarding.lastStep) >= 0
                       ? tc("empty.resumeOnboarding", {
                           current: ONBOARDING_STEPS.indexOf(systemInfo.settings.onboarding.lastStep) + 1,
                           total: ONBOARDING_STEPS.length,
@@ -10013,7 +10015,11 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           channels={channels}
           defaultApprovalPolicy={systemInfo?.settings.defaultApprovalPolicy ?? "ask-all"}
           cliUpdates={cliUpdates}
-          initialStep={systemInfo?.settings.onboarding?.lastStep}
+          initialStep={
+            systemInfo?.settings.onboardingCompletedAt
+              ? "showcase"
+              : systemInfo?.settings.onboarding?.lastStep
+          }
           initialScenario={systemInfo?.settings.onboarding?.selectedScenario}
           onRefreshRuntimes={refreshRuntimes}
           onCreateBot={async (input) => api.createBot(input)}

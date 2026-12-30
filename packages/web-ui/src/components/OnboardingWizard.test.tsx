@@ -430,9 +430,33 @@ describe("OnboardingWizard 3-step studio rendering & i18n", () => {
       />
     );
     expect(failedHtml).toContain("npm ERR! network timeout");
-    expect(failedHtml).toContain("重试安装");
+    expect(failedHtml.match(/重试安装/g)?.length).toBe(1);
     expect(failedHtml).toContain("前往引擎设置页调整");
     expect(failedHtml).toContain("暂不安装，先离线逛工作台");
+
+    const opencodeNeedsConfigHtml = renderToStaticMarkup(
+      <OnboardingWizard
+        runtimes={[
+          {
+            type: "opencode",
+            available: true,
+            version: "1.0.0",
+            authStatus: "unauthenticated",
+            canInstall: true,
+          },
+        ]}
+        bots={emptyBots}
+        cliUpdates={makeCliUpdates()}
+        initialStep="engines"
+        onRefreshRuntimes={async () => true}
+        onCreateBot={async (input) => ({ bot: input as unknown as BotConfig })}
+        onOpenRuntimeSettings={() => {}}
+        onComplete={() => {}}
+      />
+    );
+    expect(opencodeNeedsConfigHtml).toContain('data-engine-mode="needsConfig"');
+    expect(opencodeNeedsConfigHtml).toContain("onboarding-pill is-warning");
+    expect(opencodeNeedsConfigHtml).not.toContain("onboarding-pill is-success");
   });
 
   it("renders loading skeleton on Step 2 before runtimes finish probing", async () => {

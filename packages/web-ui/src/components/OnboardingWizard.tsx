@@ -465,7 +465,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
       // 1. Optional project link first so the new group can bind directly to it
       let linkedProject = createdProjectRef.current;
       const cleanRoot = projectRoot.trim();
-      if (cleanRoot && props.onAddProject && !linkedProject) {
+      if (basePlan.group && cleanRoot && props.onAddProject && !linkedProject) {
         const res = await props.onAddProject(cleanRoot);
         linkedProject = res.project;
         createdProjectRef.current = linkedProject;
@@ -556,6 +556,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 
   const renderOpencodeCard = () => {
     const isInstalled = isRuntimeReadyForChat(opencodeRt);
+    const isAuthReady = isRuntimeAuthReady(opencodeRt);
     const log = props.cliUpdates.actionLogs.opencode;
     const hasFailed = Boolean(log && !log.ok && !isInstalled);
 
@@ -573,9 +574,11 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
                   {t("onboarding:engines.recommendedBadge")}
                 </span>
                 {isInstalled && (
-                  <span className="onboarding-pill is-success">
-                    <IconCheckCircle size={12} />
-                    {t("onboarding:engines.opencode.readyBadge")}
+                  <span className={`onboarding-pill ${isAuthReady ? "is-success" : "is-warning"}`}>
+                    {isAuthReady ? <IconCheckCircle size={12} /> : <IconAlertCircle size={12} />}
+                    {isAuthReady
+                      ? t("onboarding:engines.opencode.readyBadge")
+                      : t("onboarding:engines.others.statusNeedConfig")}
                   </span>
                 )}
               </div>
@@ -628,46 +631,46 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
           </div>
         )}
 
-        <div className="onboarding-engine-actions">
-          {isInstalled ? (
-            <button
-              type="button"
-              className="btn sm primary"
-              onClick={() => goToStep(ONBOARDING_STEPS.indexOf("teamSetup"))}
-            >
-              {t("onboarding:engines.opencode.nextTeamBtn")}
-              <IconArrowRight size={13} />
-            </button>
-          ) : opencodeRt ? (
-            <>
+        {(!hasFailed || isInstalled) && (
+          <div className="onboarding-engine-actions">
+            {isInstalled ? (
               <button
                 type="button"
                 className="btn sm primary"
-                disabled={props.cliUpdates.isBusy || opencodeRt.canInstall === false}
-                onClick={() => void handleInstallRuntime(opencodeRt)}
+                onClick={() => goToStep(ONBOARDING_STEPS.indexOf("teamSetup"))}
               >
-                {isInstallingOpencode
-                  ? t("onboarding:engines.opencode.installingBtn")
-                  : hasFailed
-                    ? t("onboarding:engines.opencode.retryBtn")
-                    : t("onboarding:engines.opencode.installBtn")}
+                {t("onboarding:engines.opencode.nextTeamBtn")}
+                <IconArrowRight size={13} />
               </button>
-              {isInstallingOpencode && (
+            ) : opencodeRt ? (
+              <>
                 <button
                   type="button"
-                  className="btn sm"
-                  onClick={() => goToStep(ONBOARDING_STEPS.indexOf("showcase"))}
+                  className="btn sm primary"
+                  disabled={props.cliUpdates.isBusy || opencodeRt.canInstall === false}
+                  onClick={() => void handleInstallRuntime(opencodeRt)}
                 >
-                  {t("onboarding:engines.opencode.browseWhileInstallingBtn")}
+                  {isInstallingOpencode
+                    ? t("onboarding:engines.opencode.installingBtn")
+                    : t("onboarding:engines.opencode.installBtn")}
                 </button>
-              )}
-            </>
-          ) : (
-            <span className="onboarding-engine-row-sub">
-              {t("onboarding:engines.unavailableFallback")}
-            </span>
-          )}
-        </div>
+                {isInstallingOpencode && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => goToStep(ONBOARDING_STEPS.indexOf("showcase"))}
+                  >
+                    {t("onboarding:engines.opencode.browseWhileInstallingBtn")}
+                  </button>
+                )}
+              </>
+            ) : (
+              <span className="onboarding-engine-row-sub">
+                {t("onboarding:engines.unavailableFallback")}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     );
   };
