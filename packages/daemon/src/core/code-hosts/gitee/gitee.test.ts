@@ -60,17 +60,26 @@ describe("redactGiteeSecrets", () => {
       `token=${token}`,
       `Authorization: token ${token}`,
       `Authorization: Bearer another-secret-value`,
+      `{"authorization":"Bearer json_secret_header_value"}`,
+      `{"access_token":"json_body_secret_value"}`,
       `https://gitee.com/api/v5/user?access_token=query_secret_123&per_page=1`,
+      `https://gitee.com/api/v5/user?foo=1\\u0026access_token=escaped_query_secret\\u0026bar=2`,
       `x-request-id: ${requestId}`,
     ].join(" | ");
 
     const redacted = redactGiteeSecrets(raw, [token]);
     expect(redacted).not.toContain(token);
     expect(redacted).not.toContain("another-secret-value");
+    expect(redacted).not.toContain("json_secret_header_value");
+    expect(redacted).not.toContain("json_body_secret_value");
     expect(redacted).not.toContain("query_secret_123");
+    expect(redacted).not.toContain("escaped_query_secret");
     expect(redacted).toContain("Authorization: token [REDACTED]");
     expect(redacted).toContain("Authorization: Bearer [REDACTED]");
+    expect(redacted).toContain('{"authorization":"Bearer [REDACTED]"}');
+    expect(redacted).toContain('{"access_token":"[REDACTED]"}');
     expect(redacted).toContain("?access_token=[REDACTED]&per_page=1");
+    expect(redacted).toContain("\\u0026access_token=[REDACTED]\\u0026bar=2");
     expect(redacted).toContain(`x-request-id: ${requestId}`);
   });
 });
@@ -212,6 +221,42 @@ describe("GiteeClient", () => {
     expect(maxActive).toBe(4);
   });
 
+  it("releases semaphore permits on failures/aborts and never oversubscribes during burst wakeups", async () => {
+    let active = 0;
+    let maxActive = 0;
+    let callIdx = 0;
+    const client = new GiteeClient({
+      baseUrl: "https://gitee-sem-release-test.local/api/v5",
+      getToken: () => "tok",
+      retryDelayMs: 0,
+      fetchImpl: vi.fn<typeof fetch>(async () => {
+        const current = ++callIdx;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        try {
+          await new Promise((r) => setTimeout(r, current <= 6 ? 10 : 5));
+          if (current <= 6) {
+            return jsonResponse({ message: "forbidden" }, 403);
+          }
+          return jsonResponse({ ok: true });
+        } finally {
+          active -= 1;
+        }
+      }),
+    });
+
+    // First 6 requests fail (must not deadlock semaphore); next 6 burst in same tick during release.
+    const firstBatch = Promise.allSettled(Array.from({ length: 6 }, () => client.get("/fail")));
+    await new Promise((r) => setTimeout(r, 8));
+    const secondBatch = Promise.all(Array.from({ length: 6 }, () => client.get("/ok")));
+    const [firstResults, secondResults] = await Promise.all([firstBatch, secondBatch]);
+
+    expect(firstResults.every((r) => r.status === "rejected")).toBe(true);
+    expect(secondResults).toHaveLength(6);
+    expect(maxActive).toBeLessThanOrEqual(4);
+    expect(active).toBe(0);
+  });
+
   it("paginates using total_page header and stops on total_page=0", async () => {
     const fetchZero = vi.fn<typeof fetch>(async () =>
       jsonResponse([], 200, {
@@ -282,6 +327,11 @@ describe("parseGiteeRemote & parseGiteeUrl", () => {
 
     expect(parseGiteeRemote("https://gitee.com.evil.org/acme/demo.git")).toBeUndefined();
     expect(parseGiteeRemote("https://evil-gitee.com/acme/demo.git")).toBeUndefined();
+    expect(parseGiteeRemote("https://gitee.com@evil.com/acme/demo.git")).toBeUndefined();
+    expect(parseGiteeRemote("https://evil.com\\@gitee.com/acme/demo.git")).toBeUndefined();
+    expect(parseGiteeRemote("https://gitee.com\\@evil.com/acme/demo.git")).toBeUndefined();
+    expect(parseGiteeRemote("ssh://git@gitee.com:99999/acme/demo.git")).toBeUndefined();
+    expect(parseGiteeRemote("https://gitee.com/acme/../other/demo")).toBeUndefined();
     expect(parseGiteeRemote("https://gitee.com/acme/..")).toBeUndefined();
     expect(parseGiteeRemote("https://gitee.com/./demo")).toBeUndefined();
     expect(parseGiteeRemote("https://gitee.com/acme/demo/extra")).toBeUndefined();
@@ -318,6 +368,11 @@ describe("parseGiteeRemote & parseGiteeUrl", () => {
     });
 
     expect(() => parseGiteeUrl("https://gitee.com.evil.org/a/b/pulls/1", "pull")).toThrow(CodeHostError);
+    expect(() => parseGiteeUrl("https://gitee.com@evil.com/a/b/pulls/1", "pull")).toThrow(CodeHostError);
+    expect(() => parseGiteeUrl("https://user@gitee.com/a/b/pulls/1", "pull")).toThrow(CodeHostError);
+    expect(() => parseGiteeUrl("https://evil.com\\@gitee.com/a/b/pulls/1", "pull")).toThrow(CodeHostError);
+    expect(() => parseGiteeUrl("http://gitee.com/a/b/pulls/1", "pull")).toThrow(CodeHostError);
+    expect(() => parseGiteeUrl("https://gitee.com/a/../b/c/pulls/1", "pull")).toThrow(CodeHostError);
     expect(() => parseGiteeUrl("https://gitee.com/a/b/pull/1", "pull")).toThrow(CodeHostError);
     expect(() => parseGiteeUrl("https://gitee.com/a/b/pulls/0", "pull")).toThrow(CodeHostError);
     expect(() => parseGiteeUrl("https://gitee.com/a/../issues/I4", "issues")).toThrow(CodeHostError);
@@ -431,6 +486,48 @@ describe("GiteeProvider status, env fallback, and caching", () => {
       if (prev === undefined) delete process.env.GITEE_TOKEN;
       else process.env.GITEE_TOKEN = prev;
     }
+  });
+
+  it("does not let stale in-flight status overwrite cache after clearCache/delete", async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let calls = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      calls += 1;
+      if (calls === 1) {
+        await firstGate;
+      }
+      if (String(url).endsWith("/user")) return jsonResponse({ login: "stale_user" });
+      return jsonResponse([]);
+    });
+
+    credentialStore.setKey(crypto.randomBytes(32), "safeStorage");
+    credentialStore.saveCredential("gitee", "gitee.com", "stale_user", "fake_tok_stale_123456");
+
+    const provider = createGiteeProvider({
+      credentialStore,
+      fetchImpl,
+      env: {},
+      retryDelayMs: 0,
+    });
+
+    const stalePromise = provider.status();
+    // Disconnect and invalidate while the first /user probe is still in flight.
+    credentialStore.deleteCredential("gitee", "gitee.com");
+    provider.clearCache();
+
+    const freshStatus = await provider.status(true);
+    expect(freshStatus.state).toBe("not_configured");
+
+    releaseFirst();
+    await stalePromise;
+
+    // Cache must still reflect not_configured (not overwritten by stale connected result).
+    const afterStale = await provider.status(false);
+    expect(afterStale.state).toBe("not_configured");
+    provider.dispose();
   });
 });
 
@@ -574,12 +671,49 @@ describe("/api/v1/code-hosts/gitee/credential routes", () => {
     expect(giteeEnvStatus?.state).toBe("connected");
     expect(giteeEnvStatus?.accounts[0]?.tokenSource).toBe("GITEE_TOKEN");
 
-    const delEnvRes = await fetch(`${daemon.baseUrl}/api/v1/code-hosts/gitee/credential`, {
-      method: "DELETE",
-      headers: { Origin: "http://127.0.0.1:5173" },
+      const delEnvRes = await fetch(`${daemon.baseUrl}/api/v1/code-hosts/gitee/credential`, {
+        method: "DELETE",
+        headers: { Origin: "http://127.0.0.1:5173" },
+      });
+      expect(delEnvRes.status).toBe(400);
+      const delEnvJson = (await delEnvRes.json()) as { code?: string };
+      expect(delEnvJson.code).toBe("codeHost.tokenFromEnv");
     });
-    expect(delEnvRes.status).toBe(400);
-    const delEnvJson = (await delEnvRes.json()) as { code?: string };
-    expect(delEnvJson.code).toBe("codeHost.tokenFromEnv");
+
+    it("rejects null origin, non-string host, oversized/whitespace tokens, and oversized bodies", async () => {
+      const nullOriginRes = await fetch(`${daemon.baseUrl}/api/v1/code-hosts/gitee/credential`, {
+        method: "PUT",
+        headers: { Origin: "null", "Content-Type": "application/json" },
+        body: JSON.stringify({ token: "valid_shape_token_1234" }),
+      });
+      expect(nullOriginRes.status).toBe(403);
+
+      const nonStringHost = await fetch(`${daemon.baseUrl}/api/v1/code-hosts/gitee/credential`, {
+        method: "PUT",
+        headers: { Origin: "http://127.0.0.1:5173", "Content-Type": "application/json" },
+        body: JSON.stringify({ host: 123, token: "valid_shape_token_1234" }),
+      });
+      expect(nonStringHost.status).toBe(400);
+
+      const tooLongToken = await fetch(`${daemon.baseUrl}/api/v1/code-hosts/gitee/credential`, {
+        method: "PUT",
+        headers: { Origin: "http://127.0.0.1:5173", "Content-Type": "application/json" },
+        body: JSON.stringify({ token: "a".repeat(513) }),
+      });
+      expect(tooLongToken.status).toBe(400);
+
+      const crlfToken = await fetch(`${daemon.baseUrl}/api/v1/code-hosts/gitee/credential`, {
+        method: "PUT",
+        headers: { Origin: "http://127.0.0.1:5173", "Content-Type": "application/json" },
+        body: JSON.stringify({ token: "abc\r\nX-Injected: 1" }),
+      });
+      expect(crlfToken.status).toBe(400);
+
+      const hugeBody = await fetch(`${daemon.baseUrl}/api/v1/code-hosts/gitee/credential`, {
+        method: "PUT",
+        headers: { Origin: "http://127.0.0.1:5173", "Content-Type": "application/json" },
+        body: JSON.stringify({ token: "a", pad: "x".repeat(20_000) }),
+      });
+      expect(hugeBody.status).toBe(413);
+    });
   });
-});

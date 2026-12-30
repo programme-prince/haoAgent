@@ -1,11 +1,18 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
+  getDataDir,
   isDesktopRestartCancelledMessage,
   isDesktopRestartExecutingMessage,
 } from "@haoagent/shared";
 import { loadLoginShellPath, mergePathLists } from "@haoagent/shared/local-executable";
-import { parsePrivacyKeyString } from "@haoagent/memory";
+import {
+  PRIVACY_KEY_DEV_FILENAME,
+  PRIVACY_KEY_ENC_FILENAME,
+  parsePrivacyKeyString,
+} from "@haoagent/memory";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
 if (process.platform !== "win32") {
@@ -53,15 +60,48 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
         ? msg.mode
         : "safeStorage";
     if (activeDaemon) {
+      let parsedKey: Buffer | null = null;
       try {
-        const parsedKey = parsePrivacyKeyString(msg.keyBase64);
+        parsedKey = parsePrivacyKeyString(msg.keyBase64);
         activeDaemon.memoryStore.setPrivacyKey(parsedKey, mode);
         activeDaemon.credentialStore.setKey(parsedKey, mode);
       } catch (err) {
         console.error("[haoAgent Daemon] failed to apply IPC privacy key:", err);
+      } finally {
+        parsedKey?.fill(0);
       }
     } else {
       pendingPrivacyKey = { keyBase64: msg.keyBase64, mode };
+    }
+  };
+
+  // Match initNodePrivacyVault behavior when daemon runs standalone (env / dev_keyfile, no IPC key).
+  const applyNonIpcCredentialKeyFallback = (daemon: DaemonInstance) => {
+    if (daemon.credentialStore.isKeyReady() || process.env.HAOAGENT_EXPECT_IPC_PRIVACY_KEY === "1") {
+      return;
+    }
+    let parsedKey: Buffer | null = null;
+    try {
+      const envKey = process.env.HAOAGENT_PRIVACY_KEY?.trim();
+      if (envKey) {
+        parsedKey = parsePrivacyKeyString(envKey);
+        daemon.credentialStore.setKey(parsedKey, "env");
+        return;
+      }
+      const dataDir = getDataDir();
+      if (fs.existsSync(path.join(dataDir, PRIVACY_KEY_ENC_FILENAME))) {
+        return;
+      }
+      const devKeyPath = path.join(dataDir, PRIVACY_KEY_DEV_FILENAME);
+      if (fs.existsSync(devKeyPath)) {
+        const raw = fs.readFileSync(devKeyPath, "utf8");
+        parsedKey = parsePrivacyKeyString(raw);
+        daemon.credentialStore.setKey(parsedKey, "dev_keyfile");
+      }
+    } catch (err) {
+      console.error("[haoAgent Daemon] failed to apply non-IPC credential key:", err);
+    } finally {
+      parsedKey?.fill(0);
     }
   };
 
@@ -119,8 +159,11 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
     .then((daemon) => {
       activeDaemon = daemon;
       if (pendingPrivacyKey) {
-        applyPrivacyKeyMessage(pendingPrivacyKey);
+        const queued = pendingPrivacyKey;
         pendingPrivacyKey = null;
+        applyPrivacyKeyMessage(queued);
+      } else {
+        applyNonIpcCredentialKeyFallback(daemon);
       }
       console.log(`[haoAgent Daemon] listening on ${daemon.baseUrl}`);
       console.log(`[haoAgent Daemon] Hub MCP endpoint: ${daemon.baseUrl}/mcp`);

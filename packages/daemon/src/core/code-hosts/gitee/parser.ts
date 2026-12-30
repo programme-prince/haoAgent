@@ -20,10 +20,8 @@ export const GITEE_CAPABILITIES: CodeHostCapabilities = {
 const OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]{1,191}$/;
 const POSITIVE_INT_RE = /^[1-9]\d*$/;
-const REMOTE_RE =
-  /^(?:https:\/\/(?:[^/?#@]+@)?gitee\.com\/|git@gitee\.com:|ssh:\/\/git@gitee\.com(?::\d+)?\/)([^?#]+?)\/?$/i;
-const URL_RE =
-  /^https:\/\/gitee\.com\/([^/]+)\/([^/]+)\/(pulls|issues)\/([^/?#]+)\/?(?:[?#][^\s]*)?$/i;
+const CONTROL_OR_SPACE_RE = /[\s\u0000-\u001f\u007f]/;
+const SCP_REMOTE_RE = /^git@gitee\.com:([^?#\\]+?)\/?$/i;
 
 function isValidSlugSegment(segment: string, pattern: RegExp): boolean {
   if (!segment || segment === "." || segment === "..") return false;
@@ -38,11 +36,72 @@ function normalizeRepoSlug(owner: string, repo: string): string | undefined {
   return `${owner.toLowerCase()}/${cleanRepo.toLowerCase()}`;
 }
 
+/**
+ * Extracts raw path string right after the authority (before query/hash)
+ * without letting WHATWG URL normalize away `.` or `..` segments.
+ */
+function extractRawPathAfterAuthority(input: string): string | undefined {
+  const schemeIdx = input.indexOf("://");
+  if (schemeIdx < 0) return undefined;
+  const afterScheme = input.slice(schemeIdx + 3);
+  const slashIdx = afterScheme.indexOf("/");
+  if (slashIdx < 0) return undefined;
+  const afterAuthority = afterScheme.slice(slashIdx + 1);
+  const queryIdx = afterAuthority.search(/[?#]/);
+  return queryIdx >= 0 ? afterAuthority.slice(0, queryIdx) : afterAuthority;
+}
+
 export function parseGiteeRemote(remote: string): CodeHostRepoRef | undefined {
-  const match = REMOTE_RE.exec(remote.trim());
-  if (!match) return undefined;
-  const rawPath = match[1]!;
-  const segments = rawPath.split("/");
+  const trimmed = remote.trim();
+  if (!trimmed || trimmed.includes("\\") || CONTROL_OR_SPACE_RE.test(trimmed)) {
+    return undefined;
+  }
+
+  let rawPath: string | undefined;
+  if (/^https:\/\//i.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return undefined;
+    }
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.hostname.toLowerCase() !== GITEE_HOST ||
+      parsed.port !== "" ||
+      parsed.search !== "" ||
+      parsed.hash !== ""
+    ) {
+      return undefined;
+    }
+    rawPath = extractRawPathAfterAuthority(trimmed);
+  } else if (/^ssh:\/\//i.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return undefined;
+    }
+    if (
+      parsed.protocol !== "ssh:" ||
+      parsed.hostname.toLowerCase() !== GITEE_HOST ||
+      parsed.username !== "git" ||
+      parsed.password !== "" ||
+      parsed.search !== "" ||
+      parsed.hash !== ""
+    ) {
+      return undefined;
+    }
+    rawPath = extractRawPathAfterAuthority(trimmed);
+  } else {
+    const scpMatch = SCP_REMOTE_RE.exec(trimmed);
+    if (!scpMatch) return undefined;
+    rawPath = scpMatch[1];
+  }
+
+  if (!rawPath) return undefined;
+  const cleanedPath = rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+  const segments = cleanedPath.split("/");
   if (segments.length !== 2) return undefined;
   const repo = normalizeRepoSlug(segments[0]!, segments[1]!);
   if (!repo) return undefined;
@@ -59,23 +118,49 @@ export function parseGiteeUrl(
   locale: ResolvedUiLocale = "zh-CN"
 ): CodeHostResourceRef {
   const invalidKey = kind === "pull" ? "codeHost.giteeInvalidPullUrl" : "codeHost.giteeInvalidIssueUrl";
-  const match = URL_RE.exec(raw.trim());
-  if (!match) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\\") || CONTROL_OR_SPACE_RE.test(trimmed) || !/^https:\/\//i.test(trimmed)) {
     throw new CodeHostError("invalid", formatMessage(invalidKey, locale), "gitee");
   }
 
-  const repo = normalizeRepoSlug(match[1]!, match[2]!);
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new CodeHostError("invalid", formatMessage(invalidKey, locale), "gitee");
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname.toLowerCase() !== GITEE_HOST ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.port !== ""
+  ) {
+    throw new CodeHostError("invalid", formatMessage(invalidKey, locale), "gitee");
+  }
+
+  const rawPath = extractRawPathAfterAuthority(trimmed);
+  if (!rawPath) {
+    throw new CodeHostError("invalid", formatMessage(invalidKey, locale), "gitee");
+  }
+  const cleanedPath = rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+  const segments = cleanedPath.split("/");
+  if (segments.length !== 4) {
+    throw new CodeHostError("invalid", formatMessage(invalidKey, locale), "gitee");
+  }
+
+  const repo = normalizeRepoSlug(segments[0]!, segments[1]!);
   if (!repo) {
     throw new CodeHostError("invalid", formatMessage("codeHost.giteeInvalidRepo", locale), "gitee");
   }
 
-  const urlSegment = match[3]!.toLowerCase();
+  const urlSegment = segments[2]!.toLowerCase();
   const expectedSegment = kind === "pull" ? "pulls" : "issues";
   if (urlSegment !== expectedSegment) {
     throw new CodeHostError("invalid", formatMessage(invalidKey, locale), "gitee");
   }
 
-  const rawKey = match[4]!;
+  const rawKey = segments[3]!;
   if (kind === "pull") {
     const num = Number(rawKey);
     if (!POSITIVE_INT_RE.test(rawKey) || !Number.isSafeInteger(num)) {
