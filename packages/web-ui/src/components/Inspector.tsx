@@ -1115,7 +1115,11 @@ export function Inspector(props: {
   };
 
   const uploadDroppedExternalFiles = async (fileList: FileList, targetDirRel: string) => {
-    if (filesReadOnly || fileList.length === 0) return;
+    if (fileList.length === 0) return;
+    if (filesReadOnly) {
+      props.onToast(t("inspector.uploadReadOnlyToast"));
+      return;
+    }
     const readAsBase64 = (file: File) =>
       new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -1129,22 +1133,31 @@ export function Inspector(props: {
       });
     const payload: Array<{ name: string; dataBase64: string }> = [];
     const allFiles = Array.from(fileList);
+    let readFailed = false;
     for (const file of allFiles.slice(0, 20)) {
       if (!file.name) continue;
       try {
         const dataBase64 = await readAsBase64(file);
         payload.push({ name: file.name, dataBase64 });
       } catch {
-        // Directories or unreadable files are skipped gracefully.
+        // Directories or unreadable files are skipped, but surfaced if nothing succeeded.
+        readFailed = true;
       }
     }
-    if (payload.length === 0) return;
+    if (payload.length === 0) {
+      if (readFailed) props.onToast(t("inspector.uploadFailed"));
+      return;
+    }
     if (allFiles.length > 20) {
       props.onToast(t("inspector.uploadCapped", { skipped: allFiles.length - 20 }));
     }
+    const requestSource = fileSource;
     try {
+      // For SSH remote trees (`channel.hostId`), `/file-upload` uploads via SFTP
+      // into `channel.workspaceRoot` (or `targetDirRel` beneath it). `fileActionScope`
+      // carries the channelId; `api.ts` attaches the desktop SSH capability token.
       const res = await api.uploadFilesToTreeDir(fileActionScope(), targetDirRel, payload);
-      if (fileSourceRef.current !== fileSource) return;
+      if (fileSourceRef.current !== requestSource) return;
       if (targetDirRel) setExpandedDirs((prev) => ({ ...prev, [targetDirRel]: true }));
       if (projectView) props.onRefreshProject?.();
       else void loadFiles();
@@ -1155,7 +1168,8 @@ export function Inspector(props: {
         })
       );
     } catch (error) {
-      props.onToast(error instanceof Error ? error.message : t("inspector.uploadFailed"));
+      const reason = error instanceof Error ? error.message : "";
+      props.onToast(reason ? t("inspector.uploadFailedWithReason", { reason }) : t("inspector.uploadFailed"));
     }
   };
 
@@ -1199,9 +1213,13 @@ export function Inspector(props: {
       void executeTreeMove(internalPayload.items, targetDirRel);
       return;
     }
-    if (!filesReadOnly && event.dataTransfer?.files && event.dataTransfer.files.length > 0) {
+    if (event.dataTransfer?.files && event.dataTransfer.files.length > 0) {
       event.preventDefault();
       event.stopPropagation();
+      if (filesReadOnly) {
+        props.onToast(t("inspector.uploadReadOnlyToast"));
+        return;
+      }
       void uploadDroppedExternalFiles(event.dataTransfer.files, targetDirRel);
     }
   };

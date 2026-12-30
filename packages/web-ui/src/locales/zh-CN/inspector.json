@@ -201,7 +201,10 @@
     "emptyFile": "（空文件）",
     "mdEditorErrorTitle": "Markdown 编辑器加载失败",
     "codeEditorErrorTitle": "代码编辑器加载失败",
-    "loadingEditor": "正在加载编辑器…"
+    "loadingEditor": "正在加载编辑器…",
+    "readonlyScopeOutsideWorkspaceHint": "当前从非绑定工作区入口打开（如群文件视图），如需编辑请切换到「文件-项目」视图，或打开会话工作区中的文件",
+    "readonlyUnboundWorkspaceHint": "当前会话未明确绑定工作区（派生/临时会话），文件仅供预览",
+    "readonlyGroupArtifactHint": "群配置、附件或群目录交付快照不支持直接编辑"
   },
   "fileTreeMenu": {
     "menuAria": "文件操作",
@@ -447,7 +450,10 @@
     "copyPathsTitle_one": "复制 {{count}} 个路径",
     "copyPathsTitle_other": "复制 {{count}} 个路径",
     "deleteItemsTitle_one": "删除 {{count}} 项",
-    "deleteItemsTitle_other": "删除 {{count}} 项"  },
+    "deleteItemsTitle_other": "删除 {{count}} 项",
+    "uploadReadOnlyToast": "当前目录为只读（非绑定工作区），无法上传文件。请切换到「文件-项目」视图后重试",
+    "uploadFailedWithReason": "上传失败：{{reason}}"
+  },
   "subviews": {
     "runtimeLabels": {
       "acp": "ACP 智能体",

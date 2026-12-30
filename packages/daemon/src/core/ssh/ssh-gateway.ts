@@ -4,6 +4,12 @@ import type { DatabaseSync } from "node:sqlite";
 import type { SFTPWrapper } from "ssh2";
 import type { WebSocket } from "ws";
 import { browseRemoteDirectory, createRemoteDirectory, createRemoteWorkspaceFs, type WorkspaceFs } from "../workspace-fs.js";
+import {
+  TERMINAL_DROP_MAX_FILES,
+  resolveTerminalDropTargetDir,
+  uploadFilesToRemoteDir,
+  validateTerminalDropFile,
+} from "../../terminal-drop-upload.js";
 import { WslHostBackend } from "../wsl/wsl-host-backend.js";
 import {
   RemoteGitCloneInputSchema, RemoteMkdirInputSchema,
@@ -36,12 +42,12 @@ export function localRequest(req: IncomingMessage): boolean {
     (!req.headers.origin || req.headers.origin === "null" || req.headers.origin === "file://");
 }
 
-async function body(req: IncomingMessage) {
+async function body(req: IncomingMessage, maxBytes = 65536) {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 65536) throw new SshError("config", "主机配置过长");
+    if (size > maxBytes) throw new SshError("config", "请求内容过大");
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown; }
@@ -368,6 +374,35 @@ export class SshGateway {
         const [, id, leaseId] = leaseDeleteMatch;
         const removed = await this.store.terminateLease(id, leaseId);
         return send(res, 200, { removed });
+      }
+      const uploadMatch = /^\/(rh_[0-9a-f]{12})\/upload$/.exec(route);
+      if (uploadMatch && req.method === "POST") {
+        const id = uploadMatch[1];
+        try {
+          const raw = await body(req, 6 * 1024 * 1024) as {
+            dir?: unknown;
+            files?: Array<{ name?: unknown; dataBase64?: unknown }>;
+          } | null;
+          const rawFiles = Array.isArray(raw?.files) ? raw!.files : [];
+          if (rawFiles.length === 0) return send(res, 400, { error: locale === "en-US" ? "No files to upload" : "缺少待上传文件" });
+          if (rawFiles.length > TERMINAL_DROP_MAX_FILES) {
+            return send(res, 400, { error: locale === "en-US" ? "You can upload up to 20 files at once" : "单次最多上传 20 个文件" });
+          }
+          // Validate all names/sizes upfront so a bad item never leaves partial writes.
+          for (const item of rawFiles) validateTerminalDropFile(item);
+          const result = await this.withWorkspaceFs(id, async (fsImpl) => {
+            const dir = await resolveTerminalDropTargetDir(fsImpl, raw?.dir);
+            return uploadFilesToRemoteDir(fsImpl, dir, rawFiles.map(f => ({
+              name: String(f?.name ?? ""),
+              dataBase64: String(f?.dataBase64 ?? ""),
+            })));
+          });
+          return send(res, 200, result);
+        } catch (error) {
+          return send(res, 400, {
+            error: error instanceof SshError ? error.message : (locale === "en-US" ? "Remote upload failed" : "远程文件上传失败"),
+          });
+        }
       }
       const match = /^\/(rh_[0-9a-f]{12})(?:\/(connect|disconnect|state|browse|mkdir|git-clone|runtimes|leases))?$/.exec(route);
       if (match) {

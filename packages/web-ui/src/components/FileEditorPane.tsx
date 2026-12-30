@@ -65,6 +65,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const [content, setContent] = useState(props.resume?.content ?? "");
   const [savedContent, setSavedContent] = useState(props.resume?.original ?? "");
   const [readonly, setReadonly] = useState(false);
+  const [readonlyReason, setReadonlyReason] = useState<string | undefined>(undefined);
   const [isImage, setIsImage] = useState(false);
   const [isHtml, setIsHtml] = useState(isHtmlByName);
   const [htmlPreviewUrl, setHtmlPreviewUrl] = useState("");
@@ -117,6 +118,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       const remote = "hostId" in res && Boolean(res.hostId);
       const detached = Boolean(props.tab.channelId && window.__HAOAGENT_WINDOW__?.channelId === props.tab.channelId);
       setReadonly(Boolean(res.readonly) || (remote && detached));
+      setReadonlyReason("readonlyReason" in res && typeof res.readonlyReason === "string" ? res.readonlyReason : undefined);
       setRemoteFile(remote);
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
@@ -182,8 +184,10 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
     try {
       let persisted = content;
       if (isChannelScope) {
-        await api.writeChannelFile(props.tab.channelId!, props.tab.relPath, content,
-          props.tab.scope === "workspace" ? savedContent : undefined);
+        await api.writeChannelFile(props.tab.channelId!, props.tab.relPath, content, {
+          scope: props.tab.scope === "workspace" ? "workspace" : "channel",
+          originalContent: savedContent,
+        });
       } else {
         const res = await api.writeBotFile(props.tab.botId, props.tab.relPath, content, savedContent);
         persisted = res.content ?? content;
@@ -249,7 +253,22 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
           <span className="file-pane-sep">/</span>
           <span className="file-pane-path mono" title={props.tab.relPath}>{props.tab.relPath}</span>
           {dirty && <span className="file-dirty-dot" title={t("fileEditorPane.unsavedChanges")} />}
-          {readonly && <span className="pill-tag">{t("fileEditorPane.readonly")}</span>}
+          {readonly && (
+            <span
+              className="pill-tag"
+              title={
+                readonlyReason === "scope-outside-workspace"
+                  ? t("fileEditorPane.readonlyScopeOutsideWorkspaceHint")
+                  : readonlyReason === "workspace-unbound"
+                    ? t("fileEditorPane.readonlyUnboundWorkspaceHint")
+                    : readonlyReason === "group-fallback" || readonlyReason === "group-managed" || readonlyReason === "group-attachment"
+                      ? t("fileEditorPane.readonlyGroupArtifactHint")
+                      : undefined
+              }
+            >
+              {t("fileEditorPane.readonly")}
+            </span>
+          )}
         </div>
         <div className="file-pane-actions">
           {!loading && !error && !isVisualPreview && isHtml && htmlPreviewUrl && (

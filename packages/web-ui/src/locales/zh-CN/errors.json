@@ -363,7 +363,10 @@
     "notificationNotFound": "通知不存在",
     "routeNotFound": "未找到接口：{{method}} {{path}}",
     "botConfigUnsupportedFields": "以下字段由系统维护或无法识别：{{fields}}",
-    "botConfigInvalidValues": "配置值无效：{{fields}}"
+    "botConfigInvalidValues": "配置值无效：{{fields}}",
+    "uploadDirOutsideWorkspace": "目标目录不在会话工作区内",
+    "uploadDirMissing": "目标目录不存在",
+    "uploadDirNotDirectory": "目标不是目录"
   },
   "core": {
     "accountDirOutOfBounds": "账号目录超出托管范围: {{path}}",

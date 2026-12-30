@@ -201,7 +201,10 @@
     "emptyFile": "(Empty file)",
     "mdEditorErrorTitle": "Markdown editor failed to load",
     "codeEditorErrorTitle": "Code editor failed to load",
-    "loadingEditor": "Loading editor…"
+    "loadingEditor": "Loading editor…",
+    "readonlyScopeOutsideWorkspaceHint": "Opened from a non-bound workspace view (e.g. group files). To edit, switch to the Files - Project view or open it from the session workspace.",
+    "readonlyUnboundWorkspaceHint": "This session has no explicitly bound workspace (subsession / inferred directory). File is preview-only.",
+    "readonlyGroupArtifactHint": "Group config files, attachments, and group-dir delivery snapshots cannot be edited directly."
   },
   "fileTreeMenu": {
     "menuAria": "File actions",
@@ -447,7 +450,10 @@
     "copyPathsTitle_one": "Copy {{count}} path",
     "copyPathsTitle_other": "Copy {{count}} paths",
     "deleteItemsTitle_one": "Delete {{count}} item",
-    "deleteItemsTitle_other": "Delete {{count}} items"  },
+    "deleteItemsTitle_other": "Delete {{count}} items",
+    "uploadReadOnlyToast": "This folder is read-only (not a bound workspace). Switch to Files - Project view to upload files.",
+    "uploadFailedWithReason": "Upload failed: {{reason}}"
+  },
   "subviews": {
     "runtimeLabels": {
       "acp": "ACP Agent",
