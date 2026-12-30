@@ -190,7 +190,13 @@ import {
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { GitHubPulls } from "./core/github-pulls.js";
 import { createGitHostService, redactGitHubTokens, type GitHostService } from "./core/git-hosts.js";
-import { createDefaultCodeHostRegistry, type CodeHostRegistry } from "./core/code-hosts/index.js";
+import { CredentialStore } from "./core/credential-store.js";
+import {
+  createDefaultCodeHostRegistry,
+  GITEE_HOST,
+  type CodeHostRegistry,
+  type GiteeProvider,
+} from "./core/code-hosts/index.js";
 import { NeedsYouHub } from "./core/needs-you-hub.js";
 import { PrCiWatcher } from "./core/pr-ci-watcher.js";
 import { BoardEngine } from "./core/board-engine.js";
@@ -401,6 +407,11 @@ export interface DaemonServerOptions {
   warmupRuntimes?: boolean;
   githubReader?: GitHubReader;
   gitHostService?: GitHostService;
+  credentialStore?: CredentialStore;
+  giteeFetchImpl?: typeof fetch;
+  giteeEnv?: NodeJS.ProcessEnv;
+  giteeBaseUrl?: string;
+  giteeRetryDelayMs?: number;
 }
 
 export interface DaemonInstance {
@@ -441,6 +452,7 @@ export interface DaemonInstance {
   readonly notificationService: NotificationService;
   readonly externalUsage: ExternalUsageService;
   readonly gitHosts: GitHostService;
+  readonly credentialStore: CredentialStore;
   readonly codeHostRegistry: CodeHostRegistry;
   close(): Promise<void>;
 }
@@ -1335,10 +1347,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     if (!originHeader || originHeader === "null" || originHeader === getPreviewOrigin()) return true;
     return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader);
   };
+  const getCurrentUiLocale = () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
   const githubReader = options.githubReader ?? readGitHub;
   const gitHosts = options.gitHostService ?? createGitHostService();
-  const codeHostRegistry = createDefaultCodeHostRegistry({ gitHosts, githubReader });
-  const getCurrentUiLocale = () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
+  const credentialStore = options.credentialStore ?? new CredentialStore(db, getCurrentUiLocale);
+  const codeHostRegistry = createDefaultCodeHostRegistry({
+    gitHosts,
+    githubReader,
+    credentialStore,
+    giteeFetchImpl: options.giteeFetchImpl,
+    giteeEnv: options.giteeEnv,
+    giteeBaseUrl: options.giteeBaseUrl,
+    giteeRetryDelayMs: options.giteeRetryDelayMs,
+    getLocale: getCurrentUiLocale,
+  });
+  const giteeProvider = codeHostRegistry.get("gitee") as GiteeProvider | undefined;
   const pulls = new GitHubPulls(db, githubReader, notificationService, getCurrentUiLocale);
   const needsYouHub = new NeedsYouHub(db, approvalHub);
   const initialSettings = settingsStore.getSettings();
@@ -4311,6 +4334,59 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const cancelled = gitHosts.cancelLogin();
           return sendJson(res, 200, { ok: true, cancelled });
         }
+        if (pathname === "/api/v1/code-hosts/gitee/credential" && req.method === "PUT") {
+          const locale = resolveRequestLocale(req);
+          if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+            return sendError(res, req, 415, "server.jsonRequestRequired", undefined, locale);
+          }
+          const body = (await readJsonBody(req)) as { host?: unknown; token?: unknown } | null;
+          const rawHost = typeof body?.host === "string" ? body.host.trim().toLowerCase() : GITEE_HOST;
+          if (!rawHost || rawHost !== GITEE_HOST) {
+            return sendError(res, req, 400, "codeHost.giteeInvalidHost", undefined, locale);
+          }
+          const rawToken = typeof body?.token === "string" ? body.token.trim() : "";
+          if (!rawToken) {
+            return sendError(res, req, 400, "codeHost.tokenRequired", undefined, locale);
+          }
+          if (!credentialStore.isKeyReady()) {
+            return sendError(res, req, 503, "codeHost.credentialKeyNotReady", undefined, locale);
+          }
+          if (!giteeProvider) {
+            return sendError(res, req, 501, "codeHost.notImplemented", undefined, locale);
+          }
+          const verified = await giteeProvider.verifyToken(rawToken, {
+            tokenSource: "pat",
+            insecureStorage: credentialStore.isInsecureStorage(),
+          });
+          if (!verified.ok) {
+            if (verified.code === "login") {
+              return sendError(res, req, 400, "codeHost.tokenInvalid", undefined, locale);
+            }
+            if (verified.code === "rate") {
+              return sendError(res, req, 429, "codeHost.giteeRateLimited", undefined, locale);
+            }
+            if (verified.code === "offline") {
+              return sendError(res, req, 502, "codeHost.giteeOffline", undefined, locale);
+            }
+            return sendError(res, req, 502, "codeHost.giteeReadFailed", undefined, locale);
+          }
+          credentialStore.saveCredential("gitee", GITEE_HOST, verified.login, rawToken, "pat");
+          giteeProvider.clearCache();
+          return sendJson(res, 200, verified.status);
+        }
+        if (pathname === "/api/v1/code-hosts/gitee/credential" && req.method === "DELETE") {
+          const locale = resolveRequestLocale(req);
+          if (!giteeProvider) {
+            return sendError(res, req, 501, "codeHost.notImplemented", undefined, locale);
+          }
+          const deleted = credentialStore.deleteCredential("gitee", GITEE_HOST);
+          giteeProvider.clearCache();
+          if (!deleted && giteeProvider.getTokenSource(GITEE_HOST) === "GITEE_TOKEN") {
+            return sendError(res, req, 400, "codeHost.tokenFromEnv", undefined, locale);
+          }
+          const status = await giteeProvider.status(true);
+          return sendJson(res, 200, status);
+        }
       }
 
       const fileActionMatch = pathname.match(/^\/api\/v1\/(bots|channels)\/([^/]+)\/file-action$/);
@@ -6660,9 +6736,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     notificationService,
     externalUsage,
     gitHosts,
+    credentialStore,
     codeHostRegistry,
     async close() {
       daemonClosing = true;
+      giteeProvider?.dispose();
       gitHosts.dispose();
       aiAccountWatcher?.close();
       externalUsage.close();

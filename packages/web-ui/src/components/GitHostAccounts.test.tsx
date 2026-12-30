@@ -8,6 +8,9 @@ import zhSettings from "../locales/zh-CN/settings.json";
 import enSettings from "../locales/en-US/settings.json";
 import { GitHostAccounts, GITHUB_DEVICE_URL, sanitizeGitHubDeviceUrl } from "./GitHostAccounts.js";
 import { GitSettings } from "./GitSettings.js";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const checkedAt = "2026-12-30T00:00:00.000Z";
 
@@ -296,5 +299,21 @@ describe("GitSettings autoFixCi linkage", () => {
       );
     expect(collectKeys(enSettings.git.hosts).sort()).toEqual(collectKeys(zhSettings.git.hosts).sort());
     expect(collectKeys(enSettings.git.autoFixCi).sort()).toEqual(collectKeys(zhSettings.git.autoFixCi).sort());
+  });
+
+  it("renders only the GitHub row in G2 even when /code-hosts/status includes Gitee", () => {
+    const src = fs.readFileSync(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), "GitHostAccounts.tsx"),
+      "utf8"
+    );
+    expect(src).toContain('res.hosts.find((h) => h.provider === "github")');
+    expect(src).not.toContain('data-provider="gitee"');
+
+    const html = renderToStaticMarkup(
+      <GitHostAccounts initialStatus={connectedStatus} skipInitialFetch />
+    );
+    expect(html).toContain('data-provider="github"');
+    expect(html).not.toContain('data-provider="gitee"');
+    expect(html).not.toContain("gitee.com");
   });
 });
