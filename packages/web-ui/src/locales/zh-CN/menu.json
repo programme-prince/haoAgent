@@ -32,6 +32,7 @@
       "minimize": "最小化",
       "toggleMaximize": "最大化 / 还原",
       "closeWindow": "关闭窗口",
+      "onboarding": "快速上手与多 Bot 演示",
       "about": "关于 haoAgent"
     }
   }

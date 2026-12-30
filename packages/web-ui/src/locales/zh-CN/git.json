@@ -74,6 +74,9 @@
   "panel": {
     "readingStatus": "正在读取 Git 状态…",
     "refreshGit": "刷新 Git",
+    "worktreeHintTitle": "并行改代码互不干扰",
+    "worktreeHintDesc": "多个 Bot 并行改代码时会自动分配独立 Worktree 分支，互不覆盖改动，改完可在此统一审 Diff 和提 PR。",
+    "worktreeHintAction": "查看 Worktree 分支",
     "statusRefreshed": "已刷新 Git 状态",
     "actionFailed": "{{action}}失败",
     "actions": {

@@ -19,7 +19,9 @@ import {
 import { api } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
 import { FormSelect } from "./InspectorSelect.js";
+import { AUTOMATION_STARTER_TEMPLATES, type AutomationStarterTemplate } from "./onboarding-utils.js";
 import "./automations.css";
+import "./contextual-hint.css";
 
 const RUNTIME_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
 
@@ -251,6 +253,19 @@ export function AutomationsPanel(props: {
     return parts.join(" · ");
   };
 
+  const applyStarterTemplate = (tpl: AutomationStarterTemplate) => {
+    setName(t(tpl.nameKey));
+    setMode(tpl.mode);
+    setTriggerType(tpl.triggerType);
+    if (tpl.triggerType === "cron") {
+      setCronExpr(tpl.cronExpr);
+    } else if (tpl.triggerType === "interval") {
+      setIntervalMin(String(tpl.intervalMin));
+    }
+    setPrompt(t(tpl.promptKey));
+    setShowCreate(true);
+  };
+
   return (
     <div className="ins-section">
       <div className="ins-row-between">
@@ -452,8 +467,35 @@ export function AutomationsPanel(props: {
       )}
 
       {automations.length === 0 ? (
-        <div className="ins-empty">
-          {t("automations.empty")}
+        <div className="auto-starter-wrap">
+          <div className="ins-empty">
+            {t("automations.empty")}
+          </div>
+          <div className="auto-starter-head">
+            <span className="auto-starter-title">{t("automations.starterTemplatesHead")}</span>
+            <span className="auto-starter-sub">{t("automations.starterTemplatesSub")}</span>
+          </div>
+          <div className="auto-starter-grid">
+            {AUTOMATION_STARTER_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                className="auto-starter-card"
+                onClick={() => applyStarterTemplate(tpl)}
+              >
+                <div className="auto-starter-card-top">
+                  <span className="pill-tag">
+                    {tpl.mode === "look_around"
+                      ? t("automations.card.modeLookAround")
+                      : t("automations.card.modeStandard")}
+                  </span>
+                  <span className="auto-starter-card-schedule">{t(tpl.scheduleKey)}</span>
+                </div>
+                <span className="auto-starter-card-title">{t(tpl.titleKey)}</span>
+                <span className="auto-starter-card-action">{t("automations.starterTemplateUse")}</span>
+              </button>
+            ))}
+          </div>
         </div>
       ) : (
         <div className="auto-list">

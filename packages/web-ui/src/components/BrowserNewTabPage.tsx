@@ -7,6 +7,8 @@ import {
   isImportHintDismissed,
   setImportHintDismissed,
 } from "./browser-utils.js";
+import { ContextualHintBanner } from "./ContextualHintBanner.js";
+import { ONBOARDING_HINT_IDS } from "./onboarding-utils.js";
 
 const DEFAULT_QUICK_LINKS: Array<{ url: string; title: string; host: string }> = [
   { url: "https://github.com", title: "GitHub", host: "github.com" },
@@ -20,6 +22,9 @@ export function BrowserNewTabPage(props: {
   profileLabel: string;
   canImport: boolean;
   suggestImportOnLogin?: boolean;
+  dismissedHints?: readonly string[];
+  onDismissHint?: (hintId: string) => void;
+  onTryBotBrowse?: (prompt: string) => void;
   onNavigate: (input: string) => void;
   onOpenImport?: () => void;
 }) {
@@ -101,6 +106,23 @@ export function BrowserNewTabPage(props: {
               <IconClose size={12} />
             </button>
           </div>
+        )}
+
+        {!showImportBanner && props.onDismissHint && (
+          <ContextualHintBanner
+            hintId={ONBOARDING_HINT_IDS.browserIntro}
+            dismissedHints={props.dismissedHints}
+            icon={<IconGlobe size={14} />}
+            title={t("newTab.introHintTitle")}
+            description={t("newTab.introHintDesc")}
+            actionLabel={props.onTryBotBrowse ? t("newTab.introHintAction") : undefined}
+            onAction={
+              props.onTryBotBrowse
+                ? () => props.onTryBotBrowse?.(t("newTab.introHintPrompt"))
+                : undefined
+            }
+            onDismiss={props.onDismissHint}
+          />
         )}
 
         <div className="browser-ntp-section">

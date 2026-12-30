@@ -45,7 +45,8 @@ export function isPaletteKey(event: KeyboardEvent, shortcut: string) {
 
 export type Scope = { kind: "project"; id: string } | { kind: "action"; id: string; actionId: string };
 export type Destination = Scope | { kind: "session" | "new" | "item"; id: string } |
-  { kind: "settings"; id: SettingsTab } | { kind: "run"; id: string; actionId: string };
+  { kind: "settings"; id: SettingsTab } | { kind: "run"; id: string; actionId: string } |
+  { kind: "onboarding" };
 export type Command = { title: string; detail: string; target: Destination; keywords?: string };
 export type Catalog = {
   channels: ReadonlyMap<string, ChannelRecord>; bots: ReadonlyMap<string, BotConfig>;
@@ -77,6 +78,19 @@ export function buildCommands(data: Catalog, tabs: Record<SettingsTab, string>, 
       keywords: a.command, target: { kind: "action", id: p.id, actionId: a.id } });
   }
   for (const id of Object.keys(tabs) as SettingsTab[]) rows.push({ title: tabs[id], detail: tPalette("commandPalette.appSettings"), target: { kind: "settings", id } });
+  const onboardingKeywords = Array.from(
+    new Set(
+      `${tPalette("commandPalette.onboardingKeywords")} ${zhCNMisc.commandPalette.onboardingKeywords}`
+        .split(/\s+/)
+        .filter(Boolean)
+    )
+  ).join(" ");
+  rows.push({
+    title: tPalette("commandPalette.onboardingTitle"),
+    detail: tPalette("commandPalette.onboardingDetail"),
+    keywords: onboardingKeywords,
+    target: { kind: "onboarding" },
+  });
   for (const item of items) {
     const channel = channels.get(item.channelId);
     const detail = channel ? channel.name + " · " + sessionSource(channel, bots, projectMap) : tPalette("commandPalette.workItemsBoard");
@@ -94,6 +108,7 @@ export const commandLabels: Record<Destination["kind"], string> = {
   get settings() { return tPalette("commandPalette.kind.settings"); },
   get item() { return tPalette("commandPalette.kind.item"); },
   get session() { return tPalette("commandPalette.kind.session"); },
+  get onboarding() { return tPalette("commandPalette.kind.onboarding"); },
 };
 
 export function findCommands(rows: Command[], query: string) {

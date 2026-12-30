@@ -1,4 +1,4 @@
-import { DEFAULT_MAIN_SESSION_LEGACY, ONBOARDING_SCHEMA_VERSION } from "@haoagent/shared";
+import { DEFAULT_MAIN_SESSION_LEGACY, ONBOARDING_SCHEMA_VERSION, type OnboardingChecklistState, type OnboardingStepId } from "@haoagent/shared";
 import { host, child, ownsSession, useSessionWindow, type BufferState } from "./session-window.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -219,8 +219,14 @@ import { ModelPicker } from "./components/ModelPicker.js";
 import { NotificationCenter } from "./components/NotificationCenter.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
 import { OnboardingWizard } from "./components/OnboardingWizard.js";
+import { OnboardingChecklist } from "./components/OnboardingChecklist.js";
 import { StarterMissionCards } from "./components/StarterMissionCards.js";
-import { ONBOARDING_STEPS, shouldAutoOpenOnboarding } from "./components/onboarding-utils.js";
+import {
+  appendDismissedHint,
+  ONBOARDING_STEPS,
+  shouldAutoOpenOnboarding,
+  shouldShowOnboardingChecklist,
+} from "./components/onboarding-utils.js";
 import { BackgroundFxLayer } from "./bgfx/BackgroundFxLayer.js";
 import { useBgFxPrefs } from "./bgfx/prefs.js";
 import {
@@ -579,7 +585,11 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   bootCallbacksRef.current = bootCallbacks;
   const [startupPreviewOpen, setStartupPreviewOpen] = useState(false);
   const [manualOnboardingOpen, setManualOnboardingOpen] = useState(false);
+  const [manualOnboardingInitialStep, setManualOnboardingInitialStep] = useState<OnboardingStepId | undefined>(undefined);
+  const [onboardingReturnStep, setOnboardingReturnStep] = useState<OnboardingStepId | null>(null);
   const [onboardingSessionDismissed, setOnboardingSessionDismissed] = useState(false);
+  const firstDispatchRecordedRef = useRef(false);
+  const exploredFeatureRecordedRef = useRef(false);
   const [hasAppliedRuntimes, setHasAppliedRuntimes] = useState(false);
   const { t } = useTranslation("common");
   const { t: tc } = useTranslation("chat");
@@ -1652,6 +1662,99 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2600);
   };
+
+  const openOnboardingShowcase = useCallback(() => {
+    setManualOnboardingInitialStep("showcase");
+    setOnboardingReturnStep(null);
+    setManualOnboardingOpen(true);
+  }, []);
+
+  const openOnboardingResume = useCallback((step?: OnboardingStepId) => {
+    setManualOnboardingInitialStep(step);
+    setOnboardingReturnStep(null);
+    setManualOnboardingOpen(true);
+  }, []);
+
+  const dismissOnboardingHint = useCallback((hintId: string) => {
+    setSystemInfo((prev) => {
+      if (!prev) return prev;
+      const nextHints = appendDismissedHint(prev.settings.onboarding?.dismissedHints, hintId);
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          onboarding: {
+            ...(prev.settings.onboarding ?? {}),
+            dismissedHints: nextHints,
+          },
+        },
+      };
+    });
+    void api
+      .updateSettings({
+        onboarding: {
+          dismissedHints: [hintId],
+        },
+      })
+      .then((res) => {
+        if (res?.settings) {
+          setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const updateOnboardingChecklist = useCallback((patch: Partial<OnboardingChecklistState>) => {
+    setSystemInfo((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        settings: {
+          ...prev.settings,
+          onboarding: {
+            ...(prev.settings.onboarding ?? {}),
+            checklist: {
+              ...(prev.settings.onboarding?.checklist ?? {}),
+              ...patch,
+            },
+          },
+        },
+      };
+    });
+    void api
+      .updateSettings({
+        onboarding: {
+          checklist: patch,
+        },
+      })
+      .then((res) => {
+        if (res?.settings) {
+          setSystemInfo((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const markOnboardingFeatureExplored = useCallback(() => {
+    const onboarding = systemInfo?.settings.onboarding;
+    if (!onboarding?.version || onboarding.version < ONBOARDING_SCHEMA_VERSION) return;
+    if (onboarding.checklist?.exploredFeature || exploredFeatureRecordedRef.current) return;
+    exploredFeatureRecordedRef.current = true;
+    updateOnboardingChecklist({ exploredFeature: true });
+  }, [systemInfo?.settings.onboarding, updateOnboardingChecklist]);
+
+  useEffect(() => {
+    if (activeDispatchIds.size === 0) return;
+    const onboarding = systemInfo?.settings.onboarding;
+    if (!onboarding?.version || onboarding.version < ONBOARDING_SCHEMA_VERSION) return;
+    if (onboarding.checklist?.firstDispatchSeen || firstDispatchRecordedRef.current) return;
+    firstDispatchRecordedRef.current = true;
+    updateOnboardingChecklist({ firstDispatchSeen: true });
+  }, [activeDispatchIds, systemInfo?.settings.onboarding, updateOnboardingChecklist]);
+
+  const showStarterChecklist = shouldShowOnboardingChecklist({
+    settings: systemInfo?.settings,
+  });
 
   const refreshTokenMilestones = async (allowAutoCelebrate = false) => {
     try {
@@ -6573,6 +6676,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             onCreateGroup={() => setShowCreateGroup(true)}
             onToggleSidebar={() => setShowSidebar((v) => !v)}
             onToggleInspector={showSettings || workspaceView !== "chat" ? undefined : () => setShowInspector((v) => !v)}
+            onOpenOnboarding={openOnboardingShowcase}
           />
           <button
             className="chrome-button sidebar-toggle"
@@ -8032,7 +8136,16 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               onBotDeleted={cleanupDeletedBotTabs}
               onToast={showToastMsg}
               onPreviewStartup={() => setStartupPreviewOpen(true)}
-              onOpenOnboarding={() => setManualOnboardingOpen(true)}
+              onOpenOnboarding={openOnboardingShowcase}
+              onboardingReturnStep={onboardingReturnStep}
+              onReturnToOnboarding={() => {
+                const targetStep =
+                  onboardingReturnStep ??
+                  systemInfo?.settings.onboarding?.lastStep ??
+                  "engines";
+                openOnboardingResume(targetStep);
+              }}
+              onDismissHint={dismissOnboardingHint}
             />
           ) : workspaceView === "tasks" ? (
             <TasksHubView
@@ -8184,7 +8297,15 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 <button
                   type="button"
                   className="onboarding-empty-link"
-                  onClick={() => setManualOnboardingOpen(true)}
+                  onClick={() =>
+                    openOnboardingResume(
+                      !systemInfo?.settings.onboardingCompletedAt &&
+                        systemInfo?.settings.onboarding?.lastStep &&
+                        ONBOARDING_STEPS.indexOf(systemInfo.settings.onboarding.lastStep) >= 0
+                        ? systemInfo.settings.onboarding.lastStep
+                        : "showcase"
+                    )
+                  }
                 >
                   <IconSparkles size={13} />
                   <span>
@@ -8454,6 +8575,17 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                   className="canvas-scroll"
                   onScroll={handleChatScroll}
                 >
+                {!child && showStarterChecklist && (
+                  <OnboardingChecklist
+                    onboarding={systemInfo?.settings.onboarding}
+                    onUpdateChecklist={updateOnboardingChecklist}
+                    onStartTeam={() => openOnboardingResume("teamSetup")}
+                    onExploreFeature={() => {
+                      markOnboardingFeatureExplored();
+                      openBrowserTab("", "default", activeChannel?.id, "split", { applyHomepage: false });
+                    }}
+                  />
+                )}
                 {visibleMessages.length === 0 && !olderMessages.length && !hasMoreOlder && !activeChannel.session?.linkedHistory ? (
                   <div className="welcome-center">
                     {activeChannel.type === "group" ? (
@@ -9419,6 +9551,22 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           }
           onCloseTab={(tabId) => closeBrowserTab(tabId)}
           onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
+          dismissedHints={systemInfo?.settings.onboarding?.dismissedHints}
+          onDismissHint={dismissOnboardingHint}
+          onTryBotBrowse={(prompt) => {
+            markOnboardingFeatureExplored();
+            const targetChannelId =
+              activeChannelId || channels.find((c) => !c.archived)?.id || "";
+            if (targetChannelId) {
+              openChannelTab(targetChannelId);
+              setDraft(prompt);
+              focusComposer();
+            } else {
+              setWorkspaceView("chat");
+              setDraft(prompt);
+              setShowCreateBot(true);
+            }
+          }}
           onToast={showToastMsg}
           downloads={browserDownloads}
           onPauseDownload={(id) => {
@@ -9623,6 +9771,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             onFileTreeBatchMutation={handleFileTreeBatchMutation}
             onChannelDeleted={id => { clearAskSession(id); cleanupChannelTabs(id); }}
             onBotDeleted={cleanupDeletedBotTabs}
+            onDismissHint={dismissOnboardingHint}
+            onFeatureExplored={markOnboardingFeatureExplored}
             onToast={showToastMsg}
           />
         )}
@@ -9715,7 +9865,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       {/* Modals */}
       {!child && palette.open && <CommandPalette palette={palette} initialQuery={paletteQuery} channels={channelMap} bots={botMap} projects={projects}
         onOpen={jumpToSession} toast={showToastMsg}
-        onSettings={openSettings} onNew={project => setWorkspaceTarget({ kind: "project", project })}
+        onSettings={openSettings} onOnboarding={openOnboardingShowcase} onNew={project => setWorkspaceTarget({ kind: "project", project })}
         onItem={item => {
           closeSettings();
           setTasksTab("items");
@@ -10016,9 +10166,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           defaultApprovalPolicy={systemInfo?.settings.defaultApprovalPolicy ?? "ask-all"}
           cliUpdates={cliUpdates}
           initialStep={
-            systemInfo?.settings.onboardingCompletedAt
+            manualOnboardingInitialStep ??
+            (systemInfo?.settings.onboardingCompletedAt
               ? "showcase"
-              : systemInfo?.settings.onboarding?.lastStep
+              : systemInfo?.settings.onboarding?.lastStep)
           }
           initialScenario={systemInfo?.settings.onboarding?.selectedScenario}
           onRefreshRuntimes={refreshRuntimes}
@@ -10027,6 +10178,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           onAddProject={async (root) => api.addProject(root)}
           onOpenRuntimeSettings={(state) => {
             setManualOnboardingOpen(false);
+            setManualOnboardingInitialStep(undefined);
+            setOnboardingReturnStep(state?.lastStep ?? "engines");
             setOnboardingSessionDismissed(true);
             void api
               .updateSettings({
@@ -10047,6 +10200,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           }}
           onDismiss={async (state) => {
             setManualOnboardingOpen(false);
+            setManualOnboardingInitialStep(undefined);
             setOnboardingSessionDismissed(true);
             try {
               const res = await api.updateSettings({
@@ -10074,6 +10228,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             skipped,
           }) => {
             setManualOnboardingOpen(false);
+            setManualOnboardingInitialStep(undefined);
+            setOnboardingReturnStep(null);
             setOnboardingSessionDismissed(true);
             try {
               const patch = skipped

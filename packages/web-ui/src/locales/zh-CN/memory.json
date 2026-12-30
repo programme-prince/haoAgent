@@ -67,6 +67,18 @@
       "title": "还没有工作项",
       "desc": "Bot 接手正式交付任务后会在这里登记进展与待你拍板的问题；也可以手动新建一条。"
     },
+    "starterTemplates": {
+      "prefillBug": {
+        "chip": "示例：修复缺陷",
+        "title": "修复一个界面显示或交互缺陷",
+        "doneMeans": "复现问题已定位、修复并补充回归测试"
+      },
+      "prefillDoc": {
+        "chip": "示例：整理方案",
+        "title": "整理当前模块的设计与验收清单",
+        "doneMeans": "文档包含目标范围、关键改动与验证步骤"
+      }
+    },
     "card": {
       "owner": "负责人 · {{name}}",
       "openSession": "处理会话 · {{name}}",
@@ -156,6 +168,29 @@
       "submit": "创建自动化"
     },
     "empty": "暂无常驻自动化任务。你可以让 Bot 调用 create_automation，或点击「+ 新建」配置定时任务与只读巡检。",
+    "starterTemplatesHead": "从常用模板快速开始",
+    "starterTemplatesSub": "点击卡片展开创建表单并自动预填，修改后即可启用。",
+    "starterTemplateUse": "填入表单 →",
+    "starterTemplates": {
+      "dailyGitSummary": {
+        "title": "工作日早 9 点汇总昨日 Git 提交",
+        "schedule": "Cron · 0 9 * * 1-5 · 标准",
+        "name": "工作日晨报：昨日 Git 提交汇总",
+        "prompt": "请只读查看当前项目最近 24 小时的 Git 提交记录，按模块汇总关键改动、潜在风险与今日待关注事项；若没有新提交，请简短说明。"
+      },
+      "prReviewPatrol": {
+        "title": "每 2 小时只读巡检待审 PR",
+        "schedule": "每 120 分钟 · 只读巡检",
+        "name": "待审 PR 只读巡检",
+        "prompt": "请只读检查当前关联仓库的待审查 PR 或失败的 CI 检查。不要直接合并或修改代码；若发现需要处理的项，列出链接与简要原因；若一切正常请回复 NO_REPLY。"
+      },
+      "dailyWorkItemsDigest": {
+        "title": "工作日 18 点梳理未完工作项",
+        "schedule": "Cron · 0 18 * * 1-5 · 只读巡检",
+        "name": "日终工作项进展巡检",
+        "prompt": "请只读查看当前未关闭的工作项，找出状态为「待你拍板」或停滞较久的任务，整理一份不超过 5 条的简短提醒；如果没有待办请回复 NO_REPLY。"
+      }
+    },
     "card": {
       "modeLookAround": "只读巡检",
       "modeStandard": "标准",
@@ -174,6 +209,9 @@
     }
   },
   "panel": {
+    "introHintTitle": "双层长期记忆与隐私保险库",
+    "introHintDesc": "个人记忆跨所有 Bot 共享，Bot 专属经验各自沉淀；敏感信息可一键移入加密隐私保险库。",
+    "introHintAction": "添加第一条偏好",
     "categories": {
       "identity": "身份",
       "preference": "偏好",

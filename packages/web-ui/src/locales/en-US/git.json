@@ -74,6 +74,9 @@
   "panel": {
     "readingStatus": "Reading Git status…",
     "refreshGit": "Refresh Git",
+    "worktreeHintTitle": "Parallel edits without clashes",
+    "worktreeHintDesc": "Parallel Bots edit in isolated Git worktrees without overwriting each other—review diffs and open PRs right here.",
+    "worktreeHintAction": "View worktrees",
     "statusRefreshed": "Git status refreshed",
     "actionFailed": "{{action}} failed",
     "actions": {

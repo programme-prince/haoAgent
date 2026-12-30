@@ -59,6 +59,9 @@ export const BrowserTabHost = React.forwardRef<
     ) => void;
     onCloseTab: (tabId: string) => void;
     onSendToChat?: (payload: BrowserChatCapturePayload) => void;
+    dismissedHints?: readonly string[];
+    onDismissHint?: (hintId: string) => void;
+    onTryBotBrowse?: (prompt: string) => void;
     onToast: (msg: string) => void;
     downloads?: BrowserDownloadRecord[];
     onPauseDownload?: (id: string) => void;
@@ -506,6 +509,9 @@ export const BrowserTabHost = React.forwardRef<
             }
             recordingChannelId={tab.channelId || undefined}
             onSendToChat={props.onSendToChat}
+            dismissedHints={props.dismissedHints}
+            onDismissHint={props.onDismissHint}
+            onTryBotBrowse={props.onTryBotBrowse}
             onToast={props.onToast}
             proxyBadgeLabel={(() => {
               const effective =

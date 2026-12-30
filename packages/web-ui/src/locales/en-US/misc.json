@@ -294,8 +294,12 @@
       "run": "Run",
       "settings": "Settings",
       "item": "Work item",
-      "session": "Session"
+      "session": "Session",
+      "onboarding": "Guide"
     },
+    "onboardingTitle": "Quick Start / Onboarding Tour",
+    "onboardingDetail": "Reopen the interactive multi-Bot showcase and team setup guide",
+    "onboardingKeywords": "onboarding tour quick start guide demo showcase",
     "sessionUnavailable": "Target session is unavailable",
     "dialogAria": "Command palette",
     "backAria": "Back to all commands",

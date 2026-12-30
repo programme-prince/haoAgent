@@ -17,6 +17,8 @@ import { api } from "../api.js";
 import { BotAvatar } from "./BotAvatar.js";
 import { FormSelect } from "./InspectorSelect.js";
 import { PromptCard } from "./PromptCard.js";
+import { ContextualHintBanner } from "./ContextualHintBanner.js";
+import { ONBOARDING_HINT_IDS } from "./onboarding-utils.js";
 import {
   IconArrowDown,
   IconCheckSquare,
@@ -180,6 +182,9 @@ export function MemoryPanel(props: {
   bots?: BotConfig[];
   onSelectBot?: (botId: string) => void;
   channelId?: string | null;
+  dismissedHints?: readonly string[];
+  onDismissHint?: (hintId: string) => void;
+  onFeatureExplored?: () => void;
   onChanged?: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -1453,6 +1458,24 @@ export function MemoryPanel(props: {
           )
         ) : (
           <div className="mem-groups">
+            {scopeMode === "user" &&
+              facts.length === 0 &&
+              !snapshot?.dshMigrationAvailable &&
+              props.onDismissHint && (
+                <ContextualHintBanner
+                  hintId={ONBOARDING_HINT_IDS.memoryIntro}
+                  dismissedHints={props.dismissedHints}
+                  icon={<IconSparkles size={14} />}
+                  title={t("panel.introHintTitle")}
+                  description={t("panel.introHintDesc")}
+                  actionLabel={t("panel.introHintAction")}
+                  onAction={() => {
+                    props.onFeatureExplored?.();
+                    openProposeModal();
+                  }}
+                  onDismiss={props.onDismissHint}
+                />
+              )}
             {/* Pending Candidates Section (shown whenever there are candidates) */}
             {candidates.length > 0 && (
               <div
@@ -2027,6 +2050,7 @@ export function MemoryPanel(props: {
                   <span>{t("panel.dialogs.propose.contentLabel")}</span>
                   <textarea
                     required
+                    autoFocus
                     maxLength={500}
                     value={formText}
                     onChange={(e) => setFormText(e.target.value)}
