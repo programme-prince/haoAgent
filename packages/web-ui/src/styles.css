@@ -19856,6 +19856,8 @@ textarea.input {
   position: fixed;
   z-index: 60;
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: calc(100vw - 2 * var(--space-md));
   align-items: center;
   gap: 2px;
   padding: 3px 4px;

@@ -8,6 +8,17 @@
     "ariaLabel": "对话消息定位条",
     "jumpTo": "跳转到第 {{index}} 条消息"
   },
+  "chatSearch": {
+    "aria": "会话内搜索",
+    "placeholder": "搜索当前会话…",
+    "inputAria": "搜索当前会话关键词",
+    "count": "{{current}} / {{total}}",
+    "noMatches": "无匹配",
+    "prev": "上一个 (Shift+Enter)",
+    "next": "下一个 (Enter)",
+    "close": "关闭搜索 (Esc)",
+    "scopeHint": "已搜索当前已加载消息"
+  },
   "monaco": {
     "referenceSelection": "引用到会话草稿",
     "loading": "正在加载编辑器…"
@@ -129,6 +140,10 @@
     },
     "toolbar": {
       "aria": "划词操作",
+      "copy": "复制",
+      "copyTitle": "复制选中内容",
+      "copied": "已复制",
+      "copyFailed": "复制失败",
       "quote": "引用",
       "quoteTitle": "将选中内容引用到输入框",
       "sideChat": "旁聊",

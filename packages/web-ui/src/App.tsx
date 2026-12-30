@@ -197,6 +197,9 @@ import { PanelResizeHandle, usePanelWidth } from "./components/PanelResizeHandle
 import { ChatColumnResize } from "./components/ChatColumnResize.js";
 import { Collapsible } from "./components/Collapsible.js";
 import { MessageJumpRail } from "./components/MessageJumpRail.js";
+import { ChatSearchBar } from "./components/ChatSearchBar.js";
+import type { ChatSearchMatch } from "./chat-search.js";
+import { useChatSearch } from "./use-chat-search.js";
 import { animateScrollTop, cancelScrollAnimation } from "./smooth-scroll.js";
 import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
@@ -4667,6 +4670,43 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
     return () => { live = false; };
   }, [searchTarget, activeChannelId, loadedChannelId, recentHit, historicalHit, tc]);
 
+  const scrollToSearchMatch = ({ row, range }: ChatSearchMatch) => {
+    const container = chatScrollRef.current;
+    if (!container || !container.contains(row)) return;
+    const channelId = visibleChatIdRef.current;
+    const containerTop = container.getBoundingClientRect().top;
+    const barBottom = chatStageRef.current?.querySelector(".chat-search-bar")?.getBoundingClientRect().bottom;
+    const inset = Math.max(0, (barBottom ?? containerTop) - containerTop) + 8;
+    const rect = range.getClientRects()[0] ?? row.getBoundingClientRect();
+    const targetTop = container.scrollTop + rect.top - containerTop - inset;
+    const isUserMessage = userMessages.some((message) => message.id === row.dataset.msgId);
+    pendingRestoreChannelRef.current = "";
+    return animateScrollTop(container, targetTop, {
+      onStart: () => {
+        autoFollowRef.current = false;
+        programmaticScrollRef.current = true;
+        if (isUserMessage) setActiveJumpMsgId(row.dataset.msgId ?? "");
+      },
+      onComplete: (interrupted) => {
+        programmaticScrollRef.current = false;
+        if (visibleChatIdRef.current !== channelId || chatScrollRef.current !== container) return;
+        const nearBottom = isNearBottom(container.scrollHeight, container.scrollTop, container.clientHeight);
+        autoFollowRef.current = interrupted && nearBottom;
+        setShowScrollBottom(!nearBottom);
+        saveVisibleChatScroll(container);
+        if (interrupted || !isUserMessage) syncActiveJumpMessage(container);
+      },
+    });
+  };
+
+  const chatSearch = useChatSearch({
+    visibleChatId,
+    loadedChannelId,
+    scrollRef: chatScrollRef,
+    onLocate: scrollToSearchMatch,
+  });
+
+
   const saveProject = async (project: ProjectRecord) => {
     const result = await api.updateProject(project);
     setProjects(prev => prev.map(p => p.id === project.id ? result.project : p));
@@ -8291,6 +8331,9 @@ export function App({ bootCallbacks }: { bootCallbacks?: AppBootCallbacks } = {}
                 })()}
               <div ref={chatStageRef} className={`chat-stage ${chatFxVisualOn ? "bgfx-on" : ""}`}>
                 {activeChannel && <ChatColumnResize />}
+                {activeChannel && (
+                  <ChatSearchBar {...chatSearch} partialScope={hasMoreOlder} />
+                )}
                 {activeChannel && !child && (
                   <button
                     type="button"

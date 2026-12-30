@@ -8,6 +8,17 @@
     "ariaLabel": "Message jump rail",
     "jumpTo": "Jump to message {{index}}"
   },
+  "chatSearch": {
+    "aria": "Search in conversation",
+    "placeholder": "Search this conversation…",
+    "inputAria": "Search keyword in current conversation",
+    "count": "{{current}} / {{total}}",
+    "noMatches": "No matches",
+    "prev": "Previous (Shift+Enter)",
+    "next": "Next (Enter)",
+    "close": "Close search (Esc)",
+    "scopeHint": "Searched loaded messages in this session"
+  },
   "monaco": {
     "referenceSelection": "Reference in draft",
     "loading": "Loading editor…"
@@ -129,6 +140,10 @@
     },
     "toolbar": {
       "aria": "Selection actions",
+      "copy": "Copy",
+      "copyTitle": "Copy selection",
+      "copied": "Copied",
+      "copyFailed": "Copy failed",
       "quote": "Quote",
       "quoteTitle": "Quote selection in composer",
       "sideChat": "Side chat",

@@ -11,9 +11,11 @@ import { i18n } from "../i18n/index.js";
 import zhCNEditor from "../locales/zh-CN/editor.json";
 import {
   IconChat,
+  IconCheck,
   IconChevronDown,
   IconChevronUp,
   IconClose,
+  IconCopy,
   IconEdit,
   IconReply,
   IconTrash,
@@ -242,7 +244,11 @@ export function MessageRevisionOverlay(props: {
   onNotify: (msg: string) => void;
 }) {
   const { t } = useTranslation("editor");
-  const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorInfo | null>(null);
+  const [selectionAnchor, setSelectionAnchor] = useState<(SelectionAnchorInfo & { plainText: string }) | null>(null);
+  const [copiedAnchor, setCopiedAnchor] = useState<typeof selectionAnchor>(null);
+  const currentAnchorRef = useRef(selectionAnchor);
+  currentAnchorRef.current = selectionAnchor;
+  const copied = Boolean(selectionAnchor && selectionAnchor === copiedAnchor);
   const [hoveredRevision, setHoveredRevision] = useState<{
     messageId: string;
     revisionId: string;
@@ -369,7 +375,8 @@ export function MessageRevisionOverlay(props: {
 
     const refreshSelection = () => {
       if (askDialog) return;
-      const anchor = extractSelectionAnchor(window.getSelection(), container);
+      const selection = window.getSelection();
+      const anchor = extractSelectionAnchor(selection, container);
       if (!anchor) {
         setSelectionAnchor(null);
         return;
@@ -379,7 +386,7 @@ export function MessageRevisionOverlay(props: {
         setSelectionAnchor(null);
         return;
       }
-      setSelectionAnchor(anchor);
+      if (selection) setSelectionAnchor({ ...anchor, plainText: selection.toString() });
     };
 
     const handleMouseUp = (e: MouseEvent) => {
@@ -429,6 +436,15 @@ export function MessageRevisionOverlay(props: {
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }, [askDialog]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => {
+      setSelectionAnchor((current) => current === copiedAnchor ? null : current);
+      setCopiedAnchor(null);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [copied, copiedAnchor]);
 
   const closeAskDialog = () => {
     setAskDialog(null);
@@ -498,6 +514,21 @@ export function MessageRevisionOverlay(props: {
     props.onQuoteSelection(msg, selectionAnchor.selectedText);
     window.getSelection()?.removeAllRanges();
     setSelectionAnchor(null);
+  };
+
+  const handleCopyClick = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (!selectionAnchor?.plainText || copied) return;
+    const button = event.currentTarget;
+    try {
+      await navigator.clipboard.writeText(selectionAnchor.plainText);
+      if (button.isConnected && currentAnchorRef.current === selectionAnchor) {
+        setCopiedAnchor(selectionAnchor);
+      }
+    } catch {
+      if (button.isConnected && currentAnchorRef.current === selectionAnchor) {
+        props.onNotify(t("revision.toolbar.copyFailed"));
+      }
+    }
   };
 
   const openAskForSelection = () => {
@@ -619,9 +650,23 @@ export function MessageRevisionOverlay(props: {
     : null;
 
   const selected = selectionAnchor && messageMap.get(selectionAnchor.messageId);
-  const toolbarPos = selectionAnchor
-    ? clampPopoverPosition(selectionAnchor.rect, 216, 34, true)
-    : null;
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar || !selectionAnchor) return;
+    const position = () => {
+      const { top, left } = clampPopoverPosition(selectionAnchor.rect, toolbar.offsetWidth, toolbar.offsetHeight, true);
+      toolbar.style.top = top + "px";
+      toolbar.style.left = left + "px";
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(toolbar);
+    window.addEventListener("resize", position);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", position);
+    };
+  }, [selectionAnchor]);
 
   const [askHeight, setAskHeight] = useState(210);
   useLayoutEffect(() => {
@@ -693,15 +738,24 @@ export function MessageRevisionOverlay(props: {
         </div>
       )}
 
-      {selectionAnchor && toolbarPos && !askDialog && (
+      {selectionAnchor && !askDialog && (
         <div
           ref={toolbarRef}
           className="msg-selection-toolbar"
-          style={{ top: toolbarPos.top, left: toolbarPos.left }}
           role="toolbar"
           aria-label={t("revision.toolbar.aria")}
           onMouseDown={(e) => e.preventDefault()}
         >
+          <button
+            type="button"
+            className="msg-selection-btn"
+            title={t("revision.toolbar.copyTitle")}
+            aria-label={copied ? t("revision.toolbar.copied") : t("revision.toolbar.copy")}
+            onClick={handleCopyClick}
+          >
+            {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+            <span>{copied ? t("revision.toolbar.copied") : t("revision.toolbar.copy")}</span>
+          </button>
           <button
             type="button"
             className="msg-selection-btn"
