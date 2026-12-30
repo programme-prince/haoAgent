@@ -93,8 +93,12 @@ describe("shared Zod v4 schemas", () => {
 
     const settings = UpdateAppSettingsInputSchema.parse({
       runtimeBinaryOverrides: { codex: "/usr/local/bin/codex" },
+      onboardingCompletedAt: "2026-12-30T06:00:00.000Z",
+      onboardingDismissed: true,
     });
     expect(settings.runtimeBinaryOverrides).toEqual({ codex: "/usr/local/bin/codex" });
+    expect(settings.onboardingCompletedAt).toBe("2026-12-30T06:00:00.000Z");
+    expect(settings.onboardingDismissed).toBe(true);
   });
 
   it("validates, merges, and normalizes notification preferences", () => {

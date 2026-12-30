@@ -186,6 +186,7 @@
     },
     "title": "Agent CLI",
     "description": "Install, update, or sign in to local agent CLIs directly without copying terminal commands.",
+    "reopenOnboarding": "Reopen onboarding guide",
     "installedGroup": "Installed",
     "detectedCount": "{{count}} detected",
     "installableGroup": "Available to install",

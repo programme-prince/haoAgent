@@ -186,6 +186,7 @@
     },
     "title": "智能体 CLI",
     "description": "点击按钮即可直接安装、更新或登录本机智能体 CLI，无需手动复制命令到终端。",
+    "reopenOnboarding": "重新打开新手引导",
     "installedGroup": "已安装",
     "detectedCount": "{{count}} 已检测",
     "installableGroup": "可安装",

@@ -326,7 +326,8 @@
     "shortcutsAria": "Shortcuts",
     "openSkills": "Open local skills library",
     "toggleSidebar": "Toggle left sidebar",
-    "openGithub": "Open GitHub"
+    "openGithub": "Open GitHub",
+    "openOnboarding": "Quick start guide"
   },
   "ws": {
     "reconnectingBanner": "Disconnected. Reconnecting (attempt {{attempt}}/{{max}})…",

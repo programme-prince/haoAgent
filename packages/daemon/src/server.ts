@@ -1165,6 +1165,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   };
   const eventBus = new DaemonEventBus();
   const settingsStore = new SettingsStore(db);
+  // Must run before any startup write to app_settings (e.g. chromeRelayToken)
+  // and before botRegistry.seedDefaultsIfEmpty so upgrading users are detected accurately.
+  settingsStore.ensureOnboardingState({ persistFreshState: options.seedDefaults === true });
   const notificationService = new NotificationService(db, eventBus, settingsStore);
   const envEmbeddingConfig =
     process.env.HAOAGENT_EMBEDDING_BASE_URL &&

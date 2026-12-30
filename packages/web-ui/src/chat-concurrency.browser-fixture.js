@@ -52,7 +52,7 @@ Object.assign(api, {
   listChannels: async () => ({ projects: [], channels: [channel, ...children] }),
   listArchivedChannels: async () => ({ channels: [] }),
   getRuntimesHealth: async () => ({ runtimes: [] }),
-  getSystemInfo: async () => ({ settings: {} }),
+  getSystemInfo: async () => ({ settings: { onboardingDismissed: true } }),
   listMcpServers: async () => ({ servers: [] }),
   listOffers: async () => ({ offers: [] }),
   listPendingApprovals: async () => ({ approvals: [] }),
