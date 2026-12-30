@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { IconChevronDown, IconChevronUp, IconClose, IconSearch } from "../icons.js";
 import "./ChatSearchBar.css";
@@ -18,13 +18,10 @@ export function ChatSearchBar(props: {
   const { t, i18n } = useTranslation("editor");
   const numberFormat = new Intl.NumberFormat(i18n.language);
   const inputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!props.open) return;
-    const frame = requestAnimationFrame(() => {
-      inputRef.current?.focus();
-      inputRef.current?.select();
-    });
-    return () => cancelAnimationFrame(frame);
+    inputRef.current?.focus({ preventScroll: true });
+    inputRef.current?.select();
   }, [props.open, props.focusNonce]);
 
   if (!props.open) return null;

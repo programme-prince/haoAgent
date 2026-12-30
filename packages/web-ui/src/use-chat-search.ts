@@ -100,14 +100,25 @@ export function useChatSearch({
     }
 
     const refresh = () => {
-      const old = matches.current[index.current];
-      const oldRange = old?.range;
+      const previous = matches.current;
+      const old = previous[index.current];
       matches.current = computeSearchMatches(chat, query);
-      const preserved = oldRange && !oldRange.collapsed
-        ? matches.current.findIndex(({ range }) => range.startContainer === oldRange.startContainer &&
-            range.startOffset === oldRange.startOffset && range.endContainer === oldRange.endContainer &&
-            range.endOffset === oldRange.endOffset)
-        : -1;
+      let preserved = -1;
+      if (old) {
+        const oldRange = old.range;
+        preserved = matches.current.findIndex(({ range }) => range.startContainer === oldRange.startContainer &&
+          range.startOffset === oldRange.startOffset && range.endContainer === oldRange.endContainer &&
+          range.endOffset === oldRange.endOffset);
+        if (preserved < 0) {
+          // Streaming Markdown may replace the text nodes for the active hit.
+          const inSameMessage = ({ row }: ChatSearchMatch) => row.dataset.msgId === old.row.dataset.msgId;
+          const oldOccurrence = previous.filter(inSameMessage).indexOf(old);
+          const remaining = matches.current.filter(inSameMessage);
+          if (remaining.length) {
+            preserved = matches.current.indexOf(remaining[Math.min(oldOccurrence, remaining.length - 1)]);
+          }
+        }
+      }
       const next = matches.current.length ? (preserved >= 0 ? preserved : 0) : -1;
       if (next < 0) cancelScroll.current?.();
       activate(next, preserved < 0);

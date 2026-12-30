@@ -229,6 +229,15 @@ const fixtureSource = `
     bar().querySelector(".chat-search-nav-btn + .chat-search-nav-btn").click();
     await sleep(60);
     result.afterNextButton = count();
+    send(input(), { key: "Enter" });
+    send(input(), { key: "Enter" });
+    await sleep(60);
+    const locatedBeforeStreaming = locates.length;
+    const activeText = document.querySelector('[data-msg-id="m2"] strong').firstChild;
+    activeText.data = "ALPHA";
+    await sleep(100);
+    result.preservesStreamingHit = count() === "3 / 4" && locates.length === locatedBeforeStreaming;
+    activeText.data = "Alpha";
 
     await query("mixed case");
     result.inlineRange = locates.at(-1);
@@ -354,6 +363,7 @@ it("verifies Ctrl+F chat search navigation, Esc cleanup, and selection Copy butt
     afterShiftEnter: "1 / 4",
     afterWrap: "4 / 4",
     afterNextButton: "1 / 4",
+    preservesStreamingHit: true,
     inlineRange: ["m3", 0, "Mixed case"],
     noMatchText: "无匹配",
     unicodeOffset: ["m3", 0, "Mixed"],
