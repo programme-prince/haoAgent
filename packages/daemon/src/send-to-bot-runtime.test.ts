@@ -195,7 +195,6 @@ describe("sendToBot session-level runtime/model overrides", () => {
     expect(targetCh?.session?.model).toBe("claude-sonnet-4-6");
     expect(targetCh?.session?.reasoningEffort).toBe("high");
 
-    expect(followup.status).toBe("completed");
     expect(runtime.seen).toEqual([
       { type: "claude-sdk", model: "claude-sonnet-4-6", effort: "high" },
     ]);
@@ -335,10 +334,11 @@ describe("sendToBot session-level runtime/model overrides", () => {
       (id, bot_id, channel_id, runtime_type, external_session_id, cwd, status, last_active_at, created_at)
       VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`
     ).run("rs_original", coder.id, group.id, "codex-app", "ext_codex_original", repoRoot, now, now);
+    const canonicalRepoRoot = process.platform === "win32" ? repoRoot.toLowerCase() : repoRoot;
     db.prepare(`INSERT INTO external_agent_session_links
       (external_session_id, channel_id, provider_session_id, runtime_type, storage_home, canonical_cwd, linked_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run("link_original", group.id, "ext_codex_original", "codex-app", path.join(temp, "codex-home"), repoRoot.toLowerCase(), now);
+    ).run("link_original", group.id, "ext_codex_original", "codex-app", path.join(temp, "codex-home"), canonicalRepoRoot, now);
     db.close();
 
     const runtime = { seen: [] as Array<{ type: string; model?: string; effort?: string; resume?: string; approvalPolicy?: string }> };
@@ -374,6 +374,7 @@ describe("sendToBot session-level runtime/model overrides", () => {
       }
     );
 
+    expect(followup.status).toBe("completed");
     expect(runtime.seen).toEqual([
       { type: "claude-sdk", model: "claude-sonnet-4-6", effort: "high" },
       { type: "codex-app", model: "gpt-6.2-astra", effort: "medium", resume: "ext_codex_original" },
