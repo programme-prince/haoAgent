@@ -162,6 +162,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   imGateways: cloneDefaultImGatewayPreferences(),
   swarm: cloneDefaultSwarmPreferences(),
   startupAnimation: cloneDefaultStartupAnimationPreferences(),
+  onboardingDismissed: false,
   uiLocale: "system",
   agentLanguage: "auto",
 };
@@ -216,6 +217,10 @@ export class SettingsStore {
         imGateways: normalizeImGatewayPreferences(parsed.imGateways),
         swarm: normalizeSwarmPreferences(parsed.swarm),
         startupAnimation: normalizeStartupAnimationPreferences(parsed.startupAnimation),
+        ...(typeof parsed.onboardingCompletedAt === "string" && parsed.onboardingCompletedAt.trim()
+          ? { onboardingCompletedAt: parsed.onboardingCompletedAt.trim() }
+          : {}),
+        onboardingDismissed: Boolean(parsed.onboardingDismissed),
         uiLocale: normalizeUiLocalePref(parsed.uiLocale),
         agentLanguage: normalizeAgentLanguagePref(parsed.agentLanguage),
       };
@@ -284,6 +289,17 @@ export class SettingsStore {
             patch.startupAnimation
           )
         : (current.startupAnimation ?? cloneDefaultStartupAnimationPreferences()),
+      ...(patch.onboardingCompletedAt !== undefined
+        ? patch.onboardingCompletedAt.trim()
+          ? { onboardingCompletedAt: patch.onboardingCompletedAt.trim() }
+          : {}
+        : current.onboardingCompletedAt
+          ? { onboardingCompletedAt: current.onboardingCompletedAt }
+          : {}),
+      onboardingDismissed:
+        patch.onboardingDismissed !== undefined
+          ? patch.onboardingDismissed
+          : Boolean(current.onboardingDismissed),
       uiLocale:
         patch.uiLocale !== undefined
           ? normalizeUiLocalePref(patch.uiLocale)

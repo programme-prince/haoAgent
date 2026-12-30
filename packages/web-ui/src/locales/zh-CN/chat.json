@@ -326,7 +326,8 @@
     "shortcutsAria": "快捷键",
     "openSkills": "打开本机技能库",
     "toggleSidebar": "切换左侧栏",
-    "openGithub": "打开 GitHub"
+    "openGithub": "打开 GitHub",
+    "openOnboarding": "打开新手引导"
   },
   "ws": {
     "reconnectingBanner": "连接已断开，正在重连（第 {{attempt}}/{{max}} 次）…",

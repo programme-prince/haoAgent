@@ -255,6 +255,8 @@ export interface AppSettings {
   imGateways?: ImGatewayPreferences;
   swarm?: SwarmPreferences;
   startupAnimation?: StartupAnimationPreferences;
+  onboardingCompletedAt?: string;
+  onboardingDismissed?: boolean;
   uiLocale?: UiLocalePref;
   agentLanguage?: AgentLanguagePref;
 }
@@ -276,6 +278,8 @@ export const UpdateAppSettingsInputSchema = z.object({
   imGateways: ImGatewayPreferencesPatchSchema.optional(),
   swarm: SwarmPreferencesPatchSchema.optional(),
   startupAnimation: StartupAnimationPreferencesPatchSchema.optional(),
+  onboardingCompletedAt: z.string().optional(),
+  onboardingDismissed: z.boolean().optional(),
   uiLocale: UiLocalePrefSchema.optional(),
   agentLanguage: AgentLanguagePrefSchema.optional(),
 });

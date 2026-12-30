@@ -209,7 +209,7 @@ function BootCoordinator() {
     <>
       {canMountApp ? (
         <ErrorBoundary variant="app" onResetWorkspace={clearPersistedFileTabsAndReload}>
-          <App bootCallbacks={bootCallbacks} />
+          <App bootCallbacks={bootCallbacks} startupOverlayActive={!overlayDone} />
         </ErrorBoundary>
       ) : !shouldPlay ? (
         <div

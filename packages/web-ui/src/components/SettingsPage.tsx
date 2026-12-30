@@ -67,6 +67,7 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconClock,
+  IconBook,
   IconClose,
   IconCopy,
   IconEdit,
@@ -351,6 +352,7 @@ export function SettingsPage(props: {
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
   onPreviewStartup?: () => void;
+  onOpenOnboarding?: () => void;
 }) {
   const { t } = useTranslation("common");
   const { t: ts } = useTranslation("settings");
@@ -1771,6 +1773,16 @@ export function SettingsPage(props: {
                   <h3>{ts("runtimes.title")}</h3>
                   <p>{ts("runtimes.description")}</p>
                 </div>
+                {props.onOpenOnboarding && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={props.onOpenOnboarding}
+                  >
+                    <IconBook size={13} />
+                    {ts("runtimes.reopenOnboarding")}
+                  </button>
+                )}
               </div>
 
               {/* Installed group */}
@@ -4497,6 +4509,15 @@ export function SettingsPage(props: {
                     <p className="settings-card-desc">{ts("storage.diagnosticsDesc")}</p>
                   </div>
                   <div className="settings-card-actions">
+                    {props.onOpenOnboarding && (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={props.onOpenOnboarding}
+                      >
+                        <IconBook size={13} /> {ts("runtimes.reopenOnboarding")}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn sm"
