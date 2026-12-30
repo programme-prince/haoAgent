@@ -92,13 +92,13 @@ export const REQUIRED_UNPACKED_TERMINAL_FILES = [
   "node_modules/node-pty/package.json",
 ];
 
-function resolvePackagedElectronBinary(appOutDir, platform, productFilename) {
+export function resolvePackagedElectronBinary(appOutDir, platform, productFilename, executableName) {
   const name = productFilename || "haoAgent";
   if (platform === "win32") return path.join(appOutDir, `${name}.exe`);
   if (platform === "darwin" || platform === "mas") {
     return path.join(appOutDir, `${name}.app`, "Contents", "MacOS", name);
   }
-  return path.join(appOutDir, name);
+  return path.join(appOutDir, executableName || name);
 }
 
 function defaultSmokeExec(file, args, options) {
@@ -143,7 +143,12 @@ export async function verifyUnpackedTerminalRuntime(resourcesDir, options = {}) 
     if (!options.appOutDir || !isNative) {
       return;
     }
-    const candidate = resolvePackagedElectronBinary(options.appOutDir, platform, options.productFilename);
+    const candidate = resolvePackagedElectronBinary(
+      options.appOutDir,
+      platform,
+      options.productFilename,
+      options.executableName,
+    );
     const exists = await access(candidate).then(() => true, () => false);
     if (!exists) {
       throw new Error(`Packaged Electron binary not found for terminal smoke test: ${candidate}`);
@@ -163,7 +168,7 @@ export async function verifyUnpackedTerminalRuntime(resourcesDir, options = {}) 
     timeout: 15_000,
     windowsHide: true,
   });
-  if (daemonRes.signal || daemonRes.code !== 2) {
+  if (daemonRes.signal || daemonRes.error?.killed || daemonRes.code !== 2) {
     const detail = [daemonRes.stderr, daemonRes.stdout, daemonRes.error?.message].filter(Boolean).join("\n").trim();
     throw new Error(
       `terminal-daemon.js unpacked smoke test failed (expected exit code 2, got code=${String(daemonRes.code)}, signal=${String(daemonRes.signal)})${detail ? `:\n${detail}` : ""}`
@@ -181,7 +186,7 @@ export async function verifyUnpackedTerminalRuntime(resourcesDir, options = {}) 
       windowsHide: true,
     },
   );
-  if (hostRes.signal || hostRes.code !== 0) {
+  if (hostRes.signal || hostRes.error?.killed || hostRes.code !== 0) {
     const detail = [hostRes.stderr, hostRes.stdout, hostRes.error?.message].filter(Boolean).join("\n").trim();
     throw new Error(
       `terminal-host.js unpacked smoke test failed (expected exit code 0, got code=${String(hostRes.code)}, signal=${String(hostRes.signal)})${detail ? `:\n${detail}` : ""}`
@@ -215,6 +220,7 @@ export async function afterPack(context, options = {}) {
     platform: context.electronPlatformName,
     arch,
     productFilename: context.packager.appInfo?.productFilename,
+    executableName: context.packager.executableName,
     ...options,
   });
 }
