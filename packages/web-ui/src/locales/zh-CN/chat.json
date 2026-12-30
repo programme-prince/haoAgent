@@ -234,7 +234,8 @@
     "sendFeedback": "发送反馈",
     "checkingUpdates": "正在检查更新…",
     "checkUpdates": "检查更新",
-    "restartApp": "重启 haoAgent"
+    "restartApp": "重启 haoAgent",
+    "viewOnboarding": "新手引导"
   },
   "sidebar": {
     "searchAria": "搜索会话、Bot、消息内容，或在开头输入 > 打开命令面板",

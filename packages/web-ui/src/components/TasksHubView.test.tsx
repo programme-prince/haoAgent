@@ -101,7 +101,7 @@ describe("TasksHubView", () => {
   it("consolidates App.tsx left rail into a single tasks entry", () => {
     const srcDir = fileURLToPath(new URL("../", import.meta.url));
     const appSource = readFileSync(join(srcDir, "App.tsx"), "utf8");
-    expect(appSource).toContain('type WorkspaceView = "chat" | "tasks" | "automations" | "skills";');
+    expect(appSource).toContain('type WorkspaceView = "chat" | "tasks" | "automations" | "skills" | "onboarding";');
     expect(appSource).toContain('title={tc("topbar.viewTasks")}');
     expect(appSource).not.toContain('topbar.viewItems');
     expect(appSource).not.toContain('topbar.viewBoards');

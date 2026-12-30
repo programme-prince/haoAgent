@@ -166,6 +166,115 @@ describe("shared Zod v4 schemas", () => {
     expect(clearedScenario?.lastStep).toBe("engines");
   });
 
+  it("validates, normalizes, and deep-merges onboarding guide module progress", () => {
+    const parsed = UpdateAppSettingsInputSchema.parse({
+      onboarding: {
+        version: 2,
+        guide: {
+          lastModuleId: "quickStart",
+          progress: {
+            quickStart: { completedAt: "2026-12-30T08:00:00.000Z", completedStepIds: ["showcase"] },
+          },
+        },
+      },
+    });
+    expect(parsed.onboarding?.guide?.progress?.quickStart?.completedAt).toBe("2026-12-30T08:00:00.000Z");
+
+    expect(
+      UpdateAppSettingsInputSchema.safeParse({
+        onboarding: { guide: { progress: { quickStart: { completedAt: "not-a-date" } } } },
+      }).success
+    ).toBe(false);
+
+    const tooManyModules = Object.fromEntries(
+      Array.from({ length: 101 }, (_, i) => [`mod${i}`, { lastStepId: "s1" }])
+    );
+    expect(
+      UpdateAppSettingsInputSchema.safeParse({
+        onboarding: { guide: { progress: tooManyModules } },
+      }).success
+    ).toBe(false);
+
+    expect(
+      UpdateAppSettingsInputSchema.safeParse({
+        onboarding: {
+          guide: { progress: { m1: { completedStepIds: Array.from({ length: 101 }, (_, i) => `s${i}`) } } },
+        },
+      }).success
+    ).toBe(false);
+
+    const current = {
+      version: 2,
+      lastStep: "engines" as const,
+      dismissedHints: ["hint:a"],
+      checklist: { teamCreated: true },
+      guide: {
+        lastModuleId: "quickStart",
+        progress: {
+          quickStart: { completedAt: "2026-12-30T08:00:00.000Z", completedStepIds: ["showcase"] },
+          teamCollaboration: { lastStepId: "s1" },
+        },
+      },
+    };
+
+    // Updating one module must preserve sibling modules and non-guide onboarding fields.
+    const next = mergeOnboardingState(current, {
+      guide: {
+        lastModuleId: "teamCollaboration",
+        progress: { teamCollaboration: { lastStepId: "s2", completedStepIds: ["s2"] } },
+      },
+    });
+    expect(next).toEqual({
+      version: 2,
+      lastStep: "engines",
+      dismissedHints: ["hint:a"],
+      checklist: { teamCreated: true },
+      guide: {
+        lastModuleId: "teamCollaboration",
+        progress: {
+          quickStart: { completedAt: "2026-12-30T08:00:00.000Z", completedStepIds: ["showcase"] },
+          teamCollaboration: { lastStepId: "s2", completedStepIds: ["s2"] },
+        },
+      },
+    });
+
+    // Patching an existing module merges steps and keeps prior completedAt unless cleared with "".
+    const mergedStep = mergeOnboardingState(next, {
+      guide: { progress: { teamCollaboration: { completedStepIds: ["s2", "s3"] } } },
+    });
+    expect(mergedStep?.guide?.progress?.teamCollaboration).toEqual({
+      lastStepId: "s2",
+      completedStepIds: ["s2", "s3"],
+    });
+
+    const clearedCompletion = mergeOnboardingState(
+      {
+        guide: {
+          progress: {
+            quickStart: { completedAt: "2026-12-30T08:00:00.000Z", lastStepId: "teamSetup" },
+          },
+        },
+      },
+      { guide: { progress: { quickStart: { lastStepId: "showcase", completedAt: "" } } } }
+    );
+    expect(clearedCompletion?.guide?.progress?.quickStart).toEqual({ lastStepId: "showcase" });
+
+    const capped = normalizeOnboardingState({
+      guide: {
+        progress: Object.fromEntries(
+          Array.from({ length: 120 }, (_, i) => [
+            `mod${i}`,
+            { completedStepIds: Array.from({ length: 120 }, (_, j) => `step-${j}`) },
+          ])
+        ),
+      },
+    });
+    expect(Object.keys(capped?.guide?.progress ?? {})).toHaveLength(100);
+    for (const entry of Object.values(capped?.guide?.progress ?? {})) {
+      expect(entry.completedStepIds).toHaveLength(100);
+    }
+  });
+
   it("validates, merges, and normalizes notification preferences", () => {
     const patch = UpdateAppSettingsInputSchema.parse({
       notifications: {

@@ -234,7 +234,8 @@
     "sendFeedback": "Send feedback",
     "checkingUpdates": "Checking for updates…",
     "checkUpdates": "Check updates",
-    "restartApp": "Restart haoAgent"
+    "restartApp": "Restart haoAgent",
+    "viewOnboarding": "Onboarding Guide"
   },
   "sidebar": {
     "searchAria": "Search sessions, Bots, messages, or type > to open command palette",
