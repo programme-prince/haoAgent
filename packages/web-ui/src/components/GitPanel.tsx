@@ -596,8 +596,10 @@ export function GitPanel(props: GitPanelProps) {
     }
   }, [showFilter]);
 
+  const hasGit = Boolean(git && git.hasGit !== false);
+
   useEffect(() => {
-    if (viewMode !== "compare" || !effectiveBaseRef) return;
+    if (viewMode !== "compare" || !effectiveBaseRef || !hasGit) return;
     let live = true;
     setCompareLoading(true);
     setActionError("");
@@ -619,7 +621,7 @@ export function GitPanel(props: GitPanelProps) {
     return () => {
       live = false;
     };
-  }, [channelId, viewMode, effectiveBaseRef, compareRev, git?.branch, t]);
+  }, [channelId, viewMode, effectiveBaseRef, compareRev, git?.branch, hasGit, t]);
 
   const closeFallback = useCallback(() => setFallbackSelected(undefined), []);
 

@@ -411,18 +411,19 @@ function cleanupStaleLoginScripts(): void {
   }
 }
 
-function formatCopyableLoginCommand(
+export function formatCopyableLoginCommand(
   fullCmd: string,
   envEntries: Array<[string, string]>
 ): string {
-  if (envEntries.length === 0) return fullCmd;
+  const displayEntries = envEntries.filter(([k]) => k.toUpperCase() !== "PATH");
+  if (displayEntries.length === 0) return fullCmd;
   if (process.platform === "win32") {
-    const psPrefix = envEntries
+    const psPrefix = displayEntries
       .map(([k, v]) => `$env:${k}=${psSingleQuote(v)}`)
       .join("; ");
     return `${psPrefix}; ${fullCmd}`;
   }
-  const shPrefix = envEntries.map(([k, v]) => `${k}=${quoteForShell(v)}`).join(" ");
+  const shPrefix = displayEntries.map(([k, v]) => `${k}=${quoteForShell(v)}`).join(" ");
   return `${shPrefix} ${fullCmd}`;
 }
 
@@ -1576,8 +1577,10 @@ export class RuntimeManager {
     const extraEnv = NPM_INSTALLERS[type]
       ? withNpmAgentPath(loginEnv, this.npmPrefix)
       : withBundledNodeFallbackPath(loginEnv);
-    const envEntries = Object.entries(extraEnv ?? {}).filter(([, value]) => typeof value === "string");
-    const copyableCmd = formatCopyableLoginCommand(fullCmd, envEntries);
+    const displayEnvEntries = Object.entries(extraEnv ?? {}).filter(
+      ([key, value]) => typeof value === "string" && key.toUpperCase() !== "PATH"
+    );
+    const copyableCmd = formatCopyableLoginCommand(fullCmd, displayEnvEntries);
 
     // Stop any previous login attempt for this runtime so callback ports are freed
     this.cancelLogin(type);
@@ -1587,7 +1590,7 @@ export class RuntimeManager {
         if (process.platform === "win32") {
           await launchWindowsVisibleTerminal(spec.title, fullCmd, extraEnv);
         } else if (process.platform === "darwin") {
-          const envPrefix = envEntries
+          const envPrefix = displayEnvEntries
             .map(([k, v]) => `${k}=${quoteForShell(v)}`)
             .join(" ");
           const terminalCmd = envPrefix ? `${envPrefix} ${fullCmd}` : fullCmd;

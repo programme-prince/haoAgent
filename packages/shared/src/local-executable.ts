@@ -324,15 +324,30 @@ export function applyTerminalRuntimeEnv(
     }
   }
 
-  return appendFallbackRuntimePath(result, {
-    platform,
-    home: options.home,
-    bundledNodeDir: bundledRoot,
-    managedNpmPrefix: managedPrefix,
-    includeManagedNpm: Boolean(managedPrefix),
-    includeBundledNode: Boolean(bundledRoot),
-    requireExisting: options.requireExisting ?? true,
-  });
+  // Keep managed npm bin in PATH even before the directory is created so a CLI
+  // installed via `npm install -g` in the first terminal session works immediately.
+  let nextEnv = result;
+  if (managedPrefix && paths.isAbsolute(managedPrefix)) {
+    nextEnv = appendFallbackRuntimePath(nextEnv, {
+      platform,
+      home: options.home,
+      managedNpmPrefix: managedPrefix,
+      includeManagedNpm: true,
+      includeBundledNode: false,
+      requireExisting: false,
+    });
+  }
+  if (bundledRoot && paths.isAbsolute(bundledRoot)) {
+    nextEnv = appendFallbackRuntimePath(nextEnv, {
+      platform,
+      home: options.home,
+      bundledNodeDir: bundledRoot,
+      includeManagedNpm: false,
+      includeBundledNode: true,
+      requireExisting: options.requireExisting ?? true,
+    });
+  }
+  return nextEnv;
 }
 
 function globalBinDirectories(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, home: string): string[] {

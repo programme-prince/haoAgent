@@ -218,4 +218,30 @@ describe("local CLI discovery", () => {
     expect(systemEnv.NPM_CONFIG_PREFIX).toBeUndefined();
     expect(systemEnv.PATH).toBe([sysDir, managedBin, bundledBin].join(win ? ";" : ":"));
   });
+
+  it("includes managed npm bin in terminal PATH even when the directory does not exist yet", () => {
+    const win = process.platform === "win32";
+    const bundledRoot = path.join(home, "bundled-only");
+    const bundledBin = win ? bundledRoot : path.join(bundledRoot, "bin");
+    const missingManagedPrefix = path.join(home, "never-created-runtime", "npm");
+    const missingManagedBin = win ? missingManagedPrefix : path.join(missingManagedPrefix, "bin");
+    const sysDir = path.join(home, "sys-only");
+    executable(bundledBin, win ? "node.exe" : "node");
+    executable(bundledBin, win ? "npm.cmd" : "npm");
+
+    // appendFallbackRuntimePath keeps its default requireExisting: true behavior.
+    const defaultAppended = appendFallbackRuntimePath(
+      { PATH: sysDir },
+      { home, bundledNodeDir: bundledRoot, managedNpmPrefix: missingManagedPrefix },
+    );
+    expect(defaultAppended.PATH).toBe([sysDir, bundledBin].join(win ? ";" : ":"));
+
+    // applyTerminalRuntimeEnv keeps the managed npm bin directory before bundled node.
+    const terminalEnv = applyTerminalRuntimeEnv(
+      { PATH: sysDir, ...(win ? { PATHEXT: ".EXE;.CMD" } : {}) },
+      { home, bundledNodeDir: bundledRoot, managedNpmPrefix: missingManagedPrefix },
+    );
+    expect(terminalEnv.NPM_CONFIG_PREFIX).toBe(missingManagedPrefix);
+    expect(terminalEnv.PATH).toBe([sysDir, missingManagedBin, bundledBin].join(win ? ";" : ":"));
+  });
 });
