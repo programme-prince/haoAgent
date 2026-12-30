@@ -294,8 +294,12 @@
       "run": "执行",
       "settings": "设置",
       "item": "工作项",
-      "session": "会话"
+      "session": "会话",
+      "onboarding": "引导"
     },
+    "onboardingTitle": "快速上手 / 新手引导",
+    "onboardingDetail": "重新打开多 Bot 协作剧场与团队创建向导",
+    "onboardingKeywords": "onboarding tour quick start guide demo showcase 新手 引导 快速上手 演示 剧场",
     "sessionUnavailable": "目标会话已不可用",
     "dialogAria": "命令面板",
     "backAria": "返回全部命令",

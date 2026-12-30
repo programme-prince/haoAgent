@@ -67,6 +67,18 @@
       "title": "No work items yet",
       "desc": "Bots record progress and decisions here once assigned formal deliverables. You can also create one manually."
     },
+    "starterTemplates": {
+      "prefillBug": {
+        "chip": "Example: Bug fix",
+        "title": "Fix a UI display or interaction bug",
+        "doneMeans": "Root cause found, fix applied, and regression test added"
+      },
+      "prefillDoc": {
+        "chip": "Example: Design doc",
+        "title": "Draft module design and acceptance checklist",
+        "doneMeans": "Doc covers scope, key changes, and verification steps"
+      }
+    },
     "card": {
       "owner": "Owner · {{name}}",
       "openSession": "Session · {{name}}",
@@ -156,6 +168,29 @@
       "submit": "Create automation"
     },
     "empty": "No automations yet. Ask a Bot to call create_automation, or click \"+ New\" to configure scheduled tasks and read-only patrols.",
+    "starterTemplatesHead": "Start from a ready-made template",
+    "starterTemplatesSub": "Click a card to open the create form prefilled—adjust as needed before saving.",
+    "starterTemplateUse": "Prefill form →",
+    "starterTemplates": {
+      "dailyGitSummary": {
+        "title": "Summarize yesterday's Git commits (weekdays 9 AM)",
+        "schedule": "Cron · 0 9 * * 1-5 · Standard",
+        "name": "Weekday digest: yesterday's Git commits",
+        "prompt": "Read-only: inspect Git commits from the last 24 hours in this project and summarize key changes, risks, and follow-ups by area. If there are no new commits, note it briefly."
+      },
+      "prReviewPatrol": {
+        "title": "Read-only patrol for open PRs (every 2 hours)",
+        "schedule": "Every 120 min · Read-only",
+        "name": "Open PR read-only patrol",
+        "prompt": "Read-only: check open pull requests and failing CI checks for the linked repository. Do not edit code or merge. List links and concise causes if action is needed; otherwise reply NO_REPLY."
+      },
+      "dailyWorkItemsDigest": {
+        "title": "Digest pending work items (weekdays 6 PM)",
+        "schedule": "Cron · 0 18 * * 1-5 · Read-only",
+        "name": "End-of-day work items digest",
+        "prompt": "Read-only: review open work items and highlight any marked \"needs you\" or stalled, in at most 5 concise bullets. If nothing needs attention, reply NO_REPLY."
+      }
+    },
     "card": {
       "modeLookAround": "Read-only",
       "modeStandard": "Standard",
@@ -174,6 +209,9 @@
     }
   },
   "panel": {
+    "introHintTitle": "Two-layer memory & privacy vault",
+    "introHintDesc": "Personal facts are shared across Bots while experiences stay role-specific. Lock sensitive info in the encrypted Privacy Vault.",
+    "introHintAction": "Add first preference",
     "categories": {
       "identity": "Identity",
       "preference": "Preference",

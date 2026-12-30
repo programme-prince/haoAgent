@@ -1,12 +1,100 @@
 import {
+  ONBOARDING_SCHEMA_VERSION,
   ONBOARDING_STEP_IDS,
   type AppSettings,
+  type OnboardingChecklistState,
+  type OnboardingState,
   type OnboardingStepId,
   type RuntimeHealthInfo,
   type RuntimeType,
 } from "@haoagent/shared";
 
-export { ONBOARDING_STEP_IDS, type OnboardingStepId };
+export { ONBOARDING_SCHEMA_VERSION, ONBOARDING_STEP_IDS, type OnboardingStepId };
+
+export const ONBOARDING_HINT_IDS = {
+  browserIntro: "hint:browser_intro",
+  gitWorktree: "hint:git_worktree",
+  memoryIntro: "hint:memory_intro",
+  resumeSettings: "hint:resume_settings_runtimes",
+} as const;
+
+export type OnboardingHintId = (typeof ONBOARDING_HINT_IDS)[keyof typeof ONBOARDING_HINT_IDS];
+
+export function isOnboardingHintDismissed(
+  onboarding: Pick<OnboardingState, "dismissedHints"> | undefined | null,
+  hintId: string
+): boolean {
+  if (!onboarding?.dismissedHints || !hintId) return false;
+  return onboarding.dismissedHints.includes(hintId);
+}
+
+export function appendDismissedHint(
+  current: readonly string[] | undefined,
+  hintId: string
+): string[] {
+  const trimmed = hintId.trim();
+  const next = current ? current.filter((h) => h && h.trim()) : [];
+  if (!trimmed || next.includes(trimmed)) return next;
+  return [...next, trimmed];
+}
+
+export function isOnboardingChecklistComplete(
+  checklist: OnboardingChecklistState | undefined | null
+): boolean {
+  if (!checklist) return false;
+  return Boolean(
+    checklist.teamCreated &&
+      checklist.firstDispatchSeen &&
+      checklist.exploredFeature
+  );
+}
+
+export function shouldShowOnboardingChecklist(params: {
+  settings?: Pick<AppSettings, "onboarding" | "onboardingCompletedAt"> | null;
+}): boolean {
+  const onboarding = params.settings?.onboarding;
+  if (!onboarding) return false;
+  if (typeof onboarding.version !== "number" || onboarding.version < ONBOARDING_SCHEMA_VERSION) {
+    return false;
+  }
+  if (onboarding.checklist?.dismissed) return false;
+  return true;
+}
+
+export const AUTOMATION_STARTER_TEMPLATES = [
+  {
+    id: "dailyGitSummary",
+    triggerType: "cron",
+    cronExpr: "0 9 * * 1-5",
+    mode: "standard",
+    titleKey: "automations.starterTemplates.dailyGitSummary.title",
+    scheduleKey: "automations.starterTemplates.dailyGitSummary.schedule",
+    nameKey: "automations.starterTemplates.dailyGitSummary.name",
+    promptKey: "automations.starterTemplates.dailyGitSummary.prompt",
+  },
+  {
+    id: "prReviewPatrol",
+    triggerType: "interval",
+    intervalMin: 120,
+    mode: "look_around",
+    titleKey: "automations.starterTemplates.prReviewPatrol.title",
+    scheduleKey: "automations.starterTemplates.prReviewPatrol.schedule",
+    nameKey: "automations.starterTemplates.prReviewPatrol.name",
+    promptKey: "automations.starterTemplates.prReviewPatrol.prompt",
+  },
+  {
+    id: "dailyWorkItemsDigest",
+    triggerType: "cron",
+    cronExpr: "0 18 * * 1-5",
+    mode: "look_around",
+    titleKey: "automations.starterTemplates.dailyWorkItemsDigest.title",
+    scheduleKey: "automations.starterTemplates.dailyWorkItemsDigest.schedule",
+    nameKey: "automations.starterTemplates.dailyWorkItemsDigest.name",
+    promptKey: "automations.starterTemplates.dailyWorkItemsDigest.prompt",
+  },
+] as const;
+
+export type AutomationStarterTemplate = (typeof AUTOMATION_STARTER_TEMPLATES)[number];
 
 export const CC_SWITCH_URL = "https://ccswitch.io";
 export const CC_SWITCH_GITHUB_URL = "https://github.com/farion1231/cc-switch";

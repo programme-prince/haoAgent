@@ -10,12 +10,13 @@ declare global {
 
 type Action = { key: string; label: string; command: string; edit?: boolean } | { key: string; label: string; run: () => void };
 
-export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onToggleSidebar, onToggleInspector }: {
+export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onToggleSidebar, onToggleInspector, onOpenOnboarding }: {
   onCommands: () => void;
   onCreateBot: () => void;
   onCreateGroup: () => void;
   onToggleSidebar: () => void;
   onToggleInspector?: () => void;
+  onOpenOnboarding?: () => void;
 }) {
   const { t } = useTranslation("menu");
   const popover = useRef<HTMLDivElement>(null);
@@ -65,7 +66,10 @@ export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onTogg
       { key: "toggleMaximize", label: t("appMenu.actions.toggleMaximize"), command: "toggleMaximize" },
       { key: "closeWindow", label: t("appMenu.actions.closeWindow"), command: "close" },
     ] },
-    { key: "help", label: t("appMenu.groups.help"), actions: [{ key: "about", label: t("appMenu.actions.about"), command: "about" }] },
+    { key: "help", label: t("appMenu.groups.help"), actions: [
+      ...(onOpenOnboarding ? [{ key: "onboarding", label: t("appMenu.actions.onboarding"), run: onOpenOnboarding }] : []),
+      { key: "about", label: t("appMenu.actions.about"), command: "about" },
+    ] },
   ];
 
   const activate = (action: Action) => {

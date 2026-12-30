@@ -1,0 +1,409 @@
+/* ── Contextual Hint Banner & Onboarding Checklist (DESIGN.md tokens) ── */
+
+.ctx-hint-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-width: 0;
+  padding: var(--space-sm) var(--space-md);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-primary);
+  font-size: var(--font-body-sm-size);
+  line-height: 1.45;
+  flex-wrap: wrap;
+}
+
+.ctx-hint-banner.is-accent {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+
+.ctx-hint-banner.is-success {
+  background: var(--color-success-soft);
+  border-color: var(--color-success);
+}
+
+.ctx-hint-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.ctx-hint-icon {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  margin-top: 1px;
+}
+
+.ctx-hint-banner.is-accent .ctx-hint-icon {
+  background: var(--color-surface);
+}
+
+.ctx-hint-banner.is-success .ctx-hint-icon {
+  background: var(--color-surface);
+  color: var(--color-success);
+}
+
+.ctx-hint-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ctx-hint-title {
+  font-weight: 600;
+  font-size: var(--font-body-sm-size);
+  color: var(--color-primary);
+}
+
+.ctx-hint-desc {
+  font-size: var(--font-label-xs-size);
+  color: var(--color-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ctx-hint-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.ctx-hint-action-btn {
+  white-space: nowrap;
+}
+
+.ctx-hint-dismiss {
+  flex-shrink: 0;
+}
+
+/* Browser New Tab placement */
+.browser-ntp .ctx-hint-banner {
+  width: 100%;
+}
+
+/* Git & Memory panel placement */
+.git-pane .ctx-hint-banner {
+  margin-bottom: var(--space-xs);
+}
+
+.mem-body .ctx-hint-banner {
+  margin-bottom: var(--space-sm);
+}
+
+/* Settings runtime return banner */
+.settings-section .ctx-hint-banner {
+  margin-bottom: var(--space-md);
+}
+
+/* ── Starter Onboarding Checklist ──────────────────────────────────── */
+
+.ob-checklist-wrap {
+  width: 100%;
+  padding: var(--space-sm) var(--space-lg) 0;
+  display: flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ob-checklist {
+  width: min(760px, 100%);
+  min-width: 0;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  color: var(--color-primary);
+}
+
+.ob-checklist.is-complete {
+  border-color: var(--color-success);
+  background: var(--color-success-soft);
+}
+
+.ob-checklist-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  min-width: 0;
+}
+
+.ob-checklist-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.ob-checklist-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-muted);
+  flex-shrink: 0;
+  transition: transform 0.14s ease;
+}
+
+.ob-checklist-toggle-icon.is-open {
+  transform: rotate(90deg);
+}
+
+.ob-checklist-badge {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.ob-checklist.is-complete .ob-checklist-badge {
+  background: var(--color-surface);
+  color: var(--color-success);
+}
+
+.ob-checklist-title {
+  font-size: var(--font-body-sm-size);
+  font-weight: 600;
+  color: var(--color-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-checklist-progress-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: var(--font-label-xs-size);
+  color: var(--color-secondary);
+}
+
+.ob-checklist-bar {
+  width: 56px;
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-active);
+  overflow: hidden;
+}
+
+.ob-checklist-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  transition: width 0.2s ease;
+}
+
+.ob-checklist.is-complete .ob-checklist-bar-fill {
+  background: var(--color-success);
+}
+
+.ob-checklist-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--space-xs);
+  padding: 0 var(--space-md) var(--space-sm);
+}
+
+.ob-checklist-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle);
+  color: var(--color-primary);
+  font-size: var(--font-label-xs-size);
+  text-align: left;
+}
+
+button.ob-checklist-item {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+button.ob-checklist-item:hover {
+  border-color: var(--color-accent);
+  background: var(--color-surface);
+}
+
+.ob-checklist-item.is-done {
+  color: var(--color-secondary);
+  background: var(--color-surface);
+}
+
+.ob-checklist-check {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-on-primary);
+}
+
+.ob-checklist-item.is-done .ob-checklist-check {
+  border-color: var(--color-success);
+  background: var(--color-success);
+}
+
+.ob-checklist-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-checklist-item.is-done .ob-checklist-label {
+  text-decoration: line-through;
+}
+
+.ob-checklist-done-note {
+  padding: 0 var(--space-md) var(--space-sm);
+  font-size: var(--font-label-xs-size);
+  color: var(--color-secondary);
+}
+
+/* ── Automations Empty Starter Templates ───────────────────────────── */
+
+.auto-starter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.auto-starter-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.auto-starter-title {
+  font-size: var(--font-body-sm-size);
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.auto-starter-sub {
+  font-size: var(--font-label-xs-size);
+  color: var(--color-muted);
+}
+
+.auto-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--space-sm);
+}
+
+.auto-starter-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: var(--space-md);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.auto-starter-card:hover {
+  border-color: var(--color-accent);
+  background: var(--color-surface-subtle);
+  transform: translateY(-1px);
+}
+
+.auto-starter-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.auto-starter-card-title {
+  font-size: var(--font-body-sm-size);
+  font-weight: 600;
+  color: var(--color-primary);
+  overflow-wrap: anywhere;
+}
+
+.auto-starter-card-schedule {
+  font-size: var(--font-label-xs-size);
+  color: var(--color-muted);
+}
+
+.auto-starter-card-action {
+  margin-top: auto;
+  padding-top: var(--space-xs);
+  font-size: var(--font-label-xs-size);
+  font-weight: 500;
+  color: var(--color-accent);
+}
+
+/* ── Work Items Empty Starter Chips ────────────────────────────────── */
+
+.wi-starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-xs);
+  margin-top: var(--space-sm);
+  max-width: 560px;
+}
+
+.wi-starter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-secondary);
+  font-size: var(--font-label-xs-size);
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.wi-starter-chip:hover {
+  border-color: var(--color-accent);
+  color: var(--color-primary);
+  background: var(--color-surface-subtle);
+}

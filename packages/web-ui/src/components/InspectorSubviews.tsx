@@ -539,6 +539,9 @@ export function InspectorMemorySubview(props: {
   bots?: BotConfig[];
   onSelectBot?: (botId: string) => void;
   channelId?: string | null;
+  dismissedHints?: readonly string[];
+  onDismissHint?: (hintId: string) => void;
+  onFeatureExplored?: () => void;
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
 }) {
@@ -549,6 +552,9 @@ export function InspectorMemorySubview(props: {
         bots={props.bots}
         onSelectBot={props.onSelectBot}
         channelId={props.channelId}
+        dismissedHints={props.dismissedHints}
+        onDismissHint={props.onDismissHint}
+        onFeatureExplored={props.onFeatureExplored}
         onChanged={() => void props.onReload()}
         onToast={props.onToast}
       />
