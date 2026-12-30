@@ -263,6 +263,8 @@ export function Inspector(props: {
   resizeHandle?: React.ReactNode;
   activeTab: InspectorTab;
   onTabChange: (t: InspectorTab) => void;
+  /** External request (e.g. Onboarding Guide) to open a nested subview. */
+  subviewRequest?: { subview: "memory"; nonce: number } | null;
   activeChannel: ChannelRecord | null;
   messages?: MessageRecord[];
   activeMessageId?: string;
@@ -414,6 +416,11 @@ export function Inspector(props: {
     // The composer can open Git while a nested inspector view is showing.
     setSubview(null);
   }, [props.activeTab, props.historyProjectId]);
+  useEffect(() => {
+    if (props.subviewRequest?.subview === "memory") {
+      setSubview("memory");
+    }
+  }, [props.subviewRequest?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setFileMenu(null);
     setFileAction(null);

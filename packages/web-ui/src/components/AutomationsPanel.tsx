@@ -270,13 +270,13 @@ export function AutomationsPanel(props: {
     <div className="ins-section">
       <div className="ins-row-between">
         <div className="ins-title">{t("automations.header.title", { count: automations.length })}</div>
-        <button className="btn xs" onClick={() => setShowCreate((v) => !v)}>
+        <button className="btn xs" data-onboarding-anchor="automations-create-toggle" onClick={() => setShowCreate((v) => !v)}>
           {showCreate ? t("automations.header.collapse") : t("automations.header.new")}
         </button>
       </div>
 
       {showCreate && (
-        <div className="auto-create">
+        <div className="auto-create" data-onboarding-anchor="automations-schedule">
           <button
             type="button"
             className="btn xs"
@@ -475,7 +475,7 @@ export function AutomationsPanel(props: {
             <span className="auto-starter-title">{t("automations.starterTemplatesHead")}</span>
             <span className="auto-starter-sub">{t("automations.starterTemplatesSub")}</span>
           </div>
-          <div className="auto-starter-grid">
+          <div className="auto-starter-grid" data-onboarding-anchor="automations-templates">
             {AUTOMATION_STARTER_TEMPLATES.map((tpl) => (
               <button
                 key={tpl.id}
@@ -498,7 +498,7 @@ export function AutomationsPanel(props: {
           </div>
         </div>
       ) : (
-        <div className="auto-list">
+        <div className="auto-list" data-onboarding-anchor="automations-run-list">
           {automations.map((a) => {
             const runsOpen = expandedRunsId === a.id;
             const runs = runsByAutoId[a.id] ?? [];

@@ -1038,7 +1038,7 @@ export const BrowserPreviewPane = forwardRef<
 
         {/* Address Bar Pill */}
         <form
-          className="browser-address-bar"
+          className="browser-address-bar" data-onboarding-anchor="browser-address-bar"
           onSubmit={(e) => {
             e.preventDefault();
             navigateTo(addressInput);
@@ -1228,6 +1228,7 @@ export const BrowserPreviewPane = forwardRef<
           {isBrowserMode && (props.agentControlled || props.controlOwner === "human_takeover") && (
             <button
               type="button"
+              data-onboarding-anchor="browser-takeover-card"
               className={`browser-agent-pill ${props.controlOwner === "human_takeover" ? "is-paused" : "is-active"}`}
               title={
                 props.controlOwner === "human_takeover"

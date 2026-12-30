@@ -1013,7 +1013,7 @@ export function MemoryPanel(props: {
   };
 
   return (
-    <div className="mem-panel">
+    <div className="mem-panel" data-onboarding-anchor="inspector-memory">
       {/* Compact Header — stays clean even in narrow sidebars */}
       <div className="mem-head">
         <div className="mem-head-top">
@@ -1209,7 +1209,7 @@ export function MemoryPanel(props: {
         {/* Dual-Scope Switcher */}
         {activeBot && (
           <>
-            <div className="mem-scope-bar" role="tablist" aria-label={t("panel.scope.ariaLabel")}>
+            <div className="mem-scope-bar" role="tablist" aria-label={t("panel.scope.ariaLabel")} data-onboarding-anchor="inspector-memory-privacy">
               <button
                 type="button"
                 role="tab"
@@ -1457,7 +1457,7 @@ export function MemoryPanel(props: {
             </div>
           )
         ) : (
-          <div className="mem-groups">
+          <div className="mem-groups" data-onboarding-anchor="inspector-memory-facts">
             {shouldShowMemoryIntroHint({
               scopeMode,
               loading,
@@ -1781,6 +1781,7 @@ export function MemoryPanel(props: {
             {/* Experiences Accordion Row */}
             <div
               ref={(el) => setGroupRef("experiences", el)}
+              data-onboarding-anchor="inspector-memory-experience"
               className={`mem-group ${openedGroups.has("experiences") ? "open" : ""}`}
             >
               <button

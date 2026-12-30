@@ -610,7 +610,7 @@ export function ProjectSidebar(props: {
     </div>];
   });
   return <>
-    <div className="sec-header">
+    <div className="sec-header" data-onboarding-anchor="sidebar-projects">
       <button type="button" className="sec-toggle" aria-expanded={open || !!query} onClick={() => {
         if (open) resetExpandedSessionLists();
         setOpen(!open);

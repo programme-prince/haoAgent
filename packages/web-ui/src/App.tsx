@@ -227,6 +227,9 @@ import {
   type OnboardingGuideModuleDefinition,
 } from "./components/onboarding-guide-registry.js";
 import { StarterMissionCards } from "./components/StarterMissionCards.js";
+import { OnboardingTourOverlay } from "./components/OnboardingTourOverlay.js";
+import { useOnboardingTour } from "./components/useOnboardingTour.js";
+import type { OnboardingGuideTarget } from "./components/onboarding-guide-registry.js";
 import {
   appendDismissedHint,
   ONBOARDING_HINT_IDS,
@@ -784,6 +787,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const [showSidebar, setShowSidebar] = useState(!child);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
+  const [inspectorSubviewRequest, setInspectorSubviewRequest] = useState<{ subview: "memory"; nonce: number } | null>(null);
   const [historyProjectId, setHistoryProjectId] = useState<string>();
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("runtimes");
@@ -1783,46 +1787,87 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     });
   }, [settingsCompletedAt, settingsOnboarding, hasQuickStartCompletedAt, scheduleGuideProgressPatch]);
 
-  const handleOpenTourModuleFromHub = useCallback((mod: OnboardingGuideModuleDefinition) => {
-    const firstStepId = mod.steps[0]?.id;
-    scheduleGuideProgressPatch({
-      lastModuleId: mod.id,
-      ...(firstStepId
-        ? { progress: { [mod.id]: { lastStepId: firstStepId } } }
-        : {}),
-    });
-    const target = mod.entryTarget;
+  const handleNavigateTourTarget = useCallback((target: OnboardingGuideTarget) => {
     const goWorkspace = (view: WorkspaceView) => {
       closeSettings();
       setShowNotifications(false);
+      setActiveFileTabId("");
       setWorkspaceView(view);
+      if (view === "chat") setActiveBrowserTabId("");
     };
     if (target.kind === "settings") {
       setShowNotifications(false);
-      openSettings(target.tab);
+      setActiveFileTabId("");
+      openSettings(
+        target.tab,
+        target.tab === "bots" && target.anchor === "settings-bots-list" ? "" : undefined
+      );
     } else if (target.kind === "browser") {
+      closeSettings();
       setShowNotifications(false);
-      openBrowserTab("", "default", undefined, "full", { applyHomepage: true });
+      setWorkspaceView("chat");
+      openBrowserTabRef.current();
     } else if (target.kind === "memory") {
       goWorkspace("chat");
       setShowSidebar(true);
       setShowInspector(true);
-    } else if (mod.id === "gitAndWorktrees") {
-      goWorkspace("chat");
-      setShowSidebar(true);
-      setShowInspector(true);
-      setInspectorTab("git");
-    } else if (mod.id === "notificationsAndApprovals") {
-      goWorkspace("chat");
-      setShowNotifications(true);
+      setInspectorSubviewRequest((previous) => ({
+        subview: "memory",
+        nonce: (previous?.nonce ?? 0) + 1,
+      }));
+    } else if (target.kind === "rail") {
+      closeSettings();
+      setShowNotifications(false);
+      setWorkspaceView("chat");
     } else if (target.kind === "workspace") {
       goWorkspace(target.view);
+      if (target.view === "tasks" && target.anchor.startsWith("tasks-hub-")) {
+        setTasksTab("items");
+      }
+      if (target.view === "chat") {
+        setShowSidebar(true);
+      }
     } else {
+      // chat anchors
       goWorkspace("chat");
-      setShowSidebar(true);
+      if (target.anchor === "chat-composer" || target.anchor === "chat-message-stream") {
+        setActiveBrowserTabId("");
+      }
+      if (target.anchor === "sidebar-projects") {
+        setShowSidebar(true);
+      }
+      if (target.anchor.startsWith("git-panel-")) {
+        setShowSidebar(true);
+        setShowInspector(true);
+        setInspectorTab("git");
+      }
     }
-    showToastMsg(tob("onboarding:hub.tourComingSoonToast", { title: tob(mod.titleKey as never) }));
-  }, [scheduleGuideProgressPatch, tob]);
+  }, []);
+
+  const tour = useOnboardingTour({
+    guide: systemInfo?.settings.onboarding?.guide,
+    navigationState: { showSettings, settingsTab, workspaceView },
+    onNavigateTarget: handleNavigateTourTarget,
+    onScheduleProgress: scheduleGuideProgressPatch,
+    onFlushProgress: flushGuideProgressPatch,
+    onModuleCompleted: (mod) => {
+      showToastMsg(tob("onboarding:tour.completeToast", { title: tob(mod.titleKey as never) }));
+    },
+    onReturnToHub: () => {
+      closeSettings();
+      setShowNotifications(false);
+      setWorkspaceView("onboarding");
+    },
+  });
+
+  const handleOpenTourModuleFromHub = useCallback((mod: OnboardingGuideModuleDefinition) => {
+    if (mod.runner === "tour") {
+      flushGuideProgressPatch();
+      tour.openModule(mod);
+      return;
+    }
+    startQuickStartFromHub();
+  }, [flushGuideProgressPatch, tour, startQuickStartFromHub]);
 
   const dismissOnboardingHint = useCallback((hintId: string) => {
     if (hintId === ONBOARDING_HINT_IDS.resumeSettings) {
@@ -7240,6 +7285,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               title={tc("topbar.viewTasks")}
               aria-label={tc("topbar.viewTasks")}
               aria-current={!showSettings && workspaceView === "tasks" ? "page" : undefined}
+              data-onboarding-anchor="rail-tasks"
               onClick={() => {
                 closeSettings();
                 setWorkspaceView((v) => (v === "tasks" ? "chat" : "tasks"));
@@ -7455,7 +7501,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
 
         {/* Left Sidebar */}
         {!child && showSidebar && (
-          <aside className="sidebar">
+          <aside className="sidebar" data-onboarding-anchor="chat-session-list">
             <PanelResizeHandle side="left" onResize={setLeftPanelWidth} />
             <div className="sidebar-search-bar" role="search">
               <IconSearch size={15} />
@@ -8474,7 +8520,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               </div>
               <div className="empty-workspace-spacer" />
               {offers.some(offer => offer.kind !== "draft_issue") && (
-                <div className="composer-outer">{conversationPrompts}</div>
+                <div className="composer-outer" data-onboarding-anchor="chat-composer">{conversationPrompts}</div>
               )}
               <div className="empty-workspace-footer">
                 <button
@@ -8755,6 +8801,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 )}
                 <div
                   ref={bindChatScroll}
+                  data-onboarding-anchor="chat-message-stream"
                   className="canvas-scroll"
                   onScroll={handleChatScroll}
                 >
@@ -8922,7 +8969,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               </div>
 
               {/* Floating Composer */}
-              <div className="composer-outer">
+              <div className="composer-outer" data-onboarding-anchor="chat-composer">
                 {conversationPrompts}
                 {activeChannel?.hostId && !detachedHostLoading && activeChannelRemoteHost?.state !== "connected" && (
                   <div className="composer-remote-status" role="status" aria-live="polite">
@@ -9852,6 +9899,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         )}
         {inspectorVisible && !sideVisible && (
           <Inspector
+            subviewRequest={inspectorSubviewRequest}
             git={git}
             onWorktree={channel => setWorkspaceTarget({ kind: "channel", channel })}
             project={currentProject}
@@ -10502,6 +10550,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           onToast={showToastMsg}
         />
       )}
+      <OnboardingTourOverlay tour={tour} settings={systemInfo?.settings} />
       {startupPreviewOpen && (
         <StartupScreen
           prefs={readStartupPrefs()}

@@ -84,7 +84,7 @@ export function TasksHubView({
             <p>{tc("views.tasksSub")}</p>
           </div>
         </div>
-        <div className="tasks-hub-tabs" role="tablist" aria-label={tc("views.tasksTabsAria")}>
+        <div className="tasks-hub-tabs" role="tablist" aria-label={tc("views.tasksTabsAria")} data-onboarding-anchor="tasks-hub-tabs">
           {TASKS_TABS.map((tab) => {
             const Icon = TAB_ICONS[tab];
             const selected = activeTab === tab;

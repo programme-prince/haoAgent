@@ -358,7 +358,7 @@
       "notStarted": "未开始"
     },
     "badge": {
-      "tourComingSoon": "页面直达 · 导览即将上线"
+      "tour": "步骤导览"
     },
     "meta": {
       "minutes": "约 {{count}} 分钟",
@@ -366,7 +366,6 @@
       "steps_other": "{{count}} 个步骤"
     },
     "cardAria": "{{title}}，{{status}}",
-    "tourComingSoonToast": "「{{title}}」的步骤导览即将开放，已先为你打开对应页面。",
     "footer": {
       "quickStartTitle": "想再看一遍剧场演示？",
       "quickStartDesc": "快速上手支持离线剧场演示、引擎快检与一键组建团队，不消耗模型额度。",
@@ -558,5 +557,24 @@
         }
       }
     }
+  },
+  "tour": {
+    "dialogAria": "{{module}} 导览",
+    "exit": "退出引导",
+    "prev": "上一步",
+    "next": "下一步",
+    "skip": "跳过此步",
+    "finish": "完成导览",
+    "stepCount": "步骤 {{current}} / {{total}}",
+    "catalog": "步骤目录",
+    "catalogAria": "导览步骤列表",
+    "allModules": "全部模块",
+    "backToHub": "返回引导中心",
+    "nextModule": "下一个推荐模块",
+    "observeHint": "导览只高亮提示，不会替你点击操作 · Esc 退出",
+    "fallbackBody": "当前页面暂未显示该区域，可切换上方标签或稍后查看，也可以直接跳到下一步。",
+    "completeTitle": "模块已完成",
+    "completeBody": "恭喜完成「{{module}}」！进度已自动保存，你可以继续学习下一个模块或返回引导中心。",
+    "completeToast": "「{{title}}」导览已完成，进度已保存。"
   }
 }
