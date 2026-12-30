@@ -25,7 +25,7 @@ async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, tim
     const diffOptions = args[0] === "diff" ? ["-c", "diff.autoRefreshIndex=false"] : [];
     const { stdout } = await run("git", ["--no-optional-locks", ...pathspec, "-c", "core.fsmonitor=false", ...diffOptions, ...args], {
       cwd, windowsHide: true, maxBuffer, timeout: timeoutMs ?? defaultTimeout,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" },
     });
     return stdout;
   } catch (error) {
@@ -482,6 +482,7 @@ export async function gitWorkspace(directory: string, includeRegistered = false)
   const compareUrl = repo && baseBranch !== state.branch && state.branch !== "(detached)"
     ? `https://github.com/${repo}/compare/${baseBranch ? encodeURIComponent(baseBranch) + "..." : ""}${encodeURIComponent(state.branch)}?expand=1` : undefined;
   return {
+    hasGit: true,
     directory, ...state, changes: enrichedChanges, totalAdditions, totalDeletions, worktrees, baseBranch, compareUrl, githubRepo: repo,
     mainWorktree: registered.find(tree => !path.relative(root, tree.path))?.main,
     registeredWorktrees: includeRegistered ? registered.map(tree => ({ ...tree, current: !path.relative(root, tree.path) })) : undefined,

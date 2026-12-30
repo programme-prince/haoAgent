@@ -8,7 +8,7 @@ import type {
   GitWorkspace,
   RegisteredWorktree,
 } from "@haoagent/shared";
-import { validRemoteCwd } from "@haoagent/shared";
+import { CodedError, validRemoteCwd } from "@haoagent/shared";
 import { githubRepository } from "../github-read.js";
 import type { WorkspaceFs } from "../workspace-fs.js";
 import { SshError } from "./ssh-errors.js";
@@ -69,7 +69,7 @@ export function buildRemoteGitCommand(cwd: string, args: readonly string[]): str
     ...diffOpts,
     ...args,
   ];
-  return `GIT_TERMINAL_PROMPT=0 git ${fullArgs.map(quotePosixArg).join(" ")}`;
+  return `LC_ALL=C GIT_TERMINAL_PROMPT=0 git ${fullArgs.map(quotePosixArg).join(" ")}`;
 }
 
 export function execRemoteGit(
@@ -92,7 +92,7 @@ export function execRemoteGit(
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
-    const finish = (err?: SshError, stdout?: string) => {
+    const finish = (err?: Error, stdout?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -141,7 +141,7 @@ export function execRemoteGit(
           if (code === 0) {
             finish(undefined, out);
           } else if (errText.includes("not a git repository")) {
-            finish(new SshError("config", "当前远程目录不是 Git 仓库"));
+            finish(new CodedError("remote.notGitRepository"));
           } else {
             finish(new SshError("channel", errText.slice(0, 500) || `远程 Git 命令失败 (exit ${code})`));
           }
@@ -438,6 +438,7 @@ export async function remoteGitWorkspace(
     : undefined;
   const normDir = directory.replace(/\/+$/, "") || "/";
   return {
+    hasGit: true,
     directory,
     branch: parsed.branch,
     ahead: parsed.ahead,
@@ -520,7 +521,10 @@ export async function remoteGitDiff(
 
 export async function remoteGitRefs(run: RemoteGitRunner): Promise<GitRefList> {
   const [currentRaw, branchesRaw, remotesRaw, tagsRaw] = await Promise.all([
-    run(["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "HEAD"),
+    run(["rev-parse", "--abbrev-ref", "HEAD"]).catch((error: unknown) => {
+      if (error instanceof CodedError && error.code === "remote.notGitRepository") throw error;
+      return "HEAD";
+    }),
     run(["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"]).catch(() => ""),
     run(["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes"]).catch(() => ""),
     run(["for-each-ref", "--sort=-creatordate", "--format=%(refname:short)", "refs/tags"]).catch(() => ""),

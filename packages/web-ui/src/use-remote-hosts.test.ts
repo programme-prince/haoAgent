@@ -102,4 +102,8 @@ it("uses HTTP without requesting SSH control IPC in detached sessions", async ()
   browser.__HAOAGENT_WINDOW__.channelId = "";
   await api.listRemoteHosts();
   expect(new Headers(fetch.mock.lastCall?.[1].headers).get("Authorization")).toBe("Bearer main-only");
+
+  await api.gitWorkspace("channels", "remote-group");
+  expect(new URL(fetch.mock.lastCall![0]).pathname).toBe("/api/v1/channels/remote-group/git");
+  expect(new Headers(fetch.mock.lastCall?.[1].headers).get("Authorization")).toBe("Bearer main-only");
 });
