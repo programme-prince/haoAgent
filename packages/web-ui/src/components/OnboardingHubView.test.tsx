@@ -146,7 +146,8 @@ describe("OnboardingHubView (P0)", () => {
   });
 
   it("flushes pending guide progress when the workspace closes or the app unmounts", () => {
-    const appSource = readFileSync(join(fileURLToPath(new URL("../", import.meta.url)), "App.tsx"), "utf8");
+    const appSource = readFileSync(join(fileURLToPath(new URL("../", import.meta.url)), "App.tsx"), "utf8")
+      .replaceAll("\r\n", "\n");
     expect(appSource).toContain("return () => flushGuideProgressPatch();");
     expect(appSource).toContain('if (workspaceView !== "onboarding") flushGuideProgressPatch();');
     expect(appSource).toContain("flushGuideProgressPatch();\n                setWorkspaceView(\"chat\");");
