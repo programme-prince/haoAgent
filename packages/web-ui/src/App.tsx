@@ -223,6 +223,7 @@ import { OnboardingChecklist } from "./components/OnboardingChecklist.js";
 import { StarterMissionCards } from "./components/StarterMissionCards.js";
 import {
   appendDismissedHint,
+  ONBOARDING_HINT_IDS,
   ONBOARDING_STEPS,
   shouldAutoOpenOnboarding,
   shouldShowOnboardingChecklist,
@@ -1676,6 +1677,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   }, []);
 
   const dismissOnboardingHint = useCallback((hintId: string) => {
+    if (hintId === ONBOARDING_HINT_IDS.resumeSettings) {
+      setOnboardingReturnStep(null);
+    }
     setSystemInfo((prev) => {
       if (!prev) return prev;
       const nextHints = appendDismissedHint(prev.settings.onboarding?.dismissedHints, hintId);
@@ -10201,6 +10205,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           onDismiss={async (state) => {
             setManualOnboardingOpen(false);
             setManualOnboardingInitialStep(undefined);
+            setOnboardingReturnStep(null);
             setOnboardingSessionDismissed(true);
             try {
               const res = await api.updateSettings({

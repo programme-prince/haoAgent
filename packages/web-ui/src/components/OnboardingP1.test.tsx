@@ -22,7 +22,9 @@ import {
   appendDismissedHint,
   isOnboardingChecklistComplete,
   isOnboardingHintDismissed,
+  shouldShowMemoryIntroHint,
   shouldShowOnboardingChecklist,
+  shouldShowResumeOnboardingBanner,
 } from "./onboarding-utils.js";
 import { WorkItemsPanel } from "./WorkItemsPanel.js";
 
@@ -133,6 +135,64 @@ describe("onboarding-utils P1 helpers", () => {
     expect(AUTOMATION_STARTER_TEMPLATES.some((t) => t.triggerType === "cron" && t.cronExpr)).toBe(true);
     expect(
       AUTOMATION_STARTER_TEMPLATES.some((t) => t.triggerType === "interval" && t.intervalMin)
+    ).toBe(true);
+  });
+
+  it("gates MemoryPanel intro hint until user scope snapshot is loaded", () => {
+    const base = {
+      scopeMode: "user" as const,
+      loading: false,
+      snapshotScope: "user",
+      expectedScope: "user",
+      factCount: 0,
+      hasDshMigration: false,
+      hasDismissHandler: true,
+    };
+    expect(shouldShowMemoryIntroHint(base)).toBe(true);
+    expect(shouldShowMemoryIntroHint({ ...base, loading: true })).toBe(false);
+    expect(shouldShowMemoryIntroHint({ ...base, snapshotScope: null })).toBe(false);
+    expect(shouldShowMemoryIntroHint({ ...base, snapshotScope: "bot:lead" })).toBe(false);
+    expect(shouldShowMemoryIntroHint({ ...base, factCount: 1 })).toBe(false);
+    expect(shouldShowMemoryIntroHint({ ...base, hasDshMigration: true })).toBe(false);
+    expect(shouldShowMemoryIntroHint({ ...base, scopeMode: "bot" })).toBe(false);
+  });
+
+  it("gates SettingsPage resume onboarding banner across return step and dismissed state", () => {
+    expect(
+      shouldShowResumeOnboardingBanner({
+        hasReturnHandler: true,
+        onboardingReturnStep: "engines",
+        onboarding: {
+          dismissedHints: [ONBOARDING_HINT_IDS.resumeSettings],
+        },
+      })
+    ).toBe(true);
+    // After dismissing (returnStep cleared + hint recorded), banner stays hidden
+    expect(
+      shouldShowResumeOnboardingBanner({
+        hasReturnHandler: true,
+        onboardingReturnStep: null,
+        onboarding: {
+          lastStep: "engines",
+          dismissedHints: [ONBOARDING_HINT_IDS.resumeSettings],
+        },
+      })
+    ).toBe(false);
+    // Veteran without lastStep or active returnStep never sees it
+    expect(
+      shouldShowResumeOnboardingBanner({
+        hasReturnHandler: true,
+        onboardingReturnStep: null,
+        onboarding: undefined,
+      })
+    ).toBe(false);
+    // Active unfinished onboarding without dismissal shows it
+    expect(
+      shouldShowResumeOnboardingBanner({
+        hasReturnHandler: true,
+        onboardingReturnStep: null,
+        onboarding: { lastStep: "engines" },
+      })
     ).toBe(true);
   });
 });
