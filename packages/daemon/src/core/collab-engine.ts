@@ -68,6 +68,7 @@ import {
   normalizeMcpServerPayload,
   normalizeRuntimeApprovalPolicy,
   expandHomePath,
+  normalizeReasoningEffort,
   resolveContextWindow,
   resolveReasoningEffortForModel,
   RUNTIME_SHORT_LABELS,
@@ -366,6 +367,13 @@ interface BotTurnParams {
   reservedReply?: MessageRecord;
   dispatchKind?: DispatchBeforePayload["kind"];
   sessionConfigPatch?: UpdateSessionConfigInput;
+  /** One-shot runtime/model/effort/policy override for channels without dm_session_settings (e.g. inline group). Never persisted. */
+  turnRuntimeOverride?: {
+    runtimeType?: InteractiveRuntimeType;
+    model?: string;
+    reasoningEffort?: ReasoningEffort;
+    approvalPolicy?: ApprovalPolicy;
+  };
   /** Publishes launch-side effects after admission and returns the task's parent message, if newly created. */
   onDispatchAllowed?: () => string | null;
   /** 本轮提示词允许用 NO_REPLY 静默收口（wake/自动化/工作项回填等），可剥离正文尾缀的 NO_REPLY。 */
@@ -4345,7 +4353,8 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     const remoteHost = remoteCliHost(params.channel);
-    const runtimeType = params.sessionConfigPatch?.runtimeType ?? params.channel.session?.runtimeType ?? bot.runtimeType;
+    const turnOverride = params.turnRuntimeOverride;
+    const runtimeType = turnOverride?.runtimeType ?? params.sessionConfigPatch?.runtimeType ?? params.channel.session?.runtimeType ?? bot.runtimeType;
     const changesRuntime = !!params.sessionConfigPatch && runtimeType !== params.channel.session?.runtimeType;
     const existingSession = changesRuntime ? undefined : this.db
       .prepare(
@@ -4398,8 +4407,11 @@ export class CollabEngine implements HubBackendBridge {
       existingSession &&
         (!explicitWorkspaceOverride || workspacePath.relative(existingSession.cwd, cwd) === "")
     );
-    const shouldPersistRuntimeSession = !existingSession || shouldReuseExistingSession;
-    const historyLink = changesRuntime ? undefined : this.db.prepare(`SELECT provider_session_id, runtime_type, storage_home, canonical_cwd
+    // A turn override is deliberately ephemeral. It may reuse a session from the
+    // selected runtime, but it must never overwrite the channel's persistent
+    // runtime session or validate against a different runtime's history link.
+    const shouldPersistRuntimeSession = !turnOverride && (!existingSession || shouldReuseExistingSession);
+    const historyLink = turnOverride || changesRuntime ? undefined : this.db.prepare(`SELECT provider_session_id, runtime_type, storage_home, canonical_cwd
       FROM external_agent_session_links WHERE channel_id=?`).get(params.channel.id) as
       { provider_session_id: string; runtime_type: string; storage_home: string; canonical_cwd: string } | undefined;
     const activeTurn = this.activeTurns.get(JSON.stringify([params.channel.id, params.botId]));
@@ -4407,9 +4419,11 @@ export class CollabEngine implements HubBackendBridge {
 
     const baseRuntimeConfig = !remoteHost && bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
     const binaryOverride = remoteHost ? undefined : appSettings?.runtimeBinaryOverrides?.[runtimeType];
-    const sessionModel = params.sessionConfigPatch?.model === undefined
-      ? params.channel.session?.model
-      : params.sessionConfigPatch.model ?? undefined;
+    const sessionModel = turnOverride
+      ? turnOverride.model
+      : params.sessionConfigPatch?.model === undefined
+        ? params.channel.session?.model
+        : params.sessionConfigPatch.model ?? undefined;
     const rawEffectiveModel = resolveEffectiveModel({
       sessionModel,
       botModel: baseRuntimeConfig.model,
@@ -4428,9 +4442,11 @@ export class CollabEngine implements HubBackendBridge {
       agentLocale: this.currentAgentLanguage(),
     });
     const effectiveModel = validatedModel.effectiveModel;
-    const sessionEffort = params.sessionConfigPatch?.reasoningEffort === undefined
-      ? params.channel.session?.reasoningEffort
-      : params.sessionConfigPatch.reasoningEffort ?? undefined;
+    const sessionEffort = turnOverride
+      ? turnOverride.reasoningEffort
+      : params.sessionConfigPatch?.reasoningEffort === undefined
+        ? params.channel.session?.reasoningEffort
+        : params.sessionConfigPatch.reasoningEffort ?? undefined;
     const rawEffort = validatedModel.notice
       ? validatedModel.fallbackEffort ?? baseRuntimeConfig.reasoningEffort
       : sessionEffort ?? baseRuntimeConfig.reasoningEffort;
@@ -5666,7 +5682,8 @@ export class CollabEngine implements HubBackendBridge {
       const db = this.db;
       const getUiLocale = () => this.currentUiLocale();
       const effectiveApprovalPolicy = normalizeRuntimeApprovalPolicy(
-        params.channel.session?.approvalPolicy ??
+        turnOverride?.approvalPolicy ??
+          params.channel.session?.approvalPolicy ??
           this.resolveDefaultApprovalPolicy(bot, runtimeType),
         runtimeType
       );
@@ -7576,6 +7593,7 @@ export class CollabEngine implements HubBackendBridge {
     worktreeBranch?: string;
     itemId?: string;
     title: string;
+    runtimeTypeOverride?: InteractiveRuntimeType;
   }): { targetChannel: ChannelRecord; sessionMode: "new_project_session" | "reused_project_session"; reusedExistingSession: boolean; previousDispatchStartedAtMs?: number } {
     const {
       groupChannel,
@@ -7588,6 +7606,7 @@ export class CollabEngine implements HubBackendBridge {
       worktreeBranch,
       itemId,
       title,
+      runtimeTypeOverride,
     } = params;
     const normalizedTargetWs = normalizeWorkspacePath(effectiveWorkspaceRoot);
     const normalizedGroupWs = normalizeWorkspacePath(groupChannel.workspaceRoot);
@@ -7691,9 +7710,11 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     // 4. Create a new project DM main session
-    const runtimeType: InteractiveRuntimeType = isInteractiveRuntimeType(targetBot.runtimeType)
-      ? targetBot.runtimeType
-      : "codex-app";
+    const runtimeType: InteractiveRuntimeType = runtimeTypeOverride
+      ? runtimeTypeOverride
+      : isInteractiveRuntimeType(targetBot.runtimeType)
+        ? targetBot.runtimeType
+        : "codex-app";
     const created = this.createBotSession(
       targetBot.id,
       {
@@ -7707,7 +7728,7 @@ export class CollabEngine implements HubBackendBridge {
         projectId: groupChannel.projectId,
         sourceGroupId: groupChannel.id,
         sourceDispatchId: dispatchId,
-        runtimeType: targetBot.runtimeType,
+        runtimeType: runtimeTypeOverride ?? targetBot.runtimeType,
       }
     );
     return {
@@ -8223,6 +8244,10 @@ export class CollabEngine implements HubBackendBridge {
       mirrorToChannel?: boolean;
       itemId?: string;
       workspaceRoot?: string;
+      runtimeType?: InteractiveRuntimeType;
+      model?: string;
+      reasoningEffort?: ReasoningEffort;
+      approvalPolicy?: ApprovalPolicy;
     }
   ): Promise<Record<string, unknown>> {
     const preChannel = this.getChannel(ctx.channelId);
@@ -8230,6 +8255,16 @@ export class CollabEngine implements HubBackendBridge {
     const mirrorToChannel = params.mirrorToChannel ?? !useProjectSessionMode;
     const expectedWrite = params.expectedWrite !== false;
     const sessionModeReq = params.sessionMode ?? "auto";
+
+    const hasSessionOverride = Boolean(
+      params.runtimeType || params.model?.trim() || params.reasoningEffort || params.approvalPolicy
+    );
+    // Inline (non-project) channels cannot use sessionConfigPatch safely because applySessionConfig
+    // requires dm_session_settings; there we apply a one-shot turnRuntimeOverride without persisting.
+    const isInlineSessionOverride = hasSessionOverride && !useProjectSessionMode;
+    const requestedEffortRaw = params.reasoningEffort
+      ? normalizeReasoningEffort(params.reasoningEffort, { canonicalizeAliases: true })
+      : undefined;
 
     const sent: BotDispatchTimelineBlock = {
       type: "bot_dispatch",
@@ -8245,7 +8280,11 @@ export class CollabEngine implements HubBackendBridge {
       itemId: params.itemId,
       sessionMode: useProjectSessionMode ? "new_project_session" : "inline",
     };
+    let releaseLockForFail: (() => void) | undefined;
+    let cleanupSessionForFail: (() => void) | undefined;
     const fail = (error: string): never => {
+      releaseLockForFail?.();
+      cleanupSessionForFail?.();
       this.recordTurnBlock(ctx, { ...sent, kind: "failed", status: "error", error });
       throw new Error(error);
     };
@@ -8256,6 +8295,14 @@ export class CollabEngine implements HubBackendBridge {
     if (nextHop > channel.maxHops) fail(`委派深度超限 (${nextHop} > ${channel.maxHops})，请直接向用户汇总当前结果`);
     const sender = this.botRegistry.getBot(ctx.botId);
     const target = this.botRegistry.getBot(params.targetBotId);
+    const callerApprovalCeiling =
+      channel.session?.approvalPolicy ?? this.resolveDefaultApprovalPolicy(sender, sender?.runtimeType);
+    const effectiveApprovalPolicy = clampApprovalPolicy(params.approvalPolicy, callerApprovalCeiling);
+    if (params.approvalPolicy && effectiveApprovalPolicy !== params.approvalPolicy) {
+      console.warn(
+        `[send_to_bot] approval policy escalation was clamped from ${params.approvalPolicy} to ${effectiveApprovalPolicy}`
+      );
+    }
     if (!target?.enabled) return fail(`目标 Bot 不存在或未启用: ${params.targetBotId}`);
 
     const explicitWorkspaceRoot = params.workspaceRoot?.trim() || undefined;
@@ -8303,6 +8350,76 @@ export class CollabEngine implements HubBackendBridge {
         // best-effort cleanup of an empty session created by a failed dispatch
       }
     };
+    releaseLockForFail = releaseWorkspaceLock;
+    cleanupSessionForFail = cleanupCreatedSession;
+
+    // Session-level overrides only ever touch the target execution session, never targetBot's global config.
+    const baselineRuntime: InteractiveRuntimeType = isInteractiveRuntimeType(target.runtimeType) ? target.runtimeType : "codex-app";
+    const effectiveRuntimeType: InteractiveRuntimeType = params.runtimeType ?? baselineRuntime;
+    const overrideLocale = this.currentAgentLanguage();
+    const overrideNotes: string[] = [];
+    let effectiveOverrideModel: string | undefined;
+    let effectiveOverrideEffort: ReasoningEffort | undefined;
+    let overridePool: RuntimeHealthInfo[] | undefined;
+    if (hasSessionOverride) {
+      effectiveOverrideModel = params.model?.trim() || undefined;
+      effectiveOverrideEffort = requestedEffortRaw;
+
+      // Remote CLI sessions must respect remote-cli runtime whitelist & catalog rules.
+      const isRemoteCli = useProjectSessionMode
+        ? Boolean(channel.hostId)
+        : channel.session?.remoteExecutionMode === "remote-cli";
+      if (isRemoteCli) {
+        try {
+          overridePool = await this.runtimePool(channel, false, false);
+          assertRemoteSelection(effectiveRuntimeType, effectiveOverrideModel, overridePool);
+        } catch (err) {
+          fail(err instanceof CodedError
+            ? formatMessage(err.code, overrideLocale, err.params)
+            : err instanceof Error ? err.message : String(err));
+        }
+      }
+
+      if (effectiveOverrideModel) {
+        const runtimeHealth = overridePool?.find((r) => r.type === effectiveRuntimeType)
+          ?? this.runtimeManager.getCachedHealth([effectiveRuntimeType])[0];
+        const catalog = runtimeHealth?.models ?? [];
+        if (catalog.length > 0) {
+          const exactMatch = catalog.find((m) => m.id === effectiveOverrideModel);
+          const ciMatch = exactMatch ?? catalog.find((m) => m.id.toLowerCase() === effectiveOverrideModel!.toLowerCase());
+          if (!ciMatch) {
+            const owner = this.runtimeManager.getCachedHealth().find(
+              (r) => r.type !== effectiveRuntimeType && (r.models ?? []).some((m) => m.id.toLowerCase() === effectiveOverrideModel!.toLowerCase())
+            );
+            if (owner) {
+              fail(formatMessage("collab.sendToBotModelWrongRuntime", overrideLocale, {
+                model: effectiveOverrideModel,
+                owner: owner.type,
+                runtime: effectiveRuntimeType,
+              }));
+            }
+            fail(formatMessage("collab.sendToBotModelNotFound", overrideLocale, {
+              model: effectiveOverrideModel,
+              runtime: effectiveRuntimeType,
+            }));
+          }
+          effectiveOverrideModel = ciMatch!.id;
+        } else {
+          overrideNotes.push(formatMessage("collab.sendToBotModelCatalogWarning", overrideLocale, {
+            runtime: effectiveRuntimeType,
+            model: effectiveOverrideModel,
+          }));
+        }
+      }
+      if (effectiveOverrideEffort && !isRemoteCli) {
+        effectiveOverrideEffort = this.resolveRuntimeEffortForModel(
+          effectiveRuntimeType,
+          effectiveOverrideModel,
+          effectiveOverrideEffort,
+          overridePool
+        );
+      }
+    }
 
     if (useProjectSessionMode) {
       if (this.activeGroupReplies.get(channel.id)?.botIds.has(target.id)) {
@@ -8337,6 +8454,7 @@ export class CollabEngine implements HubBackendBridge {
           worktreeBranch,
           itemId: params.itemId,
           title: taskTitle,
+          runtimeTypeOverride: hasSessionOverride ? effectiveRuntimeType : undefined,
         });
       } catch (err) {
         releaseWorkspaceLock();
@@ -8348,6 +8466,41 @@ export class CollabEngine implements HubBackendBridge {
       previousDispatchStartedAtMs = resolved.previousDispatchStartedAtMs;
       if (lockEntry) lockEntry.targetChannelId = executionChannel.id;
       if (resolved.sessionMode === "new_project_session") createdProjectSessionId = executionChannel.id;
+
+      if (hasSessionOverride && useProjectSessionMode) {
+        // Persist overrides to the target DM session's dm_session_settings via the canonical
+        // session config path (handles runtimeChanged link/session cleanup and policy normalization).
+        const currentSession = executionChannel.session;
+        const sessionApprovalPolicy = clampApprovalPolicy(
+          params.approvalPolicy ?? currentSession?.approvalPolicy,
+          callerApprovalCeiling
+        ) ?? currentSession?.approvalPolicy;
+        const needsUpdate = Boolean(
+          (params.runtimeType && params.runtimeType !== currentSession?.runtimeType) ||
+          (params.model?.trim() && effectiveOverrideModel !== currentSession?.model) ||
+          (params.reasoningEffort && effectiveOverrideEffort !== currentSession?.reasoningEffort) ||
+          (sessionApprovalPolicy && sessionApprovalPolicy !== currentSession?.approvalPolicy) ||
+          (resolved.sessionMode === "new_project_session" && (effectiveOverrideModel || effectiveOverrideEffort))
+        );
+        if (needsUpdate) {
+          try {
+            executionChannel = await this.updateSessionConfig(executionChannel.id, {
+              runtimeType: effectiveRuntimeType,
+              ...(effectiveOverrideModel ? { model: effectiveOverrideModel } : {}),
+              ...(effectiveOverrideEffort ? { reasoningEffort: effectiveOverrideEffort } : {}),
+              ...(sessionApprovalPolicy ? { approvalPolicy: sessionApprovalPolicy } : {}),
+            });
+            if (actualSessionMode === "reused_project_session" && params.runtimeType && params.runtimeType !== baselineRuntime && !effectiveOverrideModel) {
+              overrideNotes.push(formatMessage("collab.sendToBotRuntimeSwitchDefaultModelNote", overrideLocale, {
+                from: baselineRuntime,
+                to: effectiveRuntimeType,
+              }));
+            }
+          } catch (err) {
+            fail(err instanceof Error ? err.message : String(err));
+          }
+        }
+      }
 
       sent.title = taskTitle;
       sent.promptPreview = params.message.slice(0, 2000);
@@ -8533,6 +8686,16 @@ export class CollabEngine implements HubBackendBridge {
         onDispatchAllowed: launchImmediately ? undefined : onDispatchAllowed,
         dispatchId,
         workspaceRoot: useProjectSessionMode ? effectiveWorkspaceRoot : explicitWorkspaceRoot,
+        ...(isInlineSessionOverride
+          ? {
+              turnRuntimeOverride: {
+                runtimeType: effectiveRuntimeType,
+                model: effectiveOverrideModel,
+                reasoningEffort: effectiveOverrideEffort,
+                approvalPolicy: effectiveApprovalPolicy,
+              },
+            }
+          : {}),
       });
     } catch (error) {
       releaseWorkspaceLock();
@@ -8546,6 +8709,36 @@ export class CollabEngine implements HubBackendBridge {
       releaseWorkspaceLock();
       cleanupCreatedSession();
     });
+
+    const overrideResponseFields = (): Record<string, unknown> => {
+      if (!hasSessionOverride) return {};
+      const appliedSession = useProjectSessionMode ? this.getChannel(executionChannel.id)?.session : undefined;
+      return {
+        runtime_type: effectiveRuntimeType,
+        ...((effectiveOverrideModel ?? (useProjectSessionMode ? appliedSession?.model : undefined))
+          ? { model: effectiveOverrideModel ?? appliedSession?.model }
+          : {}),
+        ...((effectiveOverrideEffort ?? (useProjectSessionMode ? appliedSession?.reasoningEffort : undefined))
+          ? { reasoning_effort: effectiveOverrideEffort ?? appliedSession?.reasoningEffort }
+          : {}),
+        ...(effectiveApprovalPolicy ? { approval_policy: effectiveApprovalPolicy } : {}),
+        ...(useProjectSessionMode ? { session_config_updated: true } : {}),
+        ...(!useProjectSessionMode ? { session_config_updated: false, override_scope: "this_turn" } : {}),
+        ...(actualSessionMode === "reused_project_session" || overrideNotes.length > 0
+          ? {
+              note: [
+                ...overrideNotes,
+                ...(actualSessionMode === "reused_project_session"
+                  ? [formatMessage("collab.sendToBotReuseConfigNote", this.currentAgentLanguage())]
+                  : []),
+              ].join(" "),
+            }
+          : {}),
+      };
+    };
+    const overrideReceiptDetail = hasSessionOverride
+      ? [effectiveRuntimeType, effectiveOverrideModel, effectiveOverrideEffort].filter(Boolean).join(" / ")
+      : "";
 
     const finalizeProjectResult = async (result: BotTurnResult): Promise<{ durationMs: number; summaryText: string; fullText: string }> => {
       const durationMs = Math.max(0, Date.now() - startTime);
@@ -8569,6 +8762,10 @@ export class CollabEngine implements HubBackendBridge {
         try {
           let groupReceiptMessageId: string | undefined;
           if (!result.suppressed && summaryText.trim()) {
+            const overrideReceiptLine = overrideReceiptDetail
+              ? formatMessage("collab.sendToBotOverrideReceipt", this.currentAgentLanguage(), { detail: overrideReceiptDetail })
+              : "";
+            const receiptContent = overrideReceiptLine ? `${summaryText}\n\n> ${overrideReceiptLine}` : summaryText;
             const receiptMsg = this.insertMessage(
               {
                 channelId: channel.id,
@@ -8578,7 +8775,7 @@ export class CollabEngine implements HubBackendBridge {
                 senderBotId: target.id,
                 targetBotId: ctx.botId,
                 hopDepth: nextHop,
-                content: summaryText,
+                content: receiptContent,
                 thought: "",
                 toolCalls: [],
                 attachments: [],
@@ -8705,6 +8902,7 @@ export class CollabEngine implements HubBackendBridge {
               message_id: dispatchMsg?.id ?? null,
             }),
         will_notify: params.notifyOnComplete,
+        ...overrideResponseFields(),
       };
     }
 
@@ -8736,6 +8934,7 @@ export class CollabEngine implements HubBackendBridge {
       reply_text: useProjectSessionMode ? fullText : summaryText,
       ...(result.message.error?.code === "hooks.dispatchBlocked" ? { code: "hooks.dispatchBlocked", error: result.finalText } : {}),
       duration_ms: durationMs,
+      ...overrideResponseFields(),
     };
   }
 

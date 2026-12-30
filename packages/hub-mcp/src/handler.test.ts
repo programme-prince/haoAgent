@@ -172,6 +172,79 @@ it.each(["send_to_bot", "dispatch_subsession"] as const)("reports a dispatch hoo
   });
 });
 
+describe("send_to_bot runtime/model override parameters", () => {
+  it("maps runtime_type, model, reasoning_effort and approval_policy to camelCase bridge params", async () => {
+    const sendToBot = vi.fn<HubBackendBridge["sendToBot"]>(async () => ({ status: "dispatched" }));
+    const handler = new HubMcpHandler({ ...makeBridge(() => "zh-CN"), sendToBot });
+
+    const result = await handler.handleJsonRpc(callerCtx, {
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "send_to_bot",
+        arguments: {
+          target_bot_id: "bot_2",
+          message: "实现新特性",
+          runtime_type: " claude-sdk ",
+          model: " claude-sonnet-4-6 ",
+          reasoning_effort: "high",
+          approval_policy: "full-auto",
+        },
+      },
+    }) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+
+    expect(result.result.isError).toBeUndefined();
+    expect(sendToBot).toHaveBeenCalledTimes(1);
+    expect(sendToBot.mock.calls[0]?.[1]).toMatchObject({
+      targetBotId: "bot_2",
+      message: "实现新特性",
+      runtimeType: "claude-sdk",
+      model: "claude-sonnet-4-6",
+      reasoningEffort: "high",
+      approvalPolicy: "full-auto",
+    });
+  });
+
+  it("treats blank model as undefined and supports reasoning_effort aliases", async () => {
+    const sendToBot = vi.fn<HubBackendBridge["sendToBot"]>(async () => ({ status: "dispatched" }));
+    const handler = new HubMcpHandler({ ...makeBridge(() => "en-US"), sendToBot });
+
+    await handler.handleJsonRpc(callerCtx, {
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "send_to_bot",
+        arguments: { target_bot_id: "bot_2", message: "go", model: "   ", reasoning_effort: "extra_high" },
+      },
+    });
+
+    expect(sendToBot.mock.calls[0]?.[1]).toMatchObject({
+      model: undefined,
+      reasoningEffort: "xhigh",
+      runtimeType: undefined,
+      approvalPolicy: undefined,
+    });
+  });
+
+  it("rejects an unsupported runtime_type without calling bridge.sendToBot", async () => {
+    const sendToBot = vi.fn<HubBackendBridge["sendToBot"]>(async () => ({ status: "dispatched" }));
+    const handler = new HubMcpHandler({ ...makeBridge(() => "zh-CN"), sendToBot });
+
+    const result = await handler.handleJsonRpc(callerCtx, {
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "send_to_bot",
+        arguments: { target_bot_id: "bot_2", message: "go", runtime_type: "not-a-runtime" },
+      },
+    }) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+
+    expect(result.result.isError).toBe(true);
+    expect(JSON.parse(result.result.content[0]!.text).error).toContain("不支持的 runtime_type");
+    expect(sendToBot).not.toHaveBeenCalled();
+  });
+});
+
 describe("report_task_progress", () => {
   const call = (handler: HubMcpHandler, args: unknown) => handler.handleJsonRpc(callerCtx, {
     id: 1,

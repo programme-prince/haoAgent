@@ -170,7 +170,7 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
   },
   send_to_bot: {
     description:
-      "Send a message or delegate a task to another Bot. In a project-bound group chat, tasks route to that Bot's dedicated project primary session (control plane / execution plane separation), leaving only a dispatch capsule and concise summary in the group chat. For parallel dispatches pass wait_reply=false (with notify_on_complete=true) so results merge into an automatic callback wakeup. For rework or follow-ups pass session_mode='reuse', target_session_id, or the same item_id. For parallel writes create a worktree first and pass workspace_root; for read-only research/review pass expected_write=false. Note: if you were woken by send_to_bot, simply return your final reply—do not call send_to_bot back.",
+      "Send a message or delegate a task to another Bot. In a project-bound group chat, tasks route to that Bot's dedicated project primary session (control plane / execution plane separation), leaving only a dispatch capsule and concise summary in the group chat. For parallel dispatches pass wait_reply=false (with notify_on_complete=true) so results merge into an automatic callback wakeup. For rework or follow-ups pass session_mode='reuse', target_session_id, or the same item_id. Pass runtime_type/model/reasoning_effort to override the execution session's runtime and model directly (Bot global defaults stay unchanged). For parallel writes create a worktree first and pass workspace_root; for read-only research/review pass expected_write=false. Note: if you were woken by send_to_bot, simply return your final reply—do not call send_to_bot back.",
     properties: {
       target_bot_id: "Target Bot ID",
       message: "Clear task instructions or collaboration message",
@@ -193,6 +193,14 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
         "Optional: associated work item ID for dispatch tracking and session_mode='auto' reuse",
       workspace_root:
         "Optional: absolute working directory for the target Bot's run (e.g. an isolated worktree created via create_worktree)",
+      runtime_type:
+        "Optional: override the Agent runtime for the target Bot's execution session (omit to use the Bot's default; never mutates global Bot settings). Call list_available_models first to verify available runtimes and models",
+      model:
+        "Optional: override the model ID for the target Bot's execution session (omit to use the Bot's default; never mutates global Bot settings). Check available models with list_available_models first; on a reused session this persists to that session's model setting",
+      reasoning_effort:
+        "Optional: reasoning effort natively supported by the chosen model (from efforts returned by list_available_models, e.g. none / minimal / low / medium / high / xhigh / max / persistent; omit if unsupported)",
+      approval_policy:
+        "Optional: override approval policy for the target execution session (e.g. auto-safe for read-only review); omit to keep the session's policy",
     },
   },
   list_available_models: {

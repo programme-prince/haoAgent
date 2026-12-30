@@ -663,7 +663,13 @@
     "remoteExecDirOutOfBounds": "Command execution directory is outside the remote workspace",
     "terminalBotNotInSession": "Current Bot does not belong to the target session; terminal access denied",
     "itemVersionConflictWithId": "VERSION_CONFLICT: Work item {{id}} is at v{{current}} (received expected_version=v{{expected}}). Call get_item to re-read the latest state before updating.",
-    "itemVersionConflictClose": "VERSION_CONFLICT: Work item {{id}} is at v{{current}} (received expected_version=v{{expected}}). Re-read before closing."
+    "itemVersionConflictClose": "VERSION_CONFLICT: Work item {{id}} is at v{{current}} (received expected_version=v{{expected}}). Re-read before closing.",
+    "sendToBotModelNotFound": "Model \"{{model}}\" was not found in runtime \"{{runtime}}\"'s available model list. Call list_available_models(runtime_type=\"{{runtime}}\") to pick an available model before dispatching.",
+    "sendToBotModelWrongRuntime": "Model \"{{model}}\" belongs to runtime \"{{owner}}\", not target runtime \"{{runtime}}\". Set runtime_type to \"{{owner}}\" or pick a model from list_available_models for the target runtime.",
+    "sendToBotModelCatalogWarning": "Could not fetch runtime \"{{runtime}}\"'s model catalog to pre-validate model \"{{model}}\". Dispatching anyway and letting the runtime fall back if the model is unavailable.",
+    "sendToBotOverrideReceipt": "Executed with session-level override: runtime {{detail}} (Bot global defaults unchanged).",
+    "sendToBotReuseConfigNote": "Updated this reused session's persisted settings to apply the override; subsequent reuses of this session will keep them. The target Bot's global defaults are unchanged.",
+    "sendToBotRuntimeSwitchDefaultModelNote": "Runtime switched from \"{{from}}\" to \"{{to}}\" without an explicit model; that runtime's default model will be used (the previous runtime's model is not carried over)."
   },
   "runtime": {
     "auth": {
