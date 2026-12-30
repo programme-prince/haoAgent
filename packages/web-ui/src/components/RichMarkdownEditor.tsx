@@ -15,6 +15,7 @@ import {
   normalizeMarkdownForCompare,
   type MarkdownSourceMeta,
 } from "./markdown-serialization.js";
+import { resolveRichMdBlankClickAction } from "../rich-md-blank-click.js";
 
 export interface RichMarkdownEditorProps {
   value: string;
@@ -107,6 +108,9 @@ export default function RichMarkdownEditor({
 }: RichMarkdownEditorProps) {
   const { t } = useTranslation("editor");
   const hostRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const blankPointerRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const suppressBlankClickRef = useRef(false);
   const editorRef = useRef<Editor | null>(null);
   const isSyncingRef = useRef(false);
   const sourceMetaRef = useRef<MarkdownSourceMeta>(extractMarkdownSourceMeta(value));
@@ -841,10 +845,56 @@ export default function RichMarkdownEditor({
       )}
 
       <div
+        ref={scrollRef}
         className="rich-md-scroll"
+        onPointerDown={(e) => {
+          suppressBlankClickRef.current = false;
+          blankPointerRef.current = e.target === e.currentTarget
+            ? { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
+            : null;
+        }}
+        onPointerMove={(e) => {
+          const start = blankPointerRef.current;
+          if (start && start.pointerId === e.pointerId &&
+              (Math.abs(e.clientX - start.x) > 4 || Math.abs(e.clientY - start.y) > 4)) {
+            suppressBlankClickRef.current = true;
+          }
+        }}
+        onPointerUp={() => {
+          blankPointerRef.current = null;
+        }}
+        onPointerCancel={() => {
+          blankPointerRef.current = null;
+          suppressBlankClickRef.current = true;
+        }}
         onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            editorRef.current?.commands.focus("end");
+          if (e.target !== e.currentTarget || suppressBlankClickRef.current) {
+            suppressBlankClickRef.current = false;
+            return;
+          }
+          suppressBlankClickRef.current = false;
+          // Never jump when a text selection was made or the user clicked side gutters.
+          const selection = window.getSelection();
+          if (selection && !selection.isCollapsed) return;
+          const editor = editorRef.current;
+          const prose = editor?.view.dom as HTMLElement | undefined;
+          if (!editor || editor.isDestroyed || !prose || !scrollRef.current) return;
+          const rect = prose.getBoundingClientRect();
+          const action = resolveRichMdBlankClickAction({
+            clientX: e.clientX,
+            clientY: e.clientY,
+            proseLeft: rect.left,
+            proseRight: rect.right,
+            proseTop: rect.top,
+            proseBottom: rect.bottom,
+          });
+          if (action === "none") return;
+          const coords = { left: Math.min(rect.left + 2, rect.right), top: action === "start" ? rect.top + 1 : rect.bottom - 1 };
+          const pos = editor.view.posAtCoords(coords)?.pos;
+          if (pos !== undefined) {
+            editor.chain().focus().setTextSelection(pos).run();
+          } else {
+            editor.commands.focus(action);
           }
         }}
       >

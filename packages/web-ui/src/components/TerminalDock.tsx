@@ -2,6 +2,7 @@ import { ownsSession } from "../session-window.js";
 import { alertDialog } from "../app-dialog.js";
 import { localizeDaemonError } from "../i18n/daemon-compat.js";
 import { clipboardImageFile, fileLinks, httpLinks, parseDraggedFilePaths, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
+import { uploadSshDroppedFiles, SSH_DROP_MAX_FILES } from "../ssh-terminal-drop.js";
 import { useLinkRouting } from "./LinkRoutingContext.js";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -492,6 +493,13 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcut
   const [selected, setSelected] = useState(false);
   const [missing, setMissing] = useState(false);
   const [query, setQuery] = useState("");
+  const [sshDropStatus, setSshDropStatus] = useState<"idle" | "uploading" | "done" | "error">("idle");
+  const [sshDropHint, setSshDropHint] = useState("");
+  const [sshDropHover, setSshDropHover] = useState(false);
+  const sshDropTimerRef = useRef<number | null>(null);
+  const sshDropBusyRef = useRef(false);
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
   useEffect(() => {
     const node = container.current!;
     const api = window.__HAOAGENT_TERMINAL__!;
@@ -1030,12 +1038,58 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcut
     setMissing(!!text && !(back ? search?.findPrevious(text) : search?.findNext(text)));
     if (!text) instance.current?.term.clearSelection();
   }
-  return <div className="term-screen" hidden={!visible} style={box} data-active={focused} data-pid={tab.pid} data-status={tab.status} data-agent={tab.agent?.agent} data-activity-state={tab.activity.state} data-activity-source={tab.activity.source} data-unread={tab.activity.unread} data-control-owner={tab.controlOwner} data-recovery-kind={tab.recoveryKind}
-    onDragOver={e => { e.preventDefault(); e.stopPropagation(); }}
+  return <div className={`term-screen${sshDropHover ? " ssh-drop-hover" : ""}`} hidden={!visible} style={box} data-active={focused} data-pid={tab.pid} data-status={tab.status} data-agent={tab.agent?.agent} data-activity-state={tab.activity.state} data-activity-source={tab.activity.source} data-unread={tab.activity.unread} data-control-owner={tab.controlOwner} data-recovery-kind={tab.recoveryKind}
+    onDragOver={e => {
+      if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+        e.dataTransfer.dropEffect = tab.status === "running" && tab.controlOwner !== "agent" ? "copy" : "none";
+        if (tab.hostId && !tab.wslDistro) setSshDropHover(true);
+      }
+      e.preventDefault(); e.stopPropagation();
+    }}
+    onDragLeave={e => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setSshDropHover(false);
+    }}
     onDrop={e => {
       e.preventDefault(); e.stopPropagation();
+      setSshDropHover(false);
       if (tab.hostId && !tab.wslDistro) {
-        void alertDialog(t("dock.dialogs.sshDropBody"), { title: t("dock.dialogs.sshDropTitle") });
+        const cur = tabRef.current;
+        const canWrite = cur.status === "running" && cur.controlOwner !== "agent";
+        const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        if (!canWrite || files.length === 0 || sshDropBusyRef.current) return;
+        if (files.length > SSH_DROP_MAX_FILES) {
+          void alertDialog(t("dock.dialogs.sshDropTooMany", { count: SSH_DROP_MAX_FILES }), { title: t("dock.dialogs.sshDropFailedTitle") });
+          return;
+        }
+        sshDropBusyRef.current = true;
+        setSshDropStatus("uploading");
+        setSshDropHint(t("dock.dialogs.sshDropUploading", { count: files.length }));
+        if (sshDropTimerRef.current !== null) window.clearTimeout(sshDropTimerRef.current);
+        void uploadSshDroppedFiles(
+          files,
+          cur.cwd,
+          (dir, payload) => daemonApi.uploadRemoteHostFiles(cur.hostId!, dir, payload)
+        ).then(({ quotedText }) => {
+          if (sshDropTimerRef.current !== null) window.clearTimeout(sshDropTimerRef.current);
+          const latest = tabRef.current;
+          if (!latest.hostId || latest.status !== "running" || latest.controlOwner === "agent") {
+            setSshDropStatus("idle");
+            return;
+          }
+          instance.current?.term.focus();
+          // Paste path text only — never auto-execute Enter.
+          instance.current?.term.paste(quotedText);
+          setSshDropStatus("done");
+          setSshDropHint(t("dock.dialogs.sshDropDone"));
+          sshDropTimerRef.current = window.setTimeout(() => setSshDropStatus("idle"), 2500);
+        }).catch(error => {
+          setSshDropStatus("error");
+          const detail = localizeDaemonError(error instanceof Error ? error.message : String(error));
+          setSshDropHint(t("dock.dialogs.sshDropFailed", { error: detail }));
+          sshDropTimerRef.current = window.setTimeout(() => setSshDropStatus("idle"), 6000);
+        }).finally(() => {
+          sshDropBusyRef.current = false;
+        });
         return;
       }
       if (tab.status !== "running" || tab.controlOwner === "agent") return;
@@ -1069,6 +1123,9 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, shortcut
       </button>
       <button className="icon-btn" title={t("dock.closePane")} onClick={() => state.closePane(tab.id)}><IconClose size={12} /></button>
     </div>}
+    {sshDropStatus !== "idle" && (
+      <div className={`term-ssh-drop-status ${sshDropStatus}`} role="status" aria-live="polite">{sshDropHint}</div>
+    )}
     {visible && tab.agent && <div className="term-agent-head" role="region" aria-label={t("dock.agentHead.ariaLabel")}>
       <span className="term-agent-badge">{tab.agent.displayName}</span>
       <span

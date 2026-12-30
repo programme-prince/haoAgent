@@ -297,9 +297,12 @@ export function parseSseDataEvents(buffer: string): { events: string[]; rest: st
   return { events, rest };
 }
 
+export function requiresSshControl(path: string): boolean {
+  return /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|file-upload|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|offers(?:\?|$|\/[^/]+\/decide$)|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|offers(?:\?|$|\/[^/]+\/decide$)|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path)
-    ? await sshControlAccess() : null;
+  const control = requiresSshControl(path) ? await sshControlAccess() : null;
   const resolvedLocale = resolveLocale(readLanguagePref());
   const pathname = path.split("?")[0]!;
   const detachedSshRequest = typeof window !== "undefined" && window.__HAOAGENT_WINDOW__?.channelId &&
@@ -364,6 +367,11 @@ export interface RuntimeLoginResult {
 
 export const api = {
   listRemoteHosts: () => request<{ hosts: RemoteHostSummary[] }>("/api/v1/remote-hosts"),
+  uploadRemoteHostFiles: (hostId: string, dir: string | undefined, files: Array<{ name: string; dataBase64: string }>) =>
+    request<{ dir: string; paths: string[] }>(`/api/v1/remote-hosts/${encodeURIComponent(hostId)}/upload`, {
+      method: "POST",
+      body: JSON.stringify({ ...(dir ? { dir } : {}), files }),
+    }),
   listWslDistros: (refresh = false) =>
     request<{ supported: boolean; distros: import("@haoagent/shared").WslDistroInfo[] }>(
       `/api/v1/remote-hosts/wsl-distros${refresh ? "?refresh=1" : ""}`
@@ -1212,6 +1220,7 @@ export const api = {
       name: string;
       hostId?: string;
       readonly: boolean;
+      readonlyReason?: string;
       isImage?: boolean;
       isHtml?: boolean;
       previewUrl?: string;
@@ -1226,10 +1235,15 @@ export const api = {
     }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}${workspacePreview === "group" ? "&scope=group" : workspacePreview ? "&scope=workspace" : ""}`
     ),
-  writeChannelFile: (channelId: string, relPath: string, content: string, workspaceOriginal?: string) =>
+  writeChannelFile: (
+    channelId: string,
+    relPath: string,
+    content: string,
+    opts: { scope: "workspace" | "channel"; originalContent?: string }
+  ) =>
     request<{ ok: boolean; path: string }>(
-      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}${workspaceOriginal !== undefined ? "&scope=workspace" : ""}`,
-      { method: "PUT", body: JSON.stringify({ content, originalContent: workspaceOriginal }) }
+      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}${opts.scope === "workspace" ? "&scope=workspace" : ""}`,
+      { method: "PUT", body: JSON.stringify({ content, originalContent: opts.originalContent }) }
     ),
   uploadChannelFiles: (
     channelId: string,

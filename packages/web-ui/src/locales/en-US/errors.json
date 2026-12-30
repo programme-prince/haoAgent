@@ -363,7 +363,10 @@
     "notificationNotFound": "Notification not found",
     "routeNotFound": "Not found: {{method}} {{path}}",
     "botConfigUnsupportedFields": "The following fields are system-managed or unrecognized: {{fields}}",
-    "botConfigInvalidValues": "Invalid configuration values: {{fields}}"
+    "botConfigInvalidValues": "Invalid configuration values: {{fields}}",
+    "uploadDirOutsideWorkspace": "Target directory is outside the session workspace",
+    "uploadDirMissing": "Target directory does not exist",
+    "uploadDirNotDirectory": "Target is not a directory"
   },
   "core": {
     "accountDirOutOfBounds": "Account directory is outside managed scope: {{path}}",
