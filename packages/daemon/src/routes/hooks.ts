@@ -1,6 +1,6 @@
 import { CodedError, HOOK_EVENTS, HookScopeSchema, UserHookRuleSchema } from "@haoagent/shared";
 import path from "node:path";
-import { isRegisteredHookWorkspace } from "../core/user-hooks.js";
+import { isRegisteredHookWorkspace, normalizeWorkspaceKey } from "../core/user-hooks.js";
 import type { AlmaRouteContext, AlmaRouteHandler } from "./types.js";
 
 function registeredWorkspace(ctx: AlmaRouteContext, value: unknown): string | undefined {
@@ -8,6 +8,11 @@ function registeredWorkspace(ctx: AlmaRouteContext, value: unknown): string | un
   if (typeof value !== "string" || !isRegisteredHookWorkspace(ctx.db, value.trim())) {
     throw new CodedError("hooks.workspaceNotRegistered", undefined, 400);
   }
+  return path.resolve(value.trim());
+}
+
+function optionalWorkspaceRoot(value: string | undefined): string | undefined {
+  if (value === undefined || !value.trim() || !path.isAbsolute(value.trim())) return undefined;
   return path.resolve(value.trim());
 }
 
@@ -38,7 +43,7 @@ export const handleHooksRoute: AlmaRouteHandler = async (ctx, req, res, url, pat
   };
 
   if (pathname === "/api/v1/hooks" && req.method === "GET") {
-    const workspaceRoot = registeredWorkspace(ctx, url.searchParams.get("workspaceRoot") ?? undefined);
+    const workspaceRoot = optionalWorkspaceRoot(url.searchParams.get("workspaceRoot") ?? undefined);
     send(200, {
       events: HOOK_EVENTS,
       rules: runner.listRulesWithSource(workspaceRoot),
@@ -73,12 +78,24 @@ export const handleHooksRoute: AlmaRouteHandler = async (ctx, req, res, url, pat
   }
   if (pathname === "/api/v1/hooks/trust-workspace" && req.method === "POST") {
     const body = await read();
-    const workspaceRoot = registeredWorkspace(ctx, body.workspaceRoot);
-    if (!workspaceRoot) throw new CodedError("hooks.workspaceNotRegistered", undefined, 400);
+    if (typeof body.workspaceRoot !== "string" || !body.workspaceRoot.trim()) {
+      throw new CodedError("hooks.workspaceNotRegistered", undefined, 400);
+    }
     if (body.trusted !== undefined && typeof body.trusted !== "boolean") throw new CodedError("hooks.invalidRule", undefined, 400);
     const trusted = body.trusted !== false;
-    if (trusted) runner.trustWorkspace(workspaceRoot);
-    else runner.untrustWorkspace(workspaceRoot);
+    if (trusted) {
+      const workspaceRoot = registeredWorkspace(ctx, body.workspaceRoot);
+      if (!workspaceRoot) throw new CodedError("hooks.workspaceNotRegistered", undefined, 400);
+      runner.trustWorkspace(workspaceRoot);
+    } else {
+      const raw = body.workspaceRoot.trim();
+      const key = normalizeWorkspaceKey(raw);
+      const matched = runner.listTrustedWorkspaces().find((entry) => normalizeWorkspaceKey(entry) === key);
+      if (!matched && !isRegisteredHookWorkspace(ctx.db, raw)) {
+        throw new CodedError("hooks.workspaceNotTrusted", undefined, 400);
+      }
+      runner.untrustWorkspace(matched ?? raw);
+    }
     ctx.settingsStore.updateSettings({ hooks: { trustedWorkspaces: runner.listTrustedWorkspaces() } });
     send(200, { ok: true, trusted });
     return true;

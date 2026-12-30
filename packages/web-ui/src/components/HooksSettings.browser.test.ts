@@ -84,6 +84,7 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
     const toasts = [];
     let refreshes = 0;
     let trusted = false;
+    let trustedList = ["/tmp/legacy-unregistered"];
     const inlineSecretToken = "INLINE_PAYLOAD_MARKER_FOR_COLLAPSE_CHECK";
     const longScript = "const fs=require('fs');/* " + inlineSecretToken + " " + "x".repeat(260) + " */process.exit(0);";
     const hook = {
@@ -153,7 +154,7 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
         events: ["dispatch.before", "turn.completed", "subsession.completed", "worktree.created", "approval.requested", "board.card_moved"],
         rules: [...hooksState.map((h) => ({ ...h, source: "global" })), ...(trusted ? [wsRule] : [])],
         hooks: [...hooksState, ...(trusted ? [wsRule] : [])],
-        trustedWorkspaces: trusted ? ["/tmp/project"] : [],
+        trustedWorkspaces: [...trustedList],
         workspaceTrusted: trusted,
       };
     };
@@ -201,10 +202,11 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
       return { hook };
     };
     api.reloadHooks = async () => ({ count: 1 });
-    api.trustHookWorkspace = async (_ws, next) => {
-      trusted = next;
-      actionCalls.push(["trust", next]);
-      return { ok: true, trusted };
+    api.trustHookWorkspace = async (ws, next) => {
+      actionCalls.push(["trust", ws, next]);
+      if (ws === "/tmp/project") trusted = next;
+      trustedList = next ? [...new Set([...trustedList, ws])] : trustedList.filter((item) => item !== ws);
+      return { ok: true, trusted: next };
     };
 
     function waitFor(check) {
@@ -317,16 +319,27 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
       await waitFor(() => logDetailBtn.getAttribute("aria-expanded") === "true");
       const logTextExpandedCmd = document.querySelectorAll(".hooks-accordion-head")[1].parentElement.innerText;
 
+      // Trusted workspaces list initially shows the unregistered legacy workspace
+      const trustedSection = document.querySelector('[data-testid="hooks-trusted-section"]');
+      const initialTrustedText = trustedSection.innerText;
+      const initialTrustedCount = trustedSection.querySelectorAll(".hooks-trusted-item").length;
+      const legacyUntrustBtn = trustedSection.querySelector('.hooks-trusted-item[data-workspace-root="/tmp/legacy-unregistered"] button');
+      legacyUntrustBtn.click();
+      await waitFor(() => document.querySelectorAll('[data-testid="hooks-trusted-section"] .hooks-trusted-item').length === 0);
+      const trustedEmptyAfterLegacy = trustedSection.innerText;
+
       // Trust workspace and verify read-only workspace card renders with POSIX path summary & 1.5s timeout
       buttonByText("Trust workspace").click();
       await waitFor(() => document.querySelectorAll('.hooks-item[data-scope="workspace"]').length === 1);
       const wsScopeFilterVisible = Boolean(document.querySelector(".hooks-filter-bar"));
       const wsCardSummary = document.querySelector('.hooks-item[data-scope="workspace"] .hooks-command-summary').innerText;
+      const trustedItemForProject = Boolean(trustedSection.querySelector('.hooks-trusted-item[data-workspace-root="/tmp/project"]'));
+      const dropdownBarHasManageHint = document.querySelector(".hooks-workspace-bar").innerText.includes("Manage trust in the list above");
 
-      // Filter to Workspace, then Untrust -> must reset filter so global card stays visible
+      // Filter to Workspace, then Untrust from the trusted list -> must reset filter so global card stays visible
       buttonByText("Workspace", document.querySelector(".hooks-filter-bar")).click();
       await waitFor(() => document.querySelectorAll('.hooks-item[data-scope="global"]').length === 0);
-      buttonByText("Untrust").click();
+      trustedSection.querySelector('.hooks-trusted-item[data-workspace-root="/tmp/project"] button').click();
       await waitFor(() => !document.querySelector(".hooks-filter-bar"));
       const globalCardsAfterUntrust = document.querySelectorAll('.hooks-item[data-scope="global"]').length;
 
@@ -338,6 +351,7 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
       await i18n.changeLanguage("zh-CN");
       await waitFor(() => document.body.innerText.includes("派活前（拦截）"));
       const zhText = document.body.innerText;
+      const zhTrustedSectionText = trustedSection.innerText;
 
       document.querySelector("pre").textContent = JSON.stringify({
         beforeOfferText,
@@ -365,6 +379,12 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
         wsScopeFilterVisible,
         wsCardSummary,
         globalCardsAfterUntrust,
+        initialTrustedText,
+        initialTrustedCount,
+        trustedEmptyAfterLegacy,
+        trustedItemForProject,
+        dropdownBarHasManageHint,
+        zhTrustedSectionText,
         zhText,
         offerCalls,
         actionCalls,
@@ -418,8 +438,14 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
   expect(result.wsScopeFilterVisible).toBe(true);
   // POSIX absolute shell path is recognized accurately
   expect(result.wsCardSummary).toBe("Bash · bootstrap.sh");
-  // Untrusting while filtered to Workspace resets filter so global hook stays visible
+  // Untrusting from the trusted list while filtered to Workspace resets filter so global hook stays visible
   expect(result.globalCardsAfterUntrust).toBe(1);
+  expect(result.initialTrustedCount).toBe(1);
+  expect(result.initialTrustedText).toContain("Trusted workspaces");
+  expect(result.initialTrustedText).toContain("/tmp/legacy-unregistered");
+  expect(result.trustedEmptyAfterLegacy).toContain("No trusted workspaces.");
+  expect(result.trustedItemForProject).toBe(true);
+  expect(result.dropdownBarHasManageHint).toBe(true);
   // Chinese localization check
   expect(result.zhText).toContain("派活前（拦截）");
   expect(result.zhText).toContain("生效中的 Hooks");
@@ -427,15 +453,19 @@ it("renders redesigned hooks cards with collapsed commands, merged global action
   expect(result.zhText).toContain("审计记录");
   expect(result.zhText).toContain("执行日志");
   expect(result.zhText).toContain("Node.js 内联脚本");
+  expect(result.zhTrustedSectionText).toContain("已信任的工作区");
+  expect(result.zhTrustedSectionText).toContain("取消信任");
+  expect(result.zhTrustedSectionText).toContain("/tmp/project");
   expect(result.refreshes).toBeGreaterThanOrEqual(2);
   expect(result.offerCalls).toEqual([["offer-h1", "accept"], ["offer-h2", "reject"]]);
   expect(result.actionCalls).toEqual([
     ["delete", "h2", 3],
     ["toggle", "h1", false],
     ["create", "turn.completed", "node", ["notify.js", "--quiet"]],
-    ["trust", true],
-    ["trust", false],
-    ["trust", true],
+    ["trust", "/tmp/legacy-unregistered", false],
+    ["trust", "/tmp/project", true],
+    ["trust", "/tmp/project", false],
+    ["trust", "/tmp/project", true],
   ]);
 }, 40_000);
 
@@ -503,7 +533,7 @@ it("keeps narrow-screen hook card metadata compact without vertical gap or overf
         timeoutMs: 10000, enabled: true, scope: "global", createdBy: "haohao",
         createdAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-29T00:00:00.000Z", revision: 1, riskLevel: "medium",
       }],
-      trustedWorkspaces: [], workspaceTrusted: false,
+      trustedWorkspaces: ["/tmp/a-very-long-unregistered-workspace-path-that-should-wrap-cleanly-without-overflowing-the-card-layout/project"], workspaceTrusted: false,
     });
     api.getHooksLog = async () => ({ entries: [] });
     api.getHooksAudit = async () => ({ entries: [] });

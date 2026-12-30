@@ -42,6 +42,11 @@ function getBaseName(raw: string): string {
   return parts[parts.length - 1] ?? trimmed;
 }
 
+function normalizeWorkspacePathKey(raw: string): string {
+  const normalized = raw.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  return normalized.toLowerCase();
+}
+
 function normalizeRuntimeName(command: string): { key: string; base: string; label: string } | null {
   const base = getBaseName(command).toLowerCase().replace(/\.(exe|cmd|bat)$/, "");
   if (base === "node" || base === "nodejs") return { key: "node", base, label: "Node.js" };
@@ -255,6 +260,7 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
   const [restoreEntry, setRestoreEntry] = useState<HookAuditEntry>();
   const [pendingOffers, setPendingOffers] = useState<OfferRecord[]>([]);
   const [saving, setSaving] = useState(false);
+  const [trustSaving, setTrustSaving] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
@@ -440,16 +446,21 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
     }
   };
 
-  const handleToggleTrust = async () => {
-    if (!selectedWs) return;
+  const setWorkspaceTrust = async (workspaceRoot: string, trusted: boolean) => {
+    if (!workspaceRoot || trustSaving) return;
+    setTrustSaving(true);
     try {
-      await api.trustHookWorkspace(selectedWs, !workspaceTrusted);
+      await api.trustHookWorkspace(workspaceRoot, trusted);
       await loadHooks(selectedWs);
-      props.onToast(!workspaceTrusted ? t("hooks.toasts.trusted") : t("hooks.toasts.untrusted"));
+      props.onToast(trusted ? t("hooks.toasts.trusted") : t("hooks.toasts.untrusted"));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : t("hooks.toasts.saveFailed"));
+    } finally {
+      setTrustSaving(false);
     }
   };
+
+  const trustedKeys = new Set(trustedWorkspaces.map(normalizeWorkspacePathKey));
 
   return (
     <div className="settings-section hooks-settings">
@@ -819,6 +830,34 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
         </div>
 
         <div className="hooks-card-body">
+          <div className="hooks-trusted-section" data-testid="hooks-trusted-section">
+            <div className="hooks-trusted-head">
+              <span className="hooks-trusted-title">{t("hooks.trustedListTitle")}</span>
+              <span className="hooks-count-badge">{trustedWorkspaces.length}</span>
+            </div>
+            {trustedWorkspaces.length === 0 ? (
+              <p className="hooks-hint-text">{t("hooks.trustedListEmpty")}</p>
+            ) : (
+              <ul className="hooks-trusted-list">
+                {trustedWorkspaces.map((ws) => (
+                  <li key={ws} className="hooks-trusted-item" data-workspace-root={ws}>
+                    <code className="hooks-trusted-path" title={ws}>{ws}</code>
+                    <button
+                      type="button"
+                      className="btn sm hooks-trusted-untrust-btn"
+                      disabled={trustSaving}
+                      aria-label={`${t("hooks.untrust")}: ${ws}`}
+                      onClick={() => void setWorkspaceTrust(ws, false)}
+                    >
+                      {t("hooks.untrust")}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="hooks-footnote">{t("hooks.trustedPersistenceHint")}</p>
+          </div>
+
           {workspaces.length === 0 ? (
             <div className="hooks-state-text">{t("hooks.noWorkspaces")}</div>
           ) : (
@@ -828,17 +867,28 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                   <InspectorCompactSelect
                     ariaLabel={t("hooks.workspaceTitle")}
                     value={selectedWs}
-                    options={workspaces.map((ws) => ({ value: ws, label: ws }))}
+                    options={workspaces.map((ws) => ({
+                      value: ws,
+                      label: ws,
+                      badge: trustedKeys.has(normalizeWorkspacePathKey(ws))
+                        ? t("hooks.trustedStatus")
+                        : t("hooks.untrustedStatus"),
+                    }))}
                     onChange={(val) => setSelectedWs(val)}
                   />
                 </div>
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => void handleToggleTrust()}
-                >
-                  {workspaceTrusted ? t("hooks.untrust") : t("hooks.trust")}
-                </button>
+                {!workspaceTrusted ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={trustSaving}
+                    onClick={() => void setWorkspaceTrust(selectedWs, true)}
+                  >
+                    {t("hooks.trust")}
+                  </button>
+                ) : (
+                  <span className="hooks-readonly-tag">{t("hooks.manageInTrustedList")}</span>
+                )}
               </div>
               {!workspaceTrusted ? (
                 <div className="hooks-hint-text">{t("hooks.untrustedHint")}</div>
@@ -916,11 +966,6 @@ export function HooksSettings(props: { onToast: (msg: string) => void }) {
                 </div>
               )}
             </>
-          )}
-          {trustedWorkspaces.length > 0 && (
-            <div className="hooks-footnote">
-              {t("hooks.trustedCount", { count: trustedWorkspaces.length })}
-            </div>
           )}
         </div>
       </div>
