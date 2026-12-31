@@ -178,7 +178,25 @@ function defaultGhSpawn(
   return spawn(command, args, options);
 }
 
-function parseScopes(raw: unknown): string[] {
+const WHITESPACE_RE = /\s/;
+
+function trimScopeEdges(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end) {
+    const c = value[start]!;
+    if (c !== "'" && c !== '"' && !WHITESPACE_RE.test(c)) break;
+    start += 1;
+  }
+  while (end > start) {
+    const c = value[end - 1]!;
+    if (c !== "'" && c !== '"' && !WHITESPACE_RE.test(c)) break;
+    end -= 1;
+  }
+  return value.slice(start, end);
+}
+
+export function parseScopes(raw: unknown): string[] {
   const items: string[] = Array.isArray(raw)
     ? raw.map((v) => String(v))
     : typeof raw === "string"
@@ -187,7 +205,9 @@ function parseScopes(raw: unknown): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of items) {
-    const cleaned = item.replace(/^['"\s]+|['"\s]+$/g, "").trim();
+    // Linear-time edge trim: `/^['"\s]+|['"\s]+$/g` suffers polynomial
+    // backtracking on long quote/whitespace runs.
+    const cleaned = trimScopeEdges(item).trim();
     if (!cleaned || cleaned.toLowerCase() === "none") continue;
     if (!seen.has(cleaned)) {
       seen.add(cleaned);

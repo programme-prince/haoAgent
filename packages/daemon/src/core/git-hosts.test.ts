@@ -14,6 +14,7 @@ import {
   getNoOpBrowserCommand,
   parseGhAuthStatusJson,
   parseGhAuthStatusText,
+  parseScopes,
   redactGitHubTokens,
   type GhExecFn,
   type GhExecOutput,
@@ -627,5 +628,21 @@ describe("/api/v1/git-hosts routes", () => {
     expect(sseText).toContain('"type":"code"');
     expect(sseText).toContain('"code":"WXYZ-1234"');
     expect(sseText).toContain('"type":"done"');
+  });
+});
+
+describe("parseScopes", () => {
+  it("splits comma lists, trims quote/whitespace edges, dedups, and drops none", () => {
+    expect(parseScopes('repo, "workflow",  admin:org  ')).toEqual(["repo", "workflow", "admin:org"]);
+    expect(parseScopes(["'repo'", "repo", "  read:org "])).toEqual(["repo", "read:org"]);
+    expect(parseScopes("none")).toEqual([]);
+    expect(parseScopes("  'repo'  ")).toEqual(["repo"]);
+  });
+
+  it("trims long interior quote/whitespace runs in linear time (polynomial-redos regression)", () => {
+    const scope = `x${" ".repeat(100_000)}x`;
+    const t0 = Date.now();
+    parseScopes(scope);
+    expect(Date.now() - t0).toBeLessThan(2000);
   });
 });

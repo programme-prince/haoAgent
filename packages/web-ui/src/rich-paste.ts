@@ -216,8 +216,15 @@ function extractCodeFenceLang(el: Element): string {
   return "";
 }
 
-function formatCodeFence(rawCode: string, lang: string): string {
-  const normalized = rawCode.replace(/\r\n/g, "\n").replace(/^\n+|\n+$/g, "");
+export function formatCodeFence(rawCode: string, lang: string): string {
+  const collapsed = rawCode.replace(/\r\n/g, "\n");
+  // Linear-time newline trim: `/^\n+|\n+$/g` suffers polynomial backtracking on
+  // long `\n` runs (same CodeQL js/polynomial-redos family).
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && collapsed.charCodeAt(start) === 10) start += 1;
+  while (end > start && collapsed.charCodeAt(end - 1) === 10) end -= 1;
+  const normalized = collapsed.slice(start, end);
   let fence = "```";
   while (normalized.includes(fence)) {
     fence += "`";

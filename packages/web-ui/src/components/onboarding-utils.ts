@@ -251,12 +251,17 @@ export function toOnboardingBotSlug(name: string, existingIds: Iterable<string> 
   const taken = new Set<string>();
   for (const id of existingIds) taken.add(id.toLowerCase());
 
-  const ascii = name
+  const collapsed = name
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^[-_]+|[-_]+$/g, "")
-    .slice(0, 28);
+    .replace(/[^a-z0-9_-]+/g, "-");
+  // Linear-time edge trim: `/^[-_]+|[-_]+$/g` suffers polynomial backtracking on
+  // long runs of `-`/`_` (same CodeQL js/polynomial-redos family as pi-mcp).
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && (collapsed[start] === "-" || collapsed[start] === "_")) start++;
+  while (end > start && (collapsed[end - 1] === "-" || collapsed[end - 1] === "_")) end--;
+  const ascii = collapsed.slice(start, end).slice(0, 28);
 
   const base = /^[a-z0-9][a-z0-9_-]{1,}$/.test(ascii) ? ascii : "assistant";
   if (!taken.has(base)) return base;

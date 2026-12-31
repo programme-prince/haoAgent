@@ -16,13 +16,19 @@ import {
   reconcileBotReasoningEffortOnModelChange,
 } from "./bot-reasoning-effort.js";
 
-function toSlug(raw: string): string {
-  return raw
+export function toSlug(raw: string): string {
+  const collapsed = raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^[-_]+|[-_]+$/g, "")
-    .slice(0, 32);
+    .replace(/[^a-z0-9_-]+/g, "-");
+  // Linear-time edge trim: `/^[-_]+|[-_]+$/g` suffers polynomial backtracking
+  // on long `-`/`_` runs (same CodeQL js/polynomial-redos family as
+  // toOnboardingBotSlug / keySlug).
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && (collapsed[start] === "-" || collapsed[start] === "_")) start += 1;
+  while (end > start && (collapsed[end - 1] === "-" || collapsed[end - 1] === "_")) end -= 1;
+  return collapsed.slice(start, end).slice(0, 32);
 }
 
 export function CreateBotModal(props: {

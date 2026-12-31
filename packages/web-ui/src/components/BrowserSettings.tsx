@@ -29,13 +29,18 @@ function getDesktopBrowserBridge(): DesktopBrowserBridge | null {
   return bridge?.supported ? bridge : null;
 }
 
-function slugPartition(name: string): string {
-  const clean = name
+export function slugPartition(name: string): string {
+  const collapsed = name
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 18);
+    .replace(/[^a-z0-9_-]+/g, "-");
+  // Linear-time dash trim: `/^-+|-+$/g` suffers polynomial backtracking on
+  // long `-` runs (same CodeQL js/polynomial-redos family as slugifyHost).
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && collapsed.charCodeAt(start) === 45) start += 1;
+  while (end > start && collapsed.charCodeAt(end - 1) === 45) end -= 1;
+  const clean = collapsed.slice(start, end).slice(0, 18);
   const rand = Math.random().toString(16).slice(2, 8);
   return `persist:haoagent-browser-custom-${clean || "p"}-${rand}`;
 }

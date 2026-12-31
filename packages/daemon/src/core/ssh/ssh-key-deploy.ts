@@ -50,7 +50,15 @@ export async function publicKeyFromIdentityFile(
 }
 
 function keySlug(hint: string): string {
-  const slug = hint.normalize("NFKD").replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._-]+|[._-]+$/g, "").slice(0, 48);
+  const collapsed = hint.normalize("NFKD").replace(/[^A-Za-z0-9._-]+/g, "_");
+  // Linear-time edge trim: `/^[._-]+|[._-]+$/g` suffers polynomial backtracking
+  // on long runs of `.`/`-`/`_` (same CodeQL js/polynomial-redos family as
+  // slugifyHost / sanitizeRemoteAttachmentSegment).
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && (collapsed[start] === "." || collapsed[start] === "-" || collapsed[start] === "_")) start++;
+  while (end > start && (collapsed[end - 1] === "." || collapsed[end - 1] === "-" || collapsed[end - 1] === "_")) end--;
+  const slug = collapsed.slice(start, end).slice(0, 48);
   return slug || "host";
 }
 

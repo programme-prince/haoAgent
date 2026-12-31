@@ -2,6 +2,16 @@ import { CodedError } from "@haoagent/shared";
 import fs from "node:fs";
 import path from "node:path";
 
+// Linear-time slash trim: `/^\/+|\/+$/g` suffers polynomial backtracking on
+// long interior `/` runs.
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "/") start += 1;
+  while (end > start && value[end - 1] === "/") end -= 1;
+  return value.slice(start, end);
+}
+
 function getTarget(root: string, relative: unknown, managedNames: readonly string[]): string {
   if (typeof relative !== "string") throw new CodedError("core.filePathMissing", undefined, 400);
   const parts = relative.split("/");
@@ -191,8 +201,8 @@ function moveSingleLocalEntry(
   }
   validateRelativeDir(root, destDirRel, managedNames);
 
-  const normalizedSrc = relative.replace(/^\/+|\/+$/g, "");
-  const normalizedDestDir = destDirRel.replace(/^\/+|\/+$/g, "");
+  const normalizedSrc = trimSlashes(relative);
+  const normalizedDestDir = trimSlashes(destDirRel);
   if (
     normalizedDestDir === normalizedSrc ||
     normalizedDestDir.startsWith(normalizedSrc + "/")
