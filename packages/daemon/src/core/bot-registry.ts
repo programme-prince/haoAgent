@@ -195,7 +195,7 @@ const MAX_PERSONA_CACHE = 256;
 
 export class BotRegistry {
   private readonly busyBots = new Set<string>();
-  private readonly personaCache = new Map<string, { mtimeMs: number; size: number; content: string }>();
+  private readonly personaCache = new Map<string, { mtimeMs: number; size: number; ino: number; content: string }>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -587,8 +587,15 @@ export class BotRegistry {
   }
 
   deleteBot(botId: string): boolean {
+    const row = this.db.prepare("SELECT persona_path FROM bots WHERE id = ?").get(botId) as
+      | { persona_path: string }
+      | undefined;
     const res = this.db.prepare("DELETE FROM bots WHERE id = ?").run(botId) as { changes?: number };
-    return Boolean(res.changes && res.changes > 0);
+    const deleted = Boolean(res.changes && res.changes > 0);
+    if (deleted && row?.persona_path) {
+      this.personaCache.delete(row.persona_path);
+    }
+    return deleted;
   }
 
   /**
@@ -833,7 +840,7 @@ export class BotRegistry {
       return "";
     }
     const cached = this.personaCache.get(personaPath);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ino === stat.ino) {
       this.personaCache.delete(personaPath);
       this.personaCache.set(personaPath, cached);
       return cached.content;
@@ -846,7 +853,7 @@ export class BotRegistry {
       return "";
     }
     this.personaCache.delete(personaPath);
-    this.personaCache.set(personaPath, { mtimeMs: stat.mtimeMs, size: stat.size, content });
+    this.personaCache.set(personaPath, { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, content });
     while (this.personaCache.size > MAX_PERSONA_CACHE) {
       const oldest = this.personaCache.keys().next().value;
       if (oldest === undefined) break;

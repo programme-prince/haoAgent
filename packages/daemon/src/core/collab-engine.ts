@@ -2117,6 +2117,7 @@ export class CollabEngine implements HubBackendBridge {
     const rows = descending.reverse();
     const lines: string[] = [];
     let hasExportedStreaming = false;
+    let hasExportedAfterNonFinal = false;
     let lastContiguousFinalId = "";
     let seenNonFinal = false;
 
@@ -2128,6 +2129,7 @@ export class CollabEngine implements HubBackendBridge {
       }
       if (isExportable(row)) {
         if (row.status === "streaming") hasExportedStreaming = true;
+        if (seenNonFinal) hasExportedAfterNonFinal = true;
         lines.push(serializeRow(row));
       }
     }
@@ -2137,7 +2139,7 @@ export class CollabEngine implements HubBackendBridge {
       lines.length > 0 ? lines.join("\n") + "\n" : ""
     );
 
-    if (hasExportedStreaming) {
+    if (hasExportedStreaming || hasExportedAfterNonFinal) {
       this.groupChatLogCursors.delete(channelId);
       return;
     }
@@ -6517,7 +6519,7 @@ export class CollabEngine implements HubBackendBridge {
         reason: NO_REPLY_TOKEN,
       });
       if (params.channel.type === "group") {
-        this.syncGroupChatLog(params.channel.id);
+        this.syncGroupChatLog(params.channel.id, { fullRewrite: true });
       }
       return {
         message: { ...botMessage, content: NO_REPLY_TOKEN, status: "done" },

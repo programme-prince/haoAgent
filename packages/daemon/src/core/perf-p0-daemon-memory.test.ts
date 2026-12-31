@@ -208,6 +208,19 @@ describe("P0-3 / P0-4 daemon memory and SQLite optimizations", () => {
       expect(freshRegistry.getBot("bot_a")?.persona).toBe("External persona edit");
       const afterExternalRead = readSpy.mock.calls.filter(([p]) => String(p) === bot.personaPath).length;
       expect(afterExternalRead).toBe(3);
+
+      // Atomic replacement with identical mtime and size still refreshes via inode check.
+      const fixedTime = fs.statSync(bot.personaPath).mtime;
+      const tmpPersona = `${bot.personaPath}.swap`;
+      fs.writeFileSync(tmpPersona, "Atomic!! persona edit\n", "utf-8");
+      fs.utimesSync(tmpPersona, fixedTime, fixedTime);
+      fs.renameSync(tmpPersona, bot.personaPath);
+      expect(freshRegistry.getBot("bot_a")?.persona).toBe("Atomic!! persona edit");
+
+      // Deleting the bot clears its cached persona entry.
+      expect(freshRegistry.deleteBot("bot_a")).toBe(true);
+      const internal = freshRegistry as unknown as { personaCache: Map<string, unknown> };
+      expect(internal.personaCache.has(bot.personaPath)).toBe(false);
     } finally {
       db.close();
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -361,6 +374,34 @@ describe("P0-3 / P0-4 daemon memory and SQLite optimizations", () => {
         ["msg_001", "hello"],
         ["msg_002", "edited first"],
         ["msg_003", "done second"],
+      ]);
+
+      // Full rewrite with a queued gap before a final message must not duplicate or reorder msg_005.
+      insertTestMessage(db, {
+        id: "msg_004",
+        channelId: channel.id,
+        senderType: "bot",
+        senderBotId: "bot_g",
+        content: "",
+        status: "queued",
+      });
+      insertTestMessage(db, {
+        id: "msg_005",
+        channelId: channel.id,
+        senderType: "bot",
+        senderBotId: "bot_g",
+        content: "after gap",
+        status: "done",
+      });
+      engine.syncGroupChatLog(channel.id, { fullRewrite: true });
+      db.prepare("UPDATE messages SET content = 'gap filled', status = 'done' WHERE id = 'msg_004'").run();
+      engine.syncGroupChatLog(channel.id);
+      expect(readLines().map((l) => [l.id, l.content])).toEqual([
+        ["msg_001", "hello"],
+        ["msg_002", "edited first"],
+        ["msg_003", "done second"],
+        ["msg_004", "gap filled"],
+        ["msg_005", "after gap"],
       ]);
     } finally {
       db.close();

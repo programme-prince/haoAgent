@@ -62,8 +62,10 @@ vi.mock("./download-manager.js", () => ({
 }));
 
 vi.mock("./proxy-manager.js", () => ({
-  applyProxyToSession: vi.fn(async () => {}),
+  applyProxyToSession: vi.fn(async () => proxyGate?.()),
 }));
+
+let proxyGate: (() => Promise<void>) | null = null;
 
 vi.mock("./security-guard.js", () => ({
   attachSecurityGuard: vi.fn(),
@@ -76,6 +78,7 @@ describe("HeadlessGuestPool limits, LRU eviction, queueing, and TTL", () => {
     vi.useFakeTimers();
     createdWindows.length = 0;
     nextWcId = 1;
+    proxyGate = null;
     executeOpImpl = async () => ({ ok: true });
     poolMod.configureHeadlessGuestPool({
       maxGuests: poolMod.DEFAULT_MAX_HEADLESS_GUESTS,
@@ -181,5 +184,69 @@ describe("HeadlessGuestPool limits, LRU eviction, queueing, and TTL", () => {
     vi.advanceTimersByTime(1);
     expect(win.isDestroyed()).toBe(true);
     expect(poolMod.getHeadlessGuestPoolStats().total).toBe(0);
+  });
+
+  it("uses strict LRU order when multiple idle guests share the same timestamp", async () => {
+    poolMod.configureHeadlessGuestPool({ maxGuests: 2, idleTtlMs: 90_000 });
+    const w1 = await poolMod.getOrCreateHeadlessGuest("ch_same_1", "persist:a", "s1");
+    const w2 = await poolMod.getOrCreateHeadlessGuest("ch_same_2", "persist:a", "s2");
+    // Touch w1 without advancing fake clock.
+    await poolMod.getOrCreateHeadlessGuest("ch_same_1", "persist:a", "s1");
+
+    const w3 = await poolMod.getOrCreateHeadlessGuest("ch_same_3", "persist:a", "s3");
+    expect(w2.isDestroyed()).toBe(true);
+    expect(w1.isDestroyed()).toBe(false);
+    expect(w3.isDestroyed()).toBe(false);
+  });
+
+  it("destroys a window if disposed while its creation is still in flight", async () => {
+    let releaseProxy!: () => void;
+    proxyGate = () =>
+      new Promise<void>((resolve) => {
+        releaseProxy = resolve;
+      });
+
+    const creating = poolMod.getOrCreateHeadlessGuest("ch_inflight", "persist:a", "s1");
+    await vi.waitFor(() => expect(typeof releaseProxy).toBe("function"));
+
+    poolMod.disposeHeadlessGuest("ch_inflight", "persist:a", "s1");
+    releaseProxy();
+
+    await expect(creating).rejects.toThrow(/disposed during creation/i);
+    expect(createdWindows).toHaveLength(1);
+    expect(createdWindows[0].isDestroyed()).toBe(true);
+    expect(poolMod.getHeadlessGuestPoolStats().total).toBe(0);
+  });
+
+  it("wakes queued waiters when maxGuests is increased", async () => {
+    poolMod.configureHeadlessGuestPool({ maxGuests: 1, idleTtlMs: 90_000 });
+    const resolvers: Array<() => void> = [];
+    executeOpImpl = async () =>
+      new Promise((resolve) => {
+        resolvers.push(() => resolve({ ok: true }));
+      });
+
+    const op1 = poolMod.executeHeadlessBrowserOp({
+      channelId: "ch_w1",
+      partition: "persist:a",
+      op: { action: "snapshot" } as never,
+    });
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+
+    const op2 = poolMod.executeHeadlessBrowserOp({
+      channelId: "ch_w2",
+      partition: "persist:a",
+      op: { action: "snapshot" } as never,
+    });
+    await Promise.resolve();
+    expect(poolMod.getHeadlessGuestPoolStats().waiting).toBe(1);
+
+    poolMod.configureHeadlessGuestPool({ maxGuests: 2 });
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+
+    resolvers[0]();
+    resolvers[1]();
+    await Promise.all([op1, op2]);
+    expect(poolMod.getHeadlessGuestPoolStats().waiting).toBe(0);
   });
 });

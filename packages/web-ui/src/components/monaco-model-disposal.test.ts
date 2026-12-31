@@ -5,7 +5,8 @@ vi.mock("./monaco-setup.js", () => ({
   ensureMonacoConfigured: () => ({}),
 }));
 
-const { disposeMonacoModel } = await import("./MonacoCodeEditor.js");
+const { disposeMonacoModel, scheduleMonacoModelDisposal, cancelMonacoModelDisposal } =
+  await import("./MonacoCodeEditor.js");
 
 function createMockMonaco() {
   const models = new Map<string, { uri: string; disposed: boolean; isDisposed: () => boolean; dispose: () => void }>();
@@ -58,5 +59,31 @@ describe("disposeMonacoModel", () => {
     model.disposed = true;
     expect(disposeMonacoModel(uri, instance)).toBe(false);
     expect(model.dispose).not.toHaveBeenCalled();
+  });
+
+  it("defers disposal across StrictMode remounts and disposes on real unmount", () => {
+    vi.useFakeTimers();
+    try {
+      const { models, register, instance } = createMockMonaco();
+      const uri = "inmemory://haoagent/tab-3/strict.ts";
+      const model = register(uri);
+      const attachedEditor = {
+        getModel: vi.fn(() => model),
+        setModel: vi.fn(),
+      };
+
+      scheduleMonacoModelDisposal(uri, instance, attachedEditor as never);
+      cancelMonacoModelDisposal(uri);
+      vi.runAllTimers();
+      expect(model.dispose).not.toHaveBeenCalled();
+      expect(models.size).toBe(1);
+
+      scheduleMonacoModelDisposal(uri, instance, attachedEditor as never);
+      vi.runAllTimers();
+      expect(model.dispose).toHaveBeenCalledTimes(1);
+      expect(models.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -28,6 +28,8 @@ function detectEol(text: unknown): "\r\n" | "\n" {
   return typeof text === "string" && text.includes("\r\n") ? "\r\n" : "\n";
 }
 
+const pendingModelDisposals = new Map<string, ReturnType<typeof setTimeout>>();
+
 export function disposeMonacoModel(
   modelPath: string,
   monacoInstance: typeof import("monaco-editor/editor/editor.api.js") = ensureMonacoConfigured(),
@@ -48,6 +50,30 @@ export function disposeMonacoModel(
     return true;
   } catch {
     return false;
+  }
+}
+
+export function scheduleMonacoModelDisposal(
+  modelPath: string,
+  monacoInstance: typeof import("monaco-editor/editor/editor.api.js") = ensureMonacoConfigured(),
+  attachedEditor?: MonacoEditorNS.IStandaloneCodeEditor | null,
+): void {
+  const existing = pendingModelDisposals.get(modelPath);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+  }
+  const timer = setTimeout(() => {
+    pendingModelDisposals.delete(modelPath);
+    disposeMonacoModel(modelPath, monacoInstance, attachedEditor);
+  }, 0);
+  pendingModelDisposals.set(modelPath, timer);
+}
+
+export function cancelMonacoModelDisposal(modelPath: string): void {
+  const existing = pendingModelDisposals.get(modelPath);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+    pendingModelDisposals.delete(modelPath);
   }
 }
 
@@ -163,10 +189,12 @@ function MonacoCodeEditorImpl({
   }, [hidden]);
 
   // Dispose the named Monaco ITextModel when this editor unmounts (tab closed or left edit mode)
-  // or switches to a different modelPath. Hidden tabs stay mounted and keep their unsaved state.
+  // or switches to a different modelPath. Deferred by a macrotask so React StrictMode's
+  // mount -> cleanup -> remount cycle cancels disposal and preserves the active model/undo stack.
   useEffect(() => {
+    cancelMonacoModelDisposal(modelPath);
     return () => {
-      disposeMonacoModel(modelPath, ensureMonacoConfigured(), editorRef.current);
+      scheduleMonacoModelDisposal(modelPath, ensureMonacoConfigured(), editorRef.current);
     };
   }, [modelPath]);
 

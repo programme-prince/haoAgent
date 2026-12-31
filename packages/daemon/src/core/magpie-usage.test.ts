@@ -219,4 +219,50 @@ describe("MagpieUsageResolver", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("keeps the first line intact when maxTailBytes lands exactly after a newline", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-magpie-align-"));
+    const usageFile = path.join(tmp, "usage.jsonl");
+    try {
+      const line1 =
+        JSON.stringify({
+          route_id: 1,
+          t: "2026-12-31T10:00:01.000Z",
+          req: "group/demo",
+          served: "model-1",
+          in: 10,
+          out: 5,
+          status: 200,
+          session: "s1",
+        }) + "\n";
+      const line2 =
+        JSON.stringify({
+          route_id: 2,
+          t: "2026-12-31T10:00:02.000Z",
+          req: "group/demo",
+          served: "model-2",
+          in: 20,
+          out: 10,
+          status: 200,
+          session: "s2",
+        }) + "\n";
+      fs.writeFileSync(usageFile, line1 + line2, "utf8");
+
+      const resolver = new MagpieUsageResolver(usageFile, {
+        chunkBytes: 64,
+        maxTailBytes: Buffer.byteLength(line2, "utf8"),
+      });
+      expect(
+        resolver.resolveGroupUsage({
+          sessionIds: ["s2"],
+          reqModel: "group/demo",
+          atMs: Date.parse("2026-12-31T10:00:03.000Z"),
+          input: 20,
+          output: 10,
+        })?.[0].actualModel
+      ).toBe("model-2");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

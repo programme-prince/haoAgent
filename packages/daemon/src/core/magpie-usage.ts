@@ -131,21 +131,30 @@ export class MagpieUsageResolver {
       const unread = stat.size - this.offset;
       let startOffset = this.offset;
       let skippedHead = false;
+      let dropPartialFirstLine = false;
       if (unread > this.maxTailBytes) {
         startOffset = stat.size - this.maxTailBytes;
         skippedHead = true;
+        if (startOffset > 0) {
+          const prevByte = Buffer.allocUnsafe(1);
+          const prevRead = fs.readSync(fd, prevByte, 0, 1, startOffset - 1);
+          dropPartialFirstLine = prevRead !== 1 || prevByte[0] !== 10;
+        }
       }
 
       const chunkBuf = Buffer.allocUnsafe(this.chunkBytes);
       let pos = startOffset;
       let remainder = Buffer.alloc(0);
-      let dropPartialFirstLine = skippedHead;
       let lastCompleteByteOffset = startOffset;
+      let reachedEof = true;
 
       while (pos < stat.size) {
         const toRead = Math.min(this.chunkBytes, stat.size - pos);
         const bytesRead = fs.readSync(fd, chunkBuf, 0, toRead, pos);
-        if (bytesRead <= 0) break;
+        if (bytesRead <= 0) {
+          reachedEof = false;
+          break;
+        }
         const chunk = chunkBuf.subarray(0, bytesRead);
         const lastNewline = chunk.lastIndexOf(10);
         if (lastNewline < 0) {
@@ -182,7 +191,9 @@ export class MagpieUsageResolver {
       if (lastCompleteByteOffset > this.offset || skippedHead) {
         this.offset = lastCompleteByteOffset;
       }
-      this.size = stat.size;
+      if (reachedEof) {
+        this.size = stat.size;
+      }
     } catch {
       // Best-effort read of optional local Magpie usage log
     } finally {

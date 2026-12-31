@@ -18,11 +18,15 @@ export function configureHeadlessGuestPool(options: {
   maxGuests?: number;
   idleTtlMs?: number;
 }): void {
+  const prevMax = maxHeadlessGuests;
   if (typeof options.maxGuests === "number" && Number.isFinite(options.maxGuests) && options.maxGuests >= 1) {
     maxHeadlessGuests = Math.floor(options.maxGuests);
   }
   if (typeof options.idleTtlMs === "number" && Number.isFinite(options.idleTtlMs) && options.idleTtlMs >= 0) {
     headlessIdleTtlMs = Math.floor(options.idleTtlMs);
+  }
+  if (maxHeadlessGuests > prevMax) {
+    wakeAllSlotWaiters();
   }
 }
 
@@ -60,6 +64,7 @@ interface HeadlessGuestEntry {
 
 const pool = new Map<string, HeadlessGuestEntry>();
 const pendingCreations = new Map<string, Promise<BrowserWindow>>();
+const cancelledCreations = new WeakSet<Promise<BrowserWindow>>();
 const slotWaiters: Array<() => void> = [];
 let poolGeneration = 0;
 
@@ -120,6 +125,10 @@ function scheduleEviction(entry: HeadlessGuestEntry): void {
 
 export function disposeHeadlessGuest(channelId: string, partition: string, spaceId = "default"): void {
   const key = keyFor(channelId, spaceId, partition);
+  const inFlight = pendingCreations.get(key);
+  if (inFlight) {
+    cancelledCreations.add(inFlight);
+  }
   const entry = pool.get(key);
   if (!entry) return;
   pool.delete(key);
@@ -141,6 +150,11 @@ export function disposeHeadlessGuest(channelId: string, partition: string, space
 export function disposeHeadlessGuestsForSpace(channelId: string, spaceId = "default"): void {
   const normalizedSpace = spaceId.trim() || "default";
   const prefix = `${channelId}::${normalizedSpace}::`;
+  for (const [key, inFlight] of Array.from(pendingCreations.entries())) {
+    if (key.startsWith(prefix)) {
+      cancelledCreations.add(inFlight);
+    }
+  }
   for (const [key, entry] of Array.from(pool.entries())) {
     if (key.startsWith(prefix)) {
       disposeHeadlessGuest(entry.channelId, entry.partition, entry.spaceId);
@@ -173,6 +187,8 @@ async function acquireOrCreateHeadlessGuest(
     const existing = pool.get(key);
     if (existing && !existing.win.isDestroyed()) {
       existing.lastUsedAt = Date.now();
+      pool.delete(key);
+      pool.set(key, existing);
       if (acquireLease) {
         existing.activeOps += 1;
         if (existing.idleTimer) {
@@ -196,6 +212,8 @@ async function acquireOrCreateHeadlessGuest(
       const entry = pool.get(key);
       if (entry?.win === win) {
         entry.lastUsedAt = Date.now();
+        pool.delete(key);
+        pool.set(key, entry);
         if (acquireLease) {
           entry.activeOps += 1;
           if (entry.idleTimer) {
@@ -219,7 +237,8 @@ async function acquireOrCreateHeadlessGuest(
     await waitForPoolSlot();
   }
 
-  const creation = (async (): Promise<BrowserWindow> => {
+  let creation!: Promise<BrowserWindow>;
+  creation = (async (): Promise<BrowserWindow> => {
     const ses = session.fromPartition(partition);
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     attachSecurityGuard(ses, partition, {
@@ -242,7 +261,7 @@ async function acquireOrCreateHeadlessGuest(
       },
     });
 
-    if (myGen !== poolGeneration) {
+    if (myGen !== poolGeneration || cancelledCreations.has(creation)) {
       try {
         if (!win.isDestroyed()) win.destroy();
       } catch {
