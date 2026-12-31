@@ -257,3 +257,49 @@ export function normalizeCodeHostState(raw?: string): CodeHostState {
   if (value === "rejected") return "rejected";
   return "open";
 }
+
+/**
+ * Brand metadata per provider for front-end display: localized name key suffix,
+ * and whether issue keys are numeric (rendered with a `#` prefix).
+ */
+export const CODE_HOST_META: Record<CodeHostProviderId, { name: string; numericIssueKeys: boolean }> = {
+  github: { name: "GitHub", numericIssueKeys: true },
+  gitee: { name: "Gitee", numericIssueKeys: false },
+};
+
+/**
+ * Formats an issue key per provider: GitHub shows `#123`; Gitee shows the raw
+ * base-36 key (e.g. `I7UFD9`) without a `#` prefix.
+ */
+export function formatIssueKey(provider: CodeHostProviderId | undefined, key: string | undefined, number?: number): string {
+  const resolvedProvider = provider ?? "github";
+  const meta = CODE_HOST_META[resolvedProvider];
+  const effectiveKey = key ?? (number !== undefined ? String(number) : "");
+  if (!effectiveKey) return "";
+  return meta.numericIssueKeys ? `#${effectiveKey.replace(/^#/, "")}` : effectiveKey;
+}
+
+export interface ParsedCodeHostIssueUrl {
+  provider: CodeHostProviderId;
+  repo: string;
+  key: string;
+}
+
+/**
+ * Detects the provider from a pasted/stored issue web URL and extracts the repo slug
+ * and issue key. Existing work-item rows predate per-provider storage and default to
+ * github when the URL does not match any known provider host.
+ */
+export function parseCodeHostIssueUrl(rawUrl: string): ParsedCodeHostIssueUrl | undefined {
+  const match = /^https:\/\/(?:www\.)?([a-z0-9.-]+)\/([^/\s]+)\/([^/\s]+)\/issues\/([A-Za-z0-9][A-Za-z0-9._-]*)\/?$/i.exec(
+    rawUrl.trim()
+  );
+  if (!match) return undefined;
+  const host = match[1]!.toLowerCase();
+  const provider: CodeHostProviderId = host === "gitee.com" ? "gitee" : host === "github.com" ? "github" : "github";
+  return {
+    provider,
+    repo: `${match[2]}/${match[3]}`,
+    key: match[4]!,
+  };
+}

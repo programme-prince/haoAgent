@@ -580,6 +580,59 @@ export class GiteeClient {
     });
   }
 
+  /** Single page of repo issues; `state` accepts open/progressing/closed/rejected/all (G0 verified). */
+  async listRepoIssues(
+    repo: string,
+    query: {
+      state?: "open" | "progressing" | "closed" | "rejected" | "all";
+      labels?: string;
+      q?: string;
+      page?: number;
+      per_page?: number;
+      sort?: "created" | "updated";
+      direction?: "asc" | "desc";
+    } = {},
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown[]>> {
+    return this.get<unknown[]>(`/repos/${repo}/issues`, { query, tokenOverride });
+  }
+
+  /** Single issue by key; callers must uppercase the key (Gitee v5 500s on lowercase). */
+  async getRepoIssue(
+    repo: string,
+    key: string,
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown>> {
+    return this.get<unknown>(`/repos/${repo}/issues/${encodeURIComponent(key)}`, { tokenOverride });
+  }
+
+  async listIssueComments(
+    repo: string,
+    key: string,
+    query: { page?: number; per_page?: number } = {},
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown[]>> {
+    return this.get<unknown[]>(`/repos/${repo}/issues/${encodeURIComponent(key)}/comments`, {
+      query,
+      tokenOverride,
+    });
+  }
+
+  /**
+   * Posts a comment on an issue. POST is never retried (see `request`), so callers must
+   * validate content before invoking this.
+   */
+  async createIssueComment(
+    repo: string,
+    key: string,
+    body: string,
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown>> {
+    return this.post<unknown>(`/repos/${repo}/issues/${encodeURIComponent(key)}/comments`, {
+      body: { body },
+      tokenOverride,
+    });
+  }
   /**
    * Paginates a Gitee v5 GET endpoint using lowercase `total_page` and `total_count` headers.
    * Per G0 spike verification: stops immediately when `total_page <= 0` or a page returns `[]`

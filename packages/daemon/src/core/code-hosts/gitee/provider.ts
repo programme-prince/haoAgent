@@ -5,7 +5,11 @@ import {
 } from "../../credential-store.js";
 import {
   CodeHostError,
-  type CodeHostCapabilities,
+  GITEE_ISSUE_KEY_RE,
+  type CodeHostIssueDetail,
+  type CodeHostIssueQuery,
+  type CodeHostIssuesListResponse,
+  type CodeHostIssueSummary,
   type CodeHostMergeMethod,
   type CodeHostPullDetails,
   type CodeHostProvider,
@@ -13,7 +17,17 @@ import {
   type CodeHostResourceKind,
   type CodeHostResourceRef,
 } from "../types.js";
-import { GiteeClient, GITEE_API_BASE_URL, redactGiteeSecrets } from "./client.js";
+import { GiteeClient, GITEE_API_BASE_URL, redactGiteeSecrets, toGiteeCodeHostError } from "./client.js";
+import {
+  buildGiteeIssuesListResponse,
+  mapGiteeIssueComment,
+  mapGiteeIssueCommentPayload,
+  mapGiteeIssueDetail,
+  mapGiteeIssueSummary,
+  mergeOpenAndProgressing,
+  type GiteeIssueCommentPayload,
+  type GiteeIssuePayload,
+} from "./issues.js";
 import {
   GITEE_CAPABILITIES,
   GITEE_HOST,
@@ -25,6 +39,9 @@ import { GiteePrService } from "./pr-service.js";
 export const GITEE_STATUS_CACHE_TTL_MS = 60_000;
 export const GITEE_ENV_TOKEN_NAME = "GITEE_TOKEN";
 export const GITEE_REQUIRED_SCOPES = ["user_info", "projects"] as const;
+export const GITEE_ISSUES_DEFAULT_LIMIT = 30;
+export const GITEE_ISSUES_MAX_LIMIT = 50;
+export const GITEE_ISSUE_COMMENT_MAX_LENGTH = 10_000;
 
 export type GiteeTokenSource = "stored" | "GITEE_TOKEN" | "none";
 
@@ -65,6 +82,10 @@ export interface GiteeProvider extends CodeHostProvider {
   /** Cached login of the active account (undefined until a successful verification). */
   getCurrentLogin(): string | undefined;
   verifyToken(token: string, options?: { tokenSource?: "pat" | "GITEE_TOKEN"; insecureStorage?: boolean }): Promise<GiteeTokenVerification>;
+  /** Lists comments of one issue (bounded page). */
+  listIssueComments(repo: CodeHostRepoRef, key: string): Promise<CodeHostIssueDetail["comments"]>;
+  /** Posts a comment; validates content and never auto-retries. */
+  commentIssue(repo: CodeHostRepoRef, key: string, body: string): Promise<{ ok: true; url?: string }>;
   dispose(): void;
 }
 
@@ -73,6 +94,9 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
   const now = deps.now ?? (() => Date.now());
   const cacheTtlMs = deps.cacheTtlMs ?? GITEE_STATUS_CACHE_TTL_MS;
   const getLocale = deps.getLocale ?? (() => "zh-CN");
+
+  const toGiteeIssueError = (err: unknown, locale: ResolvedUiLocale): CodeHostError =>
+    err instanceof CodeHostError ? err : toGiteeCodeHostError(err, undefined, { locale });
 
   let cachedStatus: GitHostStatus | null = null;
   let cachedAtMs = 0;
@@ -358,15 +382,172 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     return promise;
   };
 
-  const notImplemented = (): never => {
-    throw new CodeHostError("unknown", formatMessage("codeHost.notImplemented", getLocale()), "gitee", 501);
-  };
-
   const requirePullRef = (ref: CodeHostResourceRef): CodeHostResourceRef => {
     if (ref.kind !== "pull") {
       throw new CodeHostError("invalid", formatMessage("codeHost.invalidPullNumber", getLocale()), "gitee");
     }
     return ref;
+  };
+
+  const normalizeIssueKey = (raw: string): string => {
+    const key = raw.trim();
+    if (!GITEE_ISSUE_KEY_RE.test(key)) {
+      throw new CodeHostError(
+        "invalid",
+        formatMessage("codeHost.giteeInvalidIssueKey", getLocale()),
+        "gitee"
+      );
+    }
+    // Per G0 spike: Gitee API v5 is case-sensitive and returns 500 on lowercase keys.
+    return key.toUpperCase();
+  };
+
+  /**
+   * Lists repo issues. Gitee state semantics (G0-verified): `open` excludes `progressing`,
+   * so the unified "open" filter requests both states and merges by recency with a summed
+   * total count; native `progressing` / `closed` / `rejected` / `all` map one-to-one.
+   */
+  const listIssues = async (
+    repo: CodeHostRepoRef,
+    q?: CodeHostIssueQuery
+  ): Promise<CodeHostIssuesListResponse> => {
+    const locale = getLocale();
+    const limit = Math.min(
+      GITEE_ISSUES_MAX_LIMIT,
+      Math.max(1, Math.floor(q?.limit ?? GITEE_ISSUES_DEFAULT_LIMIT))
+    );
+    const rawState = (q?.state ?? "open").toString().toLowerCase();
+    const labels = q?.label?.trim() || undefined;
+    const query = q?.query?.trim() || undefined;
+    const baseParams = {
+      ...(labels ? { labels } : {}),
+      ...(query ? { q: query } : {}),
+      sort: "updated" as const,
+      direction: "desc" as const,
+    };
+
+    const fetchStatePage = async (
+      state: "open" | "progressing" | "closed" | "rejected" | "all"
+    ): Promise<{ issues: CodeHostIssueSummary[]; totalCount: number }> => {
+      const page = await client.paginate<GiteeIssuePayload>(
+        `/repos/${repo.repo}/issues`,
+        { ...baseParams, state, per_page: Math.min(100, Math.max(limit, 20)) },
+        { maxPages: 1, perPage: Math.min(100, Math.max(limit, 20)) }
+      );
+      const issues = page.items
+        .map((item) => mapGiteeIssueSummary(item))
+        .filter((item): item is CodeHostIssueSummary => Boolean(item))
+        .slice(0, limit);
+      return {
+        issues,
+        totalCount:
+          page.totalCount !== undefined
+            ? page.totalCount
+            : issues.length + (page.truncated ? 1 : 0),
+      };
+    };
+
+    try {
+      if (rawState === "in_progress" || rawState === "progressing") {
+        const page = await fetchStatePage("progressing");
+        return buildGiteeIssuesListResponse(repo.repo, page.issues, page.totalCount);
+      }
+      if (rawState === "closed" || rawState === "rejected" || rawState === "all") {
+        const page = await fetchStatePage(rawState);
+        return buildGiteeIssuesListResponse(repo.repo, page.issues, page.totalCount);
+      }
+      // Unified "open": Gitee's state=open excludes progressing (G0 spike), so fetch both.
+      const [openPage, progressingPage] = await Promise.all([
+        fetchStatePage("open"),
+        fetchStatePage("progressing"),
+      ]);
+      const { issues, totalCount } = mergeOpenAndProgressing(openPage, progressingPage);
+      return buildGiteeIssuesListResponse(repo.repo, issues.slice(0, limit), totalCount);
+    } catch (err) {
+      throw toGiteeIssueError(err, locale);
+    }
+  };
+
+  const getIssue = async (ref: CodeHostResourceRef): Promise<CodeHostIssueDetail> => {
+    const locale = getLocale();
+    if (ref.kind !== "issues") {
+      throw new CodeHostError("invalid", formatMessage("codeHost.giteeInvalidIssueUrl", locale), "gitee");
+    }
+    const key = normalizeIssueKey(ref.key);
+    try {
+      const issueRes = await client.getRepoIssue(ref.repo, key);
+      const issuePayload = issueRes.data as GiteeIssuePayload;
+      const commentsPage = await client.paginate<GiteeIssueCommentPayload>(
+        `/repos/${ref.repo}/issues/${encodeURIComponent(key)}/comments`,
+        { per_page: 50 },
+        { maxPages: 1, perPage: 50 }
+      );
+      const detail = mapGiteeIssueDetail(
+        issuePayload,
+        commentsPage.items.map(mapGiteeIssueCommentPayload).filter(
+          (c): c is GiteeIssueCommentPayload => Boolean(c)
+        )
+      );
+      if (!detail) {
+        throw new CodeHostError("unknown", formatMessage("codeHost.giteeReadFailed", locale), "gitee");
+      }
+      return detail;
+    } catch (err) {
+      throw toGiteeIssueError(err, locale);
+    }
+  };
+
+  /** Lists issue comments (bounded to one page of 50, newest last per Gitee ordering). */
+  const listIssueComments = async (
+    repo: CodeHostRepoRef,
+    key: string
+  ): Promise<CodeHostIssueDetail["comments"]> => {
+    const locale = getLocale();
+    const normalized = normalizeIssueKey(key);
+    try {
+      const page = await client.paginate<GiteeIssueCommentPayload>(
+        `/repos/${repo.repo}/issues/${encodeURIComponent(normalized)}/comments`,
+        { per_page: 50 },
+        { maxPages: 1, perPage: 50 }
+      );
+      return page.items
+        .map(mapGiteeIssueCommentPayload)
+        .filter((c): c is GiteeIssueCommentPayload => Boolean(c))
+        .map((c) => mapGiteeIssueComment(c, `https://${GITEE_HOST}/${repo.repo}/issues/${normalized}`))
+        .filter((c): c is NonNullable<ReturnType<typeof mapGiteeIssueComment>> => Boolean(c));
+    } catch (err) {
+      throw toGiteeIssueError(err, locale);
+    }
+  };
+
+  /**
+   * Posts a comment on an issue. Validates content client-side and never auto-retries
+   * (POST is single-attempt in the client).
+   */
+  const commentIssue = async (
+    repo: CodeHostRepoRef,
+    key: string,
+    body: string
+  ): Promise<{ ok: true; url?: string }> => {
+    const locale = getLocale();
+    const normalized = normalizeIssueKey(key);
+    const trimmed = body.trim();
+    if (!trimmed) {
+      throw new CodeHostError("invalid", formatMessage("codeHost.emptyComment", locale), "gitee");
+    }
+    if (trimmed.length > GITEE_ISSUE_COMMENT_MAX_LENGTH) {
+      throw new CodeHostError(
+        "invalid",
+        formatMessage("codeHost.giteeCommentTooLong", locale, { length: GITEE_ISSUE_COMMENT_MAX_LENGTH }),
+        "gitee"
+      );
+    }
+    try {
+      await client.createIssueComment(repo.repo, normalized, trimmed);
+      return { ok: true, url: `https://${GITEE_HOST}/${repo.repo}/issues/${normalized}` };
+    } catch (err) {
+      throw toGiteeIssueError(err, locale);
+    }
   };
 
   return {
@@ -390,8 +571,10 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
       prService.mergePull(requirePullRef(ref), method),
     commentPull: (ref: CodeHostResourceRef, body: string) =>
       prService.commentPull(requirePullRef(ref), body),
-    listIssues: async () => notImplemented(),
-    getIssue: async () => notImplemented(),
+    listIssues,
+    getIssue,
+    listIssueComments,
+    commentIssue,
     clearCache,
     getClient: () => client,
     getPrService: () => prService,

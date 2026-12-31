@@ -55,7 +55,17 @@ export { normalizeCodeHostState };
 export const GITEE_ISSUE_KEY_RE = /^I[A-Za-z0-9]{1,10}$/i;
 
 export interface CodeHostIssueQuery {
-  state?: "open" | "closed" | "in_progress" | "rejected" | "all" | "OPEN" | "CLOSED" | "ALL";
+  /** `progressing` is provider-native for Gitee; `in_progress` is the unified alias. */
+  state?:
+    | "open"
+    | "closed"
+    | "in_progress"
+    | "progressing"
+    | "rejected"
+    | "all"
+    | "OPEN"
+    | "CLOSED"
+    | "ALL";
   query?: string;
   label?: string;
   limit?: number;

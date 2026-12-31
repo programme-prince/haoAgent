@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CODE_HOST_META, parseCodeHostIssueUrl } from "@haoagent/shared";
 import type {
   BotConfig,
   ChannelRecord,
@@ -8,6 +9,7 @@ import type {
 } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconGithub } from "../icons.js";
+import { IconGitee } from "../icons.js";
 import { FormSelect } from "./InspectorSelect.js";
 import "./work-items.css";
 
@@ -19,10 +21,14 @@ export interface CodeHostIssueFormProps {
   onImported: (item: WorkItemRecord, duplicate: boolean) => void;
 }
 
+const PROVIDER_PLACEHOLDER: Record<CodeHostProviderId, string> = {
+  github: "https://github.com/owner/repo/issues/123",
+  gitee: "https://gitee.com/owner/repo/issues/I7UFD9",
+};
+
 export function CodeHostIssueForm(props: CodeHostIssueFormProps) {
   const { t } = useTranslation("git");
   const { channel } = props;
-  const provider = props.provider ?? "github";
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState("");
   const [owner, setOwner] = useState(channel.masterBotId ?? channel.memberBotIds[0]);
@@ -30,6 +36,11 @@ export function CodeHostIssueForm(props: CodeHostIssueFormProps) {
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Brand follows the pasted URL when recognizable (e.g. Gitee), falling back to the
+  // explicit prop / github; the daemon resolves the provider independently.
+  const provider: CodeHostProviderId = parseCodeHostIssueUrl(url)?.provider ?? props.provider ?? "github";
+  const brandName = CODE_HOST_META[provider].name;
+  const BrandIcon = provider === "gitee" ? IconGitee : IconGithub;
   const candidates = props.items.filter(i => i.channelId === channel.id && !i.githubIssueUrl);
   const item = candidates.find(i => i.id === target);
   async function submit() {
@@ -52,11 +63,11 @@ export function CodeHostIssueForm(props: CodeHostIssueFormProps) {
       setBusy(false);
     }
   }
-  return <section className={`wi-import ${open ? "open" : ""}`} data-provider={provider} aria-label={t("githubIssue.sectionAria")}>
+  return <section className={`wi-import ${open ? "open" : ""}`} data-provider={provider} aria-label={t("githubIssue.sectionAria", { provider: brandName })}>
     <div className="wi-import-head">
       <span className="wi-import-title">
-        <IconGithub size={14} />
-        GitHub Issue
+        <BrandIcon size={14} />
+        {`${brandName} Issue`}
         <span className="wi-import-channel">{channel.name}</span>
       </span>
       <button type="button" className="btn xs" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -64,8 +75,8 @@ export function CodeHostIssueForm(props: CodeHostIssueFormProps) {
       </button>
     </div>
     {open && <div className="wi-import-body">
-      <p className="wi-import-note">{t("githubIssue.note")}</p>
-      <input className="input" aria-label={t("githubIssue.urlAria")} value={url} placeholder="https://github.com/owner/repo/issues/123"
+      <p className="wi-import-note">{t("githubIssue.note", { provider: brandName })}</p>
+      <input className="input" aria-label={t("githubIssue.urlAria")} value={url} placeholder={PROVIDER_PLACEHOLDER[provider]}
         onChange={e => setUrl(e.target.value)} />
       <div className="wi-import-grid">
         <div className="wi-import-field">{t("githubIssue.actionLabel")}

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -503,9 +504,31 @@ describe("/api/v1/code-hosts/* route aliases", () => {
   let daemon: DaemonInstance;
   let fakeService: GitHostService;
 
+  const giteeIssue = (key: string, state = "open") => ({
+    number: key,
+    title: `Issue ${key}`,
+    state,
+    html_url: `https://gitee.com/acme/demo/issues/${key}`,
+    updated_at: "2026-12-30T08:00:00Z",
+    body: `body of ${key}`,
+    user: { login: "alice" },
+    labels: [],
+    assignees: [],
+    comments: 0,
+  });
+
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-g1-routes-"));
     fakeService = makeFakeGitHostService();
+    // Seed channels before the daemon opens the DB, then release our handle (Windows locks).
+    const seedDb = openDaemonDatabase(path.join(tmpDir, "haoagent.db"));
+    seedDb.prepare(`INSERT INTO bots(id,name,role,persona_path,memory_path,runtime_type,created_at,updated_at)
+      VALUES ('alpha','Alpha','dev','','','mock','','')`).run();
+    seedDb.prepare(`INSERT INTO channels(id,name,type,created_at,updated_at)
+      VALUES ('ge_ch','GE','dm','','')`).run();
+    seedDb.prepare(`INSERT INTO channel_members(channel_id,bot_id,joined_at)
+      VALUES ('ge_ch','alpha','')`).run();
+    seedDb.close();
     daemon = await startDaemonServer({
       port: 0,
       dataDir: tmpDir,
@@ -514,6 +537,29 @@ describe("/api/v1/code-hosts/* route aliases", () => {
       watchMemoryFiles: false,
       warmupRuntimes: false,
       gitHostService: fakeService,
+      giteeFetchImpl: (async (url: unknown, init?: unknown) => {
+        const u = new URL(String(url));
+        const method = String((init as RequestInit | undefined)?.method ?? "GET").toUpperCase();
+        if (u.pathname.endsWith("/user")) return new Response(JSON.stringify({ login: "alice" }), { status: 200 });
+        if (u.pathname.endsWith("/issues") && method === "GET") {
+          const state = u.searchParams.get("state") ?? "";
+          const items = state === "progressing" ? [] : [giteeIssue("I7UFD9"), giteeIssue("I4", "closed")];
+          return new Response(JSON.stringify(items), {
+            status: 200,
+            headers: { total_count: String(items.length), total_page: "1" },
+          });
+        }
+        if (u.pathname.endsWith("/issues/I7UFD9")) {
+          return new Response(JSON.stringify(giteeIssue("I7UFD9")), { status: 200 });
+        }
+        if (u.pathname.endsWith("/issues/I7UFD9/comments")) {
+          return new Response(JSON.stringify([{ id: 1, body: "hi", user: { login: "bob" } }]), {
+            status: 200,
+            headers: { total_count: "1", total_page: "1" },
+          });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }) as typeof fetch,
     });
   });
 
@@ -542,5 +588,52 @@ describe("/api/v1/code-hosts/* route aliases", () => {
     expect(fakeService.detectGitHubStatus).toHaveBeenLastCalledWith({ refresh: true });
     expect(daemon.codeHostRegistry.has("github")).toBe(true);
     expect(daemon.codeHostRegistry.has("gitee")).toBe(true);
+  });
+
+  it("routes Gitee issue list/detail through the registry via provider param", async () => {
+    const listRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/ge_ch/github/issues?repo=acme/demo&state=open&provider=gitee`
+    );
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { provider?: string; issues?: Array<{ key?: string }> };
+    expect(listBody.provider).toBe("gitee");
+    expect(listBody.issues?.[0]?.key).toBeTruthy();
+
+    const detailRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/ge_ch/github/issues/${encodeURIComponent(listBody.issues![0]!.key!)}?repo=acme/demo&provider=gitee`
+    );
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as { key?: string; body?: string };
+    expect(detail.key).toBeTruthy();
+    expect(typeof detail.body).toBe("string");
+  });
+
+  it("creates and links work items from Gitee issue urls via the provider-agnostic POST route", async () => {
+    // Provider requires a stored credential before reading issues.
+    daemon.credentialStore.setKey(crypto.randomBytes(32), "dev_keyfile");
+    daemon.credentialStore.saveCredential("gitee", "gitee.com", "alice", "fake_tok_routes_1234");
+
+    const createRes = await fetch(`${daemon.baseUrl}/api/v1/github-issue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "create",
+        channelId: "ge_ch",
+        ownerBotId: "alpha",
+        doneMeans: "verify",
+        url: "https://gitee.com/acme/demo/issues/I7UFD9",
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { item?: { id?: string; githubIssueUrl?: string } };
+    expect(created.item?.githubIssueUrl).toBe("https://gitee.com/acme/demo/issues/I7UFD9");
+
+    // Unknown URL host -> invalid issue URL error.
+    const badRes = await fetch(`${daemon.baseUrl}/api/v1/github-issue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "create", channelId: "ge_ch", ownerBotId: "alpha", doneMeans: "x", url: "https://evil.com/a/b/issues/1" }),
+    });
+    expect(badRes.status).toBe(400);
   });
 });

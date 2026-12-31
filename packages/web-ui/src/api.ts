@@ -74,6 +74,9 @@ import type {
   GitHubPullAction,
   GitHubIssueDetail,
   GitHubIssuesListResponse,
+  CodeHostIssueDetail,
+  CodeHostIssuesListResponse,
+  CodeHostProviderId,
   GitHubMergeMethod,
   GitHubPullView,
   ProjectRecord,
@@ -443,21 +446,25 @@ export const api = {
   githubListIssues: (
     channelId: string,
     repo: string,
-    opts?: { state?: "OPEN" | "CLOSED" | "ALL"; q?: string; label?: string; limit?: number }
+    opts?: { state?: "OPEN" | "CLOSED" | "ALL" | "PROGRESSING" | "REJECTED"; q?: string; label?: string; limit?: number; provider?: CodeHostProviderId }
   ) => {
     const qs = new URLSearchParams({ repo });
     if (opts?.state) qs.set("state", opts.state);
     if (opts?.q) qs.set("q", opts.q);
     if (opts?.label) qs.set("label", opts.label);
     if (opts?.limit) qs.set("limit", String(opts.limit));
-    return request<GitHubIssuesListResponse>(
+    if (opts?.provider) qs.set("provider", opts.provider);
+    return request<CodeHostIssuesListResponse & GitHubIssuesListResponse>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/github/issues?${qs.toString()}`
     );
   },
-  githubGetIssue: (channelId: string, repo: string, number: number) =>
-    request<GitHubIssueDetail>(
-      `/api/v1/channels/${encodeURIComponent(channelId)}/github/issues/${number}?repo=${encodeURIComponent(repo)}`
-    ),
+  githubGetIssue: (channelId: string, repo: string, key: string | number, provider?: CodeHostProviderId) => {
+    const qs = new URLSearchParams({ repo: String(repo) });
+    if (provider) qs.set("provider", provider);
+    return request<CodeHostIssueDetail & GitHubIssueDetail>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/github/issues/${encodeURIComponent(String(key))}?${qs.toString()}`
+    );
+  },
   checkpoints: (channelId: string, turnId: string, signal: AbortSignal) =>
     request<{ checkpoints: CheckpointSummary[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/checkpoints?turn=${encodeURIComponent(turnId)}`, { signal }),
   recoverCheckpoint: (channelId: string, id: string, action: "restore" | "undo", confirmation: string, previewVersion: string) =>

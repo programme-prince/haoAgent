@@ -50,4 +50,48 @@ describe("GitHub Issue local work items", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("links Gitee issues by url and keeps legacy github rows untouched", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      db.prepare(`INSERT INTO bots(id,name,role,persona_path,memory_path,runtime_type,created_at,updated_at)
+        VALUES ('alpha','Alpha','dev','','','mock','','')`).run();
+      db.prepare(`INSERT INTO channels(id,name,type,created_at,updated_at)
+        VALUES ('a','A','dm','','')`).run();
+      const store = new WorkItemStore(db, new DaemonEventBus());
+
+      const giteeUrl = "https://gitee.com/acme/demo/issues/I7UFD9";
+      const created = store.applyIssue(
+        { action: "create", channelId: "a", url: giteeUrl, ownerBotId: "alpha", doneMeans: "verify" },
+        "gitee issue title"
+      ).item;
+      expect(created.githubIssueUrl).toBe(giteeUrl);
+      // Duplicate detection must treat the URL (which carries the provider) as identity.
+      expect(store.applyIssue(
+        { action: "create", channelId: "a", url: giteeUrl, ownerBotId: "alpha", doneMeans: "verify" },
+        "again"
+      ).duplicate).toBe(true);
+
+      // Legacy github-linked item still deduplicates independently.
+      const ghUrl = "https://github.com/acme/demo/issues/7";
+      const legacy = store.applyIssue(
+        { action: "create", channelId: "a", url: ghUrl, ownerBotId: "alpha", doneMeans: "ok" },
+        "gh title"
+      ).item;
+      expect(legacy.githubIssueUrl).toBe(ghUrl);
+      expect(store.applyIssue(
+        { action: "create", channelId: "a", url: ghUrl, ownerBotId: "alpha", doneMeans: "ok" },
+        "again"
+      ).duplicate).toBe(true);
+
+      // Gitee unlink flow works with expectedVersion guard.
+      const unlinked = store.applyIssue(
+        { action: "unlink", itemId: created.id, expectedVersion: created.version, channelId: "a", url: giteeUrl },
+        ""
+      ).item;
+      expect(unlinked.githubIssueUrl).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
 });

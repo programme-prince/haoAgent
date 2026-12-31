@@ -16,6 +16,7 @@ import type {
 
 import { parseGiteeRemote } from "./code-hosts/gitee/parser.js";
 import { githubRepository } from "./github-read.js";
+import { parseGiteeRemote } from "./code-hosts/gitee/parser.js";
 
 const run = promisify(execFile);
 async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, timeoutMs?: number) {

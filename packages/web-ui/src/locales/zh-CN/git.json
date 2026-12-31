@@ -228,10 +228,10 @@
   },
   "githubIssue": {
     "fetchFailed": "读取失败，请稍后重试",
-    "sectionAria": "GitHub Issue 导入",
+    "sectionAria": "{{provider}} Issue 导入",
     "collapse": "收起",
     "expand": "导入或关联",
-    "note": "只读获取 Issue。工作项在本地跟进，标记完成不会关闭 GitHub Issue。",
+    "note": "只读获取 Issue。工作项在本地跟进，标记完成不会关闭 {{provider}} Issue。",
     "urlAria": "Issue 链接",
     "actionLabel": "处理方式",
     "actionPopoverTitle": "选择处理方式",
@@ -340,7 +340,7 @@
       "viewChecksExternal": "在 {{host}} 查看 CI 状态"
     },
     "issues": {
-      "noRepo": "当前工作区未检测到 GitHub 仓库远端",
+      "noRepo": "当前工作区未检测到 {{provider}} 仓库远端",
       "searchPlaceholder": "搜索仓库 Issues…",
       "loadFailed": "加载 Issues 失败",
       "detailFailed": "加载 Issue 详情失败",
@@ -350,11 +350,13 @@
       "noBody": "（无正文说明）",
       "sendToAi": "交给 AI 处理",
       "newWorktree": "新建 Worktree",
-      "dispatchPrompt": "请协助处理 GitHub Issue #{{number}}：{{title}}\n链接：{{url}}\n\nIssue 描述：\n{{body}}",
+      "dispatchPrompt": "请协助处理 {{provider}} Issue {{key}}：{{title}}\n链接：{{url}}\n\nIssue 描述：\n{{body}}",
       "states": {
         "OPEN": "开放",
         "CLOSED": "已关闭",
-        "ALL": "全部"
+        "ALL": "全部",
+        "PROGRESSING": "进行中",
+        "REJECTED": "已拒绝"
       },
       "unsupportedProvider": "此代码托管平台暂不支持 Issue 浏览"
     },
