@@ -1778,6 +1778,7 @@ describe("haoAgent Daemon end-to-end", () => {
     legacy.prepare(`INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at)
       VALUES ('legacy-session', ?, ?, 'codex-app', 'legacy-native', ?, '2025-01-01', '2025-01-01')`).run(bot.id, primaryId, tmpDir);
     const oldChild = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app", parentSessionId: primaryId });
+    legacy.exec("DROP INDEX IF EXISTS idx_channels_parent_session");
     legacy.exec("ALTER TABLE channels DROP COLUMN parent_session_id");
     legacy.exec("DROP TABLE dm_session_settings");
     legacy.close();
