@@ -1989,7 +1989,7 @@ export const HUB_MCP_TOOLS = [
       required: ["url", "body"],
       properties: {
         url: { type: "string", description: "完整的 GitHub 或 Gitee PR URL" },
-        body: { type: "string", description: "评论内容（非空，不超过 65536 字符）" },
+        body: { type: "string", description: "评论内容（非空；GitHub 最多 65536 字符，Gitee 最多 10000 字符）" },
       },
     },
   },

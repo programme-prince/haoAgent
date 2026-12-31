@@ -554,6 +554,27 @@ export class GiteeClient {
     return this.get<unknown[]>(`/repos/${repo}/pulls/${number}/issues`, { query, tokenOverride });
   }
 
+  /** POST /repos/{owner}/{repo}/pulls — create a pull request (never retried). */
+  async createPull(
+    repo: string,
+    body: {
+      title: string;
+      head: string;
+      base: string;
+      body?: string;
+      draft?: boolean;
+      issue?: string;
+      prune_source_branch?: boolean;
+      close_related_issue?: boolean;
+    },
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown>> {
+    return this.post<unknown>(`/repos/${repo}/pulls`, {
+      body,
+      tokenOverride,
+    });
+  }
+
   /** POST /repos/{owner}/{repo}/pulls/{number}/comments — plain PR comment (never retried). */
   async postPullComment(
     repo: string,

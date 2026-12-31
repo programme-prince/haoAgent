@@ -173,6 +173,26 @@ export interface GitHubProviderDeps {
   getIssueDetailFn?: typeof getGitHubIssueDetail;
 }
 
+const GH_BRANCH_UNSAFE_RE = /[\s\u0000-\u001f\u007f]/;
+
+function assertValidGitHubBranch(
+  raw: string,
+  errorKey: "codeHost.prHeadRequired" | "codeHost.prBaseRequired",
+  locale: ResolvedUiLocale
+): string {
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("-") ||
+    GH_BRANCH_UNSAFE_RE.test(trimmed) ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..")
+  ) {
+    throw new CodeHostError("invalid", formatMessage(errorKey, locale), "github");
+  }
+  return trimmed;
+}
+
 export async function createGitHubPull(
   repoRaw: string,
   input: CodeHostCreatePullInput,
@@ -183,10 +203,7 @@ export async function createGitHubPull(
   if (!title) {
     throw new CodeHostError("invalid", formatMessage("codeHost.prTitleRequired", locale), "github");
   }
-  const headBranch = input.head.trim();
-  if (!headBranch) {
-    throw new CodeHostError("invalid", formatMessage("codeHost.prHeadRequired", locale), "github");
-  }
+  const headBranch = assertValidGitHubBranch(input.head, "codeHost.prHeadRequired", locale);
   let headSpec = headBranch;
   if (input.headRepo) {
     const cleanHeadRepo = assertValidGitHubRepo(input.headRepo, locale);
@@ -200,15 +217,14 @@ export async function createGitHubPull(
     "create",
     "-R",
     repo,
-    "--title",
-    title,
-    "--body",
-    input.body ?? "",
-    "--head",
-    headSpec,
+    `--title=${title}`,
+    `--body=${input.body ?? ""}`,
+    `--head=${headSpec}`,
   ];
-  const base = input.base?.trim();
-  if (base) args.push("--base", base);
+  const base = input.base?.trim()
+    ? assertValidGitHubBranch(input.base, "codeHost.prBaseRequired", locale)
+    : undefined;
+  if (base) args.push(`--base=${base}`);
   if (input.draft) args.push("--draft");
   let stdout: string;
   try {
@@ -217,7 +233,7 @@ export async function createGitHubPull(
     const normalized = toCodeHostError(err, "github", locale);
     throw new CodeHostError(normalized.code, redactGitHubTokens(normalized.message), "github", normalized.status);
   }
-  const urlMatch = /https:\/\/github\.com\/[^\s]+/i.exec(stdout);
+  const urlMatch = /https:\/\/github\.com\/[^\s)\]]+/i.exec(stdout);
   const parsed = parseGitHub(urlMatch?.[0] ?? stdout.trim(), "pull", locale);
   return {
     provider: "github",
@@ -226,7 +242,7 @@ export async function createGitHubPull(
     key: String(parsed.number),
     number: parsed.number,
     url: parsed.url,
-    title,
+    title: redactGitHubTokens(title),
     state: "open",
     ...(input.draft !== undefined ? { isDraft: input.draft } : {}),
     head: headSpec,

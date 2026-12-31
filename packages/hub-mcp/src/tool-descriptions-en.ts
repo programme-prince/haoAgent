@@ -676,7 +676,7 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
       "Post a comment on a GitHub or Gitee Pull Request (infers provider, repo, and PR number from url; credentials never pass through the model). Requires user confirmation by default unless auto-approve is enabled and allowed by the session approval policy.",
     properties: {
       url: "Full GitHub or Gitee Pull Request URL",
-      body: "Comment body (non-empty, max 65536 characters)",
+      body: "Comment body (non-empty; max 65536 characters on GitHub, 10000 on Gitee)",
     },
   },
   code_host_pr_view: {

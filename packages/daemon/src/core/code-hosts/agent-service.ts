@@ -2,15 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { formatMessage, type ResolvedUiLocale } from "@haoagent/shared";
 import { runGitCommand } from "../git-exec.js";
-import { redactGiteeSecrets, type GiteeClient } from "./gitee/client.js";
-import {
-  MAX_CODE_HOST_COMMENT_LENGTH,
-  commentGiteePull,
-  createGiteePull,
-  findGiteePullForBranch,
-  getGiteeIssueDetail,
-  readGiteePullDetails,
-} from "./gitee/agent-ops.js";
+import { redactGiteeSecrets } from "./gitee/client.js";
+import { GITEE_MAX_COMMENT_LENGTH } from "./gitee/pr-service.js";
 import type { GiteeProvider } from "./gitee/provider.js";
 import type { CodeHostRegistry } from "./registry.js";
 import {
@@ -25,9 +18,12 @@ import {
   type CodeHostResourceRef,
 } from "./types.js";
 
+export const MAX_CODE_HOST_COMMENT_LENGTH = 65_536;
+
 const GH_TOKEN_RE = /\b(?:gh[opusr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+)\b/g;
 const CROSS_FORK_HEAD_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_.-]{1,191}):(.+)$/;
 const REPO_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_.-]{1,191}$/;
+const BRANCH_UNSAFE_RE = /[\s\u0000-\u001f\u007f]/;
 const PUSH_HINT_RE = /head|branch|no commits|does not exist|not found|unprocessable|422/i;
 
 /**
@@ -50,7 +46,7 @@ function sanitizeError(err: unknown, provider: CodeHostProvider | undefined, loc
 function asGiteeProvider(provider: CodeHostProvider): GiteeProvider | undefined {
   if (provider.id !== "gitee") return undefined;
   const candidate = provider as Partial<GiteeProvider>;
-  if (typeof candidate.getClient === "function" && typeof candidate.getTokenSource === "function") {
+  if (typeof candidate.getTokenSource === "function") {
     return provider as GiteeProvider;
   }
   return undefined;
@@ -63,16 +59,26 @@ function assertProviderConfigured(provider: CodeHostProvider, locale: ResolvedUi
   }
 }
 
-function isNotImplementedError(err: unknown): boolean {
-  return err instanceof CodeHostError && err.status === 501;
+function assertSafeBranch(
+  branch: string,
+  errorKey: "codeHost.prHeadRequired" | "codeHost.prBaseRequired",
+  locale: ResolvedUiLocale
+): string {
+  const trimmed = branch.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("-") ||
+    BRANCH_UNSAFE_RE.test(trimmed) ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..")
+  ) {
+    throw new CodeHostError("invalid", formatMessage(errorKey, locale));
+  }
+  return trimmed;
 }
 
-function getGiteeClientOrThrow(provider: CodeHostProvider, locale: ResolvedUiLocale): GiteeClient {
-  const gitee = asGiteeProvider(provider);
-  if (!gitee) {
-    throw new CodeHostError("unknown", formatMessage("codeHost.notImplemented", locale), provider.id, 501);
-  }
-  return gitee.getClient();
+export function maxCommentLengthForProvider(provider: CodeHostProvider): number {
+  return provider.id === "gitee" ? GITEE_MAX_COMMENT_LENGTH : MAX_CODE_HOST_COMMENT_LENGTH;
 }
 
 export function parseCrossForkHead(
@@ -110,6 +116,9 @@ export function parseCrossForkHead(
         repo === "." ||
         repo === ".." ||
         !branch ||
+        branch.startsWith("-") ||
+        BRANCH_UNSAFE_RE.test(branch) ||
+        branch.includes("\\") ||
         branch.includes("..")
       ) {
         throw new CodeHostError("invalid", formatMessage("codeHost.invalidHeadRepo", locale));
@@ -120,7 +129,7 @@ export function parseCrossForkHead(
       };
     }
     return {
-      head: trimmedHead,
+      head: assertSafeBranch(trimmedHead, "codeHost.prHeadRequired", locale),
       ...(explicitRepo ? { headRepo: explicitRepo.replace(/\.git$/i, "").toLowerCase() } : {}),
     };
   }
@@ -130,7 +139,7 @@ export function parseCrossForkHead(
     throw new CodeHostError("invalid", formatMessage("codeHost.branchResolveFailed", locale));
   }
   return {
-    head: branch,
+    head: assertSafeBranch(branch, "codeHost.prHeadRequired", locale),
     ...(explicitRepo ? { headRepo: explicitRepo.replace(/\.git$/i, "").toLowerCase() } : {}),
   };
 }
@@ -208,8 +217,7 @@ export interface CodeHostAgentServiceOptions {
 
 /**
  * Provider-agnostic service backing hub-mcp `code_host_*` tools.
- * Delegates to `CodeHostProvider` methods first and falls back to `gitee/agent-ops.ts`
- * only when the provider returns HTTP 501 (until G3/G4 merge into `gitee/provider.ts`).
+ * Delegates all operations directly to the registered `CodeHostProvider`.
  */
 export class CodeHostAgentService {
   private readonly registry: CodeHostRegistry;
@@ -242,7 +250,8 @@ export class CodeHostAgentService {
     const ctx = await this.inspectGitRepo(params.cwd, this.registry, locale);
     assertProviderConfigured(ctx.provider, locale);
     const { head, headRepo } = parseCrossForkHead(params.head, params.headRepo, ctx.currentBranch, locale);
-    const base = params.base?.trim() || ctx.defaultBaseBranch || undefined;
+    const rawBase = params.base?.trim() || ctx.defaultBaseBranch || "";
+    const base = rawBase ? assertSafeBranch(rawBase, "codeHost.prBaseRequired", locale) : undefined;
 
     return {
       repoRef: ctx.repoRef,
@@ -266,13 +275,10 @@ export class CodeHostAgentService {
     const { provider, repoRef, input } = prepared;
     assertProviderConfigured(provider, locale);
     try {
-      let result: CodeHostCreatePullResult;
-      if (typeof provider.createPull === "function") {
-        result = await provider.createPull(repoRef, input);
-      } else {
-        const client = getGiteeClientOrThrow(provider, locale);
-        result = await createGiteePull(client, repoRef, input, locale);
+      if (typeof provider.createPull !== "function") {
+        throw new CodeHostError("unknown", formatMessage("codeHost.notImplemented", locale), provider.id, 501);
       }
+      const result = await provider.createPull(repoRef, input);
       return {
         ...result,
         title: redactCodeHostText(result.title),
@@ -296,15 +302,17 @@ export class CodeHostAgentService {
     if (!trimmedBody) {
       throw new CodeHostError("invalid", formatMessage("codeHost.emptyComment", locale));
     }
-    if (trimmedBody.length > MAX_CODE_HOST_COMMENT_LENGTH) {
-      throw new CodeHostError(
-        "invalid",
-        formatMessage("codeHost.commentTooLong", locale, { max: MAX_CODE_HOST_COMMENT_LENGTH })
-      );
-    }
     const match = this.registry.providerForUrl(params.url, "pull");
     if (!match) {
       throw new CodeHostError("invalid", formatMessage("codeHost.invalidPullUrl", locale));
+    }
+    const maxLen = maxCommentLengthForProvider(match.provider);
+    if (trimmedBody.length > maxLen) {
+      throw new CodeHostError(
+        "invalid",
+        formatMessage("codeHost.commentTooLong", locale, { max: maxLen }),
+        match.provider.id
+      );
     }
     assertProviderConfigured(match.provider, locale);
     return {
@@ -321,17 +329,7 @@ export class CodeHostAgentService {
     const { provider, ref, body } = prepared;
     assertProviderConfigured(provider, locale);
     try {
-      let res: { ok: true; url?: string; output?: string };
-      try {
-        res = await provider.commentPull(ref, body);
-      } catch (err) {
-        if (isNotImplementedError(err) && provider.id === "gitee") {
-          const client = getGiteeClientOrThrow(provider, locale);
-          res = await commentGiteePull(client, ref, body, locale);
-        } else {
-          throw err;
-        }
-      }
+      const res = await provider.commentPull(ref, body);
       return {
         ok: true,
         provider: ref.provider,
@@ -371,12 +369,7 @@ export class CodeHostAgentService {
       try {
         found = await provider.findPullForBranch(ctx.repoRef, ctx.currentBranch);
       } catch (err) {
-        if (isNotImplementedError(err) && provider.id === "gitee") {
-          const client = getGiteeClientOrThrow(provider, locale);
-          found = await findGiteePullForBranch(client, ctx.repoRef, ctx.currentBranch, locale);
-        } else {
-          throw sanitizeError(err, provider, locale);
-        }
+        throw sanitizeError(err, provider, locale);
       }
       if (!found) {
         throw new CodeHostError(
@@ -391,17 +384,7 @@ export class CodeHostAgentService {
     }
 
     try {
-      let readRes: { account: string; details: CodeHostPullDetails };
-      try {
-        readRes = await provider.readPull(ref);
-      } catch (err) {
-        if (isNotImplementedError(err) && provider.id === "gitee") {
-          const client = getGiteeClientOrThrow(provider, locale);
-          readRes = await readGiteePullDetails(client, ref, locale);
-        } else {
-          throw err;
-        }
-      }
+      const readRes = await provider.readPull(ref);
       return {
         ...readRes.details,
         title: redactCodeHostText(readRes.details.title),
@@ -422,6 +405,25 @@ export class CodeHostAgentService {
                 ...(ch.summary ? { summary: redactCodeHostText(ch.summary) } : {}),
                 ...(ch.title ? { title: redactCodeHostText(ch.title) } : {}),
                 ...(ch.detailsUrl ? { detailsUrl: redactCodeHostText(ch.detailsUrl) } : {}),
+                ...(ch.annotations
+                  ? {
+                      annotations: ch.annotations.map((ann) => ({
+                        ...ann,
+                        ...(ann.title ? { title: redactCodeHostText(ann.title) } : {}),
+                        ...(ann.message ? { message: redactCodeHostText(ann.message) } : {}),
+                        ...(ann.rawDetails ? { rawDetails: redactCodeHostText(ann.rawDetails) } : {}),
+                      })),
+                    }
+                  : {}),
+              })),
+            }
+          : {}),
+        ...(readRes.details.linkedIssues
+          ? {
+              linkedIssues: readRes.details.linkedIssues.map((issue) => ({
+                ...issue,
+                title: redactCodeHostText(issue.title),
+                url: redactCodeHostText(issue.url),
               })),
             }
           : {}),
@@ -440,17 +442,7 @@ export class CodeHostAgentService {
     const { provider, ref } = match;
     assertProviderConfigured(provider, locale);
     try {
-      let detail: CodeHostIssueDetail;
-      try {
-        detail = await provider.getIssue(ref);
-      } catch (err) {
-        if (isNotImplementedError(err) && provider.id === "gitee") {
-          const client = getGiteeClientOrThrow(provider, locale);
-          detail = await getGiteeIssueDetail(client, ref, locale);
-        } else {
-          throw err;
-        }
-      }
+      const detail = await provider.getIssue(ref);
       return {
         ...detail,
         title: redactCodeHostText(detail.title),

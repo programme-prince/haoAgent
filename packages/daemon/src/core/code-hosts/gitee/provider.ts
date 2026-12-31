@@ -7,6 +7,7 @@ import {
   CodeHostError,
   GITEE_ISSUE_KEY_RE,
   type CodeHostChecksResult,
+  type CodeHostCreatePullInput,
   type CodeHostIssueDetail,
   type CodeHostIssueQuery,
   type CodeHostIssuesListResponse,
@@ -652,6 +653,10 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
       return { account, details };
     },
     findPullForBranch: (repo: CodeHostRepoRef, branch: string) => prService.findPullForBranch(repo, branch),
+    createPull: async (repo: CodeHostRepoRef, input: CodeHostCreatePullInput) => {
+      requireActiveToken(getLocale());
+      return prService.createPull(repo, input);
+    },
     mergePull: (ref: CodeHostResourceRef, method: CodeHostMergeMethod) =>
       prService.mergePull(requirePullRef(ref), method),
     commentPull: (ref: CodeHostResourceRef, body: string) =>

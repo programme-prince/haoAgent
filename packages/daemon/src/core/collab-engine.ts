@@ -187,7 +187,7 @@ import { formatAgentQuotaToolOutput } from "./ai-account-quota-tool.js";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
 import type { BotRegistry } from "./bot-registry.js";
-import { CodeHostAgentService, type CodeHostRegistry } from "./code-hosts/index.js";
+import { CodeHostAgentService, redactCodeHostText, type CodeHostRegistry } from "./code-hosts/index.js";
 import type { DaemonEventBus } from "./event-bus.js";
 import {
   formatDesktopControlResult,
@@ -10978,15 +10978,20 @@ export class CollabEngine implements HubBackendBridge {
       throw new Error(formatMessage("codeHost.toolUnavailable", locale));
     }
     const prepared = await this.codeHostAgentService.prepareCreatePull(params);
-    const headLabel = prepared.input.headRepo
-      ? `${prepared.input.headRepo}:${prepared.input.head}`
-      : prepared.input.head;
+    const safeTitle = redactCodeHostText(prepared.input.title);
+    const headLabel = redactCodeHostText(
+      prepared.input.headRepo
+        ? `${prepared.input.headRepo}:${prepared.input.head}`
+        : prepared.input.head
+    );
+    const safeBase = redactCodeHostText(prepared.input.base || "default");
+    const safeIssue = prepared.input.issue ? redactCodeHostText(prepared.input.issue) : undefined;
     const summary = formatMessage("codeHost.prCreateApprovalSummary", locale, {
       repo: prepared.repoRef.repo,
       provider: prepared.provider.id,
-      title: prepared.input.title,
+      title: safeTitle,
       head: headLabel,
-      base: prepared.input.base || "default",
+      base: safeBase,
       draft: prepared.input.draft ? formatMessage("codeHost.draftSuffix", locale) : "",
     });
     // Creating a PR is always gated behind explicit user confirmation.
@@ -11000,10 +11005,17 @@ export class CollabEngine implements HubBackendBridge {
         toolName: "code_host_pr_create",
         provider: prepared.provider.id,
         repo: prepared.repoRef.repo,
-        title: prepared.input.title,
+        title: safeTitle,
         head: headLabel,
-        base: prepared.input.base ?? "",
+        base: prepared.input.base ? safeBase : "",
         draft: Boolean(prepared.input.draft),
+        ...(safeIssue ? { issue: safeIssue } : {}),
+        ...(prepared.input.pruneSourceBranch !== undefined
+          ? { pruneSourceBranch: Boolean(prepared.input.pruneSourceBranch) }
+          : {}),
+        ...(prepared.input.closeRelatedIssue !== undefined
+          ? { closeRelatedIssue: Boolean(prepared.input.closeRelatedIssue) }
+          : {}),
       },
       timeoutSec: 300,
     });
@@ -11042,7 +11054,7 @@ export class CollabEngine implements HubBackendBridge {
 
     let approvalId: string | undefined;
     if (!canSkipConfirm) {
-      const compactPreview = prepared.body.replace(/\s+/g, " ").slice(0, 120);
+      const compactPreview = redactCodeHostText(prepared.body.replace(/\s+/g, " ")).slice(0, 120);
       const summary = formatMessage("codeHost.prCommentApprovalSummary", locale, {
         repo: prepared.ref.repo,
         number: prepared.ref.key,
