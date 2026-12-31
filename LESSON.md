@@ -134,6 +134,15 @@
 - Done right：CodeQL 门禁在 PR 上拦下了这条残留，未流入 main；maomao 当场定位并补 `0447f5c`。
 - Seen 1× (2026-12-31)
 
+### 8. 合并后要盯 main 的 push CI：PR 全绿 ≠ main 绿
+- 案例（2026-12-31）：当天连续合并 12 个 PR（#183–#197），其中 6 个合并后的 `push/main` run 的 `verify (ubuntu-latest) → Run pnpm test` 失败（#185 `52952226134`、#186 `52952337590`（macOS 被取消）、#189 `52966786013`、#190 `52970850931`、#192 `52985167124`、#195 `52991400552`），#197 的 `52994687253` 到零点仍在排队；失败均为高负载下浏览器测试偶发（`OnboardingP2.browser.test.ts` 断言失败、`bilingual-layout.browser.test.ts` / `UsagePanel.browser.test.ts` 30s 超时）。PR 侧 6/6 绿灯掩盖了 main 的真实状态，合并后无人查看也无人 rerun，主分支 CI 整天是红的。
+- 以后怎么做：
+  - 合并完立刻查 `gh run list --repo programme-prince/haoAgent --branch main --event push --limit 3 --json databaseId,status,conclusion,displayTitle`；`failure` 且确认为已知 flaky 时执行 `gh run rerun <id> --failed` 并等到 green，真实失败按缺陷开修复 PR，不留 main 红灯过夜。
+  - PR/回报除「PR CI 6/6」外补充「合并后 main push run 状态/链接」。
+  - 同日连续合并多个 PR 时，尽量等上一个 push run 起跑/完成再合下一个，避免 macOS runner 排队取消互相干扰。
+- Done right：PR #187/#188/#193/#197 等在合并前由审查者确认 PR CI 6/6；缺口只在合并后的 main push run 跟踪。
+- Seen 1× (2026-12-31)
+
 ---
 
 ## 四、Provider 抽象与第三方托管平台（G3–G6 实战）
@@ -189,6 +198,16 @@
 - 案例：给 `send_to_bot` 加模型/引擎覆盖时，初版在非群 inline 会话的 `turnRuntimeOverride` 存在把新引擎 session_id 写回原引擎绑定的风险（下一轮恢复错上下文），以及调用方传 `approval_policy` 把目标 Bot 原本更严格的权限抬成 `full-auto` 的风险。
 - 以后怎么做：临时覆盖（非群 inline）只在当前轮内存中生效；持久化绑定会话的 `session_id` 必须与所属引擎绑定，跨引擎覆盖需要隔离 session 记录；所有权限策略修改必须经过 `clampApprovalPolicy(policy, callerApprovalCeiling)` 上限钳制，绝不向上放宽权限。
 - Seen 1× (2026-12-28)
+
+### 5. 多项式回溯正则的同类清扫要机械全仓扫描，独立复核必须自己再扫一遍
+- 案例（PR #192 → PR #196）：PR #192 声称做了「全仓同类模式排查」并在 4 个额外文件重写正则，但合并后的独立回溯审查（xinxin）仍发现两处同族 `/^X+|X+$/g` 交替锚点边缘裁剪漏网——`packages/daemon/src/core/ssh/ssh-key-deploy.ts` 的 `keySlug`（100k 中段 `-` 实测约 11s）与 `packages/web-ui/src/components/onboarding-utils.ts` 的 `toOnboardingBotSlug`（约 6s），遂开 PR #196（`d41eedd`，CI 6/6 绿）。PR #196 首版只修这两处并把 `git-hosts.ts parseScopes` 列为低可达性暂缓；同 worktree 的二次复核进一步扩面，到 2027-01-01 00:00 又找出至少 8 个同类文件（`file-tree-actions.ts`、`git-hosts.ts`、`server.ts`、`BrowserSettings.tsx`、`Modals.tsx`、`file-tree-drag.ts`、`rich-paste.ts`、`settings-storage.ts`）的 `/^...|...$/g` 边缘裁剪，尚未提交/合并。
+- 根因：靠肉眼读代码列「同类清单」覆盖不全；`/^X+|X+$/g` 这种交替+锚点写法在长中段分隔符输入下是 O(N²) 回溯，CodeQL 只报已命中的文件，漏报要自己扫。
+- 以后怎么做（检查项已升级到 `CODE_STANDARDS.md` §5）：
+  - 用机械扫描列出全仓同族写法（如 `rg -n "replace\(/\^.*\|" packages apps` 再筛 `/^X+|X+$/g` 交替锚点），逐处写基准脚本用「合法前缀 + 30k–100k 中段重复字符 + 合法后缀」实测新旧耗时；不要在 PR 里只写「已全仓排查」。
+  - 因低可达性暂缓的项必须写明 `file:line`、输入为何有界与后续跟进方式；复核者不能只核对作者清单，要独立再扫一遍全仓并复核「暂缓」判断（本案例 `parseScopes` 暂缓后扩面又纳入修复）。
+  - 保持语义等价：线性边界扫描 + 等价性语料对比 + 回退测试（旧实现耗时超过断言上限）。
+- Done right：PR #192 如实标注 pi-mcp/pi-shell 旧实现在 V8 下未观察到卡顿、修复价值在消除 CodeQL 静态告警；PR #196 两处回退测试真挂（旧实现 4964ms / 6045ms 超时断言），并逐项列出未改项与理由。
+- Seen 1× (2026-12-31)
 
 ---
 
