@@ -6,9 +6,47 @@ import { attachDownloadManager, markGuestAgentActive, registerGuestChannelForDow
 import { applyProxyToSession } from "./proxy-manager.js";
 import { attachSecurityGuard } from "./security-guard.js";
 
-const HEADLESS_IDLE_TTL_MS = 5 * 60_000;
+export const DEFAULT_MAX_HEADLESS_GUESTS = 6;
+export const DEFAULT_HEADLESS_IDLE_TTL_MS = 90_000;
 const FALLBACK_RECONNECT_DELAY_MS = 3_000;
 const DEFAULT_HEADLESS_PARTITION = "persist:haoagent-browser-default";
+
+let maxHeadlessGuests = DEFAULT_MAX_HEADLESS_GUESTS;
+let headlessIdleTtlMs = DEFAULT_HEADLESS_IDLE_TTL_MS;
+
+export function configureHeadlessGuestPool(options: {
+  maxGuests?: number;
+  idleTtlMs?: number;
+}): void {
+  if (typeof options.maxGuests === "number" && Number.isFinite(options.maxGuests) && options.maxGuests >= 1) {
+    maxHeadlessGuests = Math.floor(options.maxGuests);
+  }
+  if (typeof options.idleTtlMs === "number" && Number.isFinite(options.idleTtlMs) && options.idleTtlMs >= 0) {
+    headlessIdleTtlMs = Math.floor(options.idleTtlMs);
+  }
+}
+
+export function getHeadlessGuestPoolStats(): {
+  total: number;
+  active: number;
+  pending: number;
+  waiting: number;
+  maxGuests: number;
+  idleTtlMs: number;
+} {
+  let active = 0;
+  for (const entry of pool.values()) {
+    if (entry.activeOps > 0) active += 1;
+  }
+  return {
+    total: pool.size,
+    active,
+    pending: pendingCreations.size,
+    waiting: slotWaiters.length,
+    maxGuests: maxHeadlessGuests,
+    idleTtlMs: headlessIdleTtlMs,
+  };
+}
 
 interface HeadlessGuestEntry {
   win: BrowserWindow;
@@ -17,21 +55,66 @@ interface HeadlessGuestEntry {
   partition: string;
   idleTimer: NodeJS.Timeout | null;
   lastUsedAt: number;
+  activeOps: number;
 }
 
 const pool = new Map<string, HeadlessGuestEntry>();
 const pendingCreations = new Map<string, Promise<BrowserWindow>>();
+const slotWaiters: Array<() => void> = [];
 let poolGeneration = 0;
 
 function keyFor(channelId: string, spaceId: string, partition: string): string {
   return `${channelId}::${spaceId || "default"}::${partition}`;
 }
 
+function wakeSlotWaiter(): void {
+  const next = slotWaiters.shift();
+  if (next) next();
+}
+
+function wakeAllSlotWaiters(): void {
+  while (slotWaiters.length > 0) {
+    const next = slotWaiters.shift();
+    if (next) next();
+  }
+}
+
+function waitForPoolSlot(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    slotWaiters.push(resolve);
+  });
+}
+
+function evictOneIdleGuest(): boolean {
+  for (const [k, entry] of Array.from(pool.entries())) {
+    if (entry.win.isDestroyed()) {
+      if (entry.idleTimer) clearTimeout(entry.idleTimer);
+      pool.delete(k);
+      return true;
+    }
+  }
+  let lru: HeadlessGuestEntry | null = null;
+  for (const entry of pool.values()) {
+    if (entry.activeOps > 0) continue;
+    if (!lru || entry.lastUsedAt < lru.lastUsedAt) {
+      lru = entry;
+    }
+  }
+  if (!lru) return false;
+  disposeHeadlessGuest(lru.channelId, lru.partition, lru.spaceId);
+  return true;
+}
+
 function scheduleEviction(entry: HeadlessGuestEntry): void {
-  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  if (entry.activeOps > 0) return;
   entry.idleTimer = setTimeout(() => {
+    if (entry.activeOps > 0) return;
     disposeHeadlessGuest(entry.channelId, entry.partition, entry.spaceId);
-  }, HEADLESS_IDLE_TTL_MS);
+  }, headlessIdleTtlMs);
   entry.idleTimer.unref?.();
 }
 
@@ -40,7 +123,10 @@ export function disposeHeadlessGuest(channelId: string, partition: string, space
   const entry = pool.get(key);
   if (!entry) return;
   pool.delete(key);
-  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
   try {
     if (!entry.win.isDestroyed()) {
       disposeCdpSession(entry.win.webContents.id);
@@ -49,6 +135,7 @@ export function disposeHeadlessGuest(channelId: string, partition: string, space
   } catch {
     // ignore shutdown error
   }
+  wakeSlotWaiter();
 }
 
 export function disposeHeadlessGuestsForSpace(channelId: string, spaceId = "default"): void {
@@ -66,27 +153,72 @@ export function disposeAllHeadlessGuests(): void {
   for (const entry of Array.from(pool.values())) {
     disposeHeadlessGuest(entry.channelId, entry.partition, entry.spaceId);
   }
+  wakeAllSlotWaiters();
 }
 
-export async function getOrCreateHeadlessGuest(
+async function acquireOrCreateHeadlessGuest(
   channelId: string,
   partition: string,
-  spaceId = "default"
-): Promise<BrowserWindow> {
+  spaceId: string,
+  acquireLease: boolean
+): Promise<{ win: BrowserWindow; entry?: HeadlessGuestEntry }> {
   const normalizedSpace = spaceId.trim() || "default";
   const key = keyFor(channelId, normalizedSpace, partition);
-  const existing = pool.get(key);
-  if (existing && !existing.win.isDestroyed()) {
-    existing.lastUsedAt = Date.now();
-    scheduleEviction(existing);
-    return existing.win;
-  }
-  if (existing) pool.delete(key);
-
-  const inFlight = pendingCreations.get(key);
-  if (inFlight) return inFlight;
-
   const myGen = poolGeneration;
+
+  while (true) {
+    if (myGen !== poolGeneration) {
+      throw new Error("Headless guest pool was disposed during creation");
+    }
+    const existing = pool.get(key);
+    if (existing && !existing.win.isDestroyed()) {
+      existing.lastUsedAt = Date.now();
+      if (acquireLease) {
+        existing.activeOps += 1;
+        if (existing.idleTimer) {
+          clearTimeout(existing.idleTimer);
+          existing.idleTimer = null;
+        }
+      } else {
+        scheduleEviction(existing);
+      }
+      return { win: existing.win, entry: existing };
+    }
+    if (existing) {
+      if (existing.idleTimer) clearTimeout(existing.idleTimer);
+      pool.delete(key);
+    }
+
+    const inFlight = pendingCreations.get(key);
+    if (inFlight) {
+      const win = await inFlight;
+      if (win.isDestroyed()) continue;
+      const entry = pool.get(key);
+      if (entry?.win === win) {
+        entry.lastUsedAt = Date.now();
+        if (acquireLease) {
+          entry.activeOps += 1;
+          if (entry.idleTimer) {
+            clearTimeout(entry.idleTimer);
+            entry.idleTimer = null;
+          }
+        } else {
+          scheduleEviction(entry);
+        }
+        return { win, entry };
+      }
+      continue;
+    }
+
+    if (pool.size + pendingCreations.size < maxHeadlessGuests) {
+      break;
+    }
+    if (evictOneIdleGuest()) {
+      continue;
+    }
+    await waitForPoolSlot();
+  }
+
   const creation = (async (): Promise<BrowserWindow> => {
     const ses = session.fromPartition(partition);
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
@@ -127,6 +259,7 @@ export async function getOrCreateHeadlessGuest(
         if (current.idleTimer) clearTimeout(current.idleTimer);
         disposeCdpSession(win.webContents.id);
         pool.delete(key);
+        wakeSlotWaiter();
       }
     });
 
@@ -137,20 +270,34 @@ export async function getOrCreateHeadlessGuest(
       partition,
       idleTimer: null,
       lastUsedAt: Date.now(),
+      activeOps: acquireLease ? 1 : 0,
     };
     pool.set(key, entry);
-    scheduleEviction(entry);
+    if (!acquireLease) {
+      scheduleEviction(entry);
+    }
     return win;
   })();
 
   pendingCreations.set(key, creation);
   try {
-    return await creation;
+    const win = await creation;
+    return { win, entry: pool.get(key) };
   } finally {
     if (pendingCreations.get(key) === creation) {
       pendingCreations.delete(key);
+      wakeSlotWaiter();
     }
   }
+}
+
+export async function getOrCreateHeadlessGuest(
+  channelId: string,
+  partition: string,
+  spaceId = "default"
+): Promise<BrowserWindow> {
+  const { win } = await acquireOrCreateHeadlessGuest(channelId, partition, spaceId, false);
+  return win;
 }
 
 /**
@@ -166,14 +313,24 @@ export async function executeHeadlessBrowserOp(params: {
   op: BrowserAgentOpPayload;
 }): Promise<BrowserAgentOpResult> {
   const spaceId = params.spaceId?.trim() || params.op.spaceId?.trim() || "default";
-  const win = await getOrCreateHeadlessGuest(params.channelId, params.partition, spaceId);
-  const wc = win.webContents;
-  markGuestAgentActive(wc.id);
-  return executeBrowserAgentOp(wc, {
-    ...params.op,
-    channelId: params.op.channelId || params.channelId,
-    spaceId,
-  });
+  const key = keyFor(params.channelId, spaceId, params.partition);
+  const { win, entry } = await acquireOrCreateHeadlessGuest(params.channelId, params.partition, spaceId, true);
+  try {
+    const wc = win.webContents;
+    markGuestAgentActive(wc.id);
+    return await executeBrowserAgentOp(wc, {
+      ...params.op,
+      channelId: params.op.channelId || params.channelId,
+      spaceId,
+    });
+  } finally {
+    if (entry && entry.win === win && pool.get(key) === entry) {
+      entry.activeOps = Math.max(0, entry.activeOps - 1);
+      entry.lastUsedAt = Date.now();
+      scheduleEviction(entry);
+      if (entry.activeOps === 0) wakeSlotWaiter();
+    }
+  }
 }
 
 function profileToPartition(profile?: BrowserAgentOpPayload["profile"]): string {

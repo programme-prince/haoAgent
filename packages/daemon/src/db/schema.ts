@@ -36,6 +36,8 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
+PRAGMA cache_size = -16384;
+PRAGMA temp_store = MEMORY;
 
 CREATE TABLE IF NOT EXISTS bots (
     id                  TEXT PRIMARY KEY,
@@ -564,6 +566,11 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   const db = new DatabaseSync(dbPath);
   db.exec(DAEMON_SCHEMA_SQL);
+  try {
+    db.exec("PRAGMA mmap_size = 67108864;");
+  } catch {
+    // Some SQLite builds or filesystems do not support mmap_size.
+  }
   if (!db.prepare("PRAGMA table_info(turn_metrics)").all().some(column => column.name === "request_timed")) {
     db.exec("ALTER TABLE turn_metrics ADD COLUMN request_timed INTEGER NOT NULL DEFAULT 0");
   }
@@ -1144,5 +1151,11 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   if (!channelBuiltinCols.some((c) => c.name === "builtin_hash")) {
     db.exec("ALTER TABLE channels ADD COLUMN builtin_hash TEXT DEFAULT NULL");
   }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_runtime_sessions_channel ON runtime_sessions(channel_id);
+    CREATE INDEX IF NOT EXISTS idx_channels_parent_session ON channels(parent_session_id);
+    CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_started ON turn_checkpoints(started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_channel_status_id ON messages(channel_id, status, id);
+  `);
   return db;
 }

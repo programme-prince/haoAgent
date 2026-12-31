@@ -46,20 +46,60 @@ function num(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
 }
 
+const DEFAULT_MAX_SESSIONS = 256;
+const DEFAULT_MAX_ROUTE_IDS = 2000;
+const DEFAULT_READ_CHUNK_BYTES = 64 * 1024;
+const DEFAULT_MAX_TAIL_BYTES = 4 * 1024 * 1024;
+
+export interface MagpieUsageResolverOptions {
+  maxSessions?: number;
+  maxRouteIds?: number;
+  chunkBytes?: number;
+  maxTailBytes?: number;
+}
+
 /**
  * Incrementally reads local Magpie `usage.jsonl` (read-only) to resolve the actual
  * served model(s) behind `group/<name>` routing requests via matching session ID + token counts.
  */
 export class MagpieUsageResolver {
   private readonly filePath: string;
+  private readonly maxSessions: number;
+  private readonly maxRouteIds: number;
+  private readonly chunkBytes: number;
+  private readonly maxTailBytes: number;
   private ino = -1;
   private size = -1;
   private offset = 0;
   private bySession = new Map<string, MagpieUsageEntry[]>();
   private seenRouteIds = new Set<string>();
 
-  constructor(filePath?: string) {
+  constructor(filePath?: string, options?: MagpieUsageResolverOptions) {
     this.filePath = filePath === undefined ? defaultMagpieUsagePath() : filePath;
+    this.maxSessions = Math.max(1, options?.maxSessions ?? DEFAULT_MAX_SESSIONS);
+    this.maxRouteIds = Math.max(1, options?.maxRouteIds ?? DEFAULT_MAX_ROUTE_IDS);
+    this.chunkBytes = Math.max(64, options?.chunkBytes ?? DEFAULT_READ_CHUNK_BYTES);
+    this.maxTailBytes = Math.max(this.chunkBytes, options?.maxTailBytes ?? DEFAULT_MAX_TAIL_BYTES);
+  }
+
+  private getSessionEntries(sid: string): MagpieUsageEntry[] | undefined {
+    const list = this.bySession.get(sid);
+    if (!list) return undefined;
+    // Refresh LRU order.
+    this.bySession.delete(sid);
+    this.bySession.set(sid, list);
+    return list;
+  }
+
+  private recordRouteId(routeId: string): boolean {
+    if (this.seenRouteIds.has(routeId)) return false;
+    this.seenRouteIds.add(routeId);
+    while (this.seenRouteIds.size > this.maxRouteIds) {
+      const oldest = this.seenRouteIds.values().next().value;
+      if (oldest === undefined) break;
+      this.seenRouteIds.delete(oldest);
+    }
+    return true;
   }
 
   private refresh(): void {
@@ -87,19 +127,62 @@ export class MagpieUsageResolver {
 
     let fd: number | undefined;
     try {
-      const length = stat.size - this.offset;
-      const buf = Buffer.allocUnsafe(length);
       fd = fs.openSync(this.filePath, "r");
-      const bytesRead = fs.readSync(fd, buf, 0, length, this.offset);
-      const slice = buf.subarray(0, bytesRead);
-      const lastNewline = slice.lastIndexOf(10);
-      if (lastNewline < 0) return;
+      const unread = stat.size - this.offset;
+      let startOffset = this.offset;
+      let skippedHead = false;
+      if (unread > this.maxTailBytes) {
+        startOffset = stat.size - this.maxTailBytes;
+        skippedHead = true;
+      }
 
-      const text = slice.subarray(0, lastNewline).toString("utf8");
-      this.offset += lastNewline + 1;
+      const chunkBuf = Buffer.allocUnsafe(this.chunkBytes);
+      let pos = startOffset;
+      let remainder = Buffer.alloc(0);
+      let dropPartialFirstLine = skippedHead;
+      let lastCompleteByteOffset = startOffset;
+
+      while (pos < stat.size) {
+        const toRead = Math.min(this.chunkBytes, stat.size - pos);
+        const bytesRead = fs.readSync(fd, chunkBuf, 0, toRead, pos);
+        if (bytesRead <= 0) break;
+        const chunk = chunkBuf.subarray(0, bytesRead);
+        const lastNewline = chunk.lastIndexOf(10);
+        if (lastNewline < 0) {
+          remainder = remainder.length > 0 ? Buffer.concat([remainder, chunk]) : Buffer.from(chunk);
+          if (remainder.length > this.maxTailBytes) {
+            remainder = Buffer.alloc(0);
+            dropPartialFirstLine = true;
+          }
+          pos += bytesRead;
+          continue;
+        }
+        const complete =
+          remainder.length > 0
+            ? Buffer.concat([remainder, chunk.subarray(0, lastNewline)])
+            : chunk.subarray(0, lastNewline);
+        let text = complete.toString("utf8");
+        if (dropPartialFirstLine) {
+          const firstNl = text.indexOf("\n");
+          dropPartialFirstLine = false;
+          if (firstNl < 0) {
+            remainder = Buffer.from(chunk.subarray(lastNewline + 1));
+            pos += bytesRead;
+            lastCompleteByteOffset = pos - remainder.length;
+            continue;
+          }
+          text = text.slice(firstNl + 1);
+        }
+        if (text) this.ingest(text);
+        remainder = Buffer.from(chunk.subarray(lastNewline + 1));
+        pos += bytesRead;
+        lastCompleteByteOffset = pos - remainder.length;
+      }
+
+      if (lastCompleteByteOffset > this.offset || skippedHead) {
+        this.offset = lastCompleteByteOffset;
+      }
       this.size = stat.size;
-
-      this.ingest(text);
     } catch {
       // Best-effort read of optional local Magpie usage log
     } finally {
@@ -153,8 +236,7 @@ export class MagpieUsageResolver {
           : typeof raw.rid === "string" && raw.rid
             ? raw.rid
             : `${tMs}:${num(raw.in)}:${num(raw.out)}`;
-      if (this.seenRouteIds.has(routeId)) continue;
-      this.seenRouteIds.add(routeId);
+      if (!this.recordRouteId(routeId)) continue;
 
       const inUncached = num(raw.in);
       const cacheRead = raw.cache_read === undefined || raw.cache_read === null ? null : num(raw.cache_read);
@@ -181,11 +263,21 @@ export class MagpieUsageResolver {
 
       const addToSession = (sid: string) => {
         let list = this.bySession.get(sid);
-        if (!list) {
+        if (list) {
+          this.bySession.delete(sid);
+        } else {
           list = [];
-          this.bySession.set(sid, list);
         }
         list.push(entry);
+        if (list.length > this.maxRouteIds) {
+          list.splice(0, list.length - this.maxRouteIds);
+        }
+        this.bySession.set(sid, list);
+        while (this.bySession.size > this.maxSessions) {
+          const oldest = this.bySession.keys().next().value;
+          if (oldest === undefined) break;
+          this.bySession.delete(oldest);
+        }
       };
       if (session) addToSession(session);
       if (nativeSession && nativeSession !== session) addToSession(nativeSession);
@@ -198,7 +290,7 @@ export class MagpieUsageResolver {
     this.refresh();
     const seen = new Set<string>();
     const req = model && normalizeReq(model);
-    return (this.bySession.get(sessionId) ?? []).filter(e => {
+    return (this.getSessionEntries(sessionId) ?? []).filter(e => {
       if (req && req !== e.req) return false;
       if (e.tMs < start || e.tMs >= end || e.status !== 200 || !e.responseId || !e.output) return false;
       if (seen.has(e.responseId)) return false;
@@ -237,7 +329,7 @@ export class MagpieUsageResolver {
     const candidates: MagpieUsageEntry[] = [];
     const seen = new Set<string>();
     for (const sid of params.sessionIds) {
-      const list = this.bySession.get(sid);
+      const list = this.getSessionEntries(sid);
       if (!list) continue;
       for (const entry of list) {
         if (seen.has(entry.routeId)) continue;

@@ -130,4 +130,93 @@ describe("MagpieUsageResolver", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("streams in fixed chunks, skips oversized head, handles UTF-8 boundaries, and enforces LRU caps", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-magpie-lru-"));
+    const usageFile = path.join(tmp, "usage.jsonl");
+    try {
+      const makeLine = (routeId: number, sid: string, model: string, pad = "") =>
+        JSON.stringify({
+          route_id: routeId,
+          t: new Date(10_000 + routeId * 1000).toISOString(),
+          req: "group/demo",
+          served: model,
+          provider: pad,
+          in: 100 + routeId,
+          out: 10 + routeId,
+          status: 200,
+          response_id: `resp_${routeId}`,
+          session: sid,
+        });
+
+      // Multi-byte UTF-8 padding ensures chunk splits don't corrupt characters.
+      const lines: string[] = [];
+      for (let i = 1; i <= 12; i += 1) {
+        lines.push(makeLine(i, `sess_${i}`, `model-${i}`, "中文边界填充".repeat(6)));
+      }
+      fs.writeFileSync(usageFile, `${lines.join("\n")}\n`, "utf8");
+
+      const resolver = new MagpieUsageResolver(usageFile, {
+        maxSessions: 2,
+        maxRouteIds: 3,
+        chunkBytes: 128,
+        maxTailBytes: 900,
+      });
+
+      // Only the most recent 2 sessions remain after tail + LRU cap.
+      const latest = resolver.resolveGroupUsage({
+        sessionIds: ["sess_12"],
+        reqModel: "group/demo",
+        atMs: 10_000 + 13 * 1000,
+        input: 112,
+        output: 22,
+      });
+      expect(latest?.[0].actualModel).toBe("model-12");
+
+      const evicted = resolver.resolveGroupUsage({
+        sessionIds: ["sess_1"],
+        reqModel: "group/demo",
+        atMs: 10_000 + 2 * 1000,
+        input: 101,
+        output: 11,
+      });
+      expect(evicted).toBeNull();
+
+      // Incremental append without trailing newline is held until newline arrives.
+      fs.appendFileSync(usageFile, makeLine(13, "sess_13", "model-13"), "utf8");
+      expect(
+        resolver.resolveGroupUsage({
+          sessionIds: ["sess_13"],
+          reqModel: "group/demo",
+          atMs: 10_000 + 14 * 1000,
+          input: 113,
+          output: 23,
+        })
+      ).toBeNull();
+
+      fs.appendFileSync(usageFile, "\n", "utf8");
+      expect(
+        resolver.resolveGroupUsage({
+          sessionIds: ["sess_13"],
+          reqModel: "group/demo",
+          atMs: 10_000 + 14 * 1000,
+          input: 113,
+          output: 23,
+        })?.[0].actualModel
+      ).toBe("model-13");
+
+      // Previous session 12 stays warm, older ones evicted (maxSessions=2).
+      expect(
+        resolver.resolveGroupUsage({
+          sessionIds: ["sess_11"],
+          reqModel: "group/demo",
+          atMs: 10_000 + 12 * 1000,
+          input: 111,
+          output: 21,
+        })
+      ).toBeNull();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

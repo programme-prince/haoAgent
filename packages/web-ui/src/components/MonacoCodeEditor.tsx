@@ -28,6 +28,29 @@ function detectEol(text: unknown): "\r\n" | "\n" {
   return typeof text === "string" && text.includes("\r\n") ? "\r\n" : "\n";
 }
 
+export function disposeMonacoModel(
+  modelPath: string,
+  monacoInstance: typeof import("monaco-editor/editor/editor.api.js") = ensureMonacoConfigured(),
+  attachedEditor?: MonacoEditorNS.IStandaloneCodeEditor | null,
+): boolean {
+  try {
+    const uri = monacoInstance.Uri.parse(modelPath);
+    const model = monacoInstance.editor.getModel(uri);
+    if (!model || model.isDisposed()) return false;
+    try {
+      if (attachedEditor && attachedEditor.getModel() === model) {
+        attachedEditor.setModel(null);
+      }
+    } catch {
+      // Editor may already be disposed during unmount.
+    }
+    model.dispose();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function MonacoCodeEditorImpl({
   jump,
   tabId,
@@ -138,6 +161,14 @@ function MonacoCodeEditorImpl({
       editorRef.current.layout();
     }
   }, [hidden]);
+
+  // Dispose the named Monaco ITextModel when this editor unmounts (tab closed or left edit mode)
+  // or switches to a different modelPath. Hidden tabs stay mounted and keep their unsaved state.
+  useEffect(() => {
+    return () => {
+      disposeMonacoModel(modelPath, ensureMonacoConfigured(), editorRef.current);
+    };
+  }, [modelPath]);
 
   const handleEditorChange = useCallback((next: string | undefined) => {
     if (isSyncingRef.current || next === undefined) return;

@@ -524,6 +524,13 @@ function isInteractiveRuntime(rt: string | undefined): rt is InteractiveRuntimeT
   return isInteractiveRuntimeType(rt);
 }
 
+const SUBSESSION_RUN_TTL_MS = 10 * 60_000;
+const MAX_SUBSESSION_RUN_METADATA = 200;
+const MAX_TRACE_TURN_COUNTS = 1000;
+const MAX_REMOTE_ATTACHMENT_CACHE = 256;
+const MAX_GROUP_CHAT_LOG_CURSORS = 256;
+const REVISION_BATCH_SIZE = 500;
+
 interface SubsessionRunRecord {
   sessionId: string;
   title: string;
@@ -531,8 +538,47 @@ interface SubsessionRunRecord {
   botId: string;
   primaryChannelId: string;
   startedAt: number;
-  promise: Promise<BotTurnResult>;
+  promise?: Promise<BotTurnResult>;
   taskId: string;
+  status?: string;
+  error?: string;
+  finishedAt?: number;
+}
+
+interface GroupChatLogCursor {
+  lastMessageId: string;
+  fileSize: number;
+  ino: number;
+}
+
+interface GroupChatLogRow {
+  id: string;
+  trace_id: string;
+  sender_type: MessageRow["sender_type"];
+  sender_bot_id: string | null;
+  target_bot_id: string | null;
+  content: string;
+  status: MessageRow["status"];
+  error_json: string | null;
+  created_at: string;
+}
+
+function setLruMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function getLruMapEntry<K, V>(map: Map<K, V>, key: K): V | undefined {
+  const value = map.get(key);
+  if (value === undefined) return undefined;
+  map.delete(key);
+  map.set(key, value);
+  return value;
 }
 
 const APPROVAL_PERMISSIVENESS: Record<ApprovalPolicy, number> = {
@@ -859,6 +905,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly dispatchSettlementClaims = new Set<string>();
   private readonly dispatchProgressThrottle = new Map<string, number>();
   private readonly traceTurnCounts = new Map<string, number>();
+  private readonly groupChatLogCursors = new Map<string, GroupChatLogCursor>();
   private readonly lastSeenFileHashes = new Map<string, { soul: string; memory: string }>();
   private readonly toolOutputStore: ToolOutputStore;
   readonly checkpoints: Checkpoints;
@@ -1929,35 +1976,182 @@ export class CollabEngine implements HubBackendBridge {
     return true;
   }
 
-  syncGroupChatLog(channelId: string): void {
+  private setTraceTurnCount(traceId: string, count: number): void {
+    setLruMapEntry(this.traceTurnCounts, traceId, count, MAX_TRACE_TURN_COUNTS);
+  }
+
+  private getRemoteAttachmentCache(key: string): string | undefined {
+    return getLruMapEntry(this.remoteAttachmentCache, key);
+  }
+
+  private setRemoteAttachmentCache(key: string, remotePath: string): void {
+    setLruMapEntry(this.remoteAttachmentCache, key, remotePath, MAX_REMOTE_ATTACHMENT_CACHE);
+  }
+
+  private finalizeSubsessionRun(
+    sessionId: string,
+    entry: SubsessionRunRecord,
+    status: string,
+    error?: string
+  ): void {
+    entry.promise = undefined;
+    entry.status = status;
+    if (error) entry.error = error.slice(0, 500);
+    entry.finishedAt = Date.now();
+    this.pruneSubsessionRuns(entry.finishedAt);
+    if (this.subsessionRuns.get(sessionId) === entry && entry.finishedAt + SUBSESSION_RUN_TTL_MS <= Date.now()) {
+      this.subsessionRuns.delete(sessionId);
+    }
+  }
+
+  private pruneSubsessionRuns(nowMs = Date.now()): void {
+    const cutoff = nowMs - SUBSESSION_RUN_TTL_MS;
+    const finished: Array<[string, number]> = [];
+    for (const [id, rec] of this.subsessionRuns.entries()) {
+      if (rec.promise) continue;
+      const finishedAt = rec.finishedAt ?? rec.startedAt;
+      if (finishedAt <= cutoff) {
+        this.subsessionRuns.delete(id);
+      } else {
+        finished.push([id, finishedAt]);
+      }
+    }
+    if (finished.length > MAX_SUBSESSION_RUN_METADATA) {
+      finished.sort((a, b) => a[1] - b[1]);
+      const overflow = finished.length - MAX_SUBSESSION_RUN_METADATA;
+      for (let i = 0; i < overflow; i += 1) {
+        this.subsessionRuns.delete(finished[i][0]);
+      }
+    }
+  }
+
+  syncGroupChatLog(channelId: string, options?: { fullRewrite?: boolean }): void {
     if (!this.dataDir) return;
-    const channel = this.getChannel(channelId);
-    if (!channel || channel.type !== "group") return;
+    const chRow = this.db.prepare("SELECT type FROM channels WHERE id = ?").get(channelId) as
+      | { type: string }
+      | undefined;
+    if (!chRow || chRow.type !== "group") return;
 
     const groupDir = ensureGroupDirectory(channelId, this.dataDir);
     if (!groupDir) return;
 
-    const messages = this.listMessages(channelId, 1000);
-    const lines = messages
-      .filter((msg) => msg.status !== "queued" && !(msg.status === "streaming" && !msg.content.trim()))
-      .map((msg) =>
-        JSON.stringify({
-          id: msg.id,
-          traceId: msg.traceId,
-          senderType: msg.senderType,
-          senderBotId: msg.senderBotId,
-          targetBotId: msg.targetBotId,
-          content: msg.content,
-          status: msg.status,
-          ...(msg.error ? { error: msg.error } : {}),
-          createdAt: msg.createdAt,
-        })
-      );
+    const transcriptFile = path.join(groupDir, "transcript.jsonl");
+    const stat = fs.lstatSync(transcriptFile, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) return;
+
+    const serializeRow = (row: GroupChatLogRow): string => {
+      let error: MessageErrorInfo | undefined;
+      if (row.error_json) {
+        try {
+          const parsed = JSON.parse(row.error_json) as MessageErrorInfo;
+          if (parsed && typeof parsed.code === "string") error = parsed;
+        } catch {
+          error = undefined;
+        }
+      }
+      return JSON.stringify({
+        id: row.id,
+        traceId: row.trace_id,
+        senderType: row.sender_type,
+        senderBotId: row.sender_bot_id,
+        targetBotId: row.target_bot_id,
+        content: row.content,
+        status: row.status,
+        ...(error ? { error } : {}),
+        createdAt: row.created_at,
+      });
+    };
+
+    const isExportable = (row: GroupChatLogRow): boolean =>
+      row.status !== "queued" && !(row.status === "streaming" && !row.content.trim());
+
+    const isFinal = (row: GroupChatLogRow): boolean =>
+      row.status !== "queued" && row.status !== "streaming";
+
+    const cursor = !options?.fullRewrite ? getLruMapEntry(this.groupChatLogCursors, channelId) : undefined;
+    if (cursor && stat && stat.ino === cursor.ino && stat.size === cursor.fileSize) {
+      const pendingRows = this.db
+        .prepare(
+          `SELECT id, trace_id, sender_type, sender_bot_id, target_bot_id, content, status, error_json, created_at
+           FROM messages
+           WHERE channel_id = ? AND id > ?
+           ORDER BY id ASC`
+        )
+        .all(channelId, cursor.lastMessageId) as unknown as GroupChatLogRow[];
+      if (pendingRows.length === 0) return;
+
+      const toAppend: string[] = [];
+      let nextLastId = cursor.lastMessageId;
+      for (const row of pendingRows) {
+        if (!isFinal(row)) break;
+        toAppend.push(serializeRow(row));
+        nextLastId = row.id;
+      }
+      if (toAppend.length === 0) return;
+
+      const payload = toAppend.join("\n") + "\n";
+      fs.appendFileSync(transcriptFile, payload, "utf8");
+      const nextStat = fs.lstatSync(transcriptFile, { throwIfNoEntry: false });
+      if (nextStat && nextStat.isFile()) {
+        setLruMapEntry(
+          this.groupChatLogCursors,
+          channelId,
+          { lastMessageId: nextLastId, fileSize: nextStat.size, ino: nextStat.ino },
+          MAX_GROUP_CHAT_LOG_CURSORS
+        );
+      } else {
+        this.groupChatLogCursors.delete(channelId);
+      }
+      return;
+    }
+
+    const descending = this.db
+      .prepare(
+        `SELECT id, trace_id, sender_type, sender_bot_id, target_bot_id, content, status, error_json, created_at
+         FROM messages
+         WHERE channel_id = ?
+         ORDER BY id DESC
+         LIMIT 1000`
+      )
+      .all(channelId) as unknown as GroupChatLogRow[];
+    const rows = descending.reverse();
+    const lines: string[] = [];
+    let hasExportedStreaming = false;
+    let lastContiguousFinalId = "";
+    let seenNonFinal = false;
+
+    for (const row of rows) {
+      if (!seenNonFinal && isFinal(row)) {
+        lastContiguousFinalId = row.id;
+      } else if (!isFinal(row)) {
+        seenNonFinal = true;
+      }
+      if (isExportable(row)) {
+        if (row.status === "streaming") hasExportedStreaming = true;
+        lines.push(serializeRow(row));
+      }
+    }
 
     syncGroupScaffoldFile(
-      path.join(groupDir, "transcript.jsonl"),
+      transcriptFile,
       lines.length > 0 ? lines.join("\n") + "\n" : ""
     );
+
+    if (hasExportedStreaming) {
+      this.groupChatLogCursors.delete(channelId);
+      return;
+    }
+    const writtenStat = fs.lstatSync(transcriptFile, { throwIfNoEntry: false });
+    if (writtenStat && writtenStat.isFile()) {
+      setLruMapEntry(
+        this.groupChatLogCursors,
+        channelId,
+        { lastMessageId: lastContiguousFinalId, fileSize: writtenStat.size, ino: writtenStat.ino },
+        MAX_GROUP_CHAT_LOG_CURSORS
+      );
+    } else {
+      this.groupChatLogCursors.delete(channelId);
+    }
   }
 
   updateChannel(channelId: string, patch: UpdateChannelInput): ChannelRecord | null {
@@ -2676,7 +2870,7 @@ export class CollabEngine implements HubBackendBridge {
       ) UNION ALL SELECT * FROM (
         SELECT * FROM messages WHERE channel_id = ? AND id > ? ORDER BY id ASC LIMIT ?
       ) ORDER BY id ASC`).all(channelId, messageId, bound + 1, channelId, messageId, bound) as unknown as MessageRow[];
-    return rows.some(row => row.id === messageId) ? rows.map(row => this.rowToMessage(row)) : [];
+    return rows.some(row => row.id === messageId) ? this.rowsToMessages(rows) : [];
   }
 
   listMessages(channelId: string, limit = 100, includeGroupReplies = false): MessageRecord[] {
@@ -2687,7 +2881,7 @@ export class CollabEngine implements HubBackendBridge {
     const expanded = includeGroupReplies && first?.group_reply_mode && first.parent_message_id
       ? this.prependGroupReplyParents(channelId, rows, first.parent_message_id)
       : rows;
-    return expanded.map((row) => this.rowToMessage(row));
+    return this.rowsToMessages(expanded);
   }
 
   listMessagesPage(
@@ -2703,7 +2897,7 @@ export class CollabEngine implements HubBackendBridge {
     const hasMore = !!lookahead && (page === rows || !!this.db.prepare(
       "SELECT 1 FROM messages WHERE channel_id = ? AND id < ? LIMIT 1",
     ).get(channelId, page[0].id));
-    return { messages: page.map((row) => this.rowToMessage(row)), hasMore };
+    return { messages: this.rowsToMessages(page), hasMore };
   }
 
   private readMessageRows(channelId: string, limit: number, before?: string): MessageRow[] {
@@ -2996,7 +3190,7 @@ export class CollabEngine implements HubBackendBridge {
           });
 
           if (channel.type === "group") {
-            this.syncGroupChatLog(channel.id);
+            this.syncGroupChatLog(channel.id, { fullRewrite: true });
           }
           this.conversationSearch.indexMessage({
             id: messageId,
@@ -3092,7 +3286,7 @@ export class CollabEngine implements HubBackendBridge {
     });
 
     if (channel.type === "group") {
-      this.syncGroupChatLog(channel.id);
+      this.syncGroupChatLog(channel.id, { fullRewrite: true });
     }
 
     const updatedRow = this.db
@@ -3329,7 +3523,7 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     const traceId = makeSortableId("trc");
-    this.traceTurnCounts.set(traceId, 0);
+    this.setTraceTurnCount(traceId, 0);
 
     // 首次在默认命名的分会话发送消息时，自动根据首条提问生成语义化标题
     let activeChannel = channel;
@@ -3631,7 +3825,7 @@ export class CollabEngine implements HubBackendBridge {
       if (channel && bot && bot.enabled) {
         wokeBotId = bot.id;
         const traceId = makeSortableId("trc");
-        this.traceTurnCounts.set(traceId, 0);
+        this.setTraceTurnCount(traceId, 0);
         const isWakeEn = this.currentAgentLanguage() === "en-US";
         const prompt = isWakeEn
           ? `[Work item reply] The user answered work item "${res.item.title}" (${res.item.id}, v${res.item.version}):\n` +
@@ -3880,7 +4074,7 @@ export class CollabEngine implements HubBackendBridge {
     options?.signal?.addEventListener("abort", onAbort, { once: true });
 
     const traceId = makeSortableId("trcauto");
-    this.traceTurnCounts.set(traceId, 0);
+    this.setTraceTurnCount(traceId, 0);
 
     const isAutoEn = this.currentAgentLanguage() === "en-US";
     const lookAroundGuard =
@@ -4041,7 +4235,7 @@ export class CollabEngine implements HubBackendBridge {
       return;
     }
 
-    this.traceTurnCounts.set(entry.traceId, 0);
+    this.setTraceTurnCount(entry.traceId, 0);
     void this.runBotTurn({
       botId: bot.id,
       channel,
@@ -4349,7 +4543,7 @@ export class CollabEngine implements HubBackendBridge {
       if (usedTurns >= DEFAULT_MAX_BOT_TURNS) {
         throw new CodedError("collab.maxBotTurnsReached", { maxTurns: DEFAULT_MAX_BOT_TURNS }, 429);
       }
-      this.traceTurnCounts.set(params.traceId, usedTurns + 1);
+      this.setTraceTurnCount(params.traceId, usedTurns + 1);
     }
 
     const remoteHost = remoteCliHost(params.channel);
@@ -5003,7 +5197,7 @@ export class CollabEngine implements HubBackendBridge {
               continue;
             }
             const cacheKey = `${remoteHost}:${params.channel.id}:${item.hash}:${item.extension ?? ""}`;
-            const cached = this.remoteAttachmentCache.get(cacheKey);
+            const cached = this.getRemoteAttachmentCache(cacheKey);
             const cachedStat = cached ? await remoteFs.stat(cached).catch(() => undefined) : undefined;
             const remotePath = cached && cachedStat?.isFile
               ? cached
@@ -5024,7 +5218,7 @@ export class CollabEngine implements HubBackendBridge {
                   detail: error instanceof Error ? error.message : String(error),
                 }, 502);
               }
-              this.remoteAttachmentCache.set(cacheKey, remotePath);
+              this.setRemoteAttachmentCache(cacheKey, remotePath);
             }
             output.push({ ...item.attachment, path: remotePath });
           }
@@ -9498,7 +9692,7 @@ export class CollabEngine implements HubBackendBridge {
     this.db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(subTraceId, callerChannel.id, targetChannel.id, params.title,
         params.notifyOnComplete ? "pending" : "off", appender?.messageId() ?? ctx.traceId, taskCreatedAt, taskCreatedAt);
-    this.traceTurnCounts.set(subTraceId, 0);
+    this.setTraceTurnCount(subTraceId, 0);
     const admission = createDispatchAdmission();
     const onDispatchAllowed = () => {
       targetChannel = this.getChannel(targetChannel.id) ?? targetChannel;
@@ -9587,19 +9781,35 @@ export class CollabEngine implements HubBackendBridge {
       promise: runPromise,
       taskId: subTraceId,
     };
+    this.pruneSubsessionRuns();
     this.subsessionRuns.set(targetChannel.id, runEntry);
 
-    void runPromise.then(
-      res => this.finishTask(subTraceId, res.message.status, res.finalText),
-      err => {
-        if (!admission.allowed) {
-          this.db.prepare("UPDATE subsession_tasks SET delivery = 'off' WHERE id = ? AND delivery = 'pending'").run(subTraceId);
-        } else if (!remote) {
-          this.recordRuntimeFailure(effectiveRuntime, String(err));
+    void runPromise
+      .then(
+        res => {
+          this.finishTask(subTraceId, res.message.status, res.finalText);
+          this.finalizeSubsessionRun(targetChannel.id, runEntry, res.message.status);
+        },
+        err => {
+          if (!admission.allowed) {
+            this.db.prepare("UPDATE subsession_tasks SET delivery = 'off' WHERE id = ? AND delivery = 'pending'").run(subTraceId);
+          } else if (!remote) {
+            this.recordRuntimeFailure(effectiveRuntime, String(err));
+          }
+          const errMsg = String(err);
+          this.finishTask(subTraceId, "error", errMsg);
+          this.finalizeSubsessionRun(targetChannel.id, runEntry, "error", errMsg);
+        },
+      )
+      .catch(err => {
+        this.finalizeSubsessionRun(targetChannel.id, runEntry, "error", String(err));
+        console.error("Failed to persist subtask result", err);
+      })
+      .finally(() => {
+        if (runEntry.promise) {
+          this.finalizeSubsessionRun(targetChannel.id, runEntry, runEntry.status ?? "done");
         }
-        this.finishTask(subTraceId, "error", String(err));
-      },
-    ).catch(err => console.error("Failed to persist subtask result", err));
+      });
 
     const pendingAdmission = admission.wait(runPromise);
     const prelaunchResult = pendingAdmission ? await pendingAdmission : undefined;
@@ -9676,7 +9886,7 @@ export class CollabEngine implements HubBackendBridge {
         }
 
         const run = this.subsessionRuns.get(sessionId);
-        if (run && run.botId === ctx.botId) {
+        if (run && run.botId === ctx.botId && run.promise) {
           const autoReport = this.db.prepare("SELECT delivery FROM subsession_tasks WHERE id = ?").get(run.taskId)?.delivery === "pending";
           // With a callback registered, return control before the MCP client's request deadline.
           const remaining = Math.min(Math.max(1000, deadline - Date.now()), autoReport ? 15_000 : timeoutMs);
@@ -9713,6 +9923,15 @@ export class CollabEngine implements HubBackendBridge {
         if (saved && saved.state !== "running") {
           this.recordSubsessionReport(saved, true, appender);
           return { session_id: sessionId, task_id: saved.id, title: ch.name, status: saved.state === "done" ? "completed" : saved.state, reply_text: saved.result };
+        }
+        if (run && run.botId === ctx.botId && !run.promise && run.status === "error") {
+          return {
+            session_id: sessionId,
+            title: ch.name,
+            runtime_type: run.runtimeType,
+            status: "error",
+            error: run.error ?? "分会话执行失败",
+          };
         }
         const recentMsgs = this.listMessages(sessionId, 30);
         const lastBotMsg = [...recentMsgs].reverse().find((m) => m.senderType === "bot");
@@ -12266,6 +12485,39 @@ export class CollabEngine implements HubBackendBridge {
     return rows.map((row) => this.rowToRevision(row));
   }
 
+  private listRevisionsForMessages(messageIds: string[]): Map<string, MessageRevisionRecord[]> {
+    const result = new Map<string, MessageRevisionRecord[]>();
+    if (messageIds.length === 0) return result;
+    const uniqueIds = Array.from(new Set(messageIds));
+    for (let i = 0; i < uniqueIds.length; i += REVISION_BATCH_SIZE) {
+      const batch = uniqueIds.slice(i, i + REVISION_BATCH_SIZE);
+      const placeholders = batch.map(() => "?").join(", ");
+      const rows = this.db
+        .prepare(
+          `SELECT * FROM message_revisions WHERE message_id IN (${placeholders}) ORDER BY message_id ASC, id ASC`
+        )
+        .all(...batch) as unknown as MessageRevisionRow[];
+      for (const row of rows) {
+        let list = result.get(row.message_id);
+        if (!list) {
+          list = [];
+          result.set(row.message_id, list);
+        }
+        list.push(this.rowToRevision(row));
+      }
+    }
+    return result;
+  }
+
+  private rowsToMessages(rows: MessageRow[]): MessageRecord[] {
+    if (rows.length === 0) return [];
+    const botMsgIds = rows
+      .filter((row) => row.sender_type === "bot")
+      .map((row) => row.id);
+    const revisionsByMsg = this.listRevisionsForMessages(botMsgIds);
+    return rows.map((row) => this.rowToMessage(row, revisionsByMsg.get(row.id) ?? []));
+  }
+
   private listUnsyncedRevisions(channelId: string): MessageRevisionRecord[] {
     const rows = this.db
       .prepare(
@@ -12283,7 +12535,7 @@ export class CollabEngine implements HubBackendBridge {
       .run(...ids);
   }
 
-  private rowToMessage(row: MessageRow): MessageRecord {
+  private rowToMessage(row: MessageRow, preloadedRevisions?: MessageRevisionRecord[]): MessageRecord {
     let toolCalls: ToolCallSnapshot[] = [];
     let blocks: MessageTimelineBlock[] = [];
     let attachments: AttachmentRecord[] = [];
@@ -12313,7 +12565,12 @@ export class CollabEngine implements HubBackendBridge {
     }
     const live = row.status === "streaming" ? this.liveStreamingMessages.get(row.id) : undefined;
     const effectiveBlocks = live ? live.blocks.map((b) => ({ ...b })) : blocks;
-    const revisions = row.sender_type === "bot" ? this.listRevisionsForMessage(row.id) : [];
+    const revisions =
+      preloadedRevisions !== undefined
+        ? preloadedRevisions
+        : row.sender_type === "bot"
+          ? this.listRevisionsForMessage(row.id)
+          : [];
     return {
       id: row.id,
       channelId: row.channel_id,
