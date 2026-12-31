@@ -385,6 +385,41 @@ export interface HubBackendBridge {
       payload: import("@haoagent/shared").BrowserAgentOpPayload;
     }
   ): Promise<Record<string, unknown>>;
+  codeHostPrCreate?(
+    ctx: HubCallerContext,
+    params: {
+      cwd: string;
+      title: string;
+      body?: string;
+      base?: string;
+      head?: string;
+      headRepo?: string;
+      draft?: boolean;
+      issue?: string;
+      pruneSourceBranch?: boolean;
+      closeRelatedIssue?: boolean;
+    }
+  ): Promise<Record<string, unknown>>;
+  codeHostPrComment?(
+    ctx: HubCallerContext,
+    params: {
+      url: string;
+      body: string;
+    }
+  ): Promise<Record<string, unknown>>;
+  codeHostPrView?(
+    ctx: HubCallerContext,
+    params: {
+      url?: string;
+      cwd?: string;
+    }
+  ): Promise<Record<string, unknown>>;
+  codeHostIssueView?(
+    ctx: HubCallerContext,
+    params: {
+      url: string;
+    }
+  ): Promise<Record<string, unknown>>;
   hasRemoteWorkspace?(ctx: HubCallerContext): boolean;
   operateRemoteWorkspace?(
     ctx: HubCallerContext,
@@ -1921,6 +1956,64 @@ export const HUB_MCP_TOOLS = [
         },
         stop_on_error: { type: "boolean", default: true, description: "某步失败时是否立即早停" },
         final_snapshot: { type: "boolean", default: true, description: "批处理结束时是否采集完整快照" },
+      },
+    },
+  },
+  {
+    name: "code_host_pr_create",
+    description:
+      "在 GitHub 或 Gitee 创建 Pull Request（根据 cwd 的 git remote 自动识别平台与仓库，token 由 Daemon 托管不经过模型）。写操作必须经过用户确认后才执行；git push 凭据由本机 git 负责，若推送失败请检查本机 git 凭据。",
+    inputSchema: {
+      type: "object",
+      required: ["cwd", "title"],
+      properties: {
+        cwd: { type: "string", description: "本地 Git 仓库工作目录绝对路径（用于识别平台、仓库与默认分支）" },
+        title: { type: "string", description: "PR 标题" },
+        body: { type: "string", description: "PR 描述（Markdown，可选）" },
+        base: { type: "string", description: "目标分支名称（可选，默认仓库默认分支）" },
+        head: { type: "string", description: "源分支名称，跨 Fork 时可传 owner/repo:branch（可选，默认当前分支）" },
+        head_repo: { type: "string", description: "跨 Fork 发起 PR 时的源仓库路径 owner/repo（可选）" },
+        draft: { type: "boolean", description: "是否创建为草稿 PR（可选）" },
+        issue: { type: "string", description: "关联的 Issue 编号或 Gitee Issue Key（可选）" },
+        prune_source_branch: { type: "boolean", description: "合并后是否删除源分支（可选，平台支持时生效）" },
+        close_related_issue: { type: "boolean", description: "合并后是否关闭关联 Issue（可选，平台支持时生效）" },
+      },
+    },
+  },
+  {
+    name: "code_host_pr_comment",
+    description:
+      "在 GitHub 或 Gitee 的 Pull Request 下发表评论（根据 PR URL 自动识别平台、仓库与编号，token 不经过模型）。默认需要用户确认后才执行；当用户启用免确认配置且会话权限允许时可自动执行。",
+    inputSchema: {
+      type: "object",
+      required: ["url", "body"],
+      properties: {
+        url: { type: "string", description: "完整的 GitHub 或 Gitee PR URL" },
+        body: { type: "string", description: "评论内容（非空，不超过 65536 字符）" },
+      },
+    },
+  },
+  {
+    name: "code_host_pr_view",
+    description:
+      "只读查看 GitHub 或 Gitee Pull Request 详情、状态、评审、检查摘要与评论（无需确认，token 不经过模型）。支持传入 url 或 cwd（自动按当前分支查找 PR）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "完整的 GitHub 或 Gitee PR URL（与 cwd 二选一）" },
+        cwd: { type: "string", description: "本地 Git 仓库工作目录绝对路径（未传 url 时按当前分支自动发现 PR）" },
+      },
+    },
+  },
+  {
+    name: "code_host_issue_view",
+    description:
+      "只读查看 GitHub 或 Gitee Issue 详情与评论（无需确认，token 不经过模型，自动规范化 Gitee Issue key 大小写）。",
+    inputSchema: {
+      type: "object",
+      required: ["url"],
+      properties: {
+        url: { type: "string", description: "完整的 GitHub 或 Gitee Issue URL" },
       },
     },
   },
@@ -3602,6 +3695,67 @@ export class HubMcpHandler {
             ...(spaceId ? { spaceId } : {}),
           },
         });
+      }
+      case "code_host_pr_create": {
+        if (!this.bridge.codeHostPrCreate) {
+          throw new Error(t("当前 Daemon 未启用代码托管工具", "Code host tools are not enabled on this Daemon"));
+        }
+        const cwd = typeof args.cwd === "string" ? args.cwd.trim() : "";
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        if (!cwd) throw new Error(t("cwd 参数不能为空", "cwd is required"));
+        if (!title) throw new Error(t("title 参数不能为空", "title is required"));
+        if (args.draft !== undefined && typeof args.draft !== "boolean") {
+          throw new Error(t("draft 必须为布尔值", "draft must be a boolean"));
+        }
+        if (args.prune_source_branch !== undefined && typeof args.prune_source_branch !== "boolean") {
+          throw new Error(t("prune_source_branch 必须为布尔值", "prune_source_branch must be a boolean"));
+        }
+        if (args.close_related_issue !== undefined && typeof args.close_related_issue !== "boolean") {
+          throw new Error(t("close_related_issue 必须为布尔值", "close_related_issue must be a boolean"));
+        }
+        return this.bridge.codeHostPrCreate(ctx, {
+          cwd,
+          title,
+          body: typeof args.body === "string" ? args.body : "",
+          base: typeof args.base === "string" && args.base.trim() ? args.base.trim() : undefined,
+          head: typeof args.head === "string" && args.head.trim() ? args.head.trim() : undefined,
+          headRepo: typeof args.head_repo === "string" && args.head_repo.trim() ? args.head_repo.trim() : undefined,
+          draft: typeof args.draft === "boolean" ? args.draft : undefined,
+          issue: typeof args.issue === "string" && args.issue.trim() ? args.issue.trim() : undefined,
+          pruneSourceBranch:
+            typeof args.prune_source_branch === "boolean" ? args.prune_source_branch : undefined,
+          closeRelatedIssue:
+            typeof args.close_related_issue === "boolean" ? args.close_related_issue : undefined,
+        });
+      }
+      case "code_host_pr_comment": {
+        if (!this.bridge.codeHostPrComment) {
+          throw new Error(t("当前 Daemon 未启用代码托管工具", "Code host tools are not enabled on this Daemon"));
+        }
+        const url = typeof args.url === "string" ? args.url.trim() : "";
+        const body = typeof args.body === "string" ? args.body : "";
+        if (!url) throw new Error(t("url 参数不能为空", "url is required"));
+        if (!body.trim()) throw new Error(t("评论内容不能为空", "Comment body cannot be empty"));
+        return this.bridge.codeHostPrComment(ctx, { url, body });
+      }
+      case "code_host_pr_view": {
+        if (!this.bridge.codeHostPrView) {
+          throw new Error(t("当前 Daemon 未启用代码托管工具", "Code host tools are not enabled on this Daemon"));
+        }
+        const url = typeof args.url === "string" && args.url.trim() ? args.url.trim() : undefined;
+        const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
+        if (!url && !cwd) {
+          throw new Error(t("请提供 url 或 cwd 参数", "Provide either url or cwd"));
+        }
+        return this.bridge.codeHostPrView(ctx, { url, cwd });
+      }
+      case "code_host_issue_view": {
+        if (!this.bridge.codeHostIssueView) {
+          throw new Error(t("当前 Daemon 未启用代码托管工具", "Code host tools are not enabled on this Daemon"));
+        }
+        const url = typeof args.url === "string" ? args.url.trim() : "";
+        if (!url) throw new Error(t("url 参数不能为空", "url is required"));
+        return this.bridge.codeHostIssueView(ctx, { url });
       }
       default:
         throw new Error(`Unknown Hub MCP tool: ${toolName}`);

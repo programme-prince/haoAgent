@@ -1419,6 +1419,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     getLocale: getCurrentUiLocale,
   });
   const giteeProvider = codeHostRegistry.get("gitee") as GiteeProvider | undefined;
+  collabEngine.setCodeHostRegistry(codeHostRegistry);
   // Background polling must never run anonymously for providers with a tiny rate
   // limit (Gitee allows ~60 anonymous requests/hour): only poll when a credential
   // or env token is actually configured for that provider.

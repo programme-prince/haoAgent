@@ -187,6 +187,7 @@ import { formatAgentQuotaToolOutput } from "./ai-account-quota-tool.js";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
 import type { BotRegistry } from "./bot-registry.js";
+import { CodeHostAgentService, type CodeHostRegistry } from "./code-hosts/index.js";
 import type { DaemonEventBus } from "./event-bus.js";
 import {
   formatDesktopControlResult,
@@ -921,6 +922,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly remoteAttachmentCache = new Map<string, string>();
   private sshGateway?: SshGateway;
   private desktopControl?: DesktopControlService;
+  private codeHostAgentService?: CodeHostAgentService;
 
   readonly sideChats: SideChats;
   readonly groupCompactor: GroupContextCompactor;
@@ -931,6 +933,17 @@ export class CollabEngine implements HubBackendBridge {
 
   setDesktopControl(service: DesktopControlService): void {
     this.desktopControl = service;
+  }
+
+  setCodeHostRegistry(registry: CodeHostRegistry): void {
+    this.codeHostAgentService = new CodeHostAgentService({
+      registry,
+      getLocale: () => this.currentAgentLanguage(),
+    });
+  }
+
+  setCodeHostAgentService(service: CodeHostAgentService): void {
+    this.codeHostAgentService = service;
   }
 
   constructor(
@@ -10933,6 +10946,169 @@ export class CollabEngine implements HubBackendBridge {
       message_id: msg.id,
       attachment,
     };
+  }
+
+  private resolveEffectiveSessionApprovalPolicy(ctx: HubCallerContext): ApprovalPolicy {
+    const channel = this.getChannel(ctx.channelId);
+    const bot = this.botRegistry.getBot(ctx.botId);
+    const runtimeType = channel?.session?.runtimeType ?? bot?.runtimeType;
+    // Matches operateRemoteWorkspace / sendToBot: session.approvalPolicy is already clamped on dispatch.
+    const effective =
+      channel?.session?.approvalPolicy ?? this.resolveDefaultApprovalPolicy(bot, runtimeType);
+    return normalizeSessionApprovalPolicy(effective, runtimeType);
+  }
+
+  async codeHostPrCreate(
+    ctx: HubCallerContext,
+    params: {
+      cwd: string;
+      title: string;
+      body?: string;
+      base?: string;
+      head?: string;
+      headRepo?: string;
+      draft?: boolean;
+      issue?: string;
+      pruneSourceBranch?: boolean;
+      closeRelatedIssue?: boolean;
+    }
+  ): Promise<Record<string, unknown>> {
+    const locale = this.currentAgentLanguage();
+    if (!this.codeHostAgentService) {
+      throw new Error(formatMessage("codeHost.toolUnavailable", locale));
+    }
+    const prepared = await this.codeHostAgentService.prepareCreatePull(params);
+    const headLabel = prepared.input.headRepo
+      ? `${prepared.input.headRepo}:${prepared.input.head}`
+      : prepared.input.head;
+    const summary = formatMessage("codeHost.prCreateApprovalSummary", locale, {
+      repo: prepared.repoRef.repo,
+      provider: prepared.provider.id,
+      title: prepared.input.title,
+      head: headLabel,
+      base: prepared.input.base || "default",
+      draft: prepared.input.draft ? formatMessage("codeHost.draftSuffix", locale) : "",
+    });
+    // Creating a PR is always gated behind explicit user confirmation.
+    const { record, promise } = this.approvalHub.requestApproval({
+      traceId: ctx.traceId,
+      channelId: ctx.channelId,
+      botId: ctx.botId,
+      actionType: "mcp_tool",
+      summary,
+      detail: {
+        toolName: "code_host_pr_create",
+        provider: prepared.provider.id,
+        repo: prepared.repoRef.repo,
+        title: prepared.input.title,
+        head: headLabel,
+        base: prepared.input.base ?? "",
+        draft: Boolean(prepared.input.draft),
+      },
+      timeoutSec: 300,
+    });
+    const resolution = await promise;
+    if (resolution.status !== "allowed") {
+      return {
+        ok: false,
+        executed: false,
+        approval_id: record.id,
+        status: resolution.status,
+        error: formatMessage("codeHost.approvalDenied", locale, { status: resolution.status }),
+      };
+    }
+    const created = await this.codeHostAgentService.executeCreatePull(prepared);
+    return {
+      ok: true,
+      executed: true,
+      approval_id: record.id,
+      ...created,
+    };
+  }
+
+  async codeHostPrComment(
+    ctx: HubCallerContext,
+    params: { url: string; body: string }
+  ): Promise<Record<string, unknown>> {
+    const locale = this.currentAgentLanguage();
+    if (!this.codeHostAgentService) {
+      throw new Error(formatMessage("codeHost.toolUnavailable", locale));
+    }
+    const prepared = this.codeHostAgentService.prepareCommentPull(params);
+    const autoApprovePref = this.settingsStore?.getSettings().git?.codeHostPrCommentAutoApprove === true;
+    const effectivePolicy = this.resolveEffectiveSessionApprovalPolicy(ctx);
+    // Respect session/bot permission ceilings: ask-all can never be bypassed by auto-approve preference.
+    const canSkipConfirm = autoApprovePref && effectivePolicy !== "ask-all";
+
+    let approvalId: string | undefined;
+    if (!canSkipConfirm) {
+      const compactPreview = prepared.body.replace(/\s+/g, " ").slice(0, 120);
+      const summary = formatMessage("codeHost.prCommentApprovalSummary", locale, {
+        repo: prepared.ref.repo,
+        number: prepared.ref.key,
+        provider: prepared.provider.id,
+        preview: compactPreview,
+      });
+      const { record, promise } = this.approvalHub.requestApproval({
+        traceId: ctx.traceId,
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        actionType: "mcp_tool",
+        summary,
+        detail: {
+          toolName: "code_host_pr_comment",
+          provider: prepared.provider.id,
+          repo: prepared.ref.repo,
+          pullNumber: prepared.ref.key,
+          url: prepared.ref.url,
+          preview: compactPreview,
+        },
+        timeoutSec: 300,
+      });
+      approvalId = record.id;
+      const resolution = await promise;
+      if (resolution.status !== "allowed") {
+        return {
+          ok: false,
+          executed: false,
+          approval_id: record.id,
+          status: resolution.status,
+          error: formatMessage("codeHost.approvalDenied", locale, { status: resolution.status }),
+        };
+      }
+    }
+
+    const res = await this.codeHostAgentService.executeCommentPull(prepared);
+    return {
+      ...res,
+      executed: true,
+      auto_approved: canSkipConfirm,
+      ...(approvalId ? { approval_id: approvalId } : {}),
+    };
+  }
+
+  async codeHostPrView(
+    _ctx: HubCallerContext,
+    params: { url?: string; cwd?: string }
+  ): Promise<Record<string, unknown>> {
+    const locale = this.currentAgentLanguage();
+    if (!this.codeHostAgentService) {
+      throw new Error(formatMessage("codeHost.toolUnavailable", locale));
+    }
+    const details = await this.codeHostAgentService.viewPull(params);
+    return { ok: true, pull: details };
+  }
+
+  async codeHostIssueView(
+    _ctx: HubCallerContext,
+    params: { url: string }
+  ): Promise<Record<string, unknown>> {
+    const locale = this.currentAgentLanguage();
+    if (!this.codeHostAgentService) {
+      throw new Error(formatMessage("codeHost.toolUnavailable", locale));
+    }
+    const issue = await this.codeHostAgentService.viewIssue(params);
+    return { ok: true, issue };
   }
 
   async controlDesktop(

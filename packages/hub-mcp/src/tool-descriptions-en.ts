@@ -655,4 +655,43 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
       final_snapshot: "Capture a final accessibility snapshot after the batch completes (default true)",
     },
   },
+  code_host_pr_create: {
+    description:
+      "Create a Pull Request on GitHub or Gitee (infers provider and repo from the git remote in cwd; credentials are managed by the Daemon and never exposed to the model). Requires explicit user confirmation before executing; git push credentials are managed locally.",
+    properties: {
+      cwd: "Absolute path to the local Git working directory (used to infer provider, repo, and default branch)",
+      title: "Pull request title",
+      body: "Pull request description in Markdown (optional)",
+      base: "Target branch name (optional; defaults to repository default branch)",
+      head: "Source branch name, or owner/repo:branch for cross-fork PRs (optional; defaults to current branch)",
+      head_repo: "Source repository path owner/repo when creating a cross-fork PR (optional)",
+      draft: "Create as a draft PR (optional)",
+      issue: "Related issue number or Gitee issue key (optional)",
+      prune_source_branch: "Delete the source branch after merge when supported by the provider (optional)",
+      close_related_issue: "Close related issues after merge when supported by the provider (optional)",
+    },
+  },
+  code_host_pr_comment: {
+    description:
+      "Post a comment on a GitHub or Gitee Pull Request (infers provider, repo, and PR number from url; credentials never pass through the model). Requires user confirmation by default unless auto-approve is enabled and allowed by the session approval policy.",
+    properties: {
+      url: "Full GitHub or Gitee Pull Request URL",
+      body: "Comment body (non-empty, max 65536 characters)",
+    },
+  },
+  code_host_pr_view: {
+    description:
+      "Read-only view of a GitHub or Gitee Pull Request including status, review summary, checks, and comments (no confirmation required; credentials never pass through the model). Accepts url or cwd (auto-discovers PR for the current branch).",
+    properties: {
+      url: "Full GitHub or Gitee Pull Request URL (either url or cwd is required)",
+      cwd: "Absolute path to the local Git working directory (used to find the PR for the current branch when url is omitted)",
+    },
+  },
+  code_host_issue_view: {
+    description:
+      "Read-only view of a GitHub or Gitee Issue and its comments (no confirmation required; credentials never pass through the model; normalizes Gitee issue keys to uppercase).",
+    properties: {
+      url: "Full GitHub or Gitee Issue URL",
+    },
+  },
 };
