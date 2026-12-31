@@ -105,6 +105,19 @@ export type InspectorTab = "overview" | "timeline" | "files" | "git" | "pr" | "a
  * 计算实际展示的 tab。项目会话默认落在「文件」，但用户显式点过「主页」后要尊重该选择，
  * 否则项目会话里永远看不到主页（事项列表挂在这里）。
  */
+export function computeBotDmChannelSignature(
+  channels: ReadonlyArray<Pick<ChannelRecord, "id" | "type" | "memberBotIds">>,
+  botId: string | undefined,
+  scopedItems: boolean
+): string {
+  if (scopedItems || !botId) return "";
+  return channels
+    .filter((c) => c.type === "dm" && c.memberBotIds[0] === botId)
+    .map((c) => c.id)
+    .sort()
+    .join("\0");
+}
+
 export function resolveInspectorTab(
   activeTab: InspectorTab,
   ctx: { hasGitTabs: boolean; projectSession: boolean; homeRequested: boolean; historyProject?: boolean },
@@ -506,7 +519,12 @@ export function Inspector(props: {
   // Data loaders
   const itemRequest = useRef(0);
   const scopedItems = isGroup || effectiveTab === "timeline";
-  const itemChannels = scopedItems ? undefined : props.channels;
+  // Depend only on a stable signature of this bot's DM channel IDs so session.busy / updatedAt
+  // churn on props.channels never triggers redundant GET /api/v1/items?includeClosed=true requests.
+  const botDmChannelSignature = useMemo(
+    () => computeBotDmChannelSignature(props.channels, bot?.id, scopedItems),
+    [scopedItems, bot?.id, props.channels]
+  );
   const loadWorkItems = useCallback(async () => {
     const request = ++itemRequest.current;
     if (!props.activeChannel && !bot) {
@@ -523,9 +541,7 @@ export function Inspector(props: {
       } else if (bot) {
         const res = await api.listItems({ includeClosed: true });
         const botChannelIds = new Set(
-          (itemChannels ?? [])
-            .filter((c) => c.type === "dm" && c.memberBotIds[0] === bot.id)
-            .map((c) => c.id)
+          botDmChannelSignature ? botDmChannelSignature.split("\0") : []
         );
         if (props.activeChannel) botChannelIds.add(props.activeChannel.id);
         if (request === itemRequest.current) setWorkItems(
@@ -537,7 +553,7 @@ export function Inspector(props: {
     } catch {
       if (request === itemRequest.current) setWorkItems([]);
     }
-  }, [scopedItems, props.activeChannel?.id, bot?.id, itemChannels]);
+  }, [scopedItems, props.activeChannel?.id, bot?.id, botDmChannelSignature]);
 
   const loadAutomations = useCallback(async () => {
     try {

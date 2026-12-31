@@ -106,6 +106,71 @@ describe("connectDaemonWs heartbeat & reconnect (#4)", () => {
     handle.disconnect();
   });
 
+  it("sends stratified initialSubscription, deduplicates setSubscription updates, persists on reconnect, and notifies resync_required", () => {
+    vi.useFakeTimers();
+    const resyncs: Array<string | undefined> = [];
+    const handle = connectDaemonWs(
+      () => {},
+      () => {},
+      {
+        wsUrl: "ws://127.0.0.1:18790/ws",
+        heartbeatIntervalMs: 0,
+        retryDelaysMs: [100],
+        initialSubscription: {
+          channelIds: ["ch_1"],
+          globalEvents: ["bot.status", "message.done"],
+        },
+        onResyncRequired: (channelId) => resyncs.push(channelId),
+        createWebSocket: (url) => new FakeWebSocket(url) as unknown as WebSocket,
+      }
+    );
+
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    expect(first.sent).toEqual([
+      JSON.stringify({
+        type: "subscribe",
+        channelIds: ["ch_1"],
+        globalEvents: ["bot.status", "message.done"],
+      }),
+    ]);
+
+    // Identical subscription (different order) must be deduplicated
+    handle.setSubscription({
+      channelIds: ["ch_1"],
+      globalEvents: ["message.done", "bot.status"],
+    });
+    expect(first.sent).toHaveLength(1);
+
+    // Updating channel sends immediately
+    handle.setSubscription({
+      channelIds: ["ch_2"],
+      globalEvents: ["bot.status", "message.done"],
+    });
+    expect(first.sent).toHaveLength(2);
+    expect(JSON.parse(first.sent[1])).toEqual({
+      type: "subscribe",
+      channelIds: ["ch_2"],
+      globalEvents: ["bot.status", "message.done"],
+    });
+
+    // resync_required control frame invokes callback
+    first.receive({ type: "resync_required", channelId: "ch_2" });
+    expect(resyncs).toEqual(["ch_2"]);
+
+    // Latest subscription persists across reconnect
+    handle.reconnectNow();
+    const second = FakeWebSocket.instances[1];
+    second.open();
+    expect(JSON.parse(second.sent[0])).toEqual({
+      type: "subscribe",
+      channelIds: ["ch_2"],
+      globalEvents: ["bot.status", "message.done"],
+    });
+
+    handle.disconnect();
+  });
+
   it("translates an existing disconnect reason again after changing the UI language", async () => {
     const initialLocale = initI18n();
     const error = { code: "heartbeatTimeout", seconds: 0.5 } as const;

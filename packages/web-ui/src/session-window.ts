@@ -135,8 +135,33 @@ export function useSessionWindow(options: {
     const timer = window.setInterval(() => report(), 1500);
     return () => { off(); clearInterval(timer); };
   }, []);
-  const status = host && options.ready ? JSON.stringify(options.inventory()) : "";
-  useLayoutEffect(() => report(), [status, moving]);
+  const lastStatusRef = useRef("");
+  const lastMovingRef = useRef(moving);
+  const inventoryTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!host) return;
+    if (moving !== lastMovingRef.current) {
+      lastMovingRef.current = moving;
+      report();
+      return;
+    }
+    if (inventoryTimerRef.current !== null) return;
+    inventoryTimerRef.current = window.setTimeout(() => {
+      inventoryTimerRef.current = null;
+      const state = current.current;
+      const nextStatus = state.ready ? JSON.stringify(state.inventory()) : "";
+      if (nextStatus !== lastStatusRef.current) {
+        lastStatusRef.current = nextStatus;
+        report();
+      }
+    }, 250);
+  });
+  useEffect(() => () => {
+    if (inventoryTimerRef.current !== null) {
+      clearTimeout(inventoryTimerRef.current);
+      inventoryTimerRef.current = null;
+    }
+  }, []);
   // A stream of deltas must not keep postponing the crash backup.
   useEffect(() => { backupDue.current = true; });
   useEffect(() => {
