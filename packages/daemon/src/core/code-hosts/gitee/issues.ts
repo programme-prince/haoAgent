@@ -6,6 +6,7 @@ import {
   type CodeHostIssueSummary,
   type CodeHostIssuesListResponse,
 } from "@haoagent/shared";
+import { isGiteeBotAuthor } from "./mapping.js";
 
 /** Raw Gitee v5 issue object (subset of fields we consume; G0 spike verified field names). */
 export interface GiteeIssuePayload {
@@ -104,7 +105,8 @@ export function mapGiteeIssueCommentPayload(comment: unknown): GiteeIssueComment
 
 export function mapGiteeIssueComment(
   comment: GiteeIssueCommentPayload,
-  issueUrl: string
+  issueUrl: string,
+  options: { extraBotLogins?: readonly string[] } = {}
 ): CodeHostIssueComment | null {
   const body = safeString(comment.body);
   const id = comment.id === undefined || comment.id === null ? "" : String(comment.id);
@@ -113,7 +115,7 @@ export function mapGiteeIssueComment(
   return {
     id: id || "0",
     author,
-    isBot: safeString(comment.user?.type) === "Bot" || author.endsWith("[bot]"),
+    isBot: isGiteeBotAuthor(comment.user, options.extraBotLogins),
     body,
     createdAt: safeIso(comment.created_at),
     url: safeString(comment.html_url) || issueUrl,
@@ -122,7 +124,8 @@ export function mapGiteeIssueComment(
 
 export function mapGiteeIssueDetail(
   issue: GiteeIssuePayload,
-  comments: GiteeIssueCommentPayload[]
+  comments: GiteeIssueCommentPayload[],
+  options: { extraBotLogins?: readonly string[] } = {}
 ): CodeHostIssueDetail | null {
   const summary = mapGiteeIssueSummary(issue);
   if (!summary) return null;
@@ -130,7 +133,7 @@ export function mapGiteeIssueDetail(
     ...summary,
     body: safeString(issue.body),
     comments: comments
-      .map((c) => mapGiteeIssueComment(c, summary.url))
+      .map((c) => mapGiteeIssueComment(c, summary.url, options))
       .filter((c): c is CodeHostIssueComment => Boolean(c)),
   };
 }
@@ -155,14 +158,18 @@ export function mergeOpenAndProgressing(
 ): { issues: CodeHostIssueSummary[]; totalCount: number } {
   const seen = new Set<string>();
   const issues: CodeHostIssueSummary[] = [];
+  let duplicateCount = 0;
   for (const issue of [...openResult.issues, ...progressingResult.issues]) {
-    if (seen.has(issue.key)) continue;
+    if (seen.has(issue.key)) {
+      duplicateCount += 1;
+      continue;
+    }
     seen.add(issue.key);
     issues.push(issue);
   }
   return {
     issues: sortByRecency(issues),
-    totalCount: openResult.totalCount + progressingResult.totalCount,
+    totalCount: Math.max(issues.length, openResult.totalCount + progressingResult.totalCount - duplicateCount),
   };
 }
 

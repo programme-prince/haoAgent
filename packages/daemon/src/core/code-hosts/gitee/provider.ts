@@ -31,6 +31,7 @@ import {
 import {
   GITEE_CAPABILITIES,
   GITEE_HOST,
+  normalizeGiteeRepoSlug,
   parseGiteeRemote,
   parseGiteeUrl,
 } from "./parser.js";
@@ -389,6 +390,27 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     return ref;
   };
 
+  const requireActiveToken = (locale: ResolvedUiLocale): void => {
+    const resolved = resolveActiveToken();
+    if (resolved.locked) {
+      throw new CodeHostError("login", formatMessage("codeHost.credentialKeyNotReady", locale), "gitee", 401);
+    }
+    if (resolved.decryptError) {
+      throw new CodeHostError("login", resolved.decryptError, "gitee", 401);
+    }
+    if (!resolved.token) {
+      throw new CodeHostError("login", formatMessage("codeHost.giteeLoginRequired", locale), "gitee", 401);
+    }
+  };
+
+  const normalizeIssueRepo = (rawRepo: string, locale: ResolvedUiLocale): string => {
+    const normalized = normalizeGiteeRepoSlug(rawRepo);
+    if (!normalized) {
+      throw new CodeHostError("invalid", formatMessage("codeHost.giteeInvalidRepo", locale), "gitee");
+    }
+    return normalized;
+  };
+
   const normalizeIssueKey = (raw: string): string => {
     const key = raw.trim();
     if (!GITEE_ISSUE_KEY_RE.test(key)) {
@@ -412,6 +434,9 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     q?: CodeHostIssueQuery
   ): Promise<CodeHostIssuesListResponse> => {
     const locale = getLocale();
+    const repoSlug = normalizeIssueRepo(repo.repo, locale);
+    // Avoid anonymous requests that burn Gitee's 60/hr IP quota (G0 §1-9).
+    requireActiveToken(locale);
     const limit = Math.min(
       GITEE_ISSUES_MAX_LIMIT,
       Math.max(1, Math.floor(q?.limit ?? GITEE_ISSUES_DEFAULT_LIMIT))
@@ -430,7 +455,7 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
       state: "open" | "progressing" | "closed" | "rejected" | "all"
     ): Promise<{ issues: CodeHostIssueSummary[]; totalCount: number }> => {
       const page = await client.paginate<GiteeIssuePayload>(
-        `/repos/${repo.repo}/issues`,
+        `/repos/${repoSlug}/issues`,
         { ...baseParams, state, per_page: Math.min(100, Math.max(limit, 20)) },
         { maxPages: 1, perPage: Math.min(100, Math.max(limit, 20)) }
       );
@@ -450,11 +475,11 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     try {
       if (rawState === "in_progress" || rawState === "progressing") {
         const page = await fetchStatePage("progressing");
-        return buildGiteeIssuesListResponse(repo.repo, page.issues, page.totalCount);
+        return buildGiteeIssuesListResponse(repoSlug, page.issues, page.totalCount);
       }
       if (rawState === "closed" || rawState === "rejected" || rawState === "all") {
         const page = await fetchStatePage(rawState);
-        return buildGiteeIssuesListResponse(repo.repo, page.issues, page.totalCount);
+        return buildGiteeIssuesListResponse(repoSlug, page.issues, page.totalCount);
       }
       // Unified "open": Gitee's state=open excludes progressing (G0 spike), so fetch both.
       const [openPage, progressingPage] = await Promise.all([
@@ -462,7 +487,7 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
         fetchStatePage("progressing"),
       ]);
       const { issues, totalCount } = mergeOpenAndProgressing(openPage, progressingPage);
-      return buildGiteeIssuesListResponse(repo.repo, issues.slice(0, limit), totalCount);
+      return buildGiteeIssuesListResponse(repoSlug, issues.slice(0, limit), totalCount);
     } catch (err) {
       throw toGiteeIssueError(err, locale);
     }
@@ -473,12 +498,14 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     if (ref.kind !== "issues") {
       throw new CodeHostError("invalid", formatMessage("codeHost.giteeInvalidIssueUrl", locale), "gitee");
     }
+    const repoSlug = normalizeIssueRepo(ref.repo, locale);
     const key = normalizeIssueKey(ref.key);
+    requireActiveToken(locale);
     try {
-      const issueRes = await client.getRepoIssue(ref.repo, key);
+      const issueRes = await client.getRepoIssue(repoSlug, key);
       const issuePayload = issueRes.data as GiteeIssuePayload;
       const commentsPage = await client.paginate<GiteeIssueCommentPayload>(
-        `/repos/${ref.repo}/issues/${encodeURIComponent(key)}/comments`,
+        `/repos/${repoSlug}/issues/${encodeURIComponent(key)}/comments`,
         { per_page: 50 },
         { maxPages: 1, perPage: 50 }
       );
@@ -486,7 +513,8 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
         issuePayload,
         commentsPage.items.map(mapGiteeIssueCommentPayload).filter(
           (c): c is GiteeIssueCommentPayload => Boolean(c)
-        )
+        ),
+        { extraBotLogins: prService.getExtraBotLogins() }
       );
       if (!detail) {
         throw new CodeHostError("unknown", formatMessage("codeHost.giteeReadFailed", locale), "gitee");
@@ -503,17 +531,20 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     key: string
   ): Promise<CodeHostIssueDetail["comments"]> => {
     const locale = getLocale();
+    const repoSlug = normalizeIssueRepo(repo.repo, locale);
     const normalized = normalizeIssueKey(key);
+    requireActiveToken(locale);
     try {
       const page = await client.paginate<GiteeIssueCommentPayload>(
-        `/repos/${repo.repo}/issues/${encodeURIComponent(normalized)}/comments`,
+        `/repos/${repoSlug}/issues/${encodeURIComponent(normalized)}/comments`,
         { per_page: 50 },
         { maxPages: 1, perPage: 50 }
       );
+      const extraBotLogins = prService.getExtraBotLogins();
       return page.items
         .map(mapGiteeIssueCommentPayload)
         .filter((c): c is GiteeIssueCommentPayload => Boolean(c))
-        .map((c) => mapGiteeIssueComment(c, `https://${GITEE_HOST}/${repo.repo}/issues/${normalized}`))
+        .map((c) => mapGiteeIssueComment(c, `https://${GITEE_HOST}/${repoSlug}/issues/${normalized}`, { extraBotLogins }))
         .filter((c): c is NonNullable<ReturnType<typeof mapGiteeIssueComment>> => Boolean(c));
     } catch (err) {
       throw toGiteeIssueError(err, locale);
@@ -521,8 +552,8 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
   };
 
   /**
-   * Posts a comment on an issue. Validates content client-side and never auto-retries
-   * (POST is single-attempt in the client).
+   * Posts a comment on an issue. Validates content client-side, requires an active
+   * credential, and never auto-retries (POST is single-attempt in the client).
    */
   const commentIssue = async (
     repo: CodeHostRepoRef,
@@ -530,6 +561,7 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     body: string
   ): Promise<{ ok: true; url?: string }> => {
     const locale = getLocale();
+    const repoSlug = normalizeIssueRepo(repo.repo, locale);
     const normalized = normalizeIssueKey(key);
     const trimmed = body.trim();
     if (!trimmed) {
@@ -542,9 +574,10 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
         "gitee"
       );
     }
+    requireActiveToken(locale);
     try {
-      await client.createIssueComment(repo.repo, normalized, trimmed);
-      return { ok: true, url: `https://${GITEE_HOST}/${repo.repo}/issues/${normalized}` };
+      await client.createIssueComment(repoSlug, normalized, trimmed);
+      return { ok: true, url: `https://${GITEE_HOST}/${repoSlug}/issues/${normalized}` };
     } catch (err) {
       throw toGiteeIssueError(err, locale);
     }

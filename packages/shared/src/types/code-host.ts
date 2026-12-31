@@ -32,13 +32,13 @@ export const CODE_HOST_CAPABILITIES_BY_PROVIDER: Record<CodeHostProviderId, Code
     linkedIssues: true,
     issuesBrowser: true,
   },
-  // Per G0 spike: Gitee has no CI log API (checkLogs false) and its Issue browser is G4 scope.
+  // Per G0 spike: Gitee has no CI log API (checkLogs false); Issue browsing landed in G4.
   gitee: {
     checkLogs: false,
     reviewThreadsResolved: true,
     draftPr: true,
     linkedIssues: true,
-    issuesBrowser: false,
+    issuesBrowser: true,
   },
 };
 
@@ -285,21 +285,60 @@ export interface ParsedCodeHostIssueUrl {
   key: string;
 }
 
+const ISSUE_OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+const ISSUE_REPO_RE = /^[A-Za-z0-9_.-]{1,191}$/;
+const ISSUE_POSITIVE_INT_RE = /^[1-9]\d*$/;
+const ISSUE_GITEE_KEY_RE = /^I[A-Za-z0-9]{1,10}$/i;
+const ISSUE_CONTROL_OR_SPACE_RE = /[\s\u0000-\u001f\u007f]/;
+
 /**
  * Detects the provider from a pasted/stored issue web URL and extracts the repo slug
- * and issue key. Existing work-item rows predate per-provider storage and default to
- * github when the URL does not match any known provider host.
+ * and normalized issue key. Strictly validates scheme, host, absence of userinfo/backslashes,
+ * and raw path segments so phishing domains and traversal URLs are rejected.
  */
 export function parseCodeHostIssueUrl(rawUrl: string): ParsedCodeHostIssueUrl | undefined {
-  const match = /^https:\/\/(?:www\.)?([a-z0-9.-]+)\/([^/\s]+)\/([^/\s]+)\/issues\/([A-Za-z0-9][A-Za-z0-9._-]*)\/?$/i.exec(
-    rawUrl.trim()
-  );
-  if (!match) return undefined;
-  const host = match[1]!.toLowerCase();
-  const provider: CodeHostProviderId = host === "gitee.com" ? "gitee" : host === "github.com" ? "github" : "github";
-  return {
-    provider,
-    repo: `${match[2]}/${match[3]}`,
-    key: match[4]!,
-  };
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.includes("\\") || ISSUE_CONTROL_OR_SPACE_RE.test(trimmed) || !/^https:\/\//i.test(trimmed)) {
+    return undefined;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "" || parsed.port !== "") {
+    return undefined;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const provider: CodeHostProviderId | undefined =
+    host === "gitee.com" || host === "www.gitee.com"
+      ? "gitee"
+      : host === "github.com" || host === "www.github.com"
+        ? "github"
+        : undefined;
+  if (!provider) return undefined;
+
+  const afterScheme = trimmed.slice("https://".length);
+  const slashIdx = afterScheme.indexOf("/");
+  if (slashIdx < 0) return undefined;
+  const afterAuthority = afterScheme.slice(slashIdx + 1);
+  const queryIdx = afterAuthority.search(/[?#]/);
+  const rawPath = queryIdx >= 0 ? afterAuthority.slice(0, queryIdx) : afterAuthority;
+  const cleanedPath = rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+  const segments = cleanedPath.split("/");
+  if (segments.length !== 4) return undefined;
+
+  const [owner, repo, section, rawKey] = segments;
+  if (!owner || !repo || !section || !rawKey) return undefined;
+  if (owner === "." || owner === ".." || repo === "." || repo === "..") return undefined;
+  if (!ISSUE_OWNER_RE.test(owner) || !ISSUE_REPO_RE.test(repo)) return undefined;
+  if (section.toLowerCase() !== "issues") return undefined;
+
+  if (provider === "github") {
+    if (!ISSUE_POSITIVE_INT_RE.test(rawKey)) return undefined;
+    return { provider, repo: `${owner}/${repo}`, key: rawKey };
+  }
+  if (!ISSUE_GITEE_KEY_RE.test(rawKey)) return undefined;
+  return { provider, repo: `${owner}/${repo}`, key: rawKey.toUpperCase() };
 }

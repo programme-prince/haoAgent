@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatIssueKey, normalizeCodeHostState } from "@haoagent/shared";
 import type {
@@ -28,6 +28,11 @@ export interface CodeHostIssuesBrowserProps {
   channelId: string;
   provider?: CodeHostProviderId;
   repo?: string;
+  /** Optional pre-seeded issues/details (used by SSR tests and initial hydration). */
+  initialIssues?: CodeHostIssueSummary[];
+  initialTotalCount?: number;
+  initialExpandedKey?: string | null;
+  initialDetails?: Record<string, { loading?: boolean; data?: CodeHostIssueDetail; error?: string }>;
   onDispatchToAi?: (prompt: string) => void;
   onCreateWorktree?: () => void;
   onToast?: (msg: string) => void;
@@ -44,15 +49,23 @@ export function CodeHostIssuesBrowser(props: CodeHostIssuesBrowserProps) {
   const stateFilters = provider === "gitee" ? GITEE_STATE_FILTERS : GITHUB_STATE_FILTERS;
   const [stateFilter, setStateFilter] = useState<StateFilter>("OPEN");
   const [query, setQuery] = useState("");
-  const [issues, setIssues] = useState<UnifiedIssue[]>([]);
-  const [totalCount, setTotalCount] = useState(0);
+  const [issues, setIssues] = useState<UnifiedIssue[]>(() => (props.initialIssues ?? []) as UnifiedIssue[]);
+  const [totalCount, setTotalCount] = useState(props.initialTotalCount ?? props.initialIssues?.length ?? 0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const [details, setDetails] = useState<Record<string, { loading?: boolean; data?: CodeHostIssueDetail; error?: string }>>({});
+  const [expandedKey, setExpandedKey] = useState<string | null>(props.initialExpandedKey ?? null);
+  const [details, setDetails] = useState<Record<string, { loading?: boolean; data?: CodeHostIssueDetail; error?: string }>>(
+    () => props.initialDetails ?? {}
+  );
+  const listReqRef = useRef(0);
+  const detailReqRef = useRef(0);
+  const prevProviderRef = useRef(provider);
 
   useEffect(() => {
+    if (prevProviderRef.current === provider) return;
+    prevProviderRef.current = provider;
     // Reset the filter when switching providers so a Gitee-only tab never persists on GitHub.
+    detailReqRef.current += 1;
     setStateFilter("OPEN");
     setExpandedKey(null);
     setDetails({});
@@ -60,6 +73,7 @@ export function CodeHostIssuesBrowser(props: CodeHostIssuesBrowserProps) {
 
   const loadIssues = useCallback(async () => {
     if (!props.repo) return;
+    const reqId = ++listReqRef.current;
     setLoading(true);
     setError("");
     try {
@@ -69,12 +83,14 @@ export function CodeHostIssuesBrowser(props: CodeHostIssuesBrowserProps) {
         limit: 30,
         provider,
       });
+      if (listReqRef.current !== reqId) return;
       setIssues((res.issues ?? []) as UnifiedIssue[]);
       setTotalCount(res.totalCount ?? 0);
     } catch (err) {
+      if (listReqRef.current !== reqId) return;
       setError(err instanceof Error ? err.message : t("pull.issues.loadFailed"));
     } finally {
-      setLoading(false);
+      if (listReqRef.current === reqId) setLoading(false);
     }
   }, [props.channelId, props.repo, provider, stateFilter, query, t]);
 
@@ -94,13 +110,16 @@ export function CodeHostIssuesBrowser(props: CodeHostIssuesBrowserProps) {
     }
     setExpandedKey(key);
     if (!props.repo || details[key]?.data || details[key]?.loading) return;
+    const reqId = detailReqRef.current;
     setDetails((prev) => ({ ...prev, [key]: { loading: true } }));
     api
       .githubGetIssue(props.channelId, props.repo, key, provider)
       .then((data) => {
+        if (detailReqRef.current !== reqId) return;
         setDetails((prev) => ({ ...prev, [key]: { data } }));
       })
       .catch((err: unknown) => {
+        if (detailReqRef.current !== reqId) return;
         setDetails((prev) => ({
           ...prev,
           [key]: { error: err instanceof Error ? err.message : t("pull.issues.detailFailed") },
@@ -167,7 +186,7 @@ export function CodeHostIssuesBrowser(props: CodeHostIssuesBrowserProps) {
           const key = issueKeyOf(issue);
           const isOpen = expandedKey === key;
           const detailState = details[key];
-          const normalizedState = normalizeCodeHostState(issue.rawState || issue.state);
+          const normalizedState = normalizeCodeHostState(issue.state || issue.rawState);
           const formattedKey = formatIssueKey(provider, key, issue.number);
           return (
             <div key={key} className="gh-wb-issue-card">
@@ -222,6 +241,28 @@ export function CodeHostIssuesBrowser(props: CodeHostIssuesBrowserProps) {
                       <div className="gh-wb-comment-body">
                         {detailState?.data?.body?.trim() || t("pull.issues.noBody")}
                       </div>
+                      {detailState?.data?.comments && detailState.data.comments.length > 0 && (
+                        <div className="gh-wb-issue-comments">
+                          <div className="gh-wb-muted" style={{ marginTop: 8 }}>
+                            {t("pull.workbench.commentsTitle")} · {detailState.data.comments.length}
+                          </div>
+                          {detailState.data.comments.map((comment) => (
+                            <div key={comment.id} className="gh-wb-comment-item">
+                              <div className="gh-wb-issue-meta">
+                                <span>{comment.author}</span>
+                                {comment.isBot && <span className="gh-pill bot">{t("pull.workbench.botBadge")}</span>}
+                                {comment.createdAt && (
+                                  <>
+                                    <span>·</span>
+                                    <span>{formatDateTime(comment.createdAt, locale)}</span>
+                                  </>
+                                )}
+                              </div>
+                              <div className="gh-wb-comment-body">{comment.body}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       <div className="gh-line" style={{ marginTop: 8 }}>
                         {props.onDispatchToAi && (
                           <button

@@ -454,15 +454,17 @@ export const api = {
     if (opts?.label) qs.set("label", opts.label);
     if (opts?.limit) qs.set("limit", String(opts.limit));
     if (opts?.provider) qs.set("provider", opts.provider);
+    const segment = opts?.provider && opts.provider !== "github" ? "code-host" : "github";
     return request<CodeHostIssuesListResponse & GitHubIssuesListResponse>(
-      `/api/v1/channels/${encodeURIComponent(channelId)}/github/issues?${qs.toString()}`
+      `/api/v1/channels/${encodeURIComponent(channelId)}/${segment}/issues?${qs.toString()}`
     );
   },
   githubGetIssue: (channelId: string, repo: string, key: string | number, provider?: CodeHostProviderId) => {
     const qs = new URLSearchParams({ repo: String(repo) });
     if (provider) qs.set("provider", provider);
+    const segment = provider && provider !== "github" ? "code-host" : "github";
     return request<CodeHostIssueDetail & GitHubIssueDetail>(
-      `/api/v1/channels/${encodeURIComponent(channelId)}/github/issues/${encodeURIComponent(String(key))}?${qs.toString()}`
+      `/api/v1/channels/${encodeURIComponent(channelId)}/${segment}/issues/${encodeURIComponent(String(key))}?${qs.toString()}`
     );
   },
   checkpoints: (channelId: string, turnId: string, signal: AbortSignal) =>

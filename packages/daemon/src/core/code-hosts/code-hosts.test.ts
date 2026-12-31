@@ -591,6 +591,10 @@ describe("/api/v1/code-hosts/* route aliases", () => {
   });
 
   it("routes Gitee issue list/detail through the registry via provider param", async () => {
+    // Provider refuses anonymous reads to protect Gitee's 60/hr IP quota.
+    daemon.credentialStore.setKey(crypto.randomBytes(32), "dev_keyfile");
+    daemon.credentialStore.saveCredential("gitee", "gitee.com", "alice", "fake_tok_routes_list_1234");
+
     const listRes = await fetch(
       `${daemon.baseUrl}/api/v1/channels/ge_ch/github/issues?repo=acme/demo&state=open&provider=gitee`
     );

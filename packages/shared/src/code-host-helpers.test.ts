@@ -51,12 +51,27 @@ describe("parseCodeHostIssueUrl", () => {
     });
   });
 
-  it("defaults unknown hosts to github for backward compatibility", () => {
-    // Legacy rows only ever stored github.com URLs; unknown hosts fall back to github.
-    expect(parseCodeHostIssueUrl("https://example.com/a/b/issues/9")?.provider).toBe("github");
+  it("normalizes Gitee lowercase keys, accepts short keys and query/hash", () => {
+    expect(parseCodeHostIssueUrl("https://gitee.com/oschina/git-osc/issues/i4?from=x#note")).toEqual({
+      provider: "gitee",
+      repo: "oschina/git-osc",
+      key: "I4",
+    });
+    expect(parseCodeHostIssueUrl("https://github.com/owner/repo/issues/42?tab=1#top")).toEqual({
+      provider: "github",
+      repo: "owner/repo",
+      key: "42",
+    });
   });
 
-  it("rejects non-issue URLs", () => {
+  it("rejects unknown, phishing, userinfo, traversal, and malformed issue URLs", () => {
+    expect(parseCodeHostIssueUrl("https://example.com/a/b/issues/9")).toBeUndefined();
+    expect(parseCodeHostIssueUrl("https://gitee.com.evil.org/a/b/issues/I7UFD9")).toBeUndefined();
+    expect(parseCodeHostIssueUrl("https://gitee.com@evil.com/a/b/issues/I7UFD9")).toBeUndefined();
+    expect(parseCodeHostIssueUrl("https://user@github.com/a/b/issues/9")).toBeUndefined();
+    expect(parseCodeHostIssueUrl("https://github.com/a/../issues/9")).toBeUndefined();
+    expect(parseCodeHostIssueUrl("https://gitee.com/a/b/issues/bad")).toBeUndefined();
+    expect(parseCodeHostIssueUrl("https://github.com/a/b/issues/abc")).toBeUndefined();
     expect(parseCodeHostIssueUrl("https://github.com/owner/repo/pull/5")).toBeUndefined();
     expect(parseCodeHostIssueUrl("https://github.com/owner/repo")).toBeUndefined();
     expect(parseCodeHostIssueUrl("not a url")).toBeUndefined();

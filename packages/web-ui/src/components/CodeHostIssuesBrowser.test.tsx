@@ -80,9 +80,48 @@ describe("CodeHostIssuesBrowser", () => {
     expect(html).toContain("开放");
   });
 
-  it("renders Gitee issues with bare keys and rawState chips when data provided", () => {
-    // Bypass fetch: render the list via static markup of an issue row shape is covered
-    // indirectly; here we assert the no-repo localized fallback mentions the provider.
+  it("renders Gitee issues with bare keys, rawState chips, accurate closed styling, and comments", () => {
+    const closedIssue = giteeIssue("ICK999", "closed", "已完成");
+    const html = renderToStaticMarkup(
+      <CodeHostIssuesBrowser
+        channelId="ch_1"
+        provider="gitee"
+        repo="acme/demo"
+        initialIssues={[...giteeListResponse.issues, closedIssue]}
+        initialTotalCount={3}
+        initialExpandedKey="I7UFD9"
+        initialDetails={{
+          I7UFD9: {
+            data: {
+              ...giteeListResponse.issues[0]!,
+              body: "Detailed bug description",
+              comments: [
+                {
+                  id: "c1",
+                  author: "openharmony_ci",
+                  isBot: true,
+                  body: "CI passed",
+                  createdAt: "2026-12-30T09:00:00Z",
+                  url: "https://gitee.com/acme/demo/issues/I7UFD9#note_1",
+                },
+              ],
+            },
+          },
+        }}
+      />
+    );
+    expect(html).toContain(">I7UFD9<");
+    expect(html).not.toContain("#I7UFD9");
+    expect(html).toContain("待办的");
+    // Closed issue with Chinese rawState must NOT be styled as open ("pass").
+    expect(html).toMatch(/class="gh-pill bot">ICK999</);
+    expect(html).toContain("Detailed bug description");
+    expect(html).toContain("openharmony_ci");
+    expect(html).toContain("CI passed");
+    expect(html).toContain("机器人");
+  });
+
+  it("renders localized no-repo fallback mentioning the provider", () => {
     const html = renderToStaticMarkup(
       <CodeHostIssuesBrowser channelId="ch_1" provider="gitee" />
     );
