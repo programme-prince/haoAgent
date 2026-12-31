@@ -285,6 +285,14 @@ export function MessageRevisionOverlay(props: {
     () => new Map(props.messages.map((m) => [m.id, m])),
     [props.messages]
   );
+  const messageMapRef = useRef(messageMap);
+  messageMapRef.current = messageMap;
+  const askDialogRef = useRef(askDialog);
+  askDialogRef.current = askDialog;
+  const inspectedRevisionRef = useRef(props.inspectedRevision);
+  inspectedRevisionRef.current = props.inspectedRevision;
+  const onCloseInspectedRevisionRef = useRef(props.onCloseInspectedRevision);
+  onCloseInspectedRevisionRef.current = props.onCloseInspectedRevision;
 
   // Keep the latest history in a ref so async callbacks never write stale snapshots.
   const askHistoryRef = useRef(askHistory);
@@ -330,7 +338,7 @@ export function MessageRevisionOverlay(props: {
     if (!container) return;
 
     const handleMouseOver = (e: MouseEvent) => {
-      if (askDialog || props.inspectedRevision) return;
+      if (askDialogRef.current || inspectedRevisionRef.current) return;
       const target = e.target instanceof Element ? e.target : null;
       const mark = target?.closest<HTMLElement>(".msg-revision-mark[data-revision-id]");
       if (!mark || !container.contains(mark)) return;
@@ -366,7 +374,7 @@ export function MessageRevisionOverlay(props: {
       container.removeEventListener("mouseout", handleMouseOut);
       container.removeEventListener("scroll", handleScrollClear);
     };
-  }, [props.scrollContainerRef, askDialog, props.inspectedRevision]);
+  }, [props.scrollContainerRef]);
 
   // 监听聊天区域划词选区
   useEffect(() => {
@@ -374,14 +382,14 @@ export function MessageRevisionOverlay(props: {
     if (!container) return;
 
     const refreshSelection = () => {
-      if (askDialog) return;
+      if (askDialogRef.current) return;
       const selection = window.getSelection();
       const anchor = extractSelectionAnchor(selection, container);
       if (!anchor) {
         setSelectionAnchor(null);
         return;
       }
-      const msg = messageMap.get(anchor.messageId);
+      const msg = messageMapRef.current.get(anchor.messageId);
       if (!msg || msg.senderType === "system") {
         setSelectionAnchor(null);
         return;
@@ -414,8 +422,8 @@ export function MessageRevisionOverlay(props: {
       if (askCardRef.current?.contains(target)) return;
       if (inspectCardRef.current?.contains(target)) return;
       setSelectionAnchor(null);
-      if (props.inspectedRevision) {
-        props.onCloseInspectedRevision();
+      if (inspectedRevisionRef.current) {
+        onCloseInspectedRevisionRef.current();
       }
     };
 
@@ -429,7 +437,7 @@ export function MessageRevisionOverlay(props: {
       document.removeEventListener("keyup", handleKeyUp);
       document.removeEventListener("mousedown", handleMouseDown);
     };
-  }, [props.scrollContainerRef, messageMap, askDialog, props.inspectedRevision, props.onCloseInspectedRevision]);
+  }, [props.scrollContainerRef]);
 
   useEffect(() => {
     if (askDialog) {

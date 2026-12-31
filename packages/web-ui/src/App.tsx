@@ -37,6 +37,7 @@ import {
   type SystemInfoResponse,
   type TerminalBotOperationRequest,
   type TerminalGrantRecord,
+  type ToolCallSnapshot,
   type BrowserAgentOpRequest,
   type BrowserAgentOpResult,
   type BrowserControlOwner,
@@ -62,6 +63,7 @@ import {
   api,
   ApiError,
   connectDaemonWs,
+  DEFAULT_RENDERER_GLOBAL_EVENTS,
   formatWsConnectionError,
   getApiBase,
   getBotFileRawUrl,
@@ -113,6 +115,7 @@ import { shortCommandTitle } from "./tool-outputs.js";
 import { summarizeActivities } from "./terminal-status.js";
 import { useTerminals, resolveRemoteTerminalDir, type ShellTab } from "./use-terminals.js";
 import { useCostCurrency } from "./session-stats.js";
+import { areChatMessageRowPropsEqual, computeMentionBotSignature } from "./chat-row-memo.js";
 import { useToolOutputs } from "./use-tool-outputs.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./components/Projects.js";
@@ -558,6 +561,8 @@ interface ChatMessageRowData {
   pendingApprovals?: TimelineProps["pendingApprovals"];
   wsState?: WsConnectionState;
   getToolOutput?: TimelineProps["getToolOutput"];
+  subscribeToolOutput?: TimelineProps["subscribeToolOutput"];
+  loadToolOutput?: TimelineProps["onLoadToolOutput"];
   retryEmpty?: TimelineProps["onRetryEmpty"];
   retryBusy?: TimelineProps["onRetryBusy"];
   resumeTask?: TimelineProps["onResumeTask"];
@@ -568,29 +573,7 @@ const ChatMessageRow = React.memo(function ChatMessageRow({ render, ...row }: Ch
   render: (row: ChatMessageRowData) => React.ReactNode;
 }) {
   return render(row);
-}, (previous, next) =>
-  previous.render === next.render &&
-  previous.message === next.message &&
-  previous.remoteChannel === next.remoteChannel &&
-  previous.waitingFor === next.waitingFor &&
-  previous.highlighted === next.highlighted &&
-  previous.copied === next.copied &&
-  previous.forking === next.forking &&
-  previous.promptId === next.promptId &&
-  previous.displayStatus === next.displayStatus &&
-  previous.sender === next.sender &&
-  previous.target === next.target &&
-  previous.channelMap === next.channelMap &&
-  previous.botMap === next.botMap &&
-  previous.dispatchProgressMap === next.dispatchProgressMap &&
-  previous.pendingApprovals === next.pendingApprovals &&
-  previous.wsState === next.wsState &&
-  previous.getToolOutput === next.getToolOutput &&
-  previous.retryEmpty === next.retryEmpty &&
-  previous.retryBusy === next.retryBusy &&
-  previous.resumeTask === next.resumeTask &&
-  previous.revisionBusy === next.revisionBusy
-);
+}, areChatMessageRowPropsEqual);
 
 export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallbacks?: AppBootCallbacks; startupOverlayActive?: boolean } = {}) {
   const bootCallbacksRef = useRef(bootCallbacks);
@@ -981,9 +964,12 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const showSettingsRef = useRef(showSettings);
   showSettingsRef.current = showSettings;
   const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+  const mentionBotSignature = computeMentionBotSignature(bots);
   const mentionTokens = useMemo(
     () => [...MENTION_ALL_TOKENS, ...bots.flatMap((b) => [b.id, b.name])],
-    [bots]
+    // Ignore bot.status updates so mentionTokens / renderMessage / RichComposer stay stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mentionBotSignature]
   );
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
   const allChannelMap = useMemo(() => new Map([...channels, ...archivedChannels].map((c) => [c.id, c])), [channels, archivedChannels]);
@@ -3261,6 +3247,15 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       }
     };
 
+    const wsSubscriptionChannelIds = () => {
+      const ids = new Set<string>();
+      if (activeChannelRef.current) ids.add(activeChannelRef.current);
+      for (const chId of toolOutputsRef.current?.openChannelIds ?? []) {
+        if (chId) ids.add(chId);
+      }
+      return Array.from(ids);
+    };
+
     const disconnect = connectDaemonWs((env: WsServerEnvelope) => {
       const ev = env.event;
       if (ev.type === "bot.status") {
@@ -3615,6 +3610,21 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       } else {
         setWsReconnectedNotice(false);
       }
+    }, {
+      initialSubscription: {
+        channelIds: wsSubscriptionChannelIds(),
+        globalEvents: [...DEFAULT_RENDERER_GLOBAL_EVENTS],
+      },
+      onResyncRequired: (channelId) => {
+        if (!channelId || channelId === activeChannelRef.current) {
+          const target = activeChannelRef.current;
+          if (target) void syncChannelState(target);
+          return;
+        }
+        if (toolOutputsRef.current?.openChannelIds.includes(channelId)) {
+          void toolOutputsRef.current.syncChannel(channelId);
+        }
+      },
     });
     wsHandleRef.current = disconnect;
     return () => {
@@ -3791,6 +3801,21 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       },
     });
   };
+
+  const openToolOutputChannelSignature = toolOutputs.openChannelIds.join("\0");
+  useEffect(() => {
+    const channelIds = new Set<string>();
+    if (activeChannelId) channelIds.add(activeChannelId);
+    if (openToolOutputChannelSignature) {
+      for (const chId of openToolOutputChannelSignature.split("\0")) {
+        if (chId) channelIds.add(chId);
+      }
+    }
+    wsHandleRef.current?.setSubscription({
+      channelIds: Array.from(channelIds),
+      globalEvents: [...DEFAULT_RENDERER_GLOBAL_EVENTS],
+    });
+  }, [activeChannelId, openToolOutputChannelSignature]);
 
   useEffect(() => {
     setHistoryContext([]);
@@ -6258,9 +6283,43 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const messageActions = useRef(actions);
   useLayoutEffect(() => { messageActions.current = actions; });
 
+  const handleTimelineOpenFile = useCallback(
+    (path: string, line?: number) => messageActions.current.openChatFile(path, line),
+    []
+  );
+  const handleTimelineOpenImage = useCallback(
+    (target: ToolImageTarget, group: ToolImageTarget[]) =>
+      messageActions.current.openToolImageLightbox(target, group),
+    []
+  );
+  const handleTimelineOpenToolOutput = useCallback(
+    (messageId: string, tc: ToolCallSnapshot) => {
+      const msg = messageRowsRef.current.find((row) => row.id === messageId);
+      messageActions.current.openToolOutput({
+        channelId: msg?.channelId ?? activeChannelRef.current,
+        messageId,
+        traceId: msg?.traceId ?? "",
+        botId: msg?.senderBotId || "",
+        toolCall: tc,
+      });
+    },
+    []
+  );
+  const handleTimelineLoadToolOutput = useCallback(
+    (messageId: string, callId: string) => {
+      const msg = messageRowsRef.current.find((row) => row.id === messageId);
+      const channelId = msg?.channelId ?? activeChannelRef.current;
+      if (channelId) {
+        toolOutputsRef.current?.loadEntry(channelId, messageId, callId);
+      }
+    },
+    []
+  );
+  const handleCloseInspectedRevision = useCallback(() => setInspectedRevision(null), []);
+
   const renderMessage = useCallback(({
     message: m, remoteChannel, waitingFor, highlighted, copied, forking, promptId, displayStatus, sender, target,
-    channelMap, botMap, dispatchProgressMap, pendingApprovals, wsState, getToolOutput,
+    channelMap, botMap, dispatchProgressMap, pendingApprovals, wsState, getToolOutput, subscribeToolOutput, loadToolOutput,
     retryEmpty, retryBusy, resumeTask, revisionBusy,
   }: ChatMessageRowData) => {
     const channelId = m.channelId;
@@ -6515,19 +6574,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               onResumeTask={resumeTask}
               workspace={chatWorkspace}
               fileIndex={fileIndex}
-              onOpenFile={(path, line) => messageActions.current.openChatFile(path, line)}
+              onOpenFile={handleTimelineOpenFile}
               imageRoots={toolImageRoots}
-              onOpenImage={(target, group) => messageActions.current.openToolImageLightbox(target, group)}
+              onOpenImage={handleTimelineOpenImage}
               getToolOutput={getToolOutput}
-              onOpenToolOutput={(messageId, tc) => {
-                                messageActions.current.openToolOutput({
-                  channelId: channelId,
-                  messageId,
-                  traceId: m.traceId,
-                  botId: m.senderBotId || "",
-                  toolCall: tc,
-                });
-              }}
+              subscribeToolOutput={subscribeToolOutput}
+              onLoadToolOutput={loadToolOutput}
+              onOpenToolOutput={handleTimelineOpenToolOutput}
               messageId={m.id}
               status={displayStatus}
               content={m.content}
@@ -6693,7 +6746,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         </div>
       </div>
     );
-  }, [tc, locale, mentionTokens, chatWorkspace, fileIndex, toolImageRoots]);
+  }, [tc, locale, mentionTokens, chatWorkspace, fileIndex, toolImageRoots, handleTimelineOpenFile, handleTimelineOpenImage, handleTimelineOpenToolOutput]);
 
   const previousUserMessagesRef = useRef<Map<string, MessageRecord>>(new Map());
   const previousUserMessages = useMemo(() => {
@@ -6788,6 +6841,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       pendingApprovals={hasDispatch ? pendingDispatchApprovals : undefined}
       wsState={status === "streaming" ? wsState : undefined}
       getToolOutput={bot && message.toolCalls.length ? toolOutputs.getEntry : undefined}
+      subscribeToolOutput={bot && message.toolCalls.length ? toolOutputs.subscribeEntry : undefined}
+      loadToolOutput={bot && message.toolCalls.length ? handleTimelineLoadToolOutput : undefined}
       retryEmpty={last && hasLastReplyRetryEmpty ? onLastReplyRetryEmpty : undefined}
       retryBusy={last && hasLastReplyRetryBusy ? onLastReplyRetryBusy : undefined}
       resumeTask={last && hasLastReplyResumeTask ? onLastReplyResumeTask : undefined}
@@ -6796,7 +6851,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   }, [
     renderMessage, activeChannelIsRemote, activeChannelIsDm, activeChannelSessionBusy, lastReplyId,
     highlightedMessageId, copiedMessageId, forkingMessageId, visibleMessageIds, previousUserMessages,
-    botMap, channelMap, dispatchProgressMap, pendingDispatchApprovals, wsState, toolOutputs.getEntry,
+    botMap, channelMap, dispatchProgressMap, pendingDispatchApprovals, wsState, toolOutputs.getEntry, toolOutputs.subscribeEntry, handleTimelineLoadToolOutput,
     isStreaming, hasLastReplyRetryEmpty, hasLastReplyRetryBusy, hasLastReplyResumeTask,
     onLastReplyRetryEmpty, onLastReplyRetryBusy, onLastReplyResumeTask,
   ]);
@@ -8932,7 +8987,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                     scrollContainerRef={chatScrollRef}
                     disabled={isStreaming}
                     inspectedRevision={inspectedRevision}
-                    onCloseInspectedRevision={() => setInspectedRevision(null)}
+                    onCloseInspectedRevision={handleCloseInspectedRevision}
                     onSideChat={openSideChat}
                     onQuoteSelection={handleQuoteSelection}
                     onMoveQuestionToComposer={handleMoveQuestionToComposer}

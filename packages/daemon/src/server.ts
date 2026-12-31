@@ -1,4 +1,5 @@
 import { WindowOccupancy } from "./core/window-occupancy.js";
+import { WsBroadcastHub } from "./core/ws-broadcast.js";
 import {
   evaluateChannelFileAccess,
   hasProtectedWorkspaceSegment,
@@ -6419,17 +6420,29 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       sshSockets.handleUpgrade(req, socket, head, ws => ssh.attach(ws, pathname === "/ssh/pty" ? "pty" : "control"));
     } else socket.destroy();
   });
-  const wsSubs = new Map<WebSocket, Set<string>>();
+  const wsHub = new WsBroadcastHub<WebSocket>({
+    transformEnvelope: (envelope) => {
+      const event = envelope.event;
+      if ((event.type === "offer.created" || event.type === "offer.resolved") && event.offer.kind === "hook_change") {
+        return { ...envelope, event: { ...event, offer: { ...event.offer, summary: "", payload: {}, result: {} } } };
+      }
+      return envelope;
+    },
+  });
 
   wss.on("connection", (ws, req) => {
     const url = new URL(req.url || "/", "http://localhost");
     windowOccupancy.connect(ws, url.searchParams.get("window") || "");
-    wsSubs.set(ws, new Set(["*"]));
+    wsHub.register(ws);
     ws.on("message", (raw) => {
       try {
         const msg = JSON.parse(raw.toString()) as WsClientMessage;
         if (msg.type === "subscribe" && Array.isArray(msg.channelIds)) {
-          wsSubs.set(ws, new Set(msg.channelIds));
+          wsHub.subscribe(
+            ws,
+            msg.channelIds,
+            Array.isArray(msg.globalEvents) ? msg.globalEvents : undefined
+          );
         } else if (msg.type === "ping") {
           ws.send(JSON.stringify({ type: "pong", timestamp: new Date().toISOString() }));
         }
@@ -6439,7 +6452,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     });
     ws.on("close", () => {
       windowOccupancy.disconnect(ws);
-      wsSubs.delete(ws);
+      wsHub.unregister(ws);
     });
   });
 
@@ -6570,18 +6583,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       ssh.send({ type: "ssh.terminal_op_requested", op: envelope.event.op });
       return;
     }
-    const event = envelope.event;
-    const payload = JSON.stringify(
-      (event.type === "offer.created" || event.type === "offer.resolved") && event.offer.kind === "hook_change"
-        ? { ...envelope, event: { ...event, offer: { ...event.offer, summary: "", payload: {}, result: {} } } }
-        : envelope,
-    );
-    for (const [ws, channels] of wsSubs) {
-      if (ws.readyState !== ws.OPEN) continue;
-      if (channels.has("*") || channels.has(envelope.channelId)) {
-        ws.send(payload);
-      }
-    }
+    wsHub.publish(envelope);
   });
 
   // ── 独立源静态 HTML 预览服务（与 Daemon API 端口隔离，不暴露任何控制面接口）──
@@ -6893,7 +6895,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       notificationService.dispose();
       unsubscribeBus();
       if (watcher) await watcher.stop();
-      for (const ws of wsSubs.keys()) ws.terminate();
+      wsHub.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => {
         previewServer.close(() => resolve());

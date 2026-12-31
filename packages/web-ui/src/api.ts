@@ -1913,9 +1913,64 @@ export interface WsConnectionState {
   nextRetryInMs?: number;
 }
 
+export interface WsSubscription {
+  channelIds: string[];
+  globalEvents?: string[];
+}
+
+/**
+ * Stratified event filter used by the web-ui renderer so only lightweight global metadata
+ * events are broadcast across all channels while high-frequency streaming events
+ * (`message.delta`, `message.thought`, `message.tool`, `message.tool_output`,
+ * `channel.stats_updated`) are delivered exclusively for subscribed active channels.
+ */
+export const DEFAULT_RENDERER_GLOBAL_EVENTS: readonly string[] = [
+  "bot.status",
+  "bot.updated",
+  "session.busy",
+  "channel.created",
+  "channel.updated",
+  "queue.updated",
+  "dispatch.progress",
+  "approval.*",
+  "offer.*",
+  "item.*",
+  "automation.*",
+  "notification.*",
+  "accounts.updated",
+  "group.digest.updated",
+  "runtimes.updated",
+  "boot.progress",
+  "skill_candidate.updated",
+  "terminal.*",
+  "browser.op_requested",
+  "browser.control_updated",
+  "browser.cursor_event",
+  "browser.tabs_updated",
+  "message.done",
+];
+
+function serializeWsSubscription(sub: WsSubscription): string {
+  return JSON.stringify({
+    type: "subscribe",
+    channelIds: sub.channelIds,
+    ...(sub.globalEvents !== undefined ? { globalEvents: sub.globalEvents } : {}),
+  });
+}
+
+function normalizeWsSubscription(sub: WsSubscription): WsSubscription {
+  const channelIds = Array.from(new Set(sub.channelIds.filter(Boolean))).sort();
+  const globalEvents =
+    sub.globalEvents !== undefined
+      ? Array.from(new Set(sub.globalEvents.filter(Boolean))).sort()
+      : undefined;
+  return { channelIds, ...(globalEvents !== undefined ? { globalEvents } : {}) };
+}
+
 export interface DaemonWsHandle {
   disconnect: () => void;
   reconnectNow: () => void;
+  setSubscription: (subscription: WsSubscription) => void;
 }
 
 export interface ConnectDaemonWsOptions {
@@ -1925,6 +1980,8 @@ export interface ConnectDaemonWsOptions {
   maxAttempts?: number;
   retryDelaysMs?: number[];
   createWebSocket?: (url: string) => WebSocket;
+  initialSubscription?: WsSubscription;
+  onResyncRequired?: (channelId?: string) => void;
 }
 
 const DEFAULT_RETRY_DELAYS_MS = [1500, 3000, 5000, 8000, 10000];
@@ -1941,6 +1998,28 @@ export function connectDaemonWs(
   const maxAttempts = options?.maxAttempts ?? 5;
   const retryDelaysMs = options?.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   const createSocket = options?.createWebSocket ?? ((url: string) => new WebSocket(url));
+  let currentSubscription: WsSubscription = options?.initialSubscription
+    ? normalizeWsSubscription(options.initialSubscription)
+    : { channelIds: ["*"] };
+  let currentSubscriptionPayload = serializeWsSubscription(currentSubscription);
+
+  const sendSubscription = (socket: WebSocket | null) => {
+    if (!socket || socket.readyState !== 1) return;
+    try {
+      socket.send(currentSubscriptionPayload);
+    } catch {
+      // ignore; heartbeat/close will catch broken pipe
+    }
+  };
+
+  const setSubscription = (next: WsSubscription) => {
+    const normalized = normalizeWsSubscription(next);
+    const payload = serializeWsSubscription(normalized);
+    if (payload === currentSubscriptionPayload) return;
+    currentSubscription = normalized;
+    currentSubscriptionPayload = payload;
+    sendSubscription(ws);
+  };
 
   let ws: WebSocket | null = null;
   let closed = false;
@@ -2038,11 +2117,7 @@ export function connectDaemonWs(
       lastConnectedAt = Date.now();
       lastError = undefined;
       emitState("connected");
-      try {
-        socket.send(JSON.stringify({ type: "subscribe", channelIds: ["*"] }));
-      } catch {
-        // ignore; heartbeat/close will catch broken pipe
-      }
+      sendSubscription(socket);
       startHeartbeat(socket);
     };
 
@@ -2053,8 +2128,12 @@ export function connectDaemonWs(
         pongTimeoutTimer = null;
       }
       try {
-        const data = JSON.parse(String(ev.data)) as WsServerEnvelope & { type?: string };
+        const data = JSON.parse(String(ev.data)) as WsServerEnvelope & { type?: string; channelId?: string };
         if (data?.type === "pong") return;
+        if (data?.type === "resync_required") {
+          options?.onResyncRequired?.(data.channelId);
+          return;
+        }
         if (data && data.event) onEnvelope(data);
       } catch {
         // ignore
@@ -2163,5 +2242,6 @@ export function connectDaemonWs(
       }
     },
     reconnectNow,
+    setSubscription,
   };
 }

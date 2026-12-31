@@ -325,5 +325,5 @@ export interface WsServerEnvelope {
 }
 
 export type WsClientMessage =
-  | { type: "subscribe"; channelIds: string[] }
+  | { type: "subscribe"; channelIds: string[]; globalEvents?: string[] }
   | { type: "ping" };

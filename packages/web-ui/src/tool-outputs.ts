@@ -6,9 +6,12 @@ import type {
 } from "@haoagent/shared";
 import { tr } from "./i18n/tr.js";
 
-export const CLIENT_OUTPUT_MAX_CHARS = 256 * 1024;
+export const CLIENT_OUTPUT_MAX_CHARS = 64 * 1024;
+export const CLIENT_OPEN_OUTPUT_MAX_CHARS = 256 * 1024;
+export const CLIENT_TOOL_OUTPUT_LRU_LIMIT = 32;
 const INLINE_PREVIEW_MAX_CHARS = 4000;
 const INLINE_PREVIEW_MAX_LINES = 40;
+const INLINE_PREVIEW_CACHE_LIMIT = 128;
 
 export interface ToolOutputEntry extends ToolOutputSnapshot {
   key: string;
@@ -125,6 +128,57 @@ export function formatInlineOutputPreview(raw: string): { text: string; clipped:
   return { text, clipped };
 }
 
+interface CachedInlinePreview {
+  length: number;
+  seq: number;
+  output: string;
+  preview: { text: string; clipped: boolean };
+}
+
+const inlinePreviewCache = new Map<string, CachedInlinePreview>();
+
+/**
+ * Memoized wrapper around `formatInlineOutputPreview` keyed by entry key and
+ * invalidated only when `(output.length, seq, output)` changes.
+ */
+export function getCachedInlineOutputPreview(entry: {
+  key: string;
+  output: string;
+  seq: number;
+}): { text: string; clipped: boolean } {
+  const cached = inlinePreviewCache.get(entry.key);
+  if (
+    cached &&
+    cached.length === entry.output.length &&
+    cached.seq === entry.seq &&
+    cached.output === entry.output
+  ) {
+    inlinePreviewCache.delete(entry.key);
+    inlinePreviewCache.set(entry.key, cached);
+    return cached.preview;
+  }
+  const preview = formatInlineOutputPreview(entry.output);
+  inlinePreviewCache.set(entry.key, {
+    length: entry.output.length,
+    seq: entry.seq,
+    output: entry.output,
+    preview,
+  });
+  if (inlinePreviewCache.size > INLINE_PREVIEW_CACHE_LIMIT) {
+    const oldestKey = inlinePreviewCache.keys().next().value;
+    if (oldestKey !== undefined) inlinePreviewCache.delete(oldestKey);
+  }
+  return preview;
+}
+
+export function clearInlineOutputPreviewCache(key?: string): void {
+  if (key === undefined) {
+    inlinePreviewCache.clear();
+  } else {
+    inlinePreviewCache.delete(key);
+  }
+}
+
 export function formatByteCount(chars: number): string {
   if (chars < 1024) return tr("inspector:toolOutputsLib.chars", { count: chars });
   if (chars < 1024 * 1024) return `${(chars / 1024).toFixed(1)} KB`;
@@ -173,7 +227,8 @@ export function createEntryFromToolCall(params: {
 
 export function reduceToolOutputEnvelope(
   prev: Record<string, ToolOutputEntry>,
-  env: WsServerEnvelope
+  env: WsServerEnvelope,
+  options?: { openKeys?: ReadonlySet<string> }
 ): Record<string, ToolOutputEntry> {
   const ev = env.event;
 
@@ -181,10 +236,13 @@ export function reduceToolOutputEnvelope(
     const key = makeToolOutputKey(ev.messageId, ev.callId);
     const existing = prev[key];
     if (existing && ev.seq <= existing.seq) return prev;
+    const maxChars = options?.openKeys?.has(key)
+      ? CLIENT_OPEN_OUTPUT_MAX_CHARS
+      : CLIENT_OUTPUT_MAX_CHARS;
     let nextOutput = (existing?.output ?? "") + ev.delta;
     let nextDropped = ev.droppedChars;
-    if (nextOutput.length > CLIENT_OUTPUT_MAX_CHARS) {
-      const overflow = nextOutput.length - CLIENT_OUTPUT_MAX_CHARS;
+    if (nextOutput.length > maxChars) {
+      const overflow = nextOutput.length - maxChars;
       nextOutput = nextOutput.slice(overflow);
       nextDropped = Math.max(nextDropped, (existing?.droppedChars ?? 0) + overflow);
     }
@@ -282,9 +340,21 @@ export function reduceToolOutputEnvelope(
 
 export function mergeToolOutputSnapshots(
   prev: Record<string, ToolOutputEntry>,
-  snapshots: ToolOutputSnapshot[]
+  snapshots: ToolOutputSnapshot[],
+  options?: { maxChars?: number }
 ): Record<string, ToolOutputEntry> {
   if (snapshots.length === 0) return prev;
+  const maxChars = options?.maxChars ?? CLIENT_OUTPUT_MAX_CHARS;
+  const clampOutput = (output: string, droppedChars: number): { output: string; droppedChars: number } => {
+    if (!Number.isFinite(maxChars) || output.length <= maxChars) {
+      return { output, droppedChars };
+    }
+    const overflow = output.length - maxChars;
+    return {
+      output: output.slice(overflow),
+      droppedChars: droppedChars + overflow,
+    };
+  };
   let changed = false;
   const next: Record<string, ToolOutputEntry> = { ...prev };
   for (const snap of snapshots) {
@@ -292,7 +362,8 @@ export function mergeToolOutputSnapshots(
     const existing = next[key];
     if (!existing) {
       changed = true;
-      next[key] = { ...snap, key };
+      const clamped = clampOutput(snap.output, snap.droppedChars);
+      next[key] = { ...snap, ...clamped, key };
       continue;
     }
     const useServerOutput = snap.seq > existing.seq || (snap.seq === existing.seq && snap.output.length > existing.output.length);
@@ -304,6 +375,7 @@ export function mergeToolOutputSnapshots(
       (!existing.live && snap.live);
     if (!useServerOutput && !statusChanged && !metaChanged) continue;
     changed = true;
+    const clamped = useServerOutput ? clampOutput(snap.output, snap.droppedChars) : null;
     next[key] = {
       ...existing,
       command: snap.command || existing.command,
@@ -312,10 +384,10 @@ export function mergeToolOutputSnapshots(
       exitCode: snap.exitCode !== undefined ? snap.exitCode : existing.exitCode,
       live: Boolean(existing.live || snap.live),
       finishedAt: snap.finishedAt ?? existing.finishedAt,
-      ...(useServerOutput
+      ...(clamped
         ? {
-            output: snap.output,
-            droppedChars: snap.droppedChars,
+            output: clamped.output,
+            droppedChars: clamped.droppedChars,
             totalChars: snap.totalChars,
             seq: snap.seq,
             updatedAt: snap.updatedAt,

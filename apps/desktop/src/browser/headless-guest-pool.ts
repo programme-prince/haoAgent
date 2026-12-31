@@ -233,9 +233,24 @@ export class HeadlessFallbackBridge {
       return;
     }
     this.ws = socket;
+    socket.addEventListener("open", () => {
+      if (this.ws !== socket) return;
+      try {
+        socket.send(
+          JSON.stringify({
+            type: "subscribe",
+            channelIds: [],
+            globalEvents: ["browser.op_fallback_requested"],
+          })
+        );
+      } catch {
+        // ignore subscribe send errors; close/reconnect handles recovery
+      }
+    });
     socket.addEventListener("message", (event) => {
       try {
         const raw = typeof event.data === "string" ? event.data : String(event.data ?? "");
+        if (!raw.includes('"browser.op_fallback_requested"')) return;
         const envelope = JSON.parse(raw) as {
           event?: { type?: string; op?: BrowserAgentOpRequest };
         };

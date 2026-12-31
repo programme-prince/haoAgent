@@ -53,7 +53,12 @@ import type {
   GroupMilestoneTimelineBlock,
 } from "@haoagent/shared";
 import { ThoughtBody } from "./ThoughtTranslation.js";
-import { formatByteCount, formatInlineOutputPreview, type ToolOutputEntry } from "../tool-outputs.js";
+import {
+  formatByteCount,
+  getCachedInlineOutputPreview,
+  isCommandToolSnapshot,
+  type ToolOutputEntry,
+} from "../tool-outputs.js";
 import { isToolImagePath, resolveToolImage, type ToolImageRoots, type ToolImageTarget } from "../tool-image.js";
 import { FilePreviewThumbnail } from "./FilePreviewThumbnail.js";
 import {
@@ -1425,6 +1430,8 @@ export function MessageTimeline(props: {
   onRetryBusy?: () => Promise<void>;
   onResumeTask?: () => Promise<void>;
   getToolOutput?: (messageId: string, callId: string) => ToolOutputEntry | undefined;
+  subscribeToolOutput?: (messageId: string, callId: string, listener: () => void) => () => void;
+  onLoadToolOutput?: (messageId: string, callId: string) => void;
   onOpenToolOutput?: (messageId: string, tc: ToolCallSnapshot) => void;
 }) {
   const { t } = useTranslation("activity");
@@ -1806,7 +1813,47 @@ export function MessageTimeline(props: {
     );
   };
 
+  const fetchedCallIdsRef = useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    const load = props.onLoadToolOutput;
+    if (!load) return;
+    for (const tc of props.toolCalls) {
+      if (!expandedCallIds[tc.callId]) continue;
+      if (!isCommandToolSnapshot(tc)) continue;
+      if (fetchedCallIdsRef.current.has(tc.callId)) continue;
+      const existing = props.getToolOutput?.(props.messageId, tc.callId);
+      if (existing && existing.output.length > 0) continue;
+      fetchedCallIdsRef.current.add(tc.callId);
+      load(props.messageId, tc.callId);
+    }
+  }, [props.onLoadToolOutput, props.getToolOutput, props.messageId, props.toolCalls, expandedCallIds]);
+
+  const [toolOutputTick, setToolOutputTick] = useState(0);
+  const liveCommandKeys = useMemo(() => {
+    if (!props.subscribeToolOutput) return "";
+    const keys: string[] = [];
+    for (const tc of props.toolCalls) {
+      if (tc.status === "running" || expandedCallIds[tc.callId]) {
+        keys.push(tc.callId);
+      }
+    }
+    return keys.join("\0");
+  }, [props.subscribeToolOutput, props.toolCalls, expandedCallIds]);
+
+  React.useEffect(() => {
+    const subscribe = props.subscribeToolOutput;
+    if (!subscribe || !liveCommandKeys) return;
+    const callIds = liveCommandKeys.split("\0");
+    const unsubs = callIds.map((callId) =>
+      subscribe(props.messageId, callId, () => setToolOutputTick((n) => n + 1))
+    );
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [props.subscribeToolOutput, props.messageId, liveCommandKeys]);
+
   const renderToolEntry = (step: ResolvedToolStep, key: string) => {
+    void toolOutputTick;
     const { tc, info, effectiveStatus } = step;
     if (effectiveStatus !== "error" && step.changes.length) {
       return <React.Fragment key={key}>
@@ -1818,19 +1865,21 @@ export function MessageTimeline(props: {
     const hasArgs = tc.args && Object.keys(tc.args).length > 0;
     const isCommand = info.category === "cmd";
     const outputEntry = isCommand ? props.getToolOutput?.(props.messageId, tc.callId) : undefined;
+    const isRunningCmd = effectiveStatus === "running";
+    const hasOutput = Boolean(outputEntry && outputEntry.output.length > 0);
+    // Lazy ANSI stripping: only compute preview when the command card is expanded or actively running.
     const livePreview =
-      outputEntry && outputEntry.output.length > 0
-        ? formatInlineOutputPreview(outputEntry.output)
+      hasOutput && outputEntry && (isStepOpen || isRunningCmd)
+        ? getCachedInlineOutputPreview(outputEntry)
         : null;
     const hasCommand = isCommand && Boolean(info.displayCommand || info.fullTarget);
-    const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasCommand || Boolean(livePreview?.text);
+    const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasCommand || hasOutput;
     const commandText = info.displayCommand || info.fullTarget || "";
     const supportsLive = Boolean(tc.supportsLiveOutput || outputEntry?.live);
     const canOpenViewer =
       isCommand &&
       Boolean(props.onOpenToolOutput) &&
-      (effectiveStatus === "running" || Boolean(outputEntry?.output) || Boolean(tc.resultPreview));
-    const isRunningCmd = effectiveStatus === "running";
+      (isRunningCmd || hasOutput || Boolean(tc.resultPreview));
     const openViewerLabel = isRunningCmd
       ? supportsLive
         ? livePreview?.text
