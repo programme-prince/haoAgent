@@ -33,6 +33,36 @@ describe("SSH key deployment helpers", () => {
     removeGeneratedKey(second.identityFile);
   });
 
+  it("trims leading/trailing [._-] edge chars from the key slug", () => {
+    expect(generateIdentityKey(home, "---Lab.Box---").identityFile).toBe(
+      join(home, ".ssh", "id_ed25519_haoagent_Lab.Box")
+    );
+    expect(generateIdentityKey(home, "___x___").identityFile).toBe(
+      join(home, ".ssh", "id_ed25519_haoagent_x")
+    );
+    expect(generateIdentityKey(home, "..foo_bar--").identityFile).toBe(
+      join(home, ".ssh", "id_ed25519_haoagent_foo_bar")
+    );
+    // Interior runs are preserved (only edges trimmed), and the slug is length-capped.
+    expect(generateIdentityKey(home, "a..b__c").identityFile).toBe(
+      join(home, ".ssh", "id_ed25519_haoagent_a..b__c")
+    );
+  });
+
+  it("slugifies a pathological hint with long interior dash runs in linear time", () => {
+    // Interior `-` run bounded by non-trim chars triggers O(N^2) backtracking on
+    // the legacy `/^[._-]+|[._-]+$/g` (~11s at 100k), but the linear trim is instant.
+    const hint = `x${"-".repeat(100_000)}x`;
+    const t0 = Date.now();
+    const material = generateIdentityKey(home, hint);
+    // Slug = trimmed hint sliced to 48 chars: leading `x` + 47 interior dashes
+    // (the trailing `x` sits beyond the 48-char cap).
+    expect(material.identityFile).toBe(
+      join(home, ".ssh", `id_ed25519_haoagent_x${"-".repeat(47)}`)
+    );
+    expect(Date.now() - t0).toBeLessThan(3000);
+  });
+
   it("derives the public key from an existing private key and requires the passphrase when encrypted", async () => {
     const generated = generateIdentityKey(home, "existing");
     const derived = await publicKeyFromIdentityFile(generated.identityFile);
