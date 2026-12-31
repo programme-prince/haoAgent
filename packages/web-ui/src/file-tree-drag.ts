@@ -2,6 +2,16 @@ import type { FileTreeScope } from "./api.js";
 
 export const FILE_TREE_DRAG_MIME = "application/x-haoagent-tree-nodes";
 
+// Linear-time slash trim: `/^\/+|\/+$/g` suffers polynomial backtracking on
+// long interior `/` runs.
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "/") start += 1;
+  while (end > start && value[end - 1] === "/") end -= 1;
+  return value.slice(start, end);
+}
+
 export interface DraggedTreeItem {
   relPath: string;
   absPath: string;
@@ -54,7 +64,7 @@ export function hasFileTreeDragMime(dataTransfer: DataTransfer | null): boolean 
 }
 
 export function parentDirOf(relPath: string): string {
-  const normalized = relPath.replace(/^\/+|\/+$/g, "");
+  const normalized = trimSlashes(relPath);
   const slash = normalized.lastIndexOf("/");
   return slash >= 0 ? normalized.slice(0, slash) : "";
 }
@@ -71,10 +81,10 @@ export function canDropTreeItemsOnDir(
 ): boolean {
   if (filesReadOnly || !payload || payload.items.length === 0) return false;
   if (!sameFileTreeScope(payload.scope, targetScope)) return false;
-  const targetNorm = targetDirRel.replace(/^\/+|\/+$/g, "");
+  const targetNorm = trimSlashes(targetDirRel);
   let hasMovableItem = false;
   for (const item of payload.items) {
-    const itemNorm = item.relPath.replace(/^\/+|\/+$/g, "");
+    const itemNorm = trimSlashes(item.relPath);
     if (!itemNorm) return false;
     if (item.type === "dir" && (targetNorm === itemNorm || targetNorm.startsWith(itemNorm + "/"))) {
       return false;

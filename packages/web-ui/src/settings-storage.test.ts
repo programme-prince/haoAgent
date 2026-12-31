@@ -125,3 +125,18 @@ describe("buildDiagnosticsText", () => {
     expect(buildDiagnosticsText({ daemonStatus: "down" })).toContain("(不可达)");
   });
 });
+
+describe("joinPath", () => {
+  it("trims leading/trailing separators from inner segments but keeps the root's trailing handling", () => {
+    expect(joinPath("/root", "/a", "b/")).toBe("/root/a/b");
+    expect(joinPath("/root", "//x//", "y")).toBe("/root/x/y");
+    expect(joinPath("C:\\root", "\\a\\", "b")).toBe("C:\\root\\a\\b");
+  });
+
+  it("trims long interior separator runs in linear time (polynomial-redos regression)", () => {
+    const seg = `x${"/".repeat(100_000)}x`;
+    const t0 = Date.now();
+    joinPath("/root", seg);
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+});

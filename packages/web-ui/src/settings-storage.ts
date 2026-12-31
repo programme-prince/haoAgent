@@ -64,11 +64,21 @@ export function checkWorkspacePath(raw: string, platform?: string): WorkspacePat
   return { ok: true, value };
 }
 
+function trimEdgeSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && (value[start] === "\\" || value[start] === "/")) start += 1;
+  while (end > start && (value[end - 1] === "\\" || value[end - 1] === "/")) end -= 1;
+  return value.slice(start, end);
+}
+
 export function joinPath(...parts: string[]): string {
   const separator = parts.some((part) => part.includes("\\")) ? "\\" : "/";
   return parts
     .filter(Boolean)
-    .map((part, index) => (index === 0 ? part.replace(/[\\/]+$/, "") : part.replace(/^[\\/]+|[\\/]+$/g, "")))
+    // `index === 0` trims trailing separators only (linear); later segments trim
+    // both edges linearly (replaces `/^[\\/]+|[\\/]+$/g`, polynomial-redos).
+    .map((part, index) => (index === 0 ? part.replace(/[\\/]+$/, "") : trimEdgeSlashes(part)))
     .filter(Boolean)
     .join(separator);
 }

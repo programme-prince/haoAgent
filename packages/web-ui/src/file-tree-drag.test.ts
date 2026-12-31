@@ -51,3 +51,19 @@ describe("file-tree-drag", () => {
     expect(rewriteMovedPath("src/ui-extra/btn.tsx", "src/ui", "packages/ui")).toBeNull();
   });
 });
+
+describe("parentDirOf", () => {
+  it("trims leading/trailing slashes before computing the parent", () => {
+    expect(parentDirOf("/a/b/c")).toBe("a/b");
+    expect(parentDirOf("a/b/c/")).toBe("a/b");
+    expect(parentDirOf("/")).toBe("");
+    expect(parentDirOf("//a")).toBe("");
+  });
+
+  it("trims long interior slash runs in linear time (polynomial-redos regression)", () => {
+    const p = `x${"/".repeat(100_000)}x`;
+    const t0 = Date.now();
+    parentDirOf(p);
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+});

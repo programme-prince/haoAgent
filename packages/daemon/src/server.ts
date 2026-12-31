@@ -4570,7 +4570,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           scope?: unknown;
           files?: Array<{ name?: unknown; dataBase64?: unknown }>;
         } | null;
-        const rawDir = typeof body?.dir === "string" ? body.dir.replace(/^\/+|\/+$/g, "") : "";
+        const rawDir = typeof body?.dir === "string" ? trimSlashes(body.dir) : "";
         const rawFiles = Array.isArray(body?.files) ? body.files : [];
         if (rawFiles.length === 0) return sendError(res, req, 400, "server.uploadFilesRequired", undefined, resolveRequestLocale(req));
         if (rawFiles.length > 20) return sendError(res, req, 400, "server.uploadFilesTooMany", undefined, resolveRequestLocale(req));

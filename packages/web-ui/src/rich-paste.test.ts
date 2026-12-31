@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { BlockMath, InlineMath } from "./components/composer-extensions.js";
 import { MarkdownContent, normalizeLatexDelimiters } from "./components/MarkdownContent.js";
 import {
+  formatCodeFence,
   hasRichFormatting,
   looksLikeMarkdownSource,
   markdownToEditorHtml,
@@ -344,5 +345,20 @@ describe("prosemirrorDocToMarkdown serialization", () => {
       ]),
     ]);
     expect(prosemirrorDocToMarkdown(softBreakDoc)).toBe("第一行\n第二行");
+  });
+});
+
+describe("formatCodeFence", () => {
+  it("trims leading/trailing newlines and normalizes CRLF", () => {
+    expect(formatCodeFence("\n\ncode\n\n", "ts")).toBe("\n\n```ts\ncode\n```\n\n");
+    expect(formatCodeFence("a\r\nb", "js")).toBe("\n\n```js\na\nb\n```\n\n");
+    expect(formatCodeFence("\n", "txt")).toBe("\n\n```txt\n\n```\n\n");
+  });
+
+  it("trims long interior newline runs in linear time (polynomial-redos regression)", () => {
+    const code = `x${"\n".repeat(100_000)}x`;
+    const t0 = Date.now();
+    formatCodeFence(code, "ts");
+    expect(Date.now() - t0).toBeLessThan(2000);
   });
 });
