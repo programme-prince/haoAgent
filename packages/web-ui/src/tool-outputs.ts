@@ -7,6 +7,7 @@ import type {
 import { tr } from "./i18n/tr.js";
 
 export const CLIENT_OUTPUT_MAX_CHARS = 64 * 1024;
+export const CLIENT_OPEN_OUTPUT_MAX_CHARS = 256 * 1024;
 export const CLIENT_TOOL_OUTPUT_LRU_LIMIT = 32;
 const INLINE_PREVIEW_MAX_CHARS = 4000;
 const INLINE_PREVIEW_MAX_LINES = 40;
@@ -226,7 +227,8 @@ export function createEntryFromToolCall(params: {
 
 export function reduceToolOutputEnvelope(
   prev: Record<string, ToolOutputEntry>,
-  env: WsServerEnvelope
+  env: WsServerEnvelope,
+  options?: { openKeys?: ReadonlySet<string> }
 ): Record<string, ToolOutputEntry> {
   const ev = env.event;
 
@@ -234,10 +236,13 @@ export function reduceToolOutputEnvelope(
     const key = makeToolOutputKey(ev.messageId, ev.callId);
     const existing = prev[key];
     if (existing && ev.seq <= existing.seq) return prev;
+    const maxChars = options?.openKeys?.has(key)
+      ? CLIENT_OPEN_OUTPUT_MAX_CHARS
+      : CLIENT_OUTPUT_MAX_CHARS;
     let nextOutput = (existing?.output ?? "") + ev.delta;
     let nextDropped = ev.droppedChars;
-    if (nextOutput.length > CLIENT_OUTPUT_MAX_CHARS) {
-      const overflow = nextOutput.length - CLIENT_OUTPUT_MAX_CHARS;
+    if (nextOutput.length > maxChars) {
+      const overflow = nextOutput.length - maxChars;
       nextOutput = nextOutput.slice(overflow);
       nextDropped = Math.max(nextDropped, (existing?.droppedChars ?? 0) + overflow);
     }
@@ -347,7 +352,7 @@ export function mergeToolOutputSnapshots(
     const overflow = output.length - maxChars;
     return {
       output: output.slice(overflow),
-      droppedChars: Math.max(droppedChars, overflow),
+      droppedChars: droppedChars + overflow,
     };
   };
   let changed = false;

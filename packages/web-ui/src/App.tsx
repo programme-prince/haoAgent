@@ -562,6 +562,7 @@ interface ChatMessageRowData {
   wsState?: WsConnectionState;
   getToolOutput?: TimelineProps["getToolOutput"];
   subscribeToolOutput?: TimelineProps["subscribeToolOutput"];
+  loadToolOutput?: TimelineProps["onLoadToolOutput"];
   retryEmpty?: TimelineProps["onRetryEmpty"];
   retryBusy?: TimelineProps["onRetryBusy"];
   resumeTask?: TimelineProps["onResumeTask"];
@@ -3615,11 +3616,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         globalEvents: [...DEFAULT_RENDERER_GLOBAL_EVENTS],
       },
       onResyncRequired: (channelId) => {
-        const target = channelId && channelId === activeChannelRef.current
-          ? channelId
-          : activeChannelRef.current;
-        if (target) {
-          void syncChannelState(target);
+        if (!channelId || channelId === activeChannelRef.current) {
+          const target = activeChannelRef.current;
+          if (target) void syncChannelState(target);
+          return;
+        }
+        if (toolOutputsRef.current?.openChannelIds.includes(channelId)) {
+          void toolOutputsRef.current.syncChannel(channelId);
         }
       },
     });
@@ -6302,11 +6305,21 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     },
     []
   );
+  const handleTimelineLoadToolOutput = useCallback(
+    (messageId: string, callId: string) => {
+      const msg = messageRowsRef.current.find((row) => row.id === messageId);
+      const channelId = msg?.channelId ?? activeChannelRef.current;
+      if (channelId) {
+        toolOutputsRef.current?.loadEntry(channelId, messageId, callId);
+      }
+    },
+    []
+  );
   const handleCloseInspectedRevision = useCallback(() => setInspectedRevision(null), []);
 
   const renderMessage = useCallback(({
     message: m, remoteChannel, waitingFor, highlighted, copied, forking, promptId, displayStatus, sender, target,
-    channelMap, botMap, dispatchProgressMap, pendingApprovals, wsState, getToolOutput, subscribeToolOutput,
+    channelMap, botMap, dispatchProgressMap, pendingApprovals, wsState, getToolOutput, subscribeToolOutput, loadToolOutput,
     retryEmpty, retryBusy, resumeTask, revisionBusy,
   }: ChatMessageRowData) => {
     const channelId = m.channelId;
@@ -6566,6 +6579,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               onOpenImage={handleTimelineOpenImage}
               getToolOutput={getToolOutput}
               subscribeToolOutput={subscribeToolOutput}
+              onLoadToolOutput={loadToolOutput}
               onOpenToolOutput={handleTimelineOpenToolOutput}
               messageId={m.id}
               status={displayStatus}
@@ -6828,6 +6842,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       wsState={status === "streaming" ? wsState : undefined}
       getToolOutput={bot && message.toolCalls.length ? toolOutputs.getEntry : undefined}
       subscribeToolOutput={bot && message.toolCalls.length ? toolOutputs.subscribeEntry : undefined}
+      loadToolOutput={bot && message.toolCalls.length ? handleTimelineLoadToolOutput : undefined}
       retryEmpty={last && hasLastReplyRetryEmpty ? onLastReplyRetryEmpty : undefined}
       retryBusy={last && hasLastReplyRetryBusy ? onLastReplyRetryBusy : undefined}
       resumeTask={last && hasLastReplyResumeTask ? onLastReplyResumeTask : undefined}
@@ -6836,7 +6851,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   }, [
     renderMessage, activeChannelIsRemote, activeChannelIsDm, activeChannelSessionBusy, lastReplyId,
     highlightedMessageId, copiedMessageId, forkingMessageId, visibleMessageIds, previousUserMessages,
-    botMap, channelMap, dispatchProgressMap, pendingDispatchApprovals, wsState, toolOutputs.getEntry, toolOutputs.subscribeEntry,
+    botMap, channelMap, dispatchProgressMap, pendingDispatchApprovals, wsState, toolOutputs.getEntry, toolOutputs.subscribeEntry, handleTimelineLoadToolOutput,
     isStreaming, hasLastReplyRetryEmpty, hasLastReplyRetryBusy, hasLastReplyResumeTask,
     onLastReplyRetryEmpty, onLastReplyRetryBusy, onLastReplyResumeTask,
   ]);

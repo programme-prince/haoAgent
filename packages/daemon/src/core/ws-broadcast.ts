@@ -113,10 +113,20 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
 
   subscribe(socket: TSocket, channelIds: string[], globalEvents?: string[]): void {
     const existing = this.subs.get(socket);
+    const nextChannelIds = new Set(channelIds);
+    const retainedDropped = new Set<string>();
+    if (existing?.droppedChannels.size) {
+      const wildcard = nextChannelIds.has("*");
+      for (const chId of existing.droppedChannels) {
+        if (wildcard || nextChannelIds.has(chId)) {
+          retainedDropped.add(chId);
+        }
+      }
+    }
     const next: WsClientSubscription = {
-      channelIds: new Set(channelIds),
+      channelIds: nextChannelIds,
       globalEvents: Array.isArray(globalEvents) ? new Set(globalEvents) : null,
-      droppedChannels: existing?.droppedChannels ?? new Set(),
+      droppedChannels: retainedDropped,
       droppedCount: existing?.droppedCount ?? 0,
     };
     this.subs.set(socket, next);
@@ -299,16 +309,23 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
       }
 
       if (sub.droppedChannels.size > 0 && buffered <= this.maxBufferedBytes / 2) {
+        let sendFailed = false;
         for (const droppedChannelId of sub.droppedChannels) {
-          ws.send(JSON.stringify({ type: "resync_required", channelId: droppedChannelId }));
+          if (!this.safeSend(ws, JSON.stringify({ type: "resync_required", channelId: droppedChannelId }))) {
+            sendFailed = true;
+            break;
+          }
         }
         sub.droppedChannels.clear();
+        if (sendFailed) continue;
       } else if (
         sub.droppedChannels.has(channelId) &&
         eventType === "message.done"
       ) {
         sub.droppedChannels.delete(channelId);
-        ws.send(JSON.stringify({ type: "resync_required", channelId }));
+        if (!this.safeSend(ws, JSON.stringify({ type: "resync_required", channelId }))) {
+          continue;
+        }
       }
 
       if (globalMatch && eventType === "message.done") {
@@ -318,7 +335,7 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
             : rawEnvelope;
           summaryPayload = JSON.stringify(summarizeBackgroundMessageDone(transformed));
         }
-        ws.send(summaryPayload);
+        this.safeSend(ws, summaryPayload);
         continue;
       }
 
@@ -328,7 +345,16 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
           : rawEnvelope;
         fullPayload = JSON.stringify(transformed);
       }
-      ws.send(fullPayload);
+      this.safeSend(ws, fullPayload);
+    }
+  }
+
+  private safeSend(ws: TSocket, data: string): boolean {
+    try {
+      ws.send(data);
+      return true;
+    } catch {
+      return false;
     }
   }
 }

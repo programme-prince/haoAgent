@@ -53,7 +53,12 @@ import type {
   GroupMilestoneTimelineBlock,
 } from "@haoagent/shared";
 import { ThoughtBody } from "./ThoughtTranslation.js";
-import { formatByteCount, getCachedInlineOutputPreview, type ToolOutputEntry } from "../tool-outputs.js";
+import {
+  formatByteCount,
+  getCachedInlineOutputPreview,
+  isCommandToolSnapshot,
+  type ToolOutputEntry,
+} from "../tool-outputs.js";
 import { isToolImagePath, resolveToolImage, type ToolImageRoots, type ToolImageTarget } from "../tool-image.js";
 import { FilePreviewThumbnail } from "./FilePreviewThumbnail.js";
 import {
@@ -1426,6 +1431,7 @@ export function MessageTimeline(props: {
   onResumeTask?: () => Promise<void>;
   getToolOutput?: (messageId: string, callId: string) => ToolOutputEntry | undefined;
   subscribeToolOutput?: (messageId: string, callId: string, listener: () => void) => () => void;
+  onLoadToolOutput?: (messageId: string, callId: string) => void;
   onOpenToolOutput?: (messageId: string, tc: ToolCallSnapshot) => void;
 }) {
   const { t } = useTranslation("activity");
@@ -1806,6 +1812,21 @@ export function MessageTimeline(props: {
       </div>
     );
   };
+
+  const fetchedCallIdsRef = useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    const load = props.onLoadToolOutput;
+    if (!load) return;
+    for (const tc of props.toolCalls) {
+      if (!expandedCallIds[tc.callId]) continue;
+      if (!isCommandToolSnapshot(tc)) continue;
+      if (fetchedCallIdsRef.current.has(tc.callId)) continue;
+      const existing = props.getToolOutput?.(props.messageId, tc.callId);
+      if (existing && existing.output.length > 0) continue;
+      fetchedCallIdsRef.current.add(tc.callId);
+      load(props.messageId, tc.callId);
+    }
+  }, [props.onLoadToolOutput, props.getToolOutput, props.messageId, props.toolCalls, expandedCallIds]);
 
   const [toolOutputTick, setToolOutputTick] = useState(0);
   const liveCommandKeys = useMemo(() => {

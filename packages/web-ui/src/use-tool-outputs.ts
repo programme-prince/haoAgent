@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ToolCallSnapshot, ToolOutputSnapshot, WsServerEnvelope } from "@haoagent/shared";
 import { api, type WsConnectionPhase } from "./api.js";
 import {
+  CLIENT_OPEN_OUTPUT_MAX_CHARS,
   CLIENT_OUTPUT_MAX_CHARS,
   CLIENT_TOOL_OUTPUT_LRU_LIMIT,
   clearInlineOutputPreviewCache,
@@ -175,8 +176,8 @@ export class ToolOutputExternalStore {
       next = mergeToolOutputSnapshots(next, regularSnaps, options);
     }
     if (openSnaps.length > 0) {
-      // Keep full server output for tabs the user explicitly opened.
-      next = mergeToolOutputSnapshots(next, openSnaps, { maxChars: Number.POSITIVE_INFINITY });
+      // Preserve full daemon output (up to 256KB) for tabs the user explicitly opened.
+      next = mergeToolOutputSnapshots(next, openSnaps, { maxChars: CLIENT_OPEN_OUTPUT_MAX_CHARS });
     }
     if (next === prev) return;
 
@@ -294,11 +295,26 @@ export class ToolOutputExternalStore {
     if (expandedChanged) {
       this.expanded = "";
     }
+    let trimmedClosed = false;
+    const closedEntry = this.entries[key];
+    if (closedEntry && closedEntry.output.length > CLIENT_OUTPUT_MAX_CHARS) {
+      const overflow = closedEntry.output.length - CLIENT_OUTPUT_MAX_CHARS;
+      this.entries = {
+        ...this.entries,
+        [key]: {
+          ...closedEntry,
+          output: closedEntry.output.slice(overflow),
+          droppedChars: closedEntry.droppedChars + overflow,
+        },
+      };
+      clearInlineOutputPreviewCache(key);
+      trimmedClosed = true;
+    }
     const evicted = this.pruneEntries({
       dropInactiveChannel: Boolean(this.activeChannelId),
     });
-    if (evicted.length > 0) {
-      this.notifyEntries(evicted);
+    if (trimmedClosed || evicted.length > 0) {
+      this.notifyEntries(trimmedClosed ? [key, ...evicted] : evicted);
     }
     if (wasOpen || unreadChanged || selectedChanged || expandedChanged) {
       this.emitMeta();
@@ -338,7 +354,7 @@ export class ToolOutputExternalStore {
     const prev = this.entries;
     let next = prev;
     for (const env of envelopes) {
-      next = reduceToolOutputEnvelope(next, env);
+      next = reduceToolOutputEnvelope(next, env, { openKeys: this.openKeySet });
     }
     if (next === prev) return;
 
@@ -539,10 +555,34 @@ export function useToolOutputs(
         .getToolOutput(params.channelId, params.messageId, params.toolCall.callId)
         .then(({ output }) => {
           if (output) {
-            store.mergeSnapshots([output], { maxChars: Number.POSITIVE_INFINITY });
+            store.mergeSnapshots([output], { maxChars: CLIENT_OPEN_OUTPUT_MAX_CHARS });
           }
         })
         .catch(() => {});
+    },
+    [store]
+  );
+
+  const inFlightFetchesRef = useRef<Set<string>>(new Set());
+  const loadEntry = useCallback(
+    (targetChannelId: string, messageId: string, callId: string) => {
+      if (!targetChannelId || !messageId || !callId) return;
+      const existing = store.getEntry(messageId, callId);
+      if (existing && existing.output.length > 0) return;
+      const key = makeToolOutputKey(messageId, callId);
+      if (inFlightFetchesRef.current.has(key)) return;
+      inFlightFetchesRef.current.add(key);
+      void api
+        .getToolOutput(targetChannelId, messageId, callId)
+        .then(({ output }) => {
+          if (output) {
+            store.mergeSnapshots([output], { maxChars: CLIENT_OUTPUT_MAX_CHARS });
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlightFetchesRef.current.delete(key);
+        });
     },
     [store]
   );
@@ -567,7 +607,9 @@ export function useToolOutputs(
   );
 
   const activeKey = enabled ? meta.expanded || meta.selectedByChannel[channelId] || "" : "";
-  store.setActiveKey(activeKey);
+  useLayoutEffect(() => {
+    store.setActiveKey(activeKey);
+  }, [store, activeKey]);
 
   const active = useMemo(
     () => (activeKey ? localTabs.find((t) => t.key === activeKey) : undefined),
@@ -597,6 +639,7 @@ export function useToolOutputs(
       closeOutput,
       getEntry: store.getEntry,
       subscribeEntry: store.subscribeEntry,
+      loadEntry,
     }),
     [
       meta.openEntries,
@@ -612,6 +655,7 @@ export function useToolOutputs(
       openOutput,
       select,
       closeOutput,
+      loadEntry,
       store,
     ]
   );

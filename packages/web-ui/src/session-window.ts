@@ -142,6 +142,12 @@ export function useSessionWindow(options: {
     if (!host) return;
     if (moving !== lastMovingRef.current) {
       lastMovingRef.current = moving;
+      if (inventoryTimerRef.current !== null) {
+        clearTimeout(inventoryTimerRef.current);
+        inventoryTimerRef.current = null;
+      }
+      const state = current.current;
+      lastStatusRef.current = state.ready ? JSON.stringify(state.inventory()) : "";
       report();
       return;
     }

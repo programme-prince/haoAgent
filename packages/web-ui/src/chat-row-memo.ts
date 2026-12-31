@@ -28,6 +28,7 @@ export interface ChatMessageRowComparable {
   wsState?: unknown;
   getToolOutput?: unknown;
   subscribeToolOutput?: unknown;
+  loadToolOutput?: unknown;
   retryEmpty?: unknown;
   retryBusy?: unknown;
   resumeTask?: unknown;
@@ -62,6 +63,7 @@ export function areChatMessageRowPropsEqual(
     previous.wsState === next.wsState &&
     previous.getToolOutput === next.getToolOutput &&
     previous.subscribeToolOutput === next.subscribeToolOutput &&
+    previous.loadToolOutput === next.loadToolOutput &&
     previous.retryEmpty === next.retryEmpty &&
     previous.retryBusy === next.retryBusy &&
     previous.resumeTask === next.resumeTask &&

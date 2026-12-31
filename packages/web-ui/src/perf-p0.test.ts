@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ToolCallSnapshot, ToolOutputSnapshot, WsServerEnvelope } from "@haoagent/shared";
 import {
+  CLIENT_OPEN_OUTPUT_MAX_CHARS,
   CLIENT_OUTPUT_MAX_CHARS,
   CLIENT_TOOL_OUTPUT_LRU_LIMIT,
   clearInlineOutputPreviewCache,
@@ -221,9 +222,72 @@ describe("ToolOutputExternalStore (P0-2)", () => {
       toolCall: makeToolCall("c_1", "completed"),
     });
     store.mergeSnapshots([makeSnap("ch_1", "m_sync", "c_1", huge, 1)], {
-      maxChars: Number.POSITIVE_INFINITY,
+      maxChars: CLIENT_OPEN_OUTPUT_MAX_CHARS,
     });
     expect(store.getEntry("m_sync", "c_1")?.output.length).toBe(huge.length);
+
+    // Subsequent live WS deltas on an open tab MUST NOT clip it back down to 64KB
+    store.onEnvelope(
+      env("ch_1", {
+        type: "message.tool_output",
+        messageId: "m_sync",
+        botId: "b1",
+        callId: "c_1",
+        delta: "!",
+        seq: 2,
+        totalChars: huge.length + 1,
+        droppedChars: 0,
+      })
+    );
+    expect(store.getEntry("m_sync", "c_1")?.output.length).toBe(huge.length + 1);
+
+    // Closing the tab trims active-channel output back to the 64KB client cap
+    store.closeOutput(makeToolOutputKey("m_sync", "c_1"));
+    expect(store.getEntry("m_sync", "c_1")?.output.length).toBe(CLIENT_OUTPUT_MAX_CHARS);
+    expect(store.getEntry("m_sync", "c_1")?.droppedChars).toBe(5001);
+    store.dispose();
+  });
+
+  it("adds client overflow to server droppedChars when clamping synced snapshots", () => {
+    const store = new ToolOutputExternalStore({ batchIntervalMs: 0 });
+    store.setActiveChannel("ch_1");
+    const big = "B".repeat(CLIENT_OUTPUT_MAX_CHARS + 3000);
+    const snap = { ...makeSnap("ch_1", "m_drop", "c_1", big, 1), droppedChars: 10000 };
+    store.mergeSnapshots([snap], { maxChars: CLIENT_OUTPUT_MAX_CHARS });
+    const entry = store.getEntry("m_drop", "c_1");
+    expect(entry?.output.length).toBe(CLIENT_OUTPUT_MAX_CHARS);
+    expect(entry?.droppedChars).toBe(13000);
+    store.dispose();
+  });
+
+  it("flushes batched tool outputs before structural message.tool updates", () => {
+    vi.useFakeTimers();
+    const store = new ToolOutputExternalStore();
+    store.setActiveChannel("ch_1");
+    store.onEnvelope(
+      env("ch_1", {
+        type: "message.tool_output",
+        messageId: "m_ord",
+        botId: "b1",
+        callId: "c_1",
+        delta: "final line",
+        seq: 1,
+        totalChars: 10,
+        droppedChars: 0,
+      })
+    );
+    expect(store.getEntry("m_ord", "c_1")).toBeUndefined();
+    store.onEnvelope(
+      env("ch_1", {
+        type: "message.tool",
+        messageId: "m_ord",
+        botId: "b1",
+        toolCall: makeToolCall("c_1", "completed"),
+      })
+    );
+    const entry = store.getEntry("m_ord", "c_1");
+    expect(entry?.output).toBe("final line");
+    expect(entry?.status).toBe("completed");
     store.dispose();
   });
 
@@ -350,13 +414,22 @@ describe("ToolOutputExternalStore (P0-2)", () => {
 
     expect(areChatMessageRowPropsEqual(prevProps, nextProps)).toBe(true);
 
-    // Changing actual sender name or message object DOES trigger re-render
+    // Changing actual sender name, message object, displayStatus, revisionBusy, or loadToolOutput DOES trigger re-render
     expect(
       areChatMessageRowPropsEqual(prevProps, { ...prevProps, sender: { ...botBefore, name: "renamed" } })
     ).toBe(false);
-    expect(areChatMessageRowPropsEqual(prevProps, { ...prevProps, message: { id: "m1" } })).toBe(
-      false
-    );
+    expect(
+      areChatMessageRowPropsEqual(prevProps, { ...prevProps, message: { id: "m1" } })
+    ).toBe(false);
+    expect(
+      areChatMessageRowPropsEqual(prevProps, { ...prevProps, displayStatus: "streaming" })
+    ).toBe(false);
+    expect(
+      areChatMessageRowPropsEqual(prevProps, { ...prevProps, revisionBusy: true })
+    ).toBe(false);
+    expect(
+      areChatMessageRowPropsEqual(prevProps, { ...prevProps, loadToolOutput: () => {} })
+    ).toBe(false);
     store.dispose();
   });
 

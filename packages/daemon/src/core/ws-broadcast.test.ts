@@ -313,4 +313,71 @@ describe("WsBroadcastHub (P0-1)", () => {
     expect((slow.sent[1].event as { delta: string }).delta).toBe("resume");
     hub.close();
   });
+
+  it("emits resync_required on message.done even while backpressured, isolates throwing sockets, and prunes droppedChannels on unsubscribe", () => {
+    const hub = new WsBroadcastHub<FakeWsSocket>({
+      coalesceMs: 0,
+      maxBufferedBytes: DEFAULT_WS_MAX_BUFFERED_BYTES,
+    });
+    const slow = new FakeWsSocket();
+    const healthy = new FakeWsSocket();
+    const broken = new FakeWsSocket();
+    broken.send = () => {
+      throw new Error("socket closing");
+    };
+    hub.register(broken);
+    hub.register(slow);
+    hub.register(healthy);
+    hub.subscribe(broken, ["ch_1"]);
+    hub.subscribe(slow, ["ch_1"]);
+    hub.subscribe(healthy, ["ch_1"]);
+
+    // Throwing socket must NOT block healthy recipients
+    hub.publish(makeEnv("ch_1", { type: "bot.status", botId: "b1", status: "busy" }));
+    expect(slow.sent).toHaveLength(1);
+    expect(healthy.sent).toHaveLength(1);
+
+    // High backpressure drops delta, then message.done still forces resync_required before done
+    slow.clear();
+    slow.bufferedAmount = DEFAULT_WS_MAX_BUFFERED_BYTES + 1;
+    hub.publish(makeEnv("ch_1", { type: "message.delta", messageId: "m1", botId: "b1", delta: "x" }));
+    expect(slow.sent).toHaveLength(0);
+    hub.publish(makeEnv("ch_1", { type: "message.done", messageId: "m1", status: "done" }));
+    expect(slow.sent.map((m) => m.type ?? (m.event as { type: string }).type)).toEqual([
+      "resync_required",
+      "message.done",
+    ]);
+
+    // Unsubscribing from a channel drops stale droppedChannels entries for that channel
+    hub.publish(makeEnv("ch_1", { type: "message.delta", messageId: "m2", botId: "b1", delta: "y" }));
+    expect(hub.getSubscription(slow)?.droppedChannels.has("ch_1")).toBe(true);
+    hub.subscribe(slow, ["ch_2"]);
+    expect(hub.getSubscription(slow)?.droppedChannels.has("ch_1")).toBe(false);
+    hub.close();
+  });
+
+  it("isolates coalescing buffers across concurrent channels and messages", () => {
+    vi.useFakeTimers();
+    const hub = new WsBroadcastHub<FakeWsSocket>({ coalesceMs: 40 });
+    const ws = new FakeWsSocket();
+    hub.register(ws);
+    hub.subscribe(ws, ["ch_1", "ch_2"]);
+
+    hub.publish(makeEnv("ch_1", { type: "message.delta", messageId: "m1", botId: "b1", delta: "A1" }));
+    hub.publish(makeEnv("ch_2", { type: "message.delta", messageId: "m2", botId: "b2", delta: "B1" }));
+    hub.publish(makeEnv("ch_1", { type: "message.delta", messageId: "m1", botId: "b1", delta: "A2" }));
+    hub.publish(makeEnv("ch_2", { type: "message.delta", messageId: "m2", botId: "b2", delta: "B2" }));
+
+    vi.advanceTimersByTime(40);
+    expect(ws.sent).toHaveLength(2);
+    expect(ws.sent[0]).toMatchObject({
+      channelId: "ch_1",
+      event: { type: "message.delta", messageId: "m1", delta: "A1A2" },
+    });
+    expect(ws.sent[1]).toMatchObject({
+      channelId: "ch_2",
+      event: { type: "message.delta", messageId: "m2", delta: "B1B2" },
+    });
+    hub.close();
+  });
 });
