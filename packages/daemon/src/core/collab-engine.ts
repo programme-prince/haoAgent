@@ -471,11 +471,16 @@ function remoteCliHost(channel?: ChannelRecord | null) {
 const REMOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
 
 function sanitizeRemoteAttachmentSegment(value: string, fallback: string): string {
-  const cleaned = value
+  const collapsed = value
     .normalize("NFKC")
-    .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 96);
+    .replace(/[^A-Za-z0-9._-]+/g, "-");
+  // Linear-time dash trim: `/^-+|-+$/g` suffers polynomial backtracking on
+  // long runs of `-` (same CodeQL js/polynomial-redos pattern as pi-mcp).
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && collapsed.charCodeAt(start) === 45) start++;
+  while (end > start && collapsed.charCodeAt(end - 1) === 45) end--;
+  const cleaned = collapsed.slice(start, end).slice(0, 96);
   return cleaned || fallback;
 }
 

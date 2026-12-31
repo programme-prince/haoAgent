@@ -268,4 +268,26 @@ describe("MemoryPrivacyVault & BotMemoryStore privacy isolation", () => {
     expect(clean.redacted).toBe(false);
     expect(clean.text).toBe("我本科在复旦大学计算机系毕业");
   });
+
+  it("redacts email patterns without polynomial backtracking on long dot/dash runs", () => {
+    // Same result set as before the bounded-regex change on realistic inputs.
+    expect(redactSensitiveText("邮箱 alice@example.com").matchedLabels).toContain("个人邮箱");
+    expect(redactSensitiveText("邮箱 carol.roe+tag@sub.example.co.uk").matchedLabels).toContain(
+      "个人邮箱"
+    );
+    expect(detectSensitiveMemory("check a@b.co")).toMatchObject({
+      sensitive: true,
+      matchedType: "email",
+    });
+
+    // Pathological inputs (long `.`/`-` runs shared by both char classes) must
+    // complete in linear time instead of hanging the privacy scan. The legacy
+    // unbounded regex took ~4s per pass (detect + redact ≈ 8s total on this input).
+    const t0 = Date.now();
+    const pathological = "a.b.".repeat(20_000);
+    expect(detectSensitiveMemory(pathological).sensitive).toBe(false);
+    expect(redactSensitiveText(pathological).redacted).toBe(false);
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeLessThan(1000);
+  });
 });

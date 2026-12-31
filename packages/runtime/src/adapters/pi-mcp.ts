@@ -34,7 +34,26 @@ export function sanitizePiMcpServerName(rawName: string): string | null {
   const trimmed = rawName.trim();
   if (!trimmed) return null;
   if (VALID_SERVER_NAME_RE.test(trimmed)) return trimmed;
-  const cleaned = trimmed.replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+  // Linear-time replacement: `/[^A-Za-z0-9_-]+/g` + `/^_+|_+$/g` suffer
+  // polynomial backtracking on long runs of `_` (CodeQL js/polynomial-redos).
+  const chars: string[] = [];
+  let pending = false;
+  for (const ch of trimmed) {
+    if (/[A-Za-z0-9_-]/.test(ch)) {
+      chars.push(ch);
+      pending = false;
+    } else {
+      if (chars.length > 0 && !pending) chars.push("_");
+      pending = true;
+    }
+  }
+  // Strip leading/trailing underscores (runs of invalid chars collapse to at
+  // most one `_` on each side, matching the old `/^_+|_+$/g` strip).
+  let start = 0;
+  let end = chars.length;
+  while (start < end && chars[start] === "_") start++;
+  while (end > start && chars[end - 1] === "_") end--;
+  const cleaned = chars.slice(start, end).join("");
   return cleaned || null;
 }
 

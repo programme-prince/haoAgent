@@ -9,6 +9,47 @@ describe("browser-workflow-candidate", () => {
     ).toBe("https://app.example.com/orders/{id}?token={redacted}&tab=info");
   });
 
+  it("slugifies hosts with long dash runs in linear time (polynomial-redos regression)", () => {
+    const t0 = Date.now();
+    const dashes = "-".repeat(50_000);
+    const candidate = extractBrowserWorkflowCandidate({
+      origin: `https://www.${dashes}a.example.com`,
+      finalUrl: "https://a.example.com/",
+      finalTitle: "t",
+      steps: [
+        { op: "navigate", url: "https://a.example.com/" },
+        { op: "click", target: "#go" },
+      ],
+      traces: [
+        { index: 0, op: "navigate", ok: true, durationMs: 10 },
+        { index: 1, op: "click", ok: true, durationMs: 10 },
+      ],
+    });
+    expect(candidate).not.toBeNull();
+    // Host slug: dash run collapses to `-`, edges trimmed → "a-example-com".
+    expect(candidate!.name).toBe("browser-a-example-com-navigate-click");
+    // Host with a 50k interior dash run must not hang and keeps interior dashes.
+    const inner = extractBrowserWorkflowCandidate({
+      origin: `https://x${dashes}y.example.com`,
+      finalUrl: "https://x.example.com/",
+      finalTitle: "t",
+      steps: [
+        { op: "navigate", url: "https://x.example.com/" },
+        { op: "click", target: "#go" },
+      ],
+      traces: [
+        { index: 0, op: "navigate", ok: true, durationMs: 10 },
+        { index: 1, op: "click", ok: true, durationMs: 10 },
+      ],
+    });
+    expect(inner).not.toBeNull();
+    expect(inner!.name.startsWith("browser-x-y-example-com-")).toBe(true);
+    // The legacy unbounded-email scrub regex took ~3s per scrub on these inputs
+    // (two scrubs per candidate + `/^­-+|-+$/` slug); the linear implementation
+    // finishes the whole test in well under 1s.
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+
   it("generates a redacted workflow candidate for a successful browser_batch without leaking secrets", () => {
     const candidate = extractBrowserWorkflowCandidate({
       origin: "https://portal.example.com",
