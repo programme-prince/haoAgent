@@ -105,16 +105,23 @@ it("keeps the lightbox controls clear of the picture and only offers a real zoom
             };
           };
 
-          // Wait for the picture to be laid out (React re-render + image decode)
-          // by polling for a non-zero box instead of trusting a single event.
+          // Wait until the picture is laid out AND the component has committed
+          // its own oversize measurement (React onLoad → setState → re-render).
+          // Polling img.complete alone races under virtual time: the decode
+          // finishes while React's onLoad commit is still a real pending task,
+          // so measure() would read the mid-state without the fit button.
           // Timers rather than rAF: headless dump-dom stops painting frames.
-          const settle = () => new Promise(resolve => {
+          const settle = (expectFitButton) => new Promise(resolve => {
             let ticks = 0;
             const tick = () => {
               const img = container.querySelector(".image-lightbox-img");
-              const ready = img && img.complete && img.naturalWidth > 0
+              const laidOut = img && img.complete && img.naturalWidth > 0
                 && img.getBoundingClientRect().width > 0;
-              if (ready || ++ticks > 40) return resolve(ready);
+              // Component-level commit marker: the fit button reflects the
+              // post-measurement state, so require it to match expectation.
+              const committed = !expectFitButton
+                || Boolean(container.querySelector(".image-lightbox-fit"));
+              if ((laidOut && committed) || ++ticks > 100) return resolve(laidOut && committed);
               setTimeout(tick, 16);
             };
             setTimeout(tick, 0);
@@ -126,17 +133,17 @@ it("keeps the lightbox controls clear of the picture and only offers a real zoom
             };
             try {
               mount(big);
-              await settle();
+              await settle(true);
               const fitted = measure();
 
               // Toggle to actual size and measure again.
               container.querySelector(".image-lightbox-fit")?.click();
-              await settle();
+              await settle(true);
               const actual = measure();
 
               // A picture smaller than the stage must not offer the toggle at all.
               mount(small);
-              await settle();
+              await settle(false);
               const smallFitted = measure();
 
               write({ fitted, actual, smallFitted });
