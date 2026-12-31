@@ -243,6 +243,7 @@ export interface GitWorkspace {
   behind: number;
   baseBranch?: string;
   compareUrl?: string;
+  /** Legacy GitHub-only repo slug ("owner/name"); undefined for non-GitHub remotes. */
   githubRepo?: string;
   /** Detected non-GitHub code host provider (e.g. `gitee`). */
   codeHostProvider?: CodeHostProviderId;

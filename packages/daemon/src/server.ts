@@ -5859,64 +5859,171 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      const ghIssueDetailMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/issues\/(\d+)$/);
-      if (ghIssueDetailMatch && req.method === "GET") {
-        const channelId = decodeURIComponent(ghIssueDetailMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
-        const repoParam = url.searchParams.get("repo") || "";
-        const num = Number(ghIssueDetailMatch[2]);
+      // Provider-agnostic issue comments routes (GET list, POST create with stored credentials).
+      const issueCommentsMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/code-host\/issues\/([^/]+)\/comments$/);
+      if (issueCommentsMatch && (req.method === "GET" || req.method === "POST")) {
+        const requestLocale = resolveRequestLocale(req);
+        if (req.method === "POST") {
+          const origin = req.headers.origin;
+          if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+            return sendError(res, req, 403, "server.githubDesktopOnly", undefined, requestLocale);
+          }
+          if (!req.headers["content-type"]?.startsWith("application/json")) {
+            return sendError(res, req, 415, "server.submitJsonRequired", undefined, requestLocale);
+          }
+        }
+        const channelId = decodeURIComponent(issueCommentsMatch[1]);
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, requestLocale);
+        const issueKey = decodeURIComponent(issueCommentsMatch[2] || "");
+        const body = req.method === "POST" ? ((await readJsonBody(req)) as Record<string, unknown>) : undefined;
+        const repoParam = (req.method === "POST" && typeof body?.repo === "string" ? body.repo : url.searchParams.get("repo")) || "";
+        const rawProviderParam = (
+          (req.method === "POST" && typeof body?.provider === "string" ? body.provider : url.searchParams.get("provider")) || ""
+        ).trim().toLowerCase();
+        const resolvedProviderId = rawProviderParam || "github";
+        if (resolvedProviderId !== "gitee") {
+          return sendError(res, req, resolvedProviderId === "github" ? 501 : 400, resolvedProviderId === "github" ? "codeHost.notImplemented" : "codeHost.giteeInvalidRequest", undefined, requestLocale);
+        }
+        const provider = codeHostRegistry.get("gitee") as GiteeProvider | undefined;
+        if (!provider) {
+          return sendError(res, req, 501, "codeHost.notImplemented", undefined, requestLocale);
+        }
         try {
-          const detail = await getGitHubIssueDetail(repoParam, num);
-          return sendJson(res, 200, detail);
+          if (req.method === "GET") {
+            const comments = await provider.listIssueComments(
+              { provider: "gitee", host: provider.defaultHost, repo: repoParam },
+              issueKey
+            );
+            return sendJson(res, 200, { comments });
+          }
+          const commentBody = typeof body?.body === "string" ? body.body : "";
+          const result = await provider.commentIssue(
+            { provider: "gitee", host: provider.defaultHost, repo: repoParam },
+            issueKey,
+            commentBody
+          );
+          return sendJson(res, 200, result);
         } catch (err) {
-          return sendJson(res, 400, { error: err instanceof Error ? err.message : "读取 Issue 详情失败" });
+          const failure = toCodeHostFailureResponse(err, requestLocale);
+          return sendJson(res, failure.status, { error: failure.message, code: failure.code });
         }
       }
 
-      const ghIssuesListMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/issues$/);
+      const ghIssueDetailMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(?:github|code-host)\/issues\/([^/]+)$/);
+      if (ghIssueDetailMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(ghIssueDetailMatch[1]);
+        const requestLocale = resolveRequestLocale(req);
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, requestLocale);
+        const repoParam = url.searchParams.get("repo") || "";
+        const issueKey = decodeURIComponent(ghIssueDetailMatch[2] || "");
+        const providerParam = (url.searchParams.get("provider") || "").trim().toLowerCase();
+        try {
+          if (providerParam && providerParam !== "github") {
+            const provider = codeHostRegistry.get(providerParam as CodeHostProviderId);
+            if (!provider) {
+              return sendError(res, req, 400, "codeHost.giteeInvalidRequest", undefined, requestLocale);
+            }
+            const ref = {
+              provider: provider.id,
+              host: provider.defaultHost,
+              repo: repoParam,
+              kind: "issues" as const,
+              key: issueKey,
+              url: `https://${provider.defaultHost}/${repoParam}/issues/${issueKey}`,
+            };
+            const detail = await provider.getIssue(ref);
+            return sendJson(res, 200, detail);
+          }
+          if (!/^[1-9]\d*$/.test(issueKey)) {
+            return sendError(res, req, 400, "codeHost.invalidIssueNumber", undefined, requestLocale);
+          }
+          const detail = await getGitHubIssueDetail(repoParam, Number(issueKey));
+          return sendJson(res, 200, detail);
+        } catch (err) {
+          const failure = toCodeHostFailureResponse(err, requestLocale);
+          return sendJson(res, failure.status, { error: failure.message, code: failure.code });
+        }
+      }
+
+      const ghIssuesListMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(?:github|code-host)\/issues$/);
       if (ghIssuesListMatch && req.method === "GET") {
         const channelId = decodeURIComponent(ghIssuesListMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
+        const requestLocale = resolveRequestLocale(req);
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, requestLocale);
         const repoParam = url.searchParams.get("repo") || "";
-        const stateParam = url.searchParams.get("state");
-        const state = stateParam === "CLOSED" || stateParam === "ALL" ? stateParam : "OPEN";
+        const rawState = (url.searchParams.get("state") || "OPEN").trim().toLowerCase();
         const q = url.searchParams.get("q") || undefined;
         const label = url.searchParams.get("label") || undefined;
         const limitRaw = Number(url.searchParams.get("limit") || 30);
         const limit = Number.isFinite(limitRaw) ? limitRaw : 30;
+        const providerParam = (url.searchParams.get("provider") || "").trim().toLowerCase();
         try {
-          const result = await listGitHubIssues(repoParam, { state, query: q, label, limit });
+          if (providerParam && providerParam !== "github") {
+            const provider = codeHostRegistry.get(providerParam as CodeHostProviderId);
+            if (!provider) {
+              return sendError(res, req, 400, "codeHost.giteeInvalidRequest", undefined, requestLocale);
+            }
+            const normalizedState =
+              rawState === "closed"
+                ? "closed"
+                : rawState === "all"
+                  ? "all"
+                  : rawState === "progressing" || rawState === "in_progress"
+                    ? "progressing"
+                    : rawState === "rejected"
+                      ? "rejected"
+                      : "open";
+            const result = await provider.listIssues(
+              { provider: provider.id, host: provider.defaultHost, repo: repoParam },
+              { state: normalizedState, query: q, label, limit }
+            );
+            return sendJson(res, 200, result);
+          }
+          const ghState = rawState === "closed" ? "CLOSED" : rawState === "all" ? "ALL" : "OPEN";
+          const result = await listGitHubIssues(repoParam, { state: ghState, query: q, label, limit });
           return sendJson(res, 200, result);
         } catch (err) {
-          return sendJson(res, 400, { error: err instanceof Error ? err.message : "读取 Issues 列表失败" });
+          const failure = toCodeHostFailureResponse(err, requestLocale);
+          return sendJson(res, failure.status, { error: failure.message, code: failure.code });
         }
       }
 
       if (pathname === "/api/v1/github-issue" && req.method === "POST") {
         const body = await readJsonBody(req) as Record<string, unknown>;
         const { action, url, channelId, ownerBotId, itemId, expectedVersion, doneMeans } = body;
+        const issueLocale = resolveRequestLocale(req);
         if (typeof url !== "string" || url.length > 2048 || typeof channelId !== "string")
-          return sendError(res, req, 400, "server.missingIssueOrSession", undefined, resolveRequestLocale(req));
-        const ref = parseGitHub(url, "issues");
+          return sendError(res, req, 400, "server.missingIssueOrSession", undefined, issueLocale);
+        // Provider-agnostic issue URL parsing (GitHub legacy + Gitee), resolved via the registry.
+        const matched = codeHostRegistry.providerForUrl(url, "issues");
+        const ref = matched?.ref;
+        if (!ref)
+          return sendError(res, req, 400, "codeHost.invalidIssueUrl", undefined, issueLocale);
+        const issueProvider = matched.provider;
         const channel = collabEngine.getChannel(channelId);
-        if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
-        if (action === "create") {
-          if (typeof ownerBotId !== "string" || !channel.memberBotIds.includes(ownerBotId)
-            || typeof doneMeans !== "string" || !doneMeans.trim() || doneMeans.length > 500)
-            return sendError(res, req, 400, "server.issueAssignInvalid", undefined, resolveRequestLocale(req));
-          const { details } = await githubReader(ref);
-          return sendJson(res, 200, workItemStore.applyIssue({
-            action, channelId, ownerBotId, doneMeans, url: ref.url,
-          }, details.title));
+        if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, issueLocale);
+        try {
+          if (action === "create") {
+            if (typeof ownerBotId !== "string" || !channel.memberBotIds.includes(ownerBotId)
+              || typeof doneMeans !== "string" || !doneMeans.trim() || doneMeans.length > 500)
+              return sendError(res, req, 400, "server.issueAssignInvalid", undefined, issueLocale);
+            const issueDetail = await issueProvider.getIssue(ref);
+            return sendJson(res, 200, workItemStore.applyIssue({
+              action, channelId, ownerBotId, doneMeans, url: ref.url,
+            }, issueDetail.title));
+          }
+          if ((action === "link" || action === "unlink") && typeof itemId === "string"
+            && typeof expectedVersion === "number" && Number.isSafeInteger(expectedVersion)) {
+            if (action === "link") await issueProvider.getIssue(ref);
+            return sendJson(res, 200, workItemStore.applyIssue({
+              action, channelId, itemId, expectedVersion, url: ref.url,
+            }, ""));
+          }
+          return sendError(res, req, 400, "server.invalidIssueAction", undefined, issueLocale);
+        } catch (err) {
+          const failure = toCodeHostFailureResponse(err, issueLocale);
+          return sendJson(res, failure.status, { error: failure.message, code: failure.code });
         }
-        if ((action === "link" || action === "unlink") && typeof itemId === "string"
-          && typeof expectedVersion === "number" && Number.isSafeInteger(expectedVersion)) {
-          if (action === "link") await githubReader(ref);
-          return sendJson(res, 200, workItemStore.applyIssue({
-            action, channelId, itemId, expectedVersion, url: ref.url,
-          }, ""));
-        }
-        return sendError(res, req, 400, "server.invalidIssueAction", undefined, resolveRequestLocale(req));
       }
 
       // ── Work Items API ──

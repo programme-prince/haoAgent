@@ -228,10 +228,10 @@
   },
   "githubIssue": {
     "fetchFailed": "Failed to fetch, please try again later",
-    "sectionAria": "GitHub Issue import",
+    "sectionAria": "{{provider}} Issue import",
     "collapse": "Collapse",
     "expand": "Import or link",
-    "note": "Read-only Issue fetch. Work items are tracked locally; marking them done will not close the GitHub Issue.",
+    "note": "Read-only issue fetch. Work items are tracked locally; marking them done will not close the {{provider}} issue.",
     "urlAria": "Issue URL",
     "actionLabel": "Action",
     "actionPopoverTitle": "Select action",
@@ -340,7 +340,7 @@
       "viewChecksExternal": "View CI status on {{host}}"
     },
     "issues": {
-      "noRepo": "No GitHub remote repository detected for this workspace",
+      "noRepo": "No {{provider}} remote repository detected for this workspace",
       "searchPlaceholder": "Search repository issues…",
       "loadFailed": "Failed to load issues",
       "detailFailed": "Failed to load issue details",
@@ -350,11 +350,13 @@
       "noBody": "(No description)",
       "sendToAi": "Send to AI",
       "newWorktree": "New Worktree",
-      "dispatchPrompt": "Please help resolve GitHub Issue #{{number}}: {{title}}\nURL: {{url}}\n\nDescription:\n{{body}}",
+      "dispatchPrompt": "Please help resolve {{provider}} issue {{key}}: {{title}}\nURL: {{url}}\n\nDescription:\n{{body}}",
       "states": {
         "OPEN": "Open",
         "CLOSED": "Closed",
-        "ALL": "All"
+        "ALL": "All",
+        "PROGRESSING": "In progress",
+        "REJECTED": "Rejected"
       },
       "unsupportedProvider": "Issue browsing is not supported for this code host yet"
     },

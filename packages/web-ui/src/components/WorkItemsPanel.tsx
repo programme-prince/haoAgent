@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatIssueKey, parseCodeHostIssueUrl } from "@haoagent/shared";
 import type { BotConfig, ChannelRecord, WorkItemRecord, WorkItemStatus } from "@haoagent/shared";
 import { api } from "../api.js";
-import { IconCheckSquare, IconGithub, IconPlus } from "../icons.js";
+import { IconCheckSquare, IconGithub, IconGitee, IconPlus } from "../icons.js";
 import { CodeHostIssueForm } from "./CodeHostIssueForm.js";
 import "./work-items.css";
 import "./contextual-hint.css";
@@ -303,11 +304,16 @@ export function WorkItemsPanel(props: {
                   <span className="wi-version">v{item.version}</span>
                 </div>
 
-                {item.githubIssueUrl && (
+                {item.githubIssueUrl && (() => {
+                  const parsedIssue = parseCodeHostIssueUrl(item.githubIssueUrl);
+                  const BrandIcon = parsedIssue?.provider === "gitee" ? IconGitee : IconGithub;
+                  return (
                   <div className="wi-issue-row">
                     <a className="wi-issue-link" href={item.githubIssueUrl} target="_blank" rel="noreferrer">
-                      <IconGithub size={13} />
-                      {item.githubIssueUrl.replace("https://github.com/", "").replace("/issues/", " #")}
+                      <BrandIcon size={13} />
+                      {parsedIssue
+                        ? `${parsedIssue.repo} ${formatIssueKey(parsedIssue.provider, parsedIssue.key)}`
+                        : item.githubIssueUrl}
                     </a>
                     <button type="button" className="btn xs" onClick={() => props.onOpenChannel(item.channelId)}>
                       {t("workItems.card.openSession", {
@@ -318,7 +324,8 @@ export function WorkItemsPanel(props: {
                       {t("workItems.card.unlinkIssue")}
                     </button>
                   </div>
-                )}
+                  );
+                })()}
 
                 {item.doneMeans && (
                   <div className="wi-done">

@@ -37,7 +37,9 @@
     "giteeForbidden": "无法访问该资源，可能不存在、无权限或私有企业仓库暂不支持",
     "giteeOffline": "无法连接 Gitee，请检查网络后重试",
     "giteeInvalidRequest": "Gitee 请求参数无效",
-    "giteeReadFailed": "Gitee 读取失败，请稍后重试"
+    "giteeReadFailed": "Gitee 读取失败，请稍后重试",
+    "giteeInvalidIssueKey": "无效的 Gitee Issue 编号（应为 I 开头的大写字母和数字）",
+    "giteeCommentTooLong": "评论内容超过 {{length}} 字上限"
   },
   "imDispatch": {
     "started": "已派发给 {{bot}} · {{title}}",

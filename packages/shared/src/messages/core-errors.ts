@@ -198,6 +198,8 @@ export const ZH_CN_CORE_ERRORS = {
   "codeHost.giteeOffline": "无法连接 Gitee，请检查网络后重试",
   "codeHost.giteeInvalidRequest": "Gitee 请求参数无效",
   "codeHost.giteeReadFailed": "Gitee 读取失败，请稍后重试",
+  "codeHost.giteeInvalidIssueKey": "无效的 Gitee Issue 编号（应为 I 开头的大写字母和数字）",
+  "codeHost.giteeCommentTooLong": "评论内容超过 {{length}} 字上限",
 
   // group-context-compactor.ts
   "core.statusCardObjectRequired": "状态卡更新内容必须是 JSON 对象",
@@ -481,6 +483,8 @@ export const EN_US_CORE_ERRORS: Record<keyof typeof ZH_CN_CORE_ERRORS, string> =
   "codeHost.giteeOffline": "Unable to connect to Gitee. Check your network and try again.",
   "codeHost.giteeInvalidRequest": "Invalid Gitee request parameters.",
   "codeHost.giteeReadFailed": "Failed to read from Gitee. Please try again later.",
+  "codeHost.giteeInvalidIssueKey": "Invalid Gitee issue key (expected uppercase letters/digits starting with I).",
+  "codeHost.giteeCommentTooLong": "Comment exceeds the {{length}}-character limit.",
 
   // group-context-compactor.ts
   "core.statusCardObjectRequired": "Status card update must be a JSON object",

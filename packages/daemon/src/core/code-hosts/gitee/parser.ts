@@ -15,8 +15,7 @@ export const GITEE_CAPABILITIES: CodeHostCapabilities = {
   reviewThreadsResolved: true,
   draftPr: true,
   linkedIssues: true,
-  // Gitee Issue browsing is G4 scope; the unified Issues tab stays hidden until then.
-  issuesBrowser: false,
+  issuesBrowser: true,
 };
 
 const OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
@@ -36,6 +35,17 @@ function normalizeRepoSlug(owner: string, repo: string): string | undefined {
     return undefined;
   }
   return `${owner.toLowerCase()}/${cleanRepo.toLowerCase()}`;
+}
+
+/** Validates and normalizes a bare Gitee "owner/repo" slug; rejects traversal and extra segments. */
+export function normalizeGiteeRepoSlug(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\\") || CONTROL_OR_SPACE_RE.test(trimmed)) {
+    return undefined;
+  }
+  const segments = trimmed.split("/");
+  if (segments.length !== 2) return undefined;
+  return normalizeRepoSlug(segments[0]!, segments[1]!);
 }
 
 /**

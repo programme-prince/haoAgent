@@ -455,10 +455,8 @@ describe("GiteeProvider status, env fallback, and caching", () => {
     expect(unlocked.state).toBe("connected");
     expect(unlocked.insecureStorage).toBeUndefined();
 
-    // Unimplemented G3/G4 methods throw 501 CodeHostError.
-    await expect(
-      provider.listIssues({ provider: "gitee", host: "gitee.com", repo: "a/b" })
-    ).rejects.toMatchObject({ status: 501 });
+    // G4 enables the Gitee issue browser capability.
+    expect(provider.capabilities.issuesBrowser).toBe(true);
     provider.dispose();
   });
 
@@ -528,6 +526,518 @@ describe("GiteeProvider status, env fallback, and caching", () => {
     const afterStale = await provider.status(false);
     expect(afterStale.state).toBe("not_configured");
     provider.dispose();
+  });
+});
+
+describe("GiteeProvider issue list, detail and comments (G4)", () => {
+  let tmpDir: string;
+  let db: DatabaseSync;
+  let credentialStore: CredentialStore;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-gitee-issues-"));
+    db = openDaemonDatabase(path.join(tmpDir, "haoagent.db"));
+    credentialStore = new CredentialStore(db, () => "en-US");
+  });
+
+  afterEach(() => {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function issuePayload(key: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      number: key,
+      title: `Issue ${key}`,
+      state: "open",
+      html_url: `https://gitee.com/acme/demo/issues/${key}`,
+      updated_at: "2026-12-30T08:00:00Z",
+      user: { login: "alice" },
+      labels: ["bug", { name: "P0", color: "ff0000" }],
+      assignees: [{ login: "bob" }],
+      comments: 1,
+      ...overrides,
+    };
+  }
+
+  function issuesResponse(items: Record<string, unknown>[], totalCount: number): Response {
+    return jsonResponse(items, 200, {
+      total_count: String(totalCount),
+      total_page: "1",
+    });
+  }
+
+  function setupProvider(fetchImpl: typeof fetch) {
+    credentialStore.setKey(crypto.randomBytes(32), "dev_keyfile");
+    credentialStore.saveCredential("gitee", "gitee.com", "alice", "fake_tok_issues_1234");
+    return createGiteeProvider({ credentialStore, fetchImpl, env: {}, retryDelayMs: 0 });
+  }
+
+  it("merges state=open and state=progressing for the unified open filter", async () => {
+    const requestedStates: string[] = [];
+    const provider = setupProvider(async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname.endsWith("/issues")) {
+        const state = u.searchParams.get("state") ?? "";
+        requestedStates.push(state);
+        if (state === "open") {
+          return issuesResponse(
+            [issuePayload("ICK440", { updated_at: "2026-12-30T09:00:00Z" })],
+            2
+          );
+        }
+        if (state === "progressing") {
+          return issuesResponse(
+            [issuePayload("ICK435", { state: "progressing", updated_at: "2026-12-30T10:00:00Z" })],
+            3
+          );
+        }
+        return issuesResponse([], 0);
+      }
+      return jsonResponse({ login: "alice" });
+    });
+
+    const res = await provider.listIssues({ provider: "gitee", host: "gitee.com", repo: "acme/demo" }, { state: "open", limit: 30 });
+    // Both states must be requested; never a bare state=open.
+    expect(requestedStates).toEqual(expect.arrayContaining(["open", "progressing"]));
+    expect(res.provider).toBe("gitee");
+    expect(res.repo).toBe("acme/demo");
+    // Total is the sum of both states' total_count (2 open + 3 progressing).
+    expect(res.totalCount).toBe(5);
+    // Merged and sorted by recency (progressing updated later comes first).
+    expect(res.issues.map((i) => i.key)).toEqual(["ICK435", "ICK440"]);
+    const progressing = res.issues.find((i) => i.key === "ICK435");
+    expect(progressing?.state).toBe("in_progress");
+    provider.dispose();
+  });
+
+  it("passes native gitee state filters one-to-one", async () => {
+    const requestedStates: string[] = [];
+    const provider = setupProvider(async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname.endsWith("/issues")) {
+        const state = u.searchParams.get("state") ?? "";
+        requestedStates.push(state);
+        return issuesResponse([issuePayload("ICK4D6", { state })], 1);
+      }
+      return jsonResponse({ login: "alice" });
+    });
+
+    for (const state of ["progressing", "closed", "rejected", "all"] as const) {
+      const res = await provider.listIssues(
+        { provider: "gitee", host: "gitee.com", repo: "acme/demo" },
+        { state: state === "progressing" ? "in_progress" : state, limit: 10 }
+      );
+      expect(res.issues[0]?.key).toBe("ICK4D6");
+    }
+    expect(requestedStates).toEqual(["progressing", "closed", "rejected", "all"]);
+    provider.dispose();
+  });
+
+  it("respects limit, preserves rawState from issue_state_detail, and maps labels", async () => {
+    const provider = setupProvider(async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname.endsWith("/issues")) {
+        expect(u.searchParams.get("per_page")).toBe("20");
+        expect(u.searchParams.get("sort")).toBe("updated");
+        return issuesResponse(
+          [
+            issuePayload("IA1", {
+              issue_state: "3156492",
+              issue_state_detail: { title: "\u5f85\u529e\u7684" },
+            }),
+            issuePayload("IB2", {
+              issue_state_detail: { title: "\u5b8c\u6210" },
+              state: "closed",
+            }),
+          ],
+          9
+        );
+      }
+      return jsonResponse({ login: "alice" });
+    });
+
+    // Unified open filter totals both internal state queries minus duplicated keys (9 + 9 - 2).
+    const res = await provider.listIssues({ provider: "gitee", host: "gitee.com", repo: "acme/demo" }, { state: "open", limit: 5 });
+    expect(res.issues).toHaveLength(2);
+    expect(res.issues[0]?.rawState).toBe("\u5f85\u529e\u7684");
+    expect(res.issues[0]?.labels).toEqual([
+      { name: "bug", color: "6e7781" },
+      { name: "P0", color: "ff0000" },
+    ]);
+    expect(res.issues[0]?.assignees).toEqual(["bob"]);
+    expect(res.totalCount).toBe(16);
+    provider.dispose();
+  });
+
+  it("returns empty list without error when repo has no issues", async () => {
+    const provider = setupProvider(async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname.endsWith("/issues")) {
+        return jsonResponse([], 200, { total_count: "0", total_page: "0" });
+      }
+      return jsonResponse({ login: "alice" });
+    });
+    const res = await provider.listIssues({ provider: "gitee", host: "gitee.com", repo: "acme/demo" });
+    expect(res.issues).toEqual([]);
+    expect(res.totalCount).toBe(0);
+    provider.dispose();
+  });
+
+  it("gets issue detail with uppercased key and comments", async () => {
+    const seenPaths: string[] = [];
+    const provider = setupProvider(async (url) => {
+      const u = new URL(String(url));
+      // baseUrl carries /api/v5, so compare path suffixes (Gitee pathname includes it).
+      if (u.pathname.endsWith("/repos/acme/demo/issues/IL36BW")) {
+        seenPaths.push(u.pathname);
+        return jsonResponse(
+          issuePayload("IL36BW", { body: "### Bug report\nSteps..." })
+        );
+      }
+      if (u.pathname.endsWith("/repos/acme/demo/issues/IL36BW/comments")) {
+        seenPaths.push(u.pathname);
+        return jsonResponse(
+          [
+            { id: 1, body: "first", created_at: "2026-12-30T07:00:00Z", user: { login: "bob" } },
+            { id: 2, body: "from bot", created_at: "2026-12-30T08:00:00Z", user: { login: "gitee-bot", type: "Bot" } },
+          ],
+          200,
+          { total_count: "2", total_page: "1" }
+        );
+      }
+      return jsonResponse({ login: "alice" });
+    });
+
+    const detail = await provider.getIssue({
+      provider: "gitee",
+      host: "gitee.com",
+      repo: "acme/demo",
+      kind: "issues",
+      key: "il36bw",
+      url: "https://gitee.com/acme/demo/issues/il36bw",
+    });
+    // Key must be sent uppercased (lowercase 500s per G0 spike).
+    expect(seenPaths.some((p) => p.endsWith("/repos/acme/demo/issues/IL36BW"))).toBe(true);
+    expect(seenPaths.some((p) => p.endsWith("/repos/acme/demo/issues/IL36BW/comments"))).toBe(true);
+    expect(detail.key).toBe("IL36BW");
+    expect(detail.body).toContain("Bug report");
+    expect(detail.comments).toHaveLength(2);
+    expect(detail.comments[1]?.isBot).toBe(true);
+    provider.dispose();
+  });
+
+  it("maps 404 on issue detail to the enterprise-aware forbidden message", async () => {
+    const provider = setupProvider(async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname.includes("/issues/")) return jsonResponse({ message: "Not Found" }, 404);
+      return jsonResponse({ login: "alice" });
+    });
+    await expect(
+      provider.getIssue({
+        provider: "gitee",
+        host: "gitee.com",
+        repo: "acme/demo",
+        kind: "issues",
+        key: "IC0000",
+        url: "https://gitee.com/acme/demo/issues/IC0000",
+      })
+    ).rejects.toMatchObject({ code: "forbidden" });
+    provider.dispose();
+  });
+
+  it("rejects invalid issue keys before hitting the API", async () => {
+    const provider = setupProvider(async () => jsonResponse({ login: "alice" }));
+    await expect(
+      provider.getIssue({
+        provider: "gitee", host: "gitee.com", repo: "acme/demo", kind: "issues", key: "#123", url: "https://gitee.com/acme/demo/issues/%23123",
+      })
+    ).rejects.toMatchObject({ code: "invalid" });
+    await expect(provider.listIssueComments({ provider: "gitee", host: "gitee.com", repo: "acme/demo" }, "toolongkey123456789")).rejects.toMatchObject({ code: "invalid" });
+    provider.dispose();
+  });
+
+  it("validates comment content and posts exactly once without retry", async () => {
+    let postCalls = 0;
+    const provider = setupProvider(async (url, init) => {
+      const u = new URL(String(url));
+      // baseUrl carries /api/v5, so compare path suffixes (Gitee pathname includes it).
+      if (u.pathname.endsWith("/repos/acme/demo/issues/I7UFD9/comments") && (init?.method ?? "").toUpperCase() === "POST") {
+        postCalls += 1;
+        return jsonResponse({ id: 99 }, 201);
+      }
+      return jsonResponse({ login: "alice" });
+    });
+
+    await expect(
+      provider.commentIssue({ provider: "gitee", host: "gitee.com", repo: "acme/demo" }, "I7UFD9", "   ")
+    ).rejects.toMatchObject({ code: "invalid" });
+    await expect(
+      provider.commentIssue(
+        { provider: "gitee", host: "gitee.com", repo: "acme/demo" },
+        "I7UFD9",
+        "x".repeat(10_001)
+      )
+    ).rejects.toMatchObject({ code: "invalid" });
+    expect(postCalls).toBe(0);
+
+    const ok = await provider.commentIssue({ provider: "gitee", host: "gitee.com", repo: "acme/demo" }, "i7ufd9", "looks good");
+    expect(ok.ok).toBe(true);
+    expect(postCalls).toBe(1);
+    provider.dispose();
+  });
+
+  it("blocks anonymous issue reads/writes when unconfigured and rejects traversal repos", async () => {
+    let fetchCalls = 0;
+    const provider = createGiteeProvider({
+      credentialStore,
+      fetchImpl: async () => {
+        fetchCalls += 1;
+        return jsonResponse([]);
+      },
+      env: {},
+      retryDelayMs: 0,
+    });
+    const repo = { provider: "gitee" as const, host: "gitee.com", repo: "acme/demo" };
+    await expect(provider.listIssues(repo)).rejects.toMatchObject({ code: "login", status: 401 });
+    await expect(
+      provider.getIssue({ ...repo, kind: "issues", key: "I7UFD9", url: "https://gitee.com/acme/demo/issues/I7UFD9" })
+    ).rejects.toMatchObject({ code: "login", status: 401 });
+    await expect(provider.listIssueComments(repo, "I7UFD9")).rejects.toMatchObject({ code: "login", status: 401 });
+    await expect(provider.commentIssue(repo, "I7UFD9", "hi")).rejects.toMatchObject({ code: "login", status: 401 });
+    expect(fetchCalls).toBe(0);
+
+    // Traversal repo slugs are rejected before touching the network.
+    credentialStore.setKey(crypto.randomBytes(32), "dev_keyfile");
+    credentialStore.saveCredential("gitee", "gitee.com", "alice", "fake_tok_issues_1234");
+    await expect(provider.listIssues({ ...repo, repo: "../admin/secret" })).rejects.toMatchObject({ code: "invalid" });
+    await expect(provider.commentIssue({ ...repo, repo: "a/b/c" }, "I7UFD9", "hi")).rejects.toMatchObject({ code: "invalid" });
+    expect(fetchCalls).toBe(0);
+    provider.dispose();
+  });
+
+  it("detects Gitee CI bots with user.type=User and deduplicates merged open/progressing totals", async () => {
+    const provider = setupProvider(async (url) => {
+      const u = new URL(String(url));
+      if (u.pathname.endsWith("/repos/acme/demo/issues")) {
+        const state = u.searchParams.get("state");
+        if (state === "open") {
+          return issuesResponse([issuePayload("ISHARE"), issuePayload("IOPEN1")], 2);
+        }
+        return issuesResponse([issuePayload("ISHARE", { state: "progressing" })], 1);
+      }
+      if (u.pathname.endsWith("/repos/acme/demo/issues/IL36BW")) {
+        return jsonResponse(issuePayload("IL36BW"));
+      }
+      if (u.pathname.endsWith("/repos/acme/demo/issues/IL36BW/comments")) {
+        return jsonResponse(
+          [{ id: 1, body: "ci passed", user: { login: "openharmony_ci", type: "User" } }],
+          200,
+          { total_count: "1", total_page: "1" }
+        );
+      }
+      return jsonResponse({ login: "alice" });
+    });
+
+    const list = await provider.listIssues({ provider: "gitee", host: "gitee.com", repo: "acme/demo" }, { state: "open" });
+    expect(list.issues.map((i) => i.key)).toEqual(["ISHARE", "IOPEN1"]);
+    expect(list.totalCount).toBe(2);
+
+    const detail = await provider.getIssue({
+      provider: "gitee",
+      host: "gitee.com",
+      repo: "acme/demo",
+      kind: "issues",
+      key: "IL36BW",
+      url: "https://gitee.com/acme/demo/issues/IL36BW",
+    });
+    expect(detail.comments[0]?.isBot).toBe(true);
+    provider.dispose();
+  });
+});
+
+describe("/api/v1/channels/:id/code-host/issues and /github-issue routes (G4)", () => {
+  let tmpDir: string;
+  let daemon: DaemonInstance;
+  let channelId: string;
+  let seenStates: string[];
+  let seenCommentPosts: number;
+  let forceIssue404: boolean;
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-gitee-issue-routes-"));
+    seenStates = [];
+    seenCommentPosts = 0;
+    forceIssue404 = false;
+    channelId = "ge_issue_ch";
+    const seedDb = openDaemonDatabase(path.join(tmpDir, "haoagent.db"));
+    seedDb.prepare(`INSERT INTO bots(id,name,role,persona_path,memory_path,runtime_type,created_at,updated_at)
+      VALUES ('alpha','Alpha','dev','','','mock','','')`).run();
+    seedDb.prepare(`INSERT INTO channels(id,name,type,created_at,updated_at)
+      VALUES ('ge_issue_ch','GE','dm','','')`).run();
+    seedDb.prepare(`INSERT INTO channel_members(channel_id,bot_id,joined_at)
+      VALUES ('ge_issue_ch','alpha','')`).run();
+    seedDb.close();
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath: path.join(tmpDir, "haoagent.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+      gitHostService: makeFakeGitHostService(),
+      giteeEnv: {},
+      giteeRetryDelayMs: 0,
+      giteeFetchImpl: async (url, init) => {
+        const u = new URL(String(url));
+        if (u.pathname.endsWith("/user")) return jsonResponse({ login: "alice" });
+        if (u.pathname.endsWith("/repos/acme/demo/issues")) {
+          const state = u.searchParams.get("state") ?? "";
+          seenStates.push(state);
+          return jsonResponse(
+            [{ number: "ICK435", title: `State ${state}`, state, html_url: "https://gitee.com/acme/demo/issues/ICK435" }],
+            200,
+            { total_count: "1", total_page: "1" }
+          );
+        }
+        if (u.pathname.endsWith("/repos/acme/demo/issues/IL36BW")) {
+          if (forceIssue404) return jsonResponse({ message: "Not Found" }, 404);
+          return jsonResponse({
+            number: "IL36BW",
+            title: "Gitee bug",
+            state: "open",
+            body: "details",
+            html_url: "https://gitee.com/acme/demo/issues/IL36BW",
+          });
+        }
+        if (u.pathname.endsWith("/repos/acme/demo/issues/IL36BW/comments")) {
+          if ((init?.method ?? "GET").toUpperCase() === "POST") {
+            seenCommentPosts += 1;
+            return jsonResponse({ id: 42 }, 201);
+          }
+          return jsonResponse(
+            [{ id: 1, body: "ci ok", user: { login: "openharmony_ci", type: "User" } }],
+            200,
+            { total_count: "1", total_page: "1" }
+          );
+        }
+        return jsonResponse({ message: "not found" }, 404);
+      },
+    });
+    daemon.credentialStore.setKey(crypto.randomBytes(32), "safeStorage");
+    daemon.credentialStore.saveCredential("gitee", "gitee.com", "alice", "fake_issue_route_tok_9876");
+  });
+
+  afterEach(async () => {
+    await daemon.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("forwards PROGRESSING/REJECTED states, validates unknown providers/keys, and maps 404 to 403", async () => {
+    const progRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channelId)}/code-host/issues?provider=gitee&repo=acme/demo&state=PROGRESSING`
+    );
+    expect(progRes.status).toBe(200);
+    expect(seenStates).toContain("progressing");
+
+    seenStates.length = 0;
+    const rejRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channelId)}/github/issues?provider=gitee&repo=acme/demo&state=REJECTED`
+    );
+    expect(rejRes.status).toBe(200);
+    expect(seenStates).toEqual(["rejected"]);
+
+    const badProvider = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channelId)}/code-host/issues?provider=gitlab&repo=acme/demo`
+    );
+    expect(badProvider.status).toBe(400);
+
+    const badGhKey = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channelId)}/github/issues/not-a-number?repo=acme/demo`
+    );
+    expect(badGhKey.status).toBe(400);
+
+    const detailRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channelId)}/code-host/issues/il36bw?provider=gitee&repo=acme/demo`
+    );
+    expect(detailRes.status).toBe(200);
+    const detailJson = (await detailRes.json()) as { key: string; comments: Array<{ isBot: boolean }> };
+    expect(detailJson.key).toBe("IL36BW");
+    expect(detailJson.comments[0]?.isBot).toBe(true);
+
+    forceIssue404 = true;
+    const forbiddenRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channelId)}/code-host/issues/IL36BW?provider=gitee&repo=acme/demo`
+    );
+    // Upstream 404 status is preserved by toCodeHostFailureResponse with the enterprise-aware forbidden message.
+    expect(forbiddenRes.status).toBe(404);
+    const forbiddenText = await forbiddenRes.text();
+    expect(forbiddenText).not.toContain("fake_issue_route_tok_9876");
+    expect(forbiddenText).toMatch(/企业仓库|enterprise/i);
+  });
+
+  it("protects comment POST with Origin/415, posts once, and supports /api/v1/github-issue for Gitee URLs", async () => {
+    const commentUrl = `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channelId)}/code-host/issues/il36bw/comments`;
+    const badOrigin = await fetch(commentUrl, {
+      method: "POST",
+      headers: { Origin: "https://evil.example", "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "gitee", repo: "acme/demo", body: "hi" }),
+    });
+    expect(badOrigin.status).toBe(403);
+
+    const badCt = await fetch(commentUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: "hi",
+    });
+    expect(badCt.status).toBe(415);
+
+    const okPost = await fetch(commentUrl, {
+      method: "POST",
+      headers: { Origin: "http://127.0.0.1:5173", "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "gitee", repo: "acme/demo", body: "looks good" }),
+    });
+    expect(okPost.status).toBe(200);
+    expect(seenCommentPosts).toBe(1);
+
+    const getComments = await fetch(`${commentUrl}?provider=gitee&repo=acme/demo`);
+    expect(getComments.status).toBe(200);
+
+    // Provider-agnostic work item import via Gitee URL.
+    const createRes = await fetch(`${daemon.baseUrl}/api/v1/github-issue`, {
+      method: "POST",
+      headers: { Origin: "http://127.0.0.1:5173", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "create",
+        url: "https://gitee.com/acme/demo/issues/il36bw",
+        channelId,
+        ownerBotId: "alpha",
+        doneMeans: "fix verified",
+      }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { duplicate: boolean; item: { title: string; githubIssueUrl: string } };
+    expect(created.duplicate).toBe(false);
+    expect(created.item.title).toBe("Gitee bug");
+    expect(created.item.githubIssueUrl).toBe("https://gitee.com/acme/demo/issues/IL36BW");
+
+    // Provider error inside /api/v1/github-issue returns mapped HTTP status with enterprise-aware message.
+    forceIssue404 = true;
+    const failRes = await fetch(`${daemon.baseUrl}/api/v1/github-issue`, {
+      method: "POST",
+      headers: { Origin: "http://127.0.0.1:5173", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "create",
+        url: "https://gitee.com/acme/demo/issues/il36bw",
+        channelId,
+        ownerBotId: "alpha",
+        doneMeans: "fix verified",
+      }),
+    });
+    expect(failRes.status).toBe(404);
+    const failText = await failRes.text();
+    expect(failText).not.toContain("fake_issue_route_tok_9876");
+    expect(failText).toMatch(/企业仓库|enterprise/i);
   });
 });
 

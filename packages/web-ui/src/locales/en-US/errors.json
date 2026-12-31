@@ -37,7 +37,9 @@
     "giteeForbidden": "Unable to access this resource: it may not exist, lack permission, or be an unsupported private enterprise repository.",
     "giteeOffline": "Unable to connect to Gitee. Check your network and try again.",
     "giteeInvalidRequest": "Invalid Gitee request parameters.",
-    "giteeReadFailed": "Failed to read from Gitee. Please try again later."
+    "giteeReadFailed": "Failed to read from Gitee. Please try again later.",
+    "giteeInvalidIssueKey": "Invalid Gitee issue key (expected uppercase letters/digits starting with I).",
+    "giteeCommentTooLong": "Comment exceeds the {{length}}-character limit."
   },
   "imDispatch": {
     "started": "Assigned to {{bot}} · {{title}}",
