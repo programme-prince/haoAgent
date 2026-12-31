@@ -190,15 +190,42 @@ function defaultSettings(): AppSettings {
 }
 
 export class SettingsStore {
+  private cachedSettings: AppSettings | null = null;
+  private cachedDataVersion: number | null = null;
+
   constructor(private readonly db: DatabaseSync) {}
 
+  invalidateSettingsCache(): void {
+    this.cachedSettings = null;
+    this.cachedDataVersion = null;
+  }
+
+  private readDataVersion(): number | null {
+    try {
+      const row = this.db.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined;
+      return typeof row?.data_version === "number" ? row.data_version : null;
+    } catch {
+      return null;
+    }
+  }
+
   getSettings(): AppSettings {
+    const dataVersion = this.readDataVersion();
+    if (this.cachedSettings !== null && dataVersion !== null && dataVersion === this.cachedDataVersion) {
+      return structuredClone(this.cachedSettings);
+    }
     const row = this.db
       .prepare("SELECT value_json FROM app_settings WHERE key = 'app'")
       .get() as { value_json: string } | undefined;
-    if (!row) return defaultSettings();
+    const loaded = !row ? defaultSettings() : this.parseSettingsRow(row.value_json);
+    this.cachedSettings = structuredClone(loaded);
+    this.cachedDataVersion = dataVersion;
+    return loaded;
+  }
+
+  private parseSettingsRow(valueJson: string): AppSettings {
     try {
-      const parsed = JSON.parse(row.value_json) as Partial<AppSettings>;
+      const parsed = JSON.parse(valueJson) as Partial<AppSettings>;
       const hasOnboardingField =
         Object.prototype.hasOwnProperty.call(parsed, "onboardingDismissed") ||
         Object.prototype.hasOwnProperty.call(parsed, "onboardingCompletedAt");
@@ -333,6 +360,8 @@ export class SettingsStore {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
       )
       .run(JSON.stringify(next), now);
+    this.cachedSettings = structuredClone(next);
+    this.cachedDataVersion = this.readDataVersion();
     return next;
   }
 
@@ -403,6 +432,8 @@ export class SettingsStore {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
       )
       .run(JSON.stringify(next), now);
+    this.cachedSettings = structuredClone(next);
+    this.cachedDataVersion = this.readDataVersion();
   }
 
   listMcpServers(): GlobalMcpServerRecord[] {

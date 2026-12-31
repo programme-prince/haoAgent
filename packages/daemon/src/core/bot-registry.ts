@@ -191,8 +191,11 @@ export function copyWorkspaceFiles(
   return { copied, skipped, skippedDirs: Array.from(skippedDirsSet) };
 }
 
+const MAX_PERSONA_CACHE = 256;
+
 export class BotRegistry {
   private readonly busyBots = new Set<string>();
+  private readonly personaCache = new Map<string, { mtimeMs: number; size: number; ino: number; content: string }>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -428,6 +431,7 @@ export class BotRegistry {
     const personaPath = path.join(botDir, "SOUL.md");
     const memoryPath = path.join(botDir, "MEMORY.md");
     fs.writeFileSync(personaPath, input.persona.trim() + "\n", "utf-8");
+    this.personaCache.delete(personaPath);
     this.memoryStore.ensureMemoryFile(id, input.name);
 
     const now = new Date().toISOString();
@@ -495,6 +499,7 @@ export class BotRegistry {
     if (patch.persona !== undefined) {
       fs.mkdirSync(path.dirname(existing.personaPath), { recursive: true });
       fs.writeFileSync(existing.personaPath, patch.persona.trim() + "\n", "utf-8");
+      this.personaCache.delete(existing.personaPath);
     }
 
     if (patch.isMaster) {
@@ -582,8 +587,15 @@ export class BotRegistry {
   }
 
   deleteBot(botId: string): boolean {
+    const row = this.db.prepare("SELECT persona_path FROM bots WHERE id = ?").get(botId) as
+      | { persona_path: string }
+      | undefined;
     const res = this.db.prepare("DELETE FROM bots WHERE id = ?").run(botId) as { changes?: number };
-    return Boolean(res.changes && res.changes > 0);
+    const deleted = Boolean(res.changes && res.changes > 0);
+    if (deleted && row?.persona_path) {
+      this.personaCache.delete(row.persona_path);
+    }
+    return deleted;
   }
 
   /**
@@ -764,6 +776,7 @@ export class BotRegistry {
 
       fs.mkdirSync(path.dirname(row.persona_path), { recursive: true });
       fs.writeFileSync(row.persona_path, target.persona.trim() + "\n", "utf-8");
+      this.personaCache.delete(row.persona_path);
       this.db
         .prepare("UPDATE bots SET name = ?, role = ?, builtin_hash = ?, updated_at = ? WHERE id = ?")
         .run(target.name, target.role, targetHash, now, row.id);
@@ -817,11 +830,40 @@ export class BotRegistry {
     return { updatedBots, updatedChannels };
   }
 
-  private rowToBot(row: BotRow): BotConfig {
-    let persona = "";
-    if (fs.existsSync(row.persona_path)) {
-      persona = fs.readFileSync(row.persona_path, "utf-8").trim();
+  private readPersonaCached(personaPath: string): string {
+    if (!personaPath) return "";
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(personaPath);
+    } catch {
+      this.personaCache.delete(personaPath);
+      return "";
     }
+    const cached = this.personaCache.get(personaPath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ino === stat.ino) {
+      this.personaCache.delete(personaPath);
+      this.personaCache.set(personaPath, cached);
+      return cached.content;
+    }
+    let content = "";
+    try {
+      content = fs.readFileSync(personaPath, "utf-8").trim();
+    } catch {
+      this.personaCache.delete(personaPath);
+      return "";
+    }
+    this.personaCache.delete(personaPath);
+    this.personaCache.set(personaPath, { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, content });
+    while (this.personaCache.size > MAX_PERSONA_CACHE) {
+      const oldest = this.personaCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.personaCache.delete(oldest);
+    }
+    return content;
+  }
+
+  private rowToBot(row: BotRow): BotConfig {
+    const persona = this.readPersonaCached(row.persona_path);
     let runtimeConfig: RuntimeConfig = {};
     let extraMcpServers: McpServerConfig[] = [];
     try {
