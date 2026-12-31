@@ -70,6 +70,14 @@ describe("session PR follow", () => {
   });
 });
 
+function isGiteeTestUrl(u: string): boolean {
+  try {
+    return new URL(u).hostname === "gitee.com";
+  } catch {
+    return false;
+  }
+}
+
 describe("provider-grouped polling", () => {
   it("stops only the failing provider's round on CodeHostError rate and keeps polling GitHub", async () => {
     db.exec(`INSERT INTO channels(id,name,type,created_at,updated_at) VALUES ('gh','G','dm','',''),('ge','E','dm','',''),('ge2','E2','dm','','')
@@ -91,7 +99,7 @@ describe("provider-grouped polling", () => {
     const registry = {
       get: (id: string) => (id === "gitee" ? giteeProvider : undefined),
       providerForUrl: (u: string) =>
-        u.includes("gitee.com")
+        isGiteeTestUrl(u)
           ? { provider: giteeProvider, ref: { provider: "gitee", host: "gitee.com", repo: "acme/demo", kind: "pull", key: "3", number: 3, url: u } }
           : undefined,
     } as never;
@@ -100,7 +108,7 @@ describe("provider-grouped polling", () => {
     } }));
     const groupPulls = new GitHubPulls(db, reader, { pullChanged: vi.fn() }, () => "zh-CN", {
       registry,
-      canPoll: (provider) => provider !== "gitee" || true,
+      canPoll: () => true,
     });
     try {
       await groupPulls.poll();
@@ -126,7 +134,7 @@ describe("provider-grouped polling", () => {
     const registry = {
       get: (id: string) => (id === "gitee" ? { id: "gitee", readPull: giteeReadPull } : undefined),
       providerForUrl: (u: string) =>
-        u.includes("gitee.com")
+        isGiteeTestUrl(u)
           ? { provider: { id: "gitee", readPull: giteeReadPull }, ref: { provider: "gitee", host: "gitee.com", repo: "acme/demo", kind: "pull", key: "3", number: 3, url: u } }
           : undefined,
     } as never;
@@ -154,7 +162,7 @@ describe("provider-grouped polling", () => {
     const readPull = vi.fn(async () => ({ account: "gitee-alice", details }));
     const registry = {
       providerForUrl: (u: string, kind?: string) =>
-        kind === "pull" && u.includes("gitee.com")
+        kind === "pull" && isGiteeTestUrl(u)
           ? { provider: { id: "gitee", readPull }, ref: { provider: "gitee", host: "gitee.com", repo: "acme/demo", kind: "pull", key: "3", number: 3, url: u } }
           : undefined,
       get: () => ({ id: "gitee", readPull }),
