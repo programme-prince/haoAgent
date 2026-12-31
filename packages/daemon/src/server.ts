@@ -1426,6 +1426,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     if (providerId === "github") return true;
     const provider = codeHostRegistry.get(providerId);
     if (!provider) return false;
+    if (provider.canPoll) return provider.canPoll();
     if (provider.id === "gitee" && giteeProvider) {
       return giteeProvider.getTokenSource() !== "none";
     }
@@ -1919,7 +1920,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
   const prCiWatcher = new PrCiWatcher({
     db,
-    read: githubReader,
+    registry: codeHostRegistry,
     getGitPreferences: () => {
       const git = settingsStore.getSettings().git;
       return {
@@ -5830,7 +5831,49 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const result = await readGitHubCheckLog(repoParam, { jobId, runId });
           return sendJson(res, 200, result);
         } catch (err) {
-          return sendJson(res, 400, { error: err instanceof Error ? err.message : "读取检查日志失败" });
+          return sendJson(res, 400, { error: err instanceof Error ? err.message : formatMessage("codeHost.genericReadFailed", resolveRequestLocale(req)) });
+        }
+      }
+
+      const codeHostCheckLogMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/code-host\/check-log$/);
+      if (codeHostCheckLogMatch && req.method === "GET") {
+        const locale = resolveRequestLocale(req);
+        const channelId = decodeURIComponent(codeHostCheckLogMatch[1]);
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, locale);
+        const providerParam = (url.searchParams.get("provider") || "github").trim().toLowerCase();
+        const provider = codeHostRegistry.get(providerParam as CodeHostProviderId);
+        if (!provider) {
+          return sendError(res, req, 400, "codeHost.giteeInvalidRequest", undefined, locale);
+        }
+        if (!provider.capabilities.checkLogs || !provider.readCheckLog) {
+          return sendJson(res, 501, {
+            code: "unsupported",
+            error: formatMessage("codeHost.checkLogUnsupported", locale),
+          });
+        }
+        const repoParam = (url.searchParams.get("repo") || "").trim();
+        const jobId = (url.searchParams.get("jobId") || "").trim() || undefined;
+        const runId = (url.searchParams.get("runId") || "").trim() || undefined;
+        if (!repoParam || (!jobId && !runId)) {
+          return sendError(res, req, 400, "codeHost.giteeInvalidRequest", undefined, locale);
+        }
+        try {
+          const result = await provider.readCheckLog(
+            { provider: provider.id, host: provider.defaultHost, repo: repoParam },
+            {
+              id: jobId || runId || "",
+              name: "",
+              kind: "check_run",
+              status: "",
+              conclusion: "",
+              ...(jobId ? { jobId } : {}),
+              ...(runId ? { runId } : {}),
+            }
+          );
+          return sendJson(res, 200, { log: result.text, truncated: result.truncated });
+        } catch (err) {
+          const failure = toCodeHostFailureResponse(err, locale);
+          return sendJson(res, failure.status, { error: failure.message, code: failure.code });
         }
       }
 

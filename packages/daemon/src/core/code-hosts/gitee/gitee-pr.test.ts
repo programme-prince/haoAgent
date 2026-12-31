@@ -311,6 +311,60 @@ describe("GiteePrService", () => {
     expect(details.commentsList).toBeUndefined();
   });
 
+  it("readPull attaches check-runs + annotations using pull.id (not number), marks empty as ciSupported=false, and surfaces rate limits", async () => {
+    const service = makeService([
+      { match: (u) => u.endsWith("/repos/acme/demo/pulls/42"), respond: () => jsonResponse(samplePull({ id: 9001 })) },
+      {
+        match: (u) => u.includes("/commits/abc123/check-runs"),
+        respond: () => jsonResponse({
+          total_count: 1,
+          check_runs: [
+            { id: 77, name: "build", status: "completed", conclusion: "failure", output: { summary: "failed" } },
+          ],
+        }),
+      },
+      {
+        match: (u) => u.includes("/check-runs/77/annotations"),
+        respond: () => jsonResponse([{ path: "src/a.ts", start_line: 3, annotation_level: "failure", message: "boom" }]),
+      },
+      { match: (u) => u.includes("/pulls/42/comments"), respond: () => jsonResponse([]) },
+      { match: (u) => u.includes("/pulls/42/issues"), respond: () => jsonResponse([]) },
+    ]);
+    const details = await service.readPull(makeRef(42));
+    expect(details.ciSupported).toBe(true);
+    expect(details.checksList).toHaveLength(1);
+    expect(details.checksList![0].annotations?.[0].path).toBe("src/a.ts");
+    const checksCall = calls.find((c) => c.url.includes("/commits/abc123/check-runs"));
+    expect(checksCall?.url).toContain("pull_request_id=9001");
+    expect(checksCall?.url).not.toContain("pull_request_id=42");
+
+    // Empty check_runs -> ciSupported=false
+    const emptyService = makeService([
+      { match: (u) => u.endsWith("/repos/acme/demo/pulls/42"), respond: () => jsonResponse(samplePull()) },
+      { match: (u) => u.includes("/commits/abc123/check-runs"), respond: () => jsonResponse({ total_count: 0, check_runs: [] }) },
+      { match: (u) => u.includes("/pulls/42/comments"), respond: () => jsonResponse([]) },
+      { match: (u) => u.includes("/pulls/42/issues"), respond: () => jsonResponse([]) },
+    ]);
+    const emptyDetails = await emptyService.readPull(makeRef(42));
+    expect(emptyDetails.ciSupported).toBe(false);
+    expect(emptyDetails.checksList).toEqual([]);
+    const noIdCall = calls.find((c) => c.url.includes("/commits/abc123/check-runs"));
+    expect(noIdCall?.url).not.toContain("pull_request_id=");
+
+    // Rate limit on check-runs must propagate (not be swallowed) and trigger cooldown hook.
+    const onRateOrOffline = vi.fn();
+    const rateService = new GiteePrService({
+      client: makeClient([
+        { match: (u) => u.endsWith("/repos/acme/demo/pulls/42"), respond: () => jsonResponse(samplePull()) },
+        { match: (u) => u.includes("/commits/abc123/check-runs"), respond: () => jsonResponse({ message: "rate limit" }, 429) },
+      ]),
+      getLocale: () => "zh-CN",
+      onRateOrOffline,
+    });
+    await expect(rateService.readPull(makeRef(42))).rejects.toMatchObject({ code: "rate" });
+    expect(onRateOrOffline).toHaveBeenCalledTimes(1);
+  });
+
   it("findPullForBranch queries state=open with the bare branch name", async () => {
     const service = makeService([
       {

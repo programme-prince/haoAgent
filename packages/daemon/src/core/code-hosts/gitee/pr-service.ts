@@ -1,10 +1,12 @@
 import { formatMessage, type ResolvedUiLocale } from "@haoagent/shared";
 import {
   CodeHostError,
+  type CodeHostChecksResult,
   type CodeHostPullDetails,
   type CodeHostRepoRef,
   type CodeHostResourceRef,
 } from "../types.js";
+import { readGiteeCommitChecks } from "./checks.js";
 import type { GiteeClient } from "./client.js";
 import { redactGiteeSecrets } from "./client.js";
 import {
@@ -27,6 +29,9 @@ export interface GiteePrDeps {
   env?: NodeJS.ProcessEnv;
   /** Resolved token of the active account, used to prefer own-fork PRs in findPullForBranch. */
   getCurrentLogin?: () => string | undefined;
+  /** Optional provider-level cooldown hooks so rate/offline errors stay consistent across readPull and readChecks. */
+  onRateOrOffline?: (err: unknown) => void;
+  onSuccess?: () => void;
 }
 
 function asPullRaw(data: unknown): GiteePullRaw {
@@ -43,12 +48,16 @@ export class GiteePrService {
   private readonly getLocale: () => ResolvedUiLocale;
   private readonly env: NodeJS.ProcessEnv;
   private readonly getCurrentLogin?: () => string | undefined;
+  private readonly onRateOrOffline?: (err: unknown) => void;
+  private readonly onSuccess?: () => void;
 
   constructor(deps: GiteePrDeps) {
     this.client = deps.client;
     this.getLocale = deps.getLocale;
     this.env = deps.env ?? process.env;
     this.getCurrentLogin = deps.getCurrentLogin;
+    this.onRateOrOffline = deps.onRateOrOffline;
+    this.onSuccess = deps.onSuccess;
   }
 
   private locale(): ResolvedUiLocale {
@@ -110,7 +119,31 @@ export class GiteePrService {
       const res = await this.client.getPull(ref.repo, number);
       pullRaw = asPullRaw(res.data);
     } catch (err) {
-      throw this.normalizeError(err);
+      const normalized = this.normalizeError(err);
+      this.onRateOrOffline?.(normalized);
+      throw normalized;
+    }
+
+    let checksResult: CodeHostChecksResult | undefined;
+    const headSha = typeof pullRaw.head?.sha === "string" ? pullRaw.head.sha.trim() : "";
+    if (headSha) {
+      const pullId =
+        typeof pullRaw.id === "number" && Number.isInteger(pullRaw.id) && pullRaw.id > 0
+          ? pullRaw.id
+          : undefined;
+      try {
+        checksResult = await readGiteeCommitChecks(this.client, ref, headSha, {
+          ...(pullId !== undefined ? { pullRequestId: pullId } : {}),
+          includeAnnotations: true,
+          locale,
+        });
+      } catch (err) {
+        if (err instanceof CodeHostError && (err.code === "rate" || err.code === "offline")) {
+          this.onRateOrOffline?.(err);
+          throw err;
+        }
+        // Non-rate/offline check-run errors must not block reading the PR header.
+      }
     }
 
     let commentsList: ReturnType<typeof mapGiteePullComments> | undefined;
@@ -138,7 +171,16 @@ export class GiteePrService {
       // Non-fatal.
     }
 
+    this.onSuccess?.();
+
     return mapGiteePullDetails(ref, pullRaw, {
+      ...(checksResult
+        ? {
+            checksList: checksResult.checksList,
+            checksSummary: checksResult.checksSummary,
+            ciSupported: checksResult.ciSupported,
+          }
+        : {}),
       ...(commentsList ? { commentsList } : {}),
       ...(totalComments !== undefined ? { totalComments } : {}),
       ...(linkedIssues ? { linkedIssues } : {}),

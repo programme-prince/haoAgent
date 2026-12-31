@@ -6,6 +6,7 @@ import {
 import {
   CodeHostError,
   GITEE_ISSUE_KEY_RE,
+  type CodeHostChecksResult,
   type CodeHostIssueDetail,
   type CodeHostIssueQuery,
   type CodeHostIssuesListResponse,
@@ -17,6 +18,7 @@ import {
   type CodeHostResourceKind,
   type CodeHostResourceRef,
 } from "../types.js";
+import { readGiteeCommitChecks } from "./checks.js";
 import { GiteeClient, GITEE_API_BASE_URL, redactGiteeSecrets, toGiteeCodeHostError } from "./client.js";
 import {
   buildGiteeIssuesListResponse,
@@ -43,6 +45,8 @@ export const GITEE_REQUIRED_SCOPES = ["user_info", "projects"] as const;
 export const GITEE_ISSUES_DEFAULT_LIMIT = 30;
 export const GITEE_ISSUES_MAX_LIMIT = 50;
 export const GITEE_ISSUE_COMMENT_MAX_LENGTH = 10_000;
+const GITEE_COOLDOWN_BASE_MS = 60_000;
+const GITEE_COOLDOWN_MAX_MS = 300_000;
 
 export type GiteeTokenSource = "stored" | "GITEE_TOKEN" | "none";
 
@@ -104,6 +108,24 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
   let cacheGeneration = 0;
   let inFlight: Promise<GitHostStatus> | null = null;
   let inFlightGeneration = -1;
+  let cooldownUntilMs = 0;
+  let consecutiveCooldownErrors = 0;
+
+  const recordCooldownIfNeeded = (err: unknown): void => {
+    if (err instanceof CodeHostError && (err.code === "rate" || err.code === "offline")) {
+      consecutiveCooldownErrors += 1;
+      const delay = Math.min(
+        GITEE_COOLDOWN_MAX_MS,
+        GITEE_COOLDOWN_BASE_MS * 2 ** (consecutiveCooldownErrors - 1)
+      );
+      cooldownUntilMs = now() + delay;
+    }
+  };
+
+  const resetCooldown = (): void => {
+    consecutiveCooldownErrors = 0;
+    cooldownUntilMs = 0;
+  };
 
   const getTokenSource = (host: string = GITEE_HOST): GiteeTokenSource => {
     if (deps.credentialStore.hasStoredCredential("gitee", host)) {
@@ -175,12 +197,15 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     getLocale,
     env,
     getCurrentLogin: () => currentLogin,
+    onRateOrOffline: recordCooldownIfNeeded,
+    onSuccess: resetCooldown,
   });
 
   const clearCache = (): void => {
     cachedStatus = null;
     cachedAtMs = 0;
     cacheGeneration += 1;
+    resetCooldown();
     // Cached login is derived from verification; clear it together with the status cache
     // so disconnected/invalid credentials do not keep influencing fork preference.
     if (!deps.credentialStore.hasStoredCredential("gitee", GITEE_HOST)) {
@@ -583,6 +608,33 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     }
   };
 
+  const canPoll = (): boolean => {
+    if (now() < cooldownUntilMs) return false;
+    const resolved = resolveActiveToken();
+    return Boolean(resolved.token && !resolved.locked && !resolved.decryptError);
+  };
+
+  const readChecks = async (
+    repo: CodeHostRepoRef,
+    commitRef: string,
+    options?: { pullRequestId?: number | string; includeAnnotations?: boolean }
+  ): Promise<CodeHostChecksResult> => {
+    const locale = getLocale();
+    requireActiveToken(locale);
+    try {
+      const result = await readGiteeCommitChecks(client, repo, commitRef, {
+        pullRequestId: options?.pullRequestId,
+        includeAnnotations: options?.includeAnnotations,
+        locale,
+      });
+      resetCooldown();
+      return result;
+    } catch (err) {
+      recordCooldownIfNeeded(err);
+      throw err;
+    }
+  };
+
   return {
     id: "gitee",
     defaultHost: GITEE_HOST,
@@ -604,6 +656,8 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
       prService.mergePull(requirePullRef(ref), method),
     commentPull: (ref: CodeHostResourceRef, body: string) =>
       prService.commentPull(requirePullRef(ref), body),
+    readChecks,
+    canPoll,
     listIssues,
     getIssue,
     listIssueComments,

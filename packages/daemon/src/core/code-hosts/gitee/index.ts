@@ -1,3 +1,4 @@
+export * from "./checks.js";
 export * from "./client.js";
 export * from "./issues.js";
 export * from "./parser.js";

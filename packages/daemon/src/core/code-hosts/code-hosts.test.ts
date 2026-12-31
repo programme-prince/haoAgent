@@ -355,27 +355,30 @@ describe("GitHubProvider mapping and delegation", () => {
     const hub = new NeedsYouHub(db, { listPending: () => [], decide: vi.fn() });
     const watcher = new PrCiWatcher({
       db,
-      read: async (ref) => ({
-        account: "acc",
-        details: {
-          ...ref,
-          title: "demo",
-          state: "OPEN",
-          updatedAt: now,
-          comments: 0,
-          checksSummary: { passed: 0, failed: 1, pending: 0 },
-          checksList: [
-            {
-              id: "c1",
-              runId: "r1",
-              name: "verify",
-              kind: "check_run",
-              status: "completed",
-              conclusion: "failure",
-              completedAt: now,
-            },
-          ],
-        },
+      registry: createDefaultCodeHostRegistry({
+        gitHosts: makeFakeGitHostService(),
+        githubReader: async (ref) => ({
+          account: "acc",
+          details: {
+            ...ref,
+            title: "demo",
+            state: "OPEN",
+            updatedAt: now,
+            comments: 0,
+            checksSummary: { passed: 0, failed: 1, pending: 0 },
+            checksList: [
+              {
+                id: "c1",
+                runId: "r1",
+                name: "verify",
+                kind: "check_run",
+                status: "completed",
+                conclusion: "failure",
+                completedAt: now,
+              },
+            ],
+          },
+        }),
       }),
       getGitPreferences: () => ({ autoFixCi: true, autoFixCiMaxRetries: 1 }),
       isChannelBusy: () => false,
@@ -396,27 +399,30 @@ describe("GitHubProvider mapping and delegation", () => {
     let run = "r10";
     const escalating = new PrCiWatcher({
       db,
-      read: async (ref) => ({
-        account: "acc",
-        details: {
-          ...ref,
-          title: "demo",
-          state: "OPEN",
-          updatedAt: now,
-          comments: 0,
-          checksSummary: { passed: 0, failed: 1, pending: 0 },
-          checksList: [
-            {
-              id: run,
-              runId: run,
-              name: "verify",
-              kind: "check_run",
-              status: "completed",
-              conclusion: "failure",
-              completedAt: now,
-            },
-          ],
-        },
+      registry: createDefaultCodeHostRegistry({
+        gitHosts: makeFakeGitHostService(),
+        githubReader: async (ref) => ({
+          account: "acc",
+          details: {
+            ...ref,
+            title: "demo",
+            state: "OPEN",
+            updatedAt: now,
+            comments: 0,
+            checksSummary: { passed: 0, failed: 1, pending: 0 },
+            checksList: [
+              {
+                id: run,
+                runId: run,
+                name: "verify",
+                kind: "check_run",
+                status: "completed",
+                conclusion: "failure",
+                completedAt: now,
+              },
+            ],
+          },
+        }),
       }),
       getGitPreferences: () => ({ autoFixCi: true, autoFixCiMaxRetries: 1 }),
       isChannelBusy: () => false,
@@ -639,5 +645,36 @@ describe("/api/v1/code-hosts/* route aliases", () => {
       body: JSON.stringify({ action: "create", channelId: "ge_ch", ownerBotId: "alpha", doneMeans: "x", url: "https://evil.com/a/b/issues/1" }),
     });
     expect(badRes.status).toBe(400);
+  });
+
+  it("returns 501 for /code-host/check-log when provider checkLogs capability is false, and 400 on invalid params", async () => {
+    const channelRes = await fetch(`${daemon.baseUrl}/api/v1/channels`, {
+      method: "POST",
+      headers: {
+        Origin: "http://127.0.0.1:5173",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: "G5 Check Log Test", type: "group", memberBotIds: [] }),
+    });
+    expect(channelRes.status).toBe(201);
+    const { channel } = (await channelRes.json()) as { channel: { id: string } };
+
+    const res = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channel.id)}/code-host/check-log?provider=gitee&repo=acme/demo&runId=1`
+    );
+    expect(res.status).toBe(501);
+    const body = (await res.json()) as { code?: string; error?: string };
+    expect(body.code).toBe("unsupported");
+    expect(body.error).toBeTruthy();
+
+    const unknownProviderRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channel.id)}/code-host/check-log?provider=unknown&repo=acme/demo&runId=1`
+    );
+    expect(unknownProviderRes.status).toBe(400);
+
+    const missingParamsRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${encodeURIComponent(channel.id)}/code-host/check-log?provider=github`
+    );
+    expect(missingParamsRes.status).toBe(400);
   });
 });

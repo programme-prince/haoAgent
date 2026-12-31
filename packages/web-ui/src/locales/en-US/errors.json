@@ -23,6 +23,8 @@
     "ciFailureTitle": "PR #{{number}} CI failed ({{attempts}}/{{maxRetries}} auto-fix attempts)",
     "ciFixPromptHeader": "[PR CI Auto-Fix {{attempt}}/{{maxRetries}}]",
     "ciFixPromptBody": "The following CI checks have finished and failed. Please investigate, fix the code, run relevant checks, and push the update:",
+    "ciFixAnnotationsLabel": "Annotations",
+    "checkLogUnsupported": "Check log reading is not supported by this code host. Open the check details on the host instead.",
     "credentialKeyNotReady": "Encryption key is not ready yet. Open haoAgent desktop and try again.",
     "tokenInvalid": "Token is invalid or expired. Check it and try again.",
     "tokenRequired": "Please enter a personal access token.",

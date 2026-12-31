@@ -284,6 +284,35 @@
   color: var(--color-secondary);
 }
 
+.gh-wb-ci-unsupported {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-chrome);
+  font-size: var(--font-body-sm-size);
+  color: var(--color-muted);
+}
+
+.gh-wb-external-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--color-accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.gh-wb-external-link:hover {
+  text-decoration: underline;
+}
+
 .gh-wb-comments-bar {
   display: flex;
   align-items: center;
