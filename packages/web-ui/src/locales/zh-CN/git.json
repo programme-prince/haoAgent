@@ -149,7 +149,7 @@
       "unstageAria": "取消暂存 {{path}}"
     },
     "pr": {
-      "createPrTitle": "在 GitHub 创建 Pull Request",
+      "createPrTitle": "在 {{host}} 创建 Pull Request",
       "createPr": "创建 PR",
       "worktreeTitle": "选择或新建 Worktree",
       "onDefaultBranch": "在默认分支上",
@@ -158,7 +158,7 @@
       "switchToFeatureBranch": "请在创建 PR 之前切换到功能分支",
       "defaultBranch": "默认分支",
       "pushedCommitsOnly": "{{branch}} → {{base}} · 仅比较已推送的提交",
-      "noCompareUrl": "当前分支没有可用的 GitHub 比较地址",
+      "noCompareUrl": "当前分支没有可用的 {{host}} 比较地址",
       "viewFullDiffVs": "查看相对 {{base}} 的完整差异"
     },
     "upstream": {
@@ -271,9 +271,10 @@
     "title": "会话 PR",
     "refreshStatus": "刷新状态",
     "readOnlyHint": "使用 GitHub CLI 已登录账号只读查询",
+    "readOnlyHintGitee": "使用 Gitee 已连接账号只读查询",
     "urlAria": "PR 链接",
     "placeholderWithRepo": "PR 链接或本仓库编号",
-    "placeholderDefault": "粘贴 GitHub PR 链接",
+    "placeholderDefault": "粘贴 {{host}} PR 链接",
     "bindButton": "关联 PR",
     "checks": "检查 · {{status}}",
     "review": "审查 · {{status}}",
@@ -301,7 +302,7 @@
       "loadingLog": "读取日志…",
       "emptyLog": "暂无日志详情",
       "logLoadFailed": "读取检查日志失败",
-      "openCheckExternal": "在 GitHub 打开检查详情",
+      "openCheckExternal": "在 {{host}} 打开检查详情",
       "openCheckOnGitee": "在 Gitee 中查看",
       "openCheckExternalHost": "在 {{host}} 中查看",
       "ciGateNotConfigured": "该仓库未接入 Gitee 检查门禁，自动修复不可用",

@@ -253,7 +253,7 @@ export function GitHubChecksSection(props: {
                         target="_blank"
                         rel="noreferrer"
                         className="gh-wb-icon-link"
-                        title={t("pull.workbench.openCheckExternal")}
+                        title={t("pull.workbench.openCheckExternal", { host: hostName })}
                       >
                         <IconExternalLink size={12} />
                       </a>

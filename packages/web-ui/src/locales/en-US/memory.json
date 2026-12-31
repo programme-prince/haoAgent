@@ -34,8 +34,8 @@
     },
     "toasts": {
       "duplicateIssue": "This issue is already imported; jumped to existing work item",
-      "linkedIssue": "Linked GitHub issue",
-      "unlinkedIssue": "Unlinked locally; GitHub issue remains unchanged",
+      "linkedIssue": "Linked {{provider}} issue",
+      "unlinkedIssue": "Unlinked locally; {{provider}} issue remains unchanged",
       "created": "Work item created",
       "answered": "Reply submitted; Bot will continue",
       "done": "Work item completed",

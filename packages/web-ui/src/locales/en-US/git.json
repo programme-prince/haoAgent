@@ -149,7 +149,7 @@
       "unstageAria": "Unstage {{path}}"
     },
     "pr": {
-      "createPrTitle": "Create Pull Request on GitHub",
+      "createPrTitle": "Create Pull Request on {{host}}",
       "createPr": "Create PR",
       "worktreeTitle": "Select or create Worktree",
       "onDefaultBranch": "On default branch",
@@ -158,7 +158,7 @@
       "switchToFeatureBranch": "Switch to a feature branch before creating a PR",
       "defaultBranch": "default branch",
       "pushedCommitsOnly": "{{branch}} → {{base}} · compares pushed commits only",
-      "noCompareUrl": "No GitHub compare URL available for this branch",
+      "noCompareUrl": "No {{host}} compare URL available for this branch",
       "viewFullDiffVs": "View full diff vs {{base}}"
     },
     "upstream": {
@@ -271,9 +271,10 @@
     "title": "Session PR",
     "refreshStatus": "Refresh status",
     "readOnlyHint": "Read-only lookup via signed-in GitHub CLI account",
+    "readOnlyHintGitee": "Read-only lookup via connected Gitee account",
     "urlAria": "PR URL",
     "placeholderWithRepo": "PR URL or number in this repo",
-    "placeholderDefault": "Paste GitHub PR URL",
+    "placeholderDefault": "Paste {{host}} PR URL",
     "bindButton": "Link PR",
     "checks": "Checks · {{status}}",
     "review": "Review · {{status}}",
@@ -301,7 +302,7 @@
       "loadingLog": "Loading log…",
       "emptyLog": "No log details available",
       "logLoadFailed": "Failed to load check log",
-      "openCheckExternal": "Open check details on GitHub",
+      "openCheckExternal": "Open check details on {{host}}",
       "openCheckOnGitee": "View on Gitee",
       "openCheckExternalHost": "View on {{host}}",
       "ciGateNotConfigured": "This repository has no Gitee check gate configured; CI auto-fix is unavailable.",
