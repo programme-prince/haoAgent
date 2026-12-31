@@ -27,7 +27,7 @@ async function waitFor<T>(read: () => Promise<T | undefined>, name: string): Pro
   throw new Error("Timed out waiting for " + name);
 }
 
-it("reveals the message jump rail on demand and keeps it usable after prepending history", async context => {
+it("keeps the message jump rail visible on the left edge and usable after prepending history", async context => {
   if (!chrome) return context.skip("Chromium not found; set CHROME_BIN to run the message jump rail test.");
 
   const root = fileURLToPath(new URL("../", import.meta.url));
@@ -52,7 +52,6 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
           window.addEventListener("unhandledrejection", event => { report.textContent = JSON.stringify({ error: String(event.reason) }); });
           const stage = document.querySelector(".chat-stage");
           const pane = stage.parentElement;
-          const stageRef = { current: stage };
           const chat = stage.querySelector(".canvas-scroll");
           report.textContent = JSON.stringify({ error: "Waiting for the message jump rail" });
           const root = createRoot(stage.querySelector("#rail-root"));
@@ -64,7 +63,7 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
           let conversation = "initial";
           const jumps = [];
           const render = () => flushSync(() => root.render(
-            <MessageJumpRail key={conversation} stageRef={stageRef} userMessages={messages} activeMessageId={active} onJump={id => jumps.push(id)} />
+            <MessageJumpRail key={conversation} userMessages={messages} activeMessageId={active} onJump={id => jumps.push(id)} />
           ));
           const afterPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
           const setHeight = height => { pane.style.height = height + "px"; };
@@ -78,6 +77,7 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
           const inspect = () => {
             const rail = stage.querySelector(".msg-jump-rail");
             const ticks = Array.from(rail.querySelectorAll("button"));
+            const railStyle = getComputedStyle(rail);
             return {
               count: ticks.length,
               railHeight: rail.getBoundingClientRect().height,
@@ -87,6 +87,7 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
               activeLabel: getActive()?.getAttribute("aria-label"),
               tabStops: ticks.filter(button => button.tabIndex === 0).length,
               allTickHeights: [...new Set(ticks.map(button => button.getBoundingClientRect().height))],
+              railScrollbarHidden: railStyle.scrollbarWidth === "none",
             };
           };
           setHeight(600);
@@ -108,24 +109,34 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
               const railBox = rail.getBoundingClientRect();
               const bodyBox = bodyButton.getBoundingClientRect();
               const tipBox = tooltip.getBoundingClientRect();
+              const tickBox = rail.querySelector("button").getBoundingClientRect();
               return {
-                edge: point(stageBox, stageBox.width - 26, 20),
-                gutter: point(stageBox, stageBox.width - 2, stageBox.height / 2),
                 rail: point(railBox, 14, 12),
                 body: point(bodyBox, bodyBox.width - 4, 20),
-                center: point(stageBox, 70, 50),
-                gap: { x: Math.round((tipBox.right + railBox.left) / 2), y: Math.round(tipBox.top + tipBox.height / 2) },
-                tip: point(tipBox, tipBox.width - 20, tipBox.height / 2),
-                outside: point(stageBox, 70, stageBox.height + 15),
+                bodyLeft: point(bodyBox, 4, 20),
+                center: point(stageBox, stageBox.width - 70, 50),
+                gap: { x: Math.round((railBox.right + tipBox.left) / 2), y: Math.round(tipBox.top + tipBox.height / 2) },
+                tip: point(tipBox, 20, tipBox.height / 2),
+                stageRightEdge: point(stageBox, stageBox.width - 2, stageBox.height / 2),
+                tick: { x: Math.round(tickBox.left + tickBox.width / 2), y: Math.round(tickBox.top + tickBox.height / 2) },
               };
             },
             state() {
-              const style = getComputedStyle(wrap);
+              const wrapStyle = getComputedStyle(wrap);
+              const railBox = rail.getBoundingClientRect();
+              const stageBox = stage.getBoundingClientRect();
+              const tipBox = tooltip.getBoundingClientRect();
               const { x, y } = this.points().rail;
+              const center = this.points().center;
               return {
-                opacity: Number(style.opacity), duration: style.transitionDuration, delay: style.transitionDelay,
+                wrapPointerEvents: wrapStyle.pointerEvents,
+                railAtLeftEdge: railBox.left - stageBox.left <= 12,
+                railNotCoveringRight: railBox.right < stageBox.right - stageBox.width / 2,
                 railHit: rail.contains(document.elementFromPoint(x, y)),
+                centerHitsRail: rail.contains(document.elementFromPoint(center.x, center.y)),
                 tooltipVisible: getComputedStyle(tooltip).visibility === "visible",
+                tooltipRightOfRail: tipBox.left >= railBox.right - 1,
+                tooltipInsideStage: tipBox.right <= stageBox.right + 1,
                 focused: rail.contains(document.activeElement),
                 activeFocus: document.activeElement === getActive(),
                 bodyClicks, bodyDrags, jumps: [...jumps], chatScroll: chat.scrollTop, railScroll: rail.scrollTop,
@@ -209,10 +220,7 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
           active = "previous-channel";
           messages = makeMessages(2000, 1);
           render();
-          const nextConversation = {
-            ...inspect(),
-            opacity: Number(getComputedStyle(stage.querySelector(".msg-jump-rail-wrap")).opacity),
-          };
+          const nextConversation = inspect();
           messages = [];
           render();
           report.textContent = JSON.stringify({
@@ -309,65 +317,56 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
         await send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
       }
     };
-    const visible = (opacity: number) => waitFor(async () => {
-      const current = await state();
-      return current.opacity === opacity ? current : undefined;
-    }, "opacity " + opacity);
+    // Keyboard focus shows the preview while it moves through the rail; the
+    // wrap itself has no opacity reveal anymore, so only the tooltip toggles.
     await waitFor(() => evaluate("window.railFixture && true"), "the mounted jump rail");
 
     await evaluate("railFixture.size(320, 440, 1.25)");
     let p = await points();
-    expect(await state()).toMatchObject({ opacity: 0, railHit: false, tooltipVisible: false });
+    // Ticks are always visible: the wrap is fully transparent to events and
+    // the rail itself sits at the stage's left edge.
+    expect(await state()).toMatchObject({ wrapPointerEvents: "none", railAtLeftEdge: true, railNotCoveringRight: true });
     await click(p.body);
-    expect(await state()).toMatchObject({ opacity: 0, bodyClicks: 1, jumps: [] });
+    expect(await state()).toMatchObject({ bodyClicks: 1, jumps: [] });
     await mouse("mousePressed", p.body, { button: "left", buttons: 1, clickCount: 1 });
     await mouse("mouseMoved", { x: p.body.x - 18, y: p.body.y + 20 }, { button: "left", buttons: 1 });
-    await mouse("mouseMoved", { x: p.rail.x, y: p.body.y + 20 }, { button: "left", buttons: 1 });
-    expect(await state()).toMatchObject({ opacity: 0, bodyDrags: 1 });
-    await mouse("mouseReleased", { x: p.rail.x, y: p.body.y + 20 }, { button: "left", clickCount: 1 });
+    await mouse("mouseMoved", { x: p.bodyLeft.x, y: p.body.y + 20 }, { button: "left", buttons: 1 });
+    expect(await state()).toMatchObject({ bodyDrags: 2 });
+    await mouse("mouseReleased", { x: p.bodyLeft.x, y: p.body.y + 20 }, { button: "left", clickCount: 1 });
     await mouse("mouseWheel", p.body, { deltaX: 0, deltaY: 40 });
     await waitFor(async () => (await state()).chatScroll > 0 || undefined, "chat wheel scrolling");
     await evaluate("document.querySelector('.canvas-scroll').scrollTop = 0");
 
-    await mouse("mouseMoved", p.gutter);
-    expect(await visible(1)).toMatchObject({ railHit: true });
+    // Hovering a tick shows the preview to the rail's right.
     await mouse("mouseMoved", p.rail);
     await waitFor(async () => (await state()).tooltipVisible || undefined, "the pointer preview");
     p = await points();
+    expect(await state()).toMatchObject({ tooltipRightOfRail: true, tooltipInsideStage: true });
     await mouse("mouseMoved", p.gap);
     await mouse("mouseMoved", p.tip);
-    expect(await state()).toMatchObject({ opacity: 1, tooltipVisible: true });
-    expect(await evaluate("railFixture.points().tip.x > document.querySelector('.chat-stage').getBoundingClientRect().left")).toBe(true);
+    expect(await state()).toMatchObject({ tooltipVisible: true });
     await mouse("mouseMoved", p.center);
-    expect(await state()).toMatchObject({ opacity: 1, railHit: false, tooltipVisible: false, delay: "0.18s" });
-    await mouse("mouseMoved", p.rail);
-    expect(await visible(1)).toMatchObject({ railHit: true });
+    expect(await state()).toMatchObject({ tooltipVisible: false });
     await click(p.rail);
     expect((await state()).jumps).toHaveLength(1);
-    await mouse("mouseMoved", p.outside);
-    expect(await visible(0)).toMatchObject({ railHit: false, tooltipVisible: false });
 
     await click(p.body);
     await tab();
-    expect(await visible(1)).toMatchObject({ focused: true, activeFocus: true, railHit: true, tooltipVisible: true });
-    await mouse("mouseMoved", p.edge);
+    await waitFor(async () => (await state()).focused || undefined, "rail keyboard focus");
+    expect(await state()).toMatchObject({ activeFocus: true, railHit: true, tooltipVisible: true });
     await mouse("mouseMoved", p.center);
-    expect(await state()).toMatchObject({ opacity: 1, focused: true });
+    expect(await state()).toMatchObject({ focused: true });
     await tab();
-    expect(await visible(0)).toMatchObject({ focused: false, railHit: false, tooltipVisible: false });
+    await waitFor(async () => {
+      const current = await state();
+      return !current.focused && !current.tooltipVisible ? current : undefined;
+    }, "focus to leave the rail");
     expect(await evaluate("document.activeElement.id")).toBe("after");
 
-    await mouse("mouseMoved", p.edge);
-    await visible(1);
-    await evaluate("window.dispatchEvent(new Event('blur'))");
-    await visible(0);
-    await evaluate("window.dispatchEvent(new Event('focus'))");
-    expect(await state()).toMatchObject({ opacity: 0, railHit: false });
-
+    // A narrow pane makes the rail overflow so its silent scrolling can be
+    // verified: wheel over a tick scrolls the rail, never the chat behind it.
     await evaluate("railFixture.size(640, 300)");
     p = await points();
-    await mouse("mouseMoved", p.rail);
-    await visible(1);
     await evaluate("document.querySelector('.msg-jump-rail').scrollTop = 0");
     await mouse("mouseWheel", p.rail, { deltaX: 0, deltaY: 90 });
     await waitFor(async () => (await state()).railScroll > 0 || undefined, "the independent rail scroll");
@@ -375,35 +374,33 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
     await delay(150);
     expect((await state()).chatScroll).toBe(0);
     await mouse("mouseMoved", p.center);
-    await visible(0);
+    expect(await state()).toMatchObject({ centerHitsRail: false });
+    await mouse("mouseMoved", p.stageRightEdge);
+    // The stage's right edge must stay free for the column resize handle.
+    expect(await state()).toMatchObject({ railNotCoveringRight: true });
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
-    await mouse("mouseMoved", p.edge);
-    expect(await visible(1)).toMatchObject({ duration: "1e-05s" });
+    await mouse("mouseMoved", p.rail);
+    expect(await state()).toMatchObject({ tooltipVisible: true });
     await mouse("mouseMoved", p.center);
-    await visible(0);
+    expect(await state()).toMatchObject({ tooltipVisible: false });
 
     await send("Emulation.setTouchEmulationEnabled", { enabled: true });
     const touch = (type: string, point?: { x: number; y: number }) =>
       send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
-    await evaluate(`
-      window.touchScrollEnded = false;
-      document.querySelector('.canvas-scroll').addEventListener('scrollend', () => {
-        window.touchScrollEnded = true;
-      }, { once: true });
-    `);
-    await touch("touchStart", { x: p.edge.x, y: p.edge.y + 80 });
-    await touch("touchMove", p.edge);
+    // Touch gestures over the rail scroll the rail, not the chat behind it.
+    await evaluate("document.querySelector('.msg-jump-rail').scrollTop = 0");
+    await touch("touchStart", { x: p.rail.x, y: p.rail.y + 80 });
+    await touch("touchMove", p.rail);
     await touch("touchEnd");
-    // A tap during a fling can be consumed by Chromium. Wait for the actual scroll end.
-    await waitFor(() => evaluate("window.touchScrollEnded || undefined"), "the touch scroll to end");
-    expect(await state()).toMatchObject({ opacity: 0, railHit: false });
-    expect((await state()).chatScroll).toBeGreaterThan(0);
-    await touch("touchStart", p.edge);
+    await waitFor(async () => (await state()).railScroll > 0 || undefined, "the touch rail scroll");
+    expect((await state()).chatScroll).toBe(0);
+    // A tap during a fling can be consumed by Chromium; let the scroll settle
+    // and bring the first tick back into view before tapping it.
+    await delay(300);
+    await evaluate("document.querySelector('.msg-jump-rail').scrollTop = 0");
+    p = await points();
+    await touch("touchStart", p.tick);
     await touch("touchEnd");
-    expect(await visible(1)).toMatchObject({ railHit: true });
-    await touch("touchStart", p.rail);
-    await touch("touchEnd");
-    expect(await visible(0)).toMatchObject({ railHit: false });
     expect((await state()).jumps).toHaveLength(2);
     await send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await send("Emulation.setEmulatedMedia", { features: [] });
@@ -420,10 +417,10 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
     }, "the history check result");
     const result = JSON.parse(report);
     expect(result.error).toBeUndefined();
-    expect(result.initial).toMatchObject({ count: 12, scrollable: false, activeVisible: true, tabStops: 1 });
+    expect(result.initial).toMatchObject({ count: 12, scrollable: false, activeVisible: true, tabStops: 1, railScrollbarHidden: true });
     expect(result.initial.activeLabel).toBe("\u8df3\u8f6c\u5230\u7b2c 9 \u6761\u6d88\u606f");
     for (const [index, page] of result.pages.entries()) {
-      expect(page).toMatchObject({ count: 12 + (index + 1) * 150, scrollable: true, activeVisible: true, tabStops: 1, allTickHeights: [24] });
+      expect(page).toMatchObject({ count: 12 + (index + 1) * 150, scrollable: true, activeVisible: true, tabStops: 1, allTickHeights: [24], railScrollbarHidden: true });
       expect(page.railHeight).toBeLessThanOrEqual(396);
     }
     expect(result.shortPane).toMatchObject({ count: 1212, activeVisible: true, activeLabel: "Jump to message 1,209" });
@@ -440,7 +437,7 @@ it("reveals the message jump rail on demand and keeps it usable after prepending
     expect(result.chatScrollTop).toBe(140);
     expect(result.tooltipBackground).toBe("rgb(36, 35, 33)");
     expect(result.tooltipText).toBe("rgb(250, 249, 245)");
-    expect(result.nextConversation).toMatchObject({ count: 1, activeVisible: true, activeLabel: "Jump to message 1", tabStops: 1, opacity: 0 });
+    expect(result.nextConversation).toMatchObject({ count: 1, activeVisible: true, activeLabel: "Jump to message 1", tabStops: 1, railScrollbarHidden: true });
     expect(result.emptyConversation).toBe(true);
   } finally {
     if (socket?.readyState === WebSocket.OPEN) {

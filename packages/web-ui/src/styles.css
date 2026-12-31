@@ -1697,9 +1697,9 @@ body,
 }
 
 .chat-stage {
-  --msg-jump-rail-right: 14px;
+  --msg-jump-rail-left: 6px;
   --msg-jump-rail-width: calc(44px + 2 * var(--space-xs));
-  --msg-jump-tooltip-right: calc(var(--msg-jump-rail-right) + var(--msg-jump-rail-width) + 10px);
+  --msg-jump-tooltip-left: calc(var(--msg-jump-rail-left) + var(--msg-jump-rail-width) + 10px);
   flex: 1;
   min-height: 0;
   position: relative;
@@ -1730,27 +1730,19 @@ body,
   }
 }
 
-/* ── Right-Edge Message Jump Rail & Preview Popover ── */
+/* ── Left-Edge Message Jump Rail & Preview Popover ──
+   Ticks stay visible so the rail always mirrors the live conversation; the
+   rail's own scrollbar is hidden (the tick column scrolls silently instead).
+   The wrap never captures events except on the tick buttons themselves. */
 .msg-jump-rail-wrap {
   position: absolute;
   inset-block: 17%;
   inset-inline: 0;
   z-index: 22;
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
   align-items: center;
   pointer-events: none;
-  opacity: 0;
-  transition: opacity var(--motion-state-change-duration) var(--motion-state-change-easing) 180ms;
-}
-
-.msg-jump-rail-wrap:not([data-window-inactive]):is([data-pointer-active], :has(.msg-jump-tick:focus-visible)) {
-  opacity: 1;
-  transition-delay: 0ms;
-}
-
-.msg-jump-rail-wrap:not([data-window-inactive]):is([data-pointer-active], :has(.msg-jump-tick:focus-visible)) .msg-jump-rail {
-  pointer-events: auto;
 }
 
 .msg-jump-rail {
@@ -1758,13 +1750,19 @@ body,
   display: flex;
   flex-direction: column;
   width: var(--msg-jump-rail-width);
-  margin-right: var(--msg-jump-rail-right);
+  margin-left: var(--msg-jump-rail-left);
   padding-inline: var(--space-xs);
   max-height: 100%;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-border-strong) transparent;
+  scrollbar-width: none;
+  /* The wrap and the rail strip stay transparent to events; only the tick
+     buttons take input, so text selection and clicks pass through. */
+  pointer-events: none;
+}
+
+.msg-jump-rail::-webkit-scrollbar {
+  display: none;
 }
 
 .msg-jump-tick {
@@ -1776,8 +1774,11 @@ body,
   margin: 0;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   cursor: pointer;
+  /* Only the tick buttons are interactive; the rail strip and the wrap stay
+     transparent to events so text selection and clicks pass through. */
+  pointer-events: auto;
 }
 
 .msg-jump-tick:focus-visible {
@@ -1796,6 +1797,7 @@ body,
   will-change: width;
 }
 
+/* The rail hugs the stage's left edge, so ticks grow toward the content. */
 .msg-jump-tick:hover .msg-jump-tick-bar,
 .msg-jump-tick:focus-visible .msg-jump-tick-bar {
   width: 17px;
@@ -1811,10 +1813,10 @@ body,
 .msg-jump-tooltip {
   position: absolute;
   top: 0;
-  right: var(--msg-jump-tooltip-right);
+  left: var(--msg-jump-tooltip-left);
   width: max-content;
-  min-width: min(180px, calc(100% - var(--msg-jump-tooltip-right) - 8px));
-  max-width: min(360px, calc(100% - var(--msg-jump-tooltip-right) - 8px));
+  min-width: min(180px, calc(100% - var(--msg-jump-tooltip-left) - 8px));
+  max-width: min(360px, calc(100% - var(--msg-jump-tooltip-left) - 8px));
   background: var(--color-surface-elevated);
   border: 1px solid var(--color-border-strong);
   border-radius: 11px;
@@ -2059,8 +2061,8 @@ body,
 
 /* Use the column's outer margin first so wide chats need no extra padding. */
 .chat-stage:has(.msg-jump-rail-wrap) .chat-stream {
-  padding-right: max(24px, calc(
-    var(--msg-jump-rail-right) + var(--msg-jump-rail-width) -
+  padding-left: max(20px, calc(
+    var(--msg-jump-rail-left) + var(--msg-jump-rail-width) -
     (100% - min(100%, var(--chat-reading-width-px, 760px))) / 2
   ));
 }

@@ -8972,7 +8972,6 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 {userMessages.length > 0 && (
                   <MessageJumpRail
                     key={activeChannel.id}
-                    stageRef={chatStageRef}
                     userMessages={userMessages}
                     activeMessageId={activeJumpMsgId}
                     onJump={jumpToMessageById}

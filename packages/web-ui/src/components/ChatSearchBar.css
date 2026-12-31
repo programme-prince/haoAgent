@@ -2,12 +2,12 @@
 .chat-search-bar {
   position: absolute;
   top: var(--space-sm);
-  right: calc(var(--msg-jump-rail-right) + var(--msg-jump-rail-width) + var(--space-sm));
+  right: var(--space-sm);
   z-index: 24;
   display: flex;
   align-items: center;
   gap: var(--space-xs);
-  width: min(340px, calc(100% - var(--msg-jump-rail-right) - var(--msg-jump-rail-width) - 2 * var(--space-sm)));
+  width: min(340px, calc(100% - 2 * var(--space-sm)));
   flex-wrap: wrap;
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-md);
