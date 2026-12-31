@@ -163,22 +163,38 @@ export function loadExcludedSessionIds(db: DatabaseSync): Set<string> {
 export function persistExternalSourceRecords(
   db: DatabaseSync,
   source: string,
-  records: readonly ExternalUsageRecord[]
+  records: readonly ExternalUsageRecord[],
+  excludedSessionIds?: ReadonlySet<string>
 ): void {
-  const deleteStmt = db.prepare("DELETE FROM usage_external WHERE source = ?");
-  const insertStmt = db.prepare(`
-    INSERT OR REPLACE INTO usage_external
+  const excluded = excludedSessionIds
+    ? [...excludedSessionIds].filter((sid) => sid.length > 0)
+    : [];
+  if (records.length === 0 && excluded.length === 0) return;
+
+  const upsertStmt = db.prepare(`
+    INSERT INTO usage_external
       (source, session_id, cwd, project_key, model, input, output, cached, cache_write, reported_cost_usd, at, day, event_key, meta)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(source, session_id, event_key) DO UPDATE SET
+      cwd = excluded.cwd,
+      project_key = excluded.project_key,
+      model = excluded.model,
+      input = excluded.input,
+      output = excluded.output,
+      cached = excluded.cached,
+      cache_write = excluded.cache_write,
+      reported_cost_usd = excluded.reported_cost_usd,
+      at = excluded.at,
+      day = excluded.day,
+      meta = excluded.meta
   `);
   db.exec("BEGIN IMMEDIATE");
   try {
-    deleteStmt.run(source);
     for (let i = 0; i < records.length; i += BATCH_INSERT_SIZE) {
       const end = Math.min(records.length, i + BATCH_INSERT_SIZE);
       for (let j = i; j < end; j += 1) {
         const r = records[j];
-        insertStmt.run(
+        upsertStmt.run(
           r.source,
           r.sessionId,
           r.cwd,
@@ -195,6 +211,13 @@ export function persistExternalSourceRecords(
           r.meta ?? null
         );
       }
+    }
+    for (let i = 0; i < excluded.length; i += BATCH_INSERT_SIZE) {
+      const chunk = excluded.slice(i, i + BATCH_INSERT_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      db.prepare(
+        `DELETE FROM usage_external WHERE source = ? AND session_id IN (${placeholders})`
+      ).run(source, ...chunk);
     }
     db.exec("COMMIT");
   } catch (err) {
@@ -604,6 +627,9 @@ export class ExternalUsageService {
     );
 
     if (!this.closed) {
+      // Re-read excluded sessions after async scans finish so sessions linked mid-scan
+      // are cleaned up immediately instead of surviving until the next scan.
+      const latestExcludedBySource = loadExcludedSessionIdsBySource(this.db);
       for (const { name, result, error } of results) {
         if (error || !result) {
           const errText = error ?? "unknown scan error";
@@ -620,7 +646,12 @@ export class ExternalUsageService {
           continue;
         }
         try {
-          persistExternalSourceRecords(this.db, result.source, result.records);
+          persistExternalSourceRecords(
+            this.db,
+            result.source,
+            result.records,
+            latestExcludedBySource.get(result.source)
+          );
         } catch (dbErr) {
           const msg = dbErr instanceof Error ? dbErr.message : String(dbErr);
           topError ??= `${name}: ${msg}`;

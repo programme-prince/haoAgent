@@ -15,6 +15,15 @@ import {
 } from "./external-usage-service.js";
 import { ModelPricingService } from "./model-pricing.js";
 import { getTokenMilestones } from "./usage-milestones.js";
+import { scanClaudeUsage } from "./external-usage-scanner.js";
+
+vi.mock("./external-usage-scanner.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./external-usage-scanner.js")>();
+  return {
+    ...actual,
+    scanClaudeUsage: vi.fn(actual.scanClaudeUsage),
+  };
+});
 
 const tmpDirs: string[] = [];
 
@@ -301,6 +310,530 @@ describe("ExternalUsageService & project attribution", () => {
       // (250k * 6 + 1k * 22.5) / 1M = 1.5225 (NOT base tier 0.765)
       expect(rows[0].costUsd).toBeCloseTo(1.5225, 6);
       expect(details.details[0].costUsd).toBeCloseTo(1.5225, 6);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("ExternalUsageService retention & upsert semantics", () => {
+  function makeClaudeEnv(tmp: string) {
+    const claudeHome = path.join(tmp, "claude");
+    const codexHome = path.join(tmp, "codex");
+    const xdgData = path.join(tmp, "xdg");
+    const dshHome = path.join(tmp, "dsh");
+    const agyAppDir = path.join(tmp, "agy-app");
+    const agyCliDir = path.join(tmp, "agy-cli");
+    const dataDir = path.join(tmp, "data");
+    const claudeProj = path.join(claudeHome, "projects", "p");
+    fs.mkdirSync(claudeProj, { recursive: true });
+    const createService = (db: DatabaseSync) =>
+      new ExternalUsageService({
+        db,
+        dataDir,
+        home: tmp,
+        env: {
+          CLAUDE_CONFIG_DIR: claudeHome,
+          CODEX_HOME: codexHome,
+          XDG_DATA_HOME: xdgData,
+          DSH_HOME: dshHome,
+          ANTIGRAVITY_APP_DATA_DIR: agyAppDir,
+          ANTIGRAVITY_CLI_DATA_DIR: agyCliDir,
+        },
+        dshOptions: { dshHome },
+        antigravityOptions: { appDirs: [agyAppDir], cliDirs: [agyCliDir] },
+      });
+    return { claudeProj, dataDir, createService };
+  }
+
+  function writeClaudeLine(
+    dir: string,
+    fileName: string,
+    opts: { sessionId: string; msgId: string; input: number; output: number; model?: string; cwd?: string }
+  ): string {
+    const filePath = path.join(dir, fileName);
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({
+        type: "assistant",
+        sessionId: opts.sessionId,
+        cwd: opts.cwd ?? "/work/alpha",
+        timestamp: "2026-12-01T10:00:00Z",
+        message: {
+          id: opts.msgId,
+          model: opts.model ?? "claude-sonnet-4-5",
+          usage: { input_tokens: opts.input, output_tokens: opts.output },
+        },
+      }) + "\n"
+    );
+    return filePath;
+  }
+
+  function readSummary(db: DatabaseSync, source = "claude") {
+    return db
+      .prepare(
+        "SELECT COUNT(*) AS count, COALESCE(SUM(input), 0) AS input, COALESCE(SUM(output), 0) AS output FROM usage_external WHERE source = ?"
+      )
+      .get(source) as { count: number; input: number; output: number };
+  }
+
+  it("retains persisted rows and id after source jsonl files are deleted", async () => {
+    const tmp = makeTmpDir("hao-ext-retain-");
+    const { claudeProj, createService } = makeClaudeEnv(tmp);
+    const file = writeClaudeLine(claudeProj, "s1.jsonl", {
+      sessionId: "s1",
+      msgId: "m1",
+      input: 1200,
+      output: 300,
+    });
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const first = createService(db);
+      const st1 = await first.scanNow();
+      expect(st1.sources.claude.records).toBe(1);
+      const before = db
+        .prepare("SELECT id, input, output FROM usage_external WHERE source = 'claude'")
+        .all() as Array<{ id: number; input: number; output: number }>;
+      expect(before).toHaveLength(1);
+      expect(readSummary(db, "claude")).toEqual({ count: 1, input: 1200, output: 300 });
+
+      fs.rmSync(file);
+
+      const second = createService(db);
+      const st2 = await second.scanNow();
+      expect(st2.sources.claude.records).toBe(0);
+      const after = db
+        .prepare("SELECT id, input, output FROM usage_external WHERE source = 'claude'")
+        .all() as Array<{ id: number; input: number; output: number }>;
+      expect(after).toEqual(before);
+      expect(readSummary(db, "claude")).toEqual({ count: 1, input: 1200, output: 300 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("updates matching (source, session_id, event_key) in place without duplicating or drifting id", async () => {
+    const tmp = makeTmpDir("hao-ext-upsert-");
+    const { claudeProj, createService } = makeClaudeEnv(tmp);
+    writeClaudeLine(claudeProj, "s1.jsonl", {
+      sessionId: "s1",
+      msgId: "m1",
+      input: 100,
+      output: 20,
+    });
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const svc = createService(db);
+      await svc.scanNow();
+      const first = db
+        .prepare("SELECT id, input, output, model, cwd, project_key FROM usage_external WHERE source = 'claude'")
+        .all() as Array<{ id: number; input: number; output: number; model: string; cwd: string; project_key: string }>;
+      expect(first).toHaveLength(1);
+
+      // Modify same session/message with larger token counts so file size changes and triggers re-parse
+      writeClaudeLine(claudeProj, "s1.jsonl", {
+        sessionId: "s1",
+        msgId: "m1",
+        input: 2500,
+        output: 400,
+        model: "claude-opus-4-5",
+        cwd: "/work/beta",
+      });
+      await svc.scanNow();
+
+      const second = db
+        .prepare("SELECT id, input, output, model, cwd, project_key FROM usage_external WHERE source = 'claude'")
+        .all() as Array<{ id: number; input: number; output: number; model: string; cwd: string; project_key: string }>;
+      expect(second).toHaveLength(1);
+      expect(second[0]).toEqual({
+        id: first[0].id,
+        input: 2500,
+        output: 400,
+        model: "claude-opus-4-5",
+        cwd: "/work/beta",
+        project_key: "/work/beta",
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("removes excluded session rows scoped by source across runtime_sessions and external_agent_session_links", async () => {
+    const tmp = makeTmpDir("hao-ext-excl-");
+    const { claudeProj, createService } = makeClaudeEnv(tmp);
+    writeClaudeLine(claudeProj, "owned-rt.jsonl", {
+      sessionId: "owned-rt",
+      msgId: "m1",
+      input: 100,
+      output: 10,
+    });
+    writeClaudeLine(claudeProj, "owned-link.jsonl", {
+      sessionId: "owned-link",
+      msgId: "m2",
+      input: 200,
+      output: 20,
+    });
+    writeClaudeLine(claudeProj, "keep-claude.jsonl", {
+      sessionId: "keep-claude",
+      msgId: "m3",
+      input: 300,
+      output: 30,
+    });
+
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const svc = createService(db);
+      // Seed codex row sharing the same session_id as owned-rt
+      persistExternalSourceRecords(db, "codex", [
+        {
+          source: "codex",
+          sessionId: "owned-rt",
+          cwd: "/work/alpha",
+          projectKey: "/work/alpha",
+          model: "gpt-5",
+          input: 777,
+          output: 77,
+          cached: 0,
+          cacheWrite: 0,
+          reportedCostUsd: null,
+          at: "2026-12-01T10:00:00Z",
+          day: null,
+          eventKey: "cx-1",
+        },
+      ]);
+
+      // First scan ingests all three claude sessions
+      await svc.scanNow();
+      expect(readSummary(db, "claude").count).toBe(3);
+      expect(readSummary(db, "codex").count).toBe(1);
+
+      // Later haoAgent takes over owned-rt (via runtime_sessions) and owned-link (via external_agent_session_links)
+      db.prepare("INSERT INTO bots (id, name, role, persona_path, memory_path, runtime_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "b1", "Bot", "", "", "", "claude-sdk", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
+      );
+      db.prepare("INSERT INTO channels (id, name, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
+        "ch1", "Chan", "dm", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"
+      );
+      db.prepare(
+        "INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+      ).run("rs1", "b1", "ch1", "claude-sdk", "owned-rt", "/work/alpha", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+      db.prepare(
+        "INSERT INTO external_agent_session_links (external_session_id, channel_id, provider_session_id, runtime_type, storage_home, canonical_cwd, linked_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      ).run("ext-1", "ch1", "owned-link", "claude-sdk", "/claude", "/work/alpha", "2026-12-01T00:00:00Z");
+
+      await svc.scanNow();
+
+      const claudeSessions = db
+        .prepare("SELECT session_id FROM usage_external WHERE source = 'claude' ORDER BY session_id")
+        .all() as Array<{ session_id: string }>;
+      expect(claudeSessions.map((r) => r.session_id)).toEqual(["keep-claude"]);
+      expect(readSummary(db, "codex")).toEqual({ count: 1, input: 777, output: 77 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("batches excluded session deletion past 500 IDs and strips excluded sessions passed in records", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const bulkIds = Array.from({ length: 520 }, (_, i) => `bulk-${i}`);
+      const makeRec = (source: "claude" | "codex", sessionId: string, eventKey: string, input: number) => ({
+        source,
+        sessionId,
+        cwd: "/work",
+        projectKey: "/work",
+        model: "claude-sonnet-4-5",
+        input,
+        output: 1,
+        cached: 0,
+        cacheWrite: 0,
+        reportedCostUsd: null,
+        at: "2026-12-01T10:00:00Z",
+        day: null,
+        eventKey,
+      });
+      persistExternalSourceRecords(db, "claude", [
+        makeRec("claude", "bulk-0", "e0", 10),
+        makeRec("claude", "bulk-519", "e519", 20),
+        makeRec("claude", "survivor", "es", 30),
+      ]);
+      persistExternalSourceRecords(db, "codex", [makeRec("codex", "bulk-519", "cx", 99)]);
+
+      persistExternalSourceRecords(
+        db,
+        "claude",
+        [makeRec("claude", "bulk-5", "e5", 50)],
+        new Set(bulkIds)
+      );
+
+      const claudeSessions = db
+        .prepare("SELECT session_id FROM usage_external WHERE source = 'claude' ORDER BY session_id")
+        .all() as Array<{ session_id: string }>;
+      expect(claudeSessions.map((r) => r.session_id)).toEqual(["survivor"]);
+      expect(readSummary(db, "codex")).toEqual({ count: 1, input: 99, output: 1 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("preserves existing rows when a source scanner throws or partially fails", async ({ onTestFinished }) => {
+    const tmp = makeTmpDir("hao-ext-fail-");
+    const { claudeProj, createService } = makeClaudeEnv(tmp);
+    writeClaudeLine(claudeProj, "s1.jsonl", {
+      sessionId: "s1",
+      msgId: "m1",
+      input: 500,
+      output: 50,
+    });
+    const db = openDaemonDatabase(":memory:");
+    const mockedScan = vi.mocked(scanClaudeUsage);
+    const originalScanClaude = mockedScan.getMockImplementation();
+    onTestFinished(() => {
+      mockedScan.mockReset();
+      if (originalScanClaude) {
+        mockedScan.mockImplementation(originalScanClaude);
+      }
+    });
+    try {
+      const svc = createService(db);
+      await svc.scanNow();
+      expect(readSummary(db, "claude")).toEqual({ count: 1, input: 500, output: 50 });
+
+      mockedScan.mockRejectedValueOnce(new Error("claude scan boom"));
+      const stErr = await svc.scanNow();
+      expect(stErr.sources.claude.failed).toBe(-1);
+      expect(stErr.sources.claude.error).toContain("claude scan boom");
+      expect(readSummary(db, "claude")).toEqual({ count: 1, input: 500, output: 50 });
+
+      // Partial failure: failed file's existing row stays while succeeded record is upserted
+      mockedScan.mockResolvedValueOnce({
+        source: "claude",
+        records: [
+          {
+            source: "claude",
+            sessionId: "s2",
+            cwd: "/work/alpha",
+            projectKey: "/work/alpha",
+            model: "claude-sonnet-4-5",
+            input: 200,
+            output: 25,
+            cached: 0,
+            cacheWrite: 0,
+            reportedCostUsd: null,
+            at: "2026-12-01T11:00:00Z",
+            day: null,
+            eventKey: "m2",
+          },
+        ],
+        files: 2,
+        sessions: 1,
+        reused: 0,
+        failed: 1,
+        error: "s1.jsonl: corrupt line",
+      });
+      const stPartial = await svc.scanNow();
+      expect(stPartial.sources.claude.failed).toBe(1);
+      expect(readSummary(db, "claude")).toEqual({ count: 2, input: 700, output: 75 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("does not clear existing rows on an empty scan", async () => {
+    const tmp = makeTmpDir("hao-ext-empty-");
+    const { createService } = makeClaudeEnv(tmp);
+    const db = openDaemonDatabase(":memory:");
+    try {
+      persistExternalSourceRecords(db, "claude", [
+        {
+          source: "claude",
+          sessionId: "existing",
+          cwd: "/work/alpha",
+          projectKey: "/work/alpha",
+          model: "claude-sonnet-4-5",
+          input: 900,
+          output: 100,
+          cached: 0,
+          cacheWrite: 0,
+          reportedCostUsd: null,
+          at: "2026-12-01T10:00:00Z",
+          day: null,
+          eventKey: "e-existing",
+        },
+      ]);
+
+      const svc = createService(db);
+      const st = await svc.scanNow();
+      expect(st.error).toBeNull();
+      expect(st.sources.claude.records).toBe(0);
+      expect(st.sources.claude.failed).toBe(0);
+      expect(st.sources.claude.error).toBeUndefined();
+      expect(readSummary(db, "claude")).toEqual({ count: 1, input: 900, output: 100 });
+
+      // Explicit empty excluded set must not emit invalid IN () SQL or clear rows
+      persistExternalSourceRecords(db, "claude", [], new Set());
+      expect(readSummary(db, "claude")).toEqual({ count: 1, input: 900, output: 100 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("updates all mutable columns on conflict and rolls back the entire transaction on batch failure", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const base = {
+        source: "claude" as const,
+        sessionId: "s-cols",
+        cwd: "/work/a",
+        projectKey: "/work/a",
+        model: "claude-sonnet-4-5",
+        input: 100,
+        output: 10,
+        cached: 20,
+        cacheWrite: 30,
+        reportedCostUsd: 0.12,
+        at: "2026-12-01T10:00:00Z",
+        day: "2026-12-01",
+        eventKey: "ek-1",
+        meta: "v1",
+      };
+      persistExternalSourceRecords(db, "claude", [base]);
+      const idBefore = (
+        db.prepare("SELECT id FROM usage_external WHERE source = 'claude' AND event_key = 'ek-1'").get() as {
+          id: number;
+        }
+      ).id;
+
+      persistExternalSourceRecords(db, "claude", [
+        {
+          ...base,
+          cwd: "/work/b",
+          projectKey: "/work/b",
+          model: "claude-opus-4-5",
+          input: 500,
+          output: 50,
+          cached: 80,
+          cacheWrite: 90,
+          reportedCostUsd: 0.99,
+          at: "2026-12-02T11:00:00Z",
+          day: "2026-12-02",
+          meta: undefined,
+        },
+      ]);
+
+      const updated = db
+        .prepare(
+          `SELECT id, cwd, project_key, model, input, output, cached, cache_write,
+                  reported_cost_usd, at, day, meta
+           FROM usage_external WHERE source = 'claude' AND event_key = 'ek-1'`
+        )
+        .get() as Record<string, unknown>;
+      expect(updated).toEqual({
+        id: idBefore,
+        cwd: "/work/b",
+        project_key: "/work/b",
+        model: "claude-opus-4-5",
+        input: 500,
+        output: 50,
+        cached: 80,
+        cache_write: 90,
+        reported_cost_usd: 0.99,
+        at: "2026-12-02T11:00:00Z",
+        day: "2026-12-02",
+        meta: null,
+      });
+
+      // Second batch fails NOT NULL constraint on model -> first batch must roll back too
+      const badBatch = Array.from({ length: 501 }, (_, i) => ({
+        ...base,
+        sessionId: `tx-${i}`,
+        eventKey: `tx-ek-${i}`,
+        model: i === 500 ? (null as unknown as string) : "claude-sonnet-4-5",
+      }));
+      expect(() => persistExternalSourceRecords(db, "claude", badBatch)).toThrow();
+      const txCount = (
+        db.prepare("SELECT COUNT(*) AS n FROM usage_external WHERE session_id LIKE 'tx-%'").get() as { n: number }
+      ).n;
+      expect(txCount).toBe(0);
+      expect(readSummary(db, "claude")).toEqual({ count: 1, input: 500, output: 50 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("cleans up a session linked into runtime_sessions while an async scan is in flight", async ({
+    onTestFinished,
+  }) => {
+    const tmp = makeTmpDir("hao-ext-midscan-");
+    const { createService } = makeClaudeEnv(tmp);
+    const db = openDaemonDatabase(":memory:");
+    const mockedScan = vi.mocked(scanClaudeUsage);
+    const originalScanClaude = mockedScan.getMockImplementation();
+    onTestFinished(() => {
+      mockedScan.mockReset();
+      if (originalScanClaude) {
+        mockedScan.mockImplementation(originalScanClaude);
+      }
+    });
+    try {
+      persistExternalSourceRecords(db, "claude", [
+        {
+          source: "claude",
+          sessionId: "mid-takeover",
+          cwd: "/work/alpha",
+          projectKey: "/work/alpha",
+          model: "claude-sonnet-4-5",
+          input: 400,
+          output: 40,
+          cached: 0,
+          cacheWrite: 0,
+          reportedCostUsd: null,
+          at: "2026-12-01T10:00:00Z",
+          day: null,
+          eventKey: "m-old",
+        },
+      ]);
+
+      mockedScan.mockImplementationOnce(async () => {
+        db.prepare(
+          "INSERT INTO bots (id, name, role, persona_path, memory_path, runtime_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run("b1", "Bot", "", "", "", "claude-sdk", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+        db.prepare(
+          "INSERT INTO channels (id, name, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
+        ).run("ch1", "Chan", "dm", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+        db.prepare(
+          "INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run("rs1", "b1", "ch1", "claude-sdk", "mid-takeover", "/work/alpha", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+        return {
+          source: "claude",
+          records: [
+            {
+              source: "claude",
+              sessionId: "mid-takeover",
+              cwd: "/work/alpha",
+              projectKey: "/work/alpha",
+              model: "claude-sonnet-4-5",
+              input: 600,
+              output: 60,
+              cached: 0,
+              cacheWrite: 0,
+              reportedCostUsd: null,
+              at: "2026-12-01T10:05:00Z",
+              day: null,
+              eventKey: "m-new",
+            },
+          ],
+          files: 1,
+          sessions: 1,
+          reused: 0,
+          failed: 0,
+        };
+      });
+
+      const svc = createService(db);
+      const st = await svc.scanNow();
+      expect(st.error).toBeNull();
+      expect(readSummary(db, "claude")).toEqual({ count: 0, input: 0, output: 0 });
     } finally {
       db.close();
     }
