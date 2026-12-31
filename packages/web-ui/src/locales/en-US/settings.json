@@ -774,7 +774,7 @@
     },
     "autoFixCi": {
       "label": "Auto-fix failing PR CI checks",
-      "desc": "Off by default. When enabled, settled failing checks on watched PRs automatically send logs back to the session for repair before escalating to Needs You.",
+      "desc": "Off by default. When enabled, settled failing checks on watched PRs automatically send failure logs or check summaries back to the session for repair before escalating to Needs You. Gitee supports check-runs with per-repository fallback when no check gate is configured.",
       "maxRetriesLabel": "Max auto-fix retries per PR",
       "maxRetriesDesc": "Caps automatic repair attempts to avoid runaway loops and token spend.",
       "needsGitHub": "Connect GitHub first — auto-fix is inactive",

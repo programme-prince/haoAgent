@@ -1,4 +1,5 @@
 import type {
+  CodeHostCapabilities,
   CodeHostCheckItem,
   CodeHostChecksSummary,
   CodeHostFailure,
@@ -65,6 +66,7 @@ export interface GitHubDetails extends GitHubResource {
   checks?: string;
   checksList?: GitHubCheckItem[];
   checksSummary?: GitHubChecksSummary;
+  ciSupported?: boolean;
   commentsList?: GitHubReviewComment[];
   linkedIssues?: GitHubLinkedIssue[];
   head?: string;
@@ -113,6 +115,7 @@ export interface GitHubPullView {
   url?: string;
   watching?: boolean;
   autoDiscovered?: boolean;
+  capabilities?: CodeHostCapabilities;
   details?: GitHubDetails;
   failure?: { code: GitHubFailure; message: string };
 }

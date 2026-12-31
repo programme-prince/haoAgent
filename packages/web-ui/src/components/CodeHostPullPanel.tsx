@@ -84,8 +84,10 @@ export function CodeHostPullPanel({
   const [mergeMenuOpen, setMergeMenuOpen] = useState(false);
   const [merging, setMerging] = useState(false);
 
+  const effectiveProvider: CodeHostProviderId = view.provider ?? provider;
   const capabilities: CodeHostCapabilities = {
-    ...CODE_HOST_CAPABILITIES_BY_PROVIDER[provider],
+    ...CODE_HOST_CAPABILITIES_BY_PROVIDER[effectiveProvider],
+    ...view.capabilities,
     ...capabilitiesProp,
   };
   const pr = view.details;
@@ -180,7 +182,7 @@ export function CodeHostPullPanel({
             : t("pull.workbench.mergeAction");
   const canMerge = Boolean(pr && prState === "OPEN" && !pr.isDraft && pr.mergeable !== "CONFLICTING");
 
-  const externalHostLabel = provider === "gitee" ? "Gitee" : "GitHub";
+  const externalHostLabel = effectiveProvider === "gitee" ? "Gitee" : "GitHub";
 
   if (emptyState && !view.url) {
     return (
@@ -202,7 +204,7 @@ export function CodeHostPullPanel({
   return (
     <section
       className="gh-card gh-workbench"
-      data-provider={provider}
+      data-provider={effectiveProvider}
       data-check-logs={capabilities.checkLogs ? "true" : "false"}
       aria-label={t("pull.sectionAria")}
     >
@@ -374,13 +376,16 @@ export function CodeHostPullPanel({
                     <span data-alert={pr.mergeable === "CONFLICTING"}>{label(pr.mergeable)}</span>
                   </div>
 
-                  {capabilities.checkLogs && pr.checksList && pr.checksList.length > 0 && (
+                  {((pr.checksList && pr.checksList.length > 0) || pr.ciSupported === false) && (
                     <GitHubChecksSection
                       channelId={channelId}
                       repo={pr.repo}
                       prUrl={pr.url}
-                      checks={pr.checksList}
+                      checks={pr.checksList ?? []}
                       summary={pr.checksSummary}
+                      provider={effectiveProvider}
+                      capabilities={capabilities}
+                      ciSupported={pr.ciSupported}
                       onFixWithAi={onAnalyze}
                     />
                   )}
@@ -393,7 +398,7 @@ export function CodeHostPullPanel({
                       prUrl={pr.url}
                       comments={pr.commentsList}
                       capabilities={capabilities}
-                      provider={provider}
+                      provider={effectiveProvider}
                       onFile={onFile}
                       onFixWithAi={onAnalyze}
                       onCommentPosted={() => void update({ action: "refresh" })}

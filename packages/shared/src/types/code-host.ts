@@ -57,6 +57,16 @@ export interface CodeHostResourceRef extends CodeHostRepoRef {
   url: string;
 }
 
+export interface CodeHostCheckAnnotation {
+  path?: string;
+  startLine?: number;
+  endLine?: number;
+  level?: string;
+  title?: string;
+  message: string;
+  rawDetails?: string;
+}
+
 export interface CodeHostCheckItem {
   id: string;
   name: string;
@@ -68,6 +78,8 @@ export interface CodeHostCheckItem {
   jobId?: string;
   title?: string;
   summary?: string;
+  text?: string;
+  annotations?: CodeHostCheckAnnotation[];
   startedAt?: string;
   completedAt?: string;
 }
@@ -123,6 +135,8 @@ export interface CodeHostPullDetails extends CodeHostResourceRef {
   checks?: string;
   checksList?: CodeHostCheckItem[];
   checksSummary?: CodeHostChecksSummary;
+  /** False when the repository has no CI check gate configured (e.g. Gitee empty check_runs). */
+  ciSupported?: boolean;
   commentsList?: CodeHostReviewComment[];
   linkedIssues?: CodeHostLinkedIssue[];
   head?: string;

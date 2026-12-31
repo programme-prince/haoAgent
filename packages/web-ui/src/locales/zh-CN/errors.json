@@ -23,6 +23,8 @@
     "ciFailureTitle": "PR #{{number}} CI 失败（已自动修复 {{attempts}}/{{maxRetries}} 次）",
     "ciFixPromptHeader": "[PR CI 自动修复 {{attempt}}/{{maxRetries}}]",
     "ciFixPromptBody": "以下 CI Check 已全部结束且失败，请排查原因、修复代码并运行相关验证后提交更新：",
+    "ciFixAnnotationsLabel": "失败注释",
+    "checkLogUnsupported": "当前代码托管平台不支持读取检查日志，请前往平台网页查看",
     "credentialKeyNotReady": "加密密钥尚未就绪，请在桌面端打开后重试",
     "tokenInvalid": "令牌无效或已过期，请检查后重试",
     "tokenRequired": "请输入私人令牌",

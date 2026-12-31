@@ -2,6 +2,7 @@ import {
   formatMessage,
   normalizeCodeHostState,
   type CodeHostCapabilities,
+  type CodeHostCheckAnnotation,
   type CodeHostCheckItem,
   type CodeHostChecksSummary,
   type CodeHostFailure,
@@ -25,6 +26,7 @@ import {
 
 export type {
   CodeHostCapabilities,
+  CodeHostCheckAnnotation,
   CodeHostCheckItem,
   CodeHostChecksSummary,
   CodeHostFailure,
@@ -105,6 +107,42 @@ export function toCodeHostError(
   return new CodeHostError("unknown", message, provider);
 }
 
+export interface CodeHostChecksResult {
+  checksList: CodeHostCheckItem[];
+  checksSummary: CodeHostChecksSummary;
+  totalCount?: number;
+  /** False when the repository does not expose check-runs (e.g. Gitee empty check_runs). */
+  ciSupported: boolean;
+}
+
+/**
+ * Formats a single file-level check annotation into a concise single-line summary
+ * shared by provider-agnostic watchers and host-specific mappers.
+ */
+export function formatCheckAnnotation(annotation: CodeHostCheckAnnotation): string {
+  const locParts: string[] = [];
+  if (annotation.path) {
+    const lineRange =
+      annotation.startLine !== undefined
+        ? annotation.endLine !== undefined && annotation.endLine !== annotation.startLine
+          ? `${annotation.startLine}-${annotation.endLine}`
+          : String(annotation.startLine)
+        : "";
+    locParts.push(lineRange ? `${annotation.path}:${lineRange}` : annotation.path);
+  }
+  const prefix = [
+    ...locParts,
+    annotation.level ? `[${annotation.level}]` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const detail =
+    annotation.title && annotation.message && annotation.title !== annotation.message
+      ? `${annotation.title}: ${annotation.message}`
+      : annotation.message || annotation.title || "";
+  return prefix ? `${prefix} ${detail}` : detail;
+}
+
 export interface CodeHostProvider {
   readonly id: CodeHostProviderId;
   readonly defaultHost: string;
@@ -133,6 +171,16 @@ export interface CodeHostProvider {
 
   /** Optional: read CI check logs (omitted for providers without log APIs, e.g. Gitee). */
   readCheckLog?(repo: CodeHostRepoRef, check: CodeHostCheckItem): Promise<{ text: string; truncated: boolean }>;
+
+  /** Optional: read CI check-runs (and annotations for failures) for a commit ref. */
+  readChecks?(
+    repo: CodeHostRepoRef,
+    commitRef: string,
+    options?: { pullRequestId?: number | string; includeAnnotations?: boolean }
+  ): Promise<CodeHostChecksResult>;
+
+  /** Optional: whether background polling is currently permitted (e.g. false when unconfigured or cooling down). */
+  canPoll?(): boolean;
 
   /** List issues in the repository. */
   listIssues(repo: CodeHostRepoRef, q?: CodeHostIssueQuery): Promise<CodeHostIssuesListResponse>;

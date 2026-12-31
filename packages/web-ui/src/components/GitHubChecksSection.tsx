@@ -1,6 +1,12 @@
 import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { GitHubCheckItem, GitHubChecksSummary } from "@haoagent/shared";
+import type {
+  CodeHostCapabilities,
+  CodeHostCheckAnnotation,
+  CodeHostProviderId,
+  GitHubCheckItem,
+  GitHubChecksSummary,
+} from "@haoagent/shared";
 import { api } from "../api.js";
 import {
   IconCheck,
@@ -12,13 +18,53 @@ import {
   IconSparkles,
 } from "../icons.js";
 
+const GITEE_CHECKS_HELP_URL = "https://help.gitee.com/";
+const CHECK_TEXT_MAX_CHARS = 4000;
+const CHECK_SUMMARY_MAX_CHARS = 400;
+
 function checkTone(item: GitHubCheckItem): "failed" | "passed" | "pending" {
   const c = (item.conclusion || "").toUpperCase();
-  if (["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(c)) {
+  const s = (item.status || "").toUpperCase();
+  if (s && s !== "COMPLETED") return "pending";
+  if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(c)) {
     return "failed";
   }
   if (["SUCCESS", "NEUTRAL", "SKIPPED"].includes(c)) return "passed";
   return "pending";
+}
+
+function sanitizeExternalUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return undefined;
+}
+
+function formatAnnotationLine(ann: CodeHostCheckAnnotation): string {
+  const loc = ann.path
+    ? ann.startLine !== undefined
+      ? `${ann.path}:${ann.endLine !== undefined && ann.endLine !== ann.startLine ? `${ann.startLine}-${ann.endLine}` : ann.startLine}`
+      : ann.path
+    : "";
+  const prefix = [loc, ann.level ? `[${ann.level}]` : ""].filter(Boolean).join(" ");
+  const text = ann.title && ann.message && ann.title !== ann.message ? `${ann.title}: ${ann.message}` : ann.message;
+  return prefix ? `${prefix} ${text}` : text;
+}
+
+function buildStaticCheckSnippet(item: GitHubCheckItem): string {
+  const parts: string[] = [];
+  if (item.summary) parts.push(item.summary.slice(0, CHECK_SUMMARY_MAX_CHARS));
+  if (item.text) parts.push(item.text.slice(0, CHECK_TEXT_MAX_CHARS));
+  if (item.annotations && item.annotations.length > 0) {
+    parts.push(item.annotations.map(formatAnnotationLine).join("\n"));
+  }
+  return parts.join("\n\n");
 }
 
 export function GitHubChecksSection(props: {
@@ -27,6 +73,10 @@ export function GitHubChecksSection(props: {
   prUrl: string;
   checks: GitHubCheckItem[];
   summary?: GitHubChecksSummary;
+  provider?: CodeHostProviderId;
+  capabilities?: Partial<CodeHostCapabilities>;
+  ciSupported?: boolean;
+  ciHelpUrl?: string;
   onFixWithAi?: (prompt: string) => void;
 }) {
   const { t } = useTranslation("git");
@@ -34,6 +84,14 @@ export function GitHubChecksSection(props: {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [logs, setLogs] = useState<Record<string, { loading?: boolean; text?: string; error?: string }>>({});
   const [fixingAll, setFixingAll] = useState(false);
+
+  const canReadLogs = props.capabilities?.checkLogs !== false;
+  const hostName = props.provider === "gitee" ? "Gitee" : "GitHub";
+  const viewExternalLabel =
+    props.provider === "gitee"
+      ? t("pull.workbench.openCheckOnGitee")
+      : t("pull.workbench.openCheckExternalHost", { host: hostName });
+  const helpUrl = sanitizeExternalUrl(props.ciHelpUrl) ?? GITEE_CHECKS_HELP_URL;
 
   const summary = props.summary ?? {
     passed: props.checks.filter((c) => checkTone(c) === "passed").length,
@@ -43,6 +101,9 @@ export function GitHubChecksSection(props: {
   const failedChecks = props.checks.filter((c) => checkTone(c) === "failed");
 
   const loadLog = async (item: GitHubCheckItem): Promise<string> => {
+    if (!canReadLogs) {
+      return buildStaticCheckSnippet(item) || item.title || t("pull.workbench.emptyLog");
+    }
     const cached = logs[item.id]?.text;
     if (cached) return cached;
     if (!item.jobId && !item.runId) {
@@ -70,7 +131,7 @@ export function GitHubChecksSection(props: {
       return;
     }
     setExpandedId(item.id);
-    if (!logs[item.id]?.text && !logs[item.id]?.loading) {
+    if (canReadLogs && !logs[item.id]?.text && !logs[item.id]?.loading) {
       void loadLog(item);
     }
   };
@@ -82,8 +143,12 @@ export function GitHubChecksSection(props: {
       const sections = await Promise.all(
         failedChecks.slice(0, 4).map(async (item) => {
           const logText = await loadLog(item);
-          const snippet = logText.length > 3000 ? logText.slice(-3000) : logText;
-          return `### ${item.name} (${item.conclusion || item.status})\n${item.detailsUrl ? `${item.detailsUrl}\n` : ""}\`\`\`\n${snippet}\n\`\`\``;
+          const snippet =
+            canReadLogs && logText.length > 3000
+              ? logText.slice(-3000)
+              : logText.slice(0, CHECK_TEXT_MAX_CHARS + CHECK_SUMMARY_MAX_CHARS);
+          const safeUrl = sanitizeExternalUrl(item.detailsUrl);
+          return `### ${item.name} (${item.conclusion || item.status})\n${safeUrl ? `${safeUrl}\n` : ""}\`\`\`\n${snippet}\n\`\`\``;
         })
       );
       props.onFixWithAi(
@@ -98,10 +163,24 @@ export function GitHubChecksSection(props: {
     }
   };
 
+  if (props.ciSupported === false) {
+    return (
+      <div className="gh-wb-section">
+        <div className="gh-wb-ci-unsupported" data-ci-unsupported="true" role="status">
+          <span>{t("pull.workbench.ciGateNotConfigured")}</span>
+          <a href={helpUrl} target="_blank" rel="noreferrer" className="gh-wb-external-link">
+            <span>{t("pull.workbench.ciGateHelpLink")}</span>
+            <IconExternalLink size={11} />
+          </a>
+        </div>
+      </div>
+    );
+  }
+
   if (props.checks.length === 0) return null;
 
   return (
-    <div className="gh-wb-section">
+    <div className="gh-wb-section" data-check-logs={canReadLogs ? "true" : "false"}>
       {failedChecks.length > 0 && (
         <div className="gh-wb-alert-banner">
           <div className="gh-wb-alert-copy">
@@ -145,6 +224,8 @@ export function GitHubChecksSection(props: {
             const tone = checkTone(item);
             const isOpen = expandedId === item.id;
             const logState = logs[item.id];
+            const safeDetailsUrl = sanitizeExternalUrl(item.detailsUrl);
+            const staticSnippet = !canReadLogs ? buildStaticCheckSnippet(item) : "";
             return (
               <div key={item.id} className={`gh-wb-check-item tone-${tone}`}>
                 <div className="gh-wb-check-row">
@@ -165,16 +246,29 @@ export function GitHubChecksSection(props: {
                   >
                     {item.name}
                   </button>
-                  {item.detailsUrl && (
-                    <a
-                      href={item.detailsUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="gh-wb-icon-link"
-                      title={t("pull.workbench.openCheckExternal")}
-                    >
-                      <IconExternalLink size={12} />
-                    </a>
+                  {safeDetailsUrl && (
+                    canReadLogs ? (
+                      <a
+                        href={safeDetailsUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="gh-wb-icon-link"
+                        title={t("pull.workbench.openCheckExternal")}
+                      >
+                        <IconExternalLink size={12} />
+                      </a>
+                    ) : (
+                      <a
+                        href={safeDetailsUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="gh-wb-external-link"
+                        data-check-external="true"
+                      >
+                        <span>{viewExternalLabel}</span>
+                        <IconExternalLink size={11} />
+                      </a>
+                    )
                   )}
                   <button
                     type="button"
@@ -189,12 +283,30 @@ export function GitHubChecksSection(props: {
                 {isOpen && (
                   <div className="gh-wb-check-detail">
                     {item.title && <div className="gh-wb-check-subtitle">{item.title}</div>}
-                    {logState?.loading ? (
-                      <div className="gh-wb-muted">{t("pull.workbench.loadingLog")}</div>
-                    ) : logState?.error ? (
-                      <div className="gh-wb-error">{logState.error}</div>
+                    {canReadLogs ? (
+                      logState?.loading ? (
+                        <div className="gh-wb-muted">{t("pull.workbench.loadingLog")}</div>
+                      ) : logState?.error ? (
+                        <div className="gh-wb-error">{logState.error}</div>
+                      ) : (
+                        <pre className="gh-wb-log-pre">{logState?.text || item.summary || t("pull.workbench.emptyLog")}</pre>
+                      )
                     ) : (
-                      <pre className="gh-wb-log-pre">{logState?.text || item.summary || t("pull.workbench.emptyLog")}</pre>
+                      <>
+                        {staticSnippet && <pre className="gh-wb-log-pre">{staticSnippet}</pre>}
+                        {safeDetailsUrl && (
+                          <a
+                            href={safeDetailsUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="gh-wb-external-link"
+                            data-check-external-detail="true"
+                          >
+                            <span>{viewExternalLabel}</span>
+                            <IconExternalLink size={11} />
+                          </a>
+                        )}
+                      </>
                     )}
                   </div>
                 )}

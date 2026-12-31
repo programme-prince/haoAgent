@@ -41,6 +41,7 @@ export interface GiteePullReviewer {
 }
 
 export interface GiteePullRaw {
+  id?: number;
   number?: number;
   title?: string;
   state?: string;
@@ -147,6 +148,9 @@ export function mapGiteePullDetails(
     linkedIssues?: GiteeLinkedIssueRaw[];
     commentsList?: CodeHostReviewComment[];
     totalComments?: number;
+    checksList?: CodeHostCheckItem[];
+    checksSummary?: CodeHostChecksSummary;
+    ciSupported?: boolean;
   } = {}
 ): CodeHostPullDetails {
   const repo = ref.repo;
@@ -193,10 +197,11 @@ export function mapGiteePullDetails(
     ...(raw.head?.ref ? { headRefName: String(raw.head.ref) } : {}),
     ...(raw.base?.ref ? { baseRefName: String(raw.base.ref) } : {}),
     ...(raw.head?.sha ? { head: String(raw.head.sha) } : {}),
+    ...(options.checksList !== undefined ? { checksList: options.checksList } : {}),
+    ...(options.checksSummary !== undefined ? { checksSummary: options.checksSummary } : {}),
+    ...(options.ciSupported !== undefined ? { ciSupported: options.ciSupported } : {}),
     ...(options.commentsList !== undefined ? { commentsList: options.commentsList } : {}),
     ...(linkedIssues.length > 0 ? { linkedIssues } : {}),
-    // No check-runs data is surfaced in G3 (per-repo adoption is near-zero per G0 §1-8);
-    // checksList stays undefined so the panel renders the degraded "view in Gitee" state.
   };
 }
 
@@ -232,21 +237,6 @@ export function mapGiteePullComments(
   }
   comments.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return comments;
-}
-
-/**
- * Checks are not mapped in G3: Gitee check-runs are read via a separate reader
- * (`readGiteeCheckRuns` in gitee-checks.ts) and surfaced only when present.
- */
-export function summarizeGiteeChecks(items: CodeHostCheckItem[]): CodeHostChecksSummary {
-  const summary: CodeHostChecksSummary = { passed: 0, failed: 0, pending: 0 };
-  for (const item of items) {
-    const conclusion = (item.conclusion || "").toLowerCase();
-    if (["success", "neutral", "skipped"].includes(conclusion)) summary.passed += 1;
-    else if (["failure", "error", "timed_out", "cancelled", "action_required", "startup_failure"].includes(conclusion)) summary.failed += 1;
-    else summary.pending += 1;
-  }
-  return summary;
 }
 
 /**
