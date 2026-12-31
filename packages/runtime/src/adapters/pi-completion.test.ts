@@ -18,6 +18,7 @@ import {
 import {
   findNativeWindowsBash,
   isLegacyWslBashPath,
+  normalizeWinPathEntry,
   resolveWindowsPiShellEnv,
 } from "./pi-shell.js";
 import { PiAdapter } from "./pi.js";
@@ -367,6 +368,49 @@ describe("Pi MCP bridge extension & secret isolation", () => {
     expect(wrapped.args.slice(3)).toEqual(["pi", "--mode", "json", "-p", "hi"]);
   });
 
+  it("sanitizePiMcpServerName preserves legacy semantics for edge-case names", () => {
+    expect(sanitizePiMcpServerName("haoagent-hub")).toBe("haoagent-hub");
+    expect(sanitizePiMcpServerName("my server.v1")).toBe("my_server_v1");
+    expect(sanitizePiMcpServerName("   ")).toBeNull();
+    expect(sanitizePiMcpServerName("")).toBeNull();
+    expect(sanitizePiMcpServerName("  name  ")).toBe("name");
+    // Names already matching ^[A-Za-z0-9_-]+$ pass through unchanged (incl. edge underscores).
+    expect(sanitizePiMcpServerName("_already-fine_")).toBe("_already-fine_");
+    expect(sanitizePiMcpServerName("___")).toBe("___");
+    expect(sanitizePiMcpServerName("  ___  ")).toBe("___");
+    expect(sanitizePiMcpServerName("_a_")).toBe("_a_");
+    expect(sanitizePiMcpServerName("a__b")).toBe("a__b");
+    // Invalid chars collapse to `_`, then leading/trailing `_` runs are stripped.
+    expect(sanitizePiMcpServerName("...")).toBeNull();
+    expect(sanitizePiMcpServerName("服务器")).toBeNull();
+    expect(sanitizePiMcpServerName("服务器a")).toBe("a");
+    expect(sanitizePiMcpServerName("!!a!!")).toBe("a");
+    expect(sanitizePiMcpServerName("!!a!!b??")).toBe("a_b");
+    expect(sanitizePiMcpServerName("__!a__")).toBe("a");
+    expect(sanitizePiMcpServerName("a b__c")).toBe("a_b__c");
+    expect(sanitizePiMcpServerName("a\tb")).toBe("a_b");
+    expect(sanitizePiMcpServerName("9-app_v2.1")).toBe("9-app_v2_1");
+  });
+
+  it("sanitizePiMcpServerName handles 50k repeated underscores and mixed runs in linear time", () => {
+    const underscores = "_".repeat(50_000);
+    // Already-valid names (pure `_` runs) pass through unchanged, matching the legacy fast path.
+    expect(sanitizePiMcpServerName(underscores)).toBe(underscores);
+    expect(sanitizePiMcpServerName(`${underscores}srv${underscores}`)).toBe(
+      `${underscores}srv${underscores}`
+    );
+    expect(sanitizePiMcpServerName(`srv${underscores}`)).toBe(`srv${underscores}`);
+    // Invalid-char runs are the RedoS trigger: must collapse and trim in linear time.
+    expect(sanitizePiMcpServerName(`${"!".repeat(50_000)}a${"!".repeat(50_000)}`)).toBe("a");
+    // `!` collapses to one `_` and merges with the adjacent interior `_` run (50001 total);
+    // interior `_` runs are kept (only edges stripped).
+    expect(sanitizePiMcpServerName(`!${underscores}a${underscores}!b`)).toBe(
+      `a_${underscores}b`
+    );
+    // 50k mixed invalid chars around a valid core must not hang.
+    expect(sanitizePiMcpServerName(`${"中".repeat(25_000)}ok${"中".repeat(25_000)}`)).toBe("ok");
+  });
+
   it("injects temp MCP extension, HAOAGENT_HUB_TOKEN, HAOAGENT_DISPATCH_AUTH, and cleans up after exit", async () => {
     const dir = makeTempDir("hao-pi-run-");
     const captureScript = `
@@ -568,5 +612,25 @@ describe("Pi Windows shell resolution (prevent accidental WSL2 bash fallback)", 
     });
     expect(res.mode).toBe("native");
     expect(res.env).toBe(env);
+  });
+
+  it("normalizeWinPathEntry preserves legacy path-normalization semantics", () => {
+    expect(normalizeWinPathEntry("C:\\Windows\\\\")).toBe("c:\\windows");
+    expect(normalizeWinPathEntry('  "C:\\Program Files\\"  ')).toBe("c:\\program files");
+    expect(normalizeWinPathEntry("C:\\")).toBe("c:\\");
+    expect(normalizeWinPathEntry("c:/windows/")).toBe("c:\\windows");
+    expect(normalizeWinPathEntry("D:\\a\\\\b\\\\\\")).toBe("d:\\a\\b");
+    expect(normalizeWinPathEntry("")).toBe("");
+    expect(normalizeWinPathEntry("   ")).toBe("");
+    expect(normalizeWinPathEntry("\\\\\\\\")).toBe("");
+  });
+
+  it("normalizeWinPathEntry trims 50k trailing backslashes in linear time", () => {
+    const backslashes = "\\".repeat(50_000);
+    expect(normalizeWinPathEntry(`C:\\dir${backslashes}`)).toBe("c:\\dir");
+    expect(normalizeWinPathEntry(`${"C:\\dir/".repeat(10_000)}\\`)).toBe(
+      `c:\\dir${"\\c:\\dir".repeat(9_999)}`
+    );
+    expect(normalizeWinPathEntry(backslashes)).toBe("");
   });
 });

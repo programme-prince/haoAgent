@@ -154,7 +154,12 @@ const SENSITIVE_PATTERNS: Array<{ type: string; label: string; regex: RegExp }> 
   {
     type: "email",
     label: "个人邮箱",
-    regex: /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/,
+    // Local part bounded at 64 (RFC 5321) and domain at 255: the unbounded
+    // `[a-zA-Z0-9._%+-]+@...` variant suffers polynomial backtracking when the
+    // text contains long runs of `.`/`-` shared by both char classes
+    // (CodeQL js/polynomial-redos family). Detection stays over-eager for
+    // non-RFC email-shaped strings because the domain tail alone still matches.
+    regex: /\b[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,255}\.[a-zA-Z]{2,}\b/,
   },
   {
     type: "bank_card",

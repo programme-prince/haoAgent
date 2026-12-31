@@ -6,7 +6,11 @@ const SENSITIVE_TARGET_HINT_RE = /passw|pwd|secret|token|api[-_]?key|credential|
 const EMAIL_TARGET_HINT_RE = /e-?mail|\u90ae\u7bb1/i;
 const PHONE_TARGET_HINT_RE = /phone|mobile|tel|\u624b\u673a|\u7535\u8bdd/i;
 const MEANINGFUL_OPS = new Set<BrowserBatchStep["op"]>(["navigate", "click", "type", "select", "scroll", "eval"]);
-const SECRET_VALUE_SCRUB_RE = /(?:bearer\s+[a-z0-9._\-+/=]{8,}|basic\s+[a-z0-9+/=]{8,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]*|sk-[a-z0-9_\-]{16,}|ghp_[a-z0-9]{20,}|gho_[a-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[a-z0-9\-]{16,}|(?:authorization|cookie|set-cookie|x-api-key|password|passwd|secret|access_token)\s*[:=]\s*["']?[^\s,"';}]{4,}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/gi;
+// Email branch bounds the local part at 64 (RFC 5321 max) and the domain at 255:
+// the unbounded `[a-z0-9._%+-]+@...` variant suffers polynomial backtracking on
+// long runs of `-`/`.` (they belong to both char classes), hanging `scrubSecrets`
+// when an origin/URL embeds such a run (CodeQL js/polynomial-redos family).
+const SECRET_VALUE_SCRUB_RE = /(?:bearer\s+[a-z0-9._\-+/=]{8,}|basic\s+[a-z0-9+/=]{8,}|eyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]*|sk-[a-z0-9_\-]{16,}|ghp_[a-z0-9]{20,}|gho_[a-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[a-z0-9\-]{16,}|(?:authorization|cookie|set-cookie|x-api-key|password|passwd|secret|access_token)\s*[:=]\s*["']?[^\s,"';}]{4,}|[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,255}\.[a-z]{2,})/gi;
 const SENSITIVE_SELECTOR_ATTR_RE = /(\[\s*(?:value|data-(?:token|secret|key|auth|session|csrf|password|email|phone)|href|src|action)\s*[*^$|~]?=\s*)(["'])([^"']*)\2/gi;
 const SAFE_KEY_CHORD_RE = /^(?:(?:Control|Ctrl|Alt|Shift|Meta|Cmd|Command)\+){0,3}(?:[A-Za-z0-9]|F(?:[1-9]|1[0-2])|Enter|Tab|Escape|Esc|Backspace|Delete|Space|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown)$/i;
 
@@ -22,7 +26,16 @@ export interface BrowserWorkflowCandidateDraft {
 function slugifyHost(origin: string): string {
   try {
     const parsed = new URL(origin);
-    const raw = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    // Linear-time dash trim: `/^-+|-+$/g` suffers polynomial backtracking on
+    // long runs of `-` (same CodeQL js/polynomial-redos pattern as pi-mcp).
+    let host = parsed.hostname.toLowerCase();
+    if (host.startsWith("www.")) host = host.slice(4);
+    const collapsed = host.replace(/[^a-z0-9]+/g, "-");
+    let start = 0;
+    let end = collapsed.length;
+    while (start < end && collapsed.charCodeAt(start) === 45) start++;
+    while (end > start && collapsed.charCodeAt(end - 1) === 45) end--;
+    const raw = collapsed.slice(start, end);
     return raw.slice(0, 36) || "site";
   } catch {
     return "site";
