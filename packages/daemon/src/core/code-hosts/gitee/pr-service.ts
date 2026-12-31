@@ -1,7 +1,10 @@
-import { formatMessage, type ResolvedUiLocale } from "@haoagent/shared";
+import { formatMessage, normalizeCodeHostState, type ResolvedUiLocale } from "@haoagent/shared";
 import {
   CodeHostError,
+  GITEE_ISSUE_KEY_RE,
   type CodeHostChecksResult,
+  type CodeHostCreatePullInput,
+  type CodeHostCreatePullResult,
   type CodeHostPullDetails,
   type CodeHostRepoRef,
   type CodeHostResourceRef,
@@ -18,10 +21,53 @@ import {
   type GiteePullCommentRaw,
   type GiteePullRaw,
 } from "./mapping.js";
+import { GITEE_HOST, normalizeGiteeRepoSlug } from "./parser.js";
 
 export const GITEE_MAX_COMMENT_LENGTH = 10_000;
 /** Bot logins beyond the builtin name rules can be supplied via GITEE_BOT_LOGINS (comma-separated). */
 export const GITEE_ENV_BOT_LOGINS_NAME = "GITEE_BOT_LOGINS";
+const BRANCH_UNSAFE_RE = /[\s\u0000-\u001f\u007f]/;
+
+function assertValidGiteeBranch(raw: string, errorKey: "codeHost.prHeadRequired" | "codeHost.prBaseRequired", locale: ResolvedUiLocale): string {
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("-") ||
+    BRANCH_UNSAFE_RE.test(trimmed) ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..")
+  ) {
+    throw new CodeHostError("invalid", formatMessage(errorKey, locale), "gitee");
+  }
+  return trimmed;
+}
+
+/**
+ * Formats the `head` field for Gitee `POST /repos/{owner}/{repo}/pulls`.
+ * Per G0 spike verification (Section 3, G6):
+ * - Same-repository PRs pass bare `branch`.
+ * - Cross-fork PRs pass `path_with_namespace:branch` (e.g. `fork_owner/fork_repo:feat`),
+ *   NOT `username:branch` used by `GET /pulls`.
+ */
+export function formatGiteeCreatePullHead(
+  targetRepoSlug: string,
+  headBranch: string,
+  headRepo: string | undefined,
+  locale: ResolvedUiLocale = "zh-CN"
+): string {
+  const targetSlug = normalizeGiteeRepoSlug(targetRepoSlug.replace(/\.git$/i, ""));
+  if (!targetSlug) {
+    throw new CodeHostError("invalid", formatMessage("codeHost.giteeInvalidRepo", locale), "gitee");
+  }
+  const branch = assertValidGiteeBranch(headBranch, "codeHost.prHeadRequired", locale);
+  if (!headRepo?.trim()) return branch;
+  const sourceSlug = normalizeGiteeRepoSlug(headRepo.replace(/\.git$/i, ""));
+  if (!sourceSlug) {
+    throw new CodeHostError("invalid", formatMessage("codeHost.giteeInvalidRepo", locale), "gitee");
+  }
+  if (sourceSlug === targetSlug) return branch;
+  return `${sourceSlug}:${branch}`;
+}
 
 export interface GiteePrDeps {
   client: GiteeClient;
@@ -218,6 +264,106 @@ export class GiteePrService {
     } catch (err) {
       if (err instanceof CodeHostError) throw err;
       throw this.normalizeError(err);
+    }
+  }
+
+  async createPull(
+    repo: CodeHostRepoRef,
+    input: CodeHostCreatePullInput
+  ): Promise<CodeHostCreatePullResult> {
+    const locale = this.locale();
+    const slug = normalizeGiteeRepoSlug(repo.repo.replace(/\.git$/i, ""));
+    if (!slug) {
+      throw new CodeHostError("invalid", formatMessage("codeHost.giteeInvalidRepo", locale), "gitee");
+    }
+    const title = input.title.trim();
+    if (!title) {
+      throw new CodeHostError("invalid", formatMessage("codeHost.prTitleRequired", locale), "gitee");
+    }
+    const head = formatGiteeCreatePullHead(slug, input.head, input.headRepo, locale);
+
+    let baseBranch = input.base?.trim() || "";
+    if (!baseBranch) {
+      try {
+        const repoRes = await this.client.get<{ default_branch?: unknown }>(`/repos/${slug}`);
+        baseBranch =
+          typeof repoRes.data?.default_branch === "string" ? repoRes.data.default_branch.trim() : "";
+      } catch (err) {
+        const normalized = this.normalizeError(err);
+        this.onRateOrOffline?.(normalized);
+        throw normalized;
+      }
+    }
+    baseBranch = assertValidGiteeBranch(baseBranch, "codeHost.prBaseRequired", locale);
+
+    const payload: {
+      title: string;
+      head: string;
+      base: string;
+      body?: string;
+      draft?: boolean;
+      issue?: string;
+      prune_source_branch?: boolean;
+      close_related_issue?: boolean;
+    } = {
+      title,
+      head,
+      base: baseBranch,
+      body: input.body ?? "",
+    };
+    if (input.draft !== undefined) payload.draft = Boolean(input.draft);
+    if (input.pruneSourceBranch !== undefined) {
+      payload.prune_source_branch = Boolean(input.pruneSourceBranch);
+    }
+    if (input.closeRelatedIssue !== undefined) {
+      payload.close_related_issue = Boolean(input.closeRelatedIssue);
+    }
+    if (input.issue?.trim()) {
+      const rawIssue = input.issue.trim();
+      if (!GITEE_ISSUE_KEY_RE.test(rawIssue)) {
+        throw new CodeHostError("invalid", formatMessage("codeHost.giteeInvalidIssueKey", locale), "gitee");
+      }
+      // Per G0 spike: Gitee API v5 is case-sensitive and returns 500 on lowercase keys.
+      payload.issue = rawIssue.toUpperCase();
+    }
+
+    try {
+      // POST requests are never retried by GiteeClient.
+      const res = await this.client.createPull(slug, payload);
+      const pr = asPullRaw(res.data);
+      const num =
+        typeof pr.number === "number" && Number.isInteger(pr.number) && pr.number > 0
+          ? pr.number
+          : undefined;
+      const key = num !== undefined ? String(num) : "";
+      const rawUrl = typeof pr.html_url === "string" ? pr.html_url.trim() : "";
+      const url = rawUrl
+        ? this.sanitize(rawUrl)
+        : num !== undefined
+          ? buildGiteePullUrl(slug, num)
+          : `https://${GITEE_HOST}/${slug}/pulls`;
+      this.onSuccess?.();
+      return {
+        provider: "gitee",
+        host: GITEE_HOST,
+        repo: slug,
+        key,
+        ...(num !== undefined ? { number: num } : {}),
+        url,
+        title: typeof pr.title === "string" && pr.title.trim() ? this.sanitize(pr.title) : title,
+        state: normalizeCodeHostState(typeof pr.state === "string" ? pr.state : "open"),
+        ...(typeof pr.draft === "boolean"
+          ? { isDraft: pr.draft }
+          : input.draft !== undefined
+            ? { isDraft: input.draft }
+            : {}),
+        head,
+        base: baseBranch,
+      };
+    } catch (err) {
+      const normalized = this.normalizeError(err);
+      this.onRateOrOffline?.(normalized);
+      throw normalized;
     }
   }
 

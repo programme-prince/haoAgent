@@ -571,4 +571,99 @@ describe("Hub MCP bilingual tool definitions and outputs", () => {
       keepTabIds: ["t1"],
     });
   });
+
+  it("validates and forwards code_host_* tools with bilingual support", async () => {
+    const createCalls: Array<Record<string, unknown>> = [];
+    const commentCalls: Array<Record<string, unknown>> = [];
+    const viewCalls: Array<Record<string, unknown>> = [];
+    const issueCalls: Array<Record<string, unknown>> = [];
+    let locale: HubAgentLocale = "en-US";
+    const handler = new HubMcpHandler({
+      ...makeBridge(() => locale),
+      codeHostPrCreate: async (_ctx, params) => {
+        createCalls.push(params as unknown as Record<string, unknown>);
+        return { ok: true, executed: true, url: "https://gitee.com/o/r/pulls/1" };
+      },
+      codeHostPrComment: async (_ctx, params) => {
+        commentCalls.push(params as unknown as Record<string, unknown>);
+        return { ok: true, executed: true };
+      },
+      codeHostPrView: async (_ctx, params) => {
+        viewCalls.push(params as unknown as Record<string, unknown>);
+        return { ok: true, pull: { key: "1" } };
+      },
+      codeHostIssueView: async (_ctx, params) => {
+        issueCalls.push(params as unknown as Record<string, unknown>);
+        return { ok: true, issue: { key: "IL36BW" } };
+      },
+    });
+
+    const callTool = (name: string, args: Record<string, unknown>) =>
+      handler.handleJsonRpc(callerCtx, {
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }) as Promise<{ result: { isError?: boolean; content: Array<{ text: string }> } }>;
+
+    expect((await callTool("code_host_pr_create", { cwd: "/repo" })).result.isError).toBe(true);
+    expect((await callTool("code_host_pr_create", { cwd: "/repo", title: "t", draft: "yes" })).result.isError).toBe(true);
+    expect((await callTool("code_host_pr_create", { cwd: "/repo", title: "t", prune_source_branch: 1 })).result.isError).toBe(true);
+    expect((await callTool("code_host_pr_comment", { url: "https://gitee.com/o/r/pulls/1", body: "   " })).result.isError).toBe(true);
+    expect((await callTool("code_host_pr_view", {})).result.isError).toBe(true);
+    expect((await callTool("code_host_issue_view", {})).result.isError).toBe(true);
+
+    const created = await callTool("code_host_pr_create", {
+      cwd: "/repo",
+      title: "Add G6",
+      body: "Summary",
+      base: "main",
+      head: "feat/g6",
+      head_repo: "fork/repo",
+      draft: true,
+      issue: "il36bw",
+      prune_source_branch: true,
+      close_related_issue: false,
+    });
+    expect(created.result.isError).toBeFalsy();
+    expect(createCalls[0]).toEqual({
+      cwd: "/repo",
+      title: "Add G6",
+      body: "Summary",
+      base: "main",
+      head: "feat/g6",
+      headRepo: "fork/repo",
+      draft: true,
+      issue: "il36bw",
+      pruneSourceBranch: true,
+      closeRelatedIssue: false,
+    });
+
+    await callTool("code_host_pr_comment", { url: "https://gitee.com/o/r/pulls/1", body: "LGTM" });
+    expect(commentCalls[0]).toEqual({ url: "https://gitee.com/o/r/pulls/1", body: "LGTM" });
+
+    await callTool("code_host_pr_view", { cwd: "/repo" });
+    expect(viewCalls[0]).toEqual({ url: undefined, cwd: "/repo" });
+
+    await callTool("code_host_issue_view", { url: "https://gitee.com/o/r/issues/il36bw" });
+    expect(issueCalls[0]).toEqual({ url: "https://gitee.com/o/r/issues/il36bw" });
+
+    const unsupportedEn = new HubMcpHandler(makeBridge(() => "en-US"));
+    const enErr = (await unsupportedEn.handleJsonRpc(callerCtx, {
+      id: 2,
+      method: "tools/call",
+      params: { name: "code_host_pr_view", arguments: { url: "https://gitee.com/o/r/pulls/1" } },
+    })) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(enErr.result.isError).toBe(true);
+    expect(enErr.result.content[0]?.text).toContain("Code host tools");
+
+    locale = "zh-CN";
+    const unsupportedZh = new HubMcpHandler(makeBridge(() => "zh-CN"));
+    const zhErr = (await unsupportedZh.handleJsonRpc(callerCtx, {
+      id: 3,
+      method: "tools/call",
+      params: { name: "code_host_pr_view", arguments: { url: "https://gitee.com/o/r/pulls/1" } },
+    })) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(zhErr.result.isError).toBe(true);
+    expect(zhErr.result.content[0]?.text).toContain("代码托管工具");
+  });
 });

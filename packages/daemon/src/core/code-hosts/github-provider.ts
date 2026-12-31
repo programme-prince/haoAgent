@@ -7,12 +7,13 @@ import {
   type GitHubResource,
   type ResolvedUiLocale,
 } from "@haoagent/shared";
-import { GITHUB_HOST, type GitHostService } from "../git-hosts.js";
+import { GITHUB_HOST, redactGitHubTokens, type GitHostService } from "../git-hosts.js";
 import {
   getGitHubIssueDetail,
   listGitHubIssues,
 } from "../github-issues-read.js";
 import {
+  assertValidGitHubRepo,
   findPullRequestForBranch,
   githubRepository,
   mergeGitHubPull,
@@ -20,6 +21,7 @@ import {
   postGitHubPullComment,
   readGitHub,
   readGitHubCheckLog,
+  runGh,
   type GitHubReader,
 } from "../github-read.js";
 import {
@@ -28,6 +30,8 @@ import {
   toCodeHostError,
   type CodeHostCapabilities,
   type CodeHostCheckItem,
+  type CodeHostCreatePullInput,
+  type CodeHostCreatePullResult,
   type CodeHostIssueDetail,
   type CodeHostIssueQuery,
   type CodeHostIssuesListResponse,
@@ -161,11 +165,89 @@ export interface GitHubProviderDeps {
   reader?: GitHubReader;
   locale?: ResolvedUiLocale;
   findPullForBranchFn?: typeof findPullRequestForBranch;
+  createPullFn?: typeof createGitHubPull;
   mergePullFn?: typeof mergeGitHubPull;
   commentPullFn?: typeof postGitHubPullComment;
   readCheckLogFn?: typeof readGitHubCheckLog;
   listIssuesFn?: typeof listGitHubIssues;
   getIssueDetailFn?: typeof getGitHubIssueDetail;
+}
+
+const GH_BRANCH_UNSAFE_RE = /[\s\u0000-\u001f\u007f]/;
+
+function assertValidGitHubBranch(
+  raw: string,
+  errorKey: "codeHost.prHeadRequired" | "codeHost.prBaseRequired",
+  locale: ResolvedUiLocale
+): string {
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("-") ||
+    GH_BRANCH_UNSAFE_RE.test(trimmed) ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..")
+  ) {
+    throw new CodeHostError("invalid", formatMessage(errorKey, locale), "github");
+  }
+  return trimmed;
+}
+
+export async function createGitHubPull(
+  repoRaw: string,
+  input: CodeHostCreatePullInput,
+  locale: ResolvedUiLocale = "zh-CN"
+): Promise<CodeHostCreatePullResult> {
+  const repo = assertValidGitHubRepo(repoRaw, locale);
+  const title = input.title.trim();
+  if (!title) {
+    throw new CodeHostError("invalid", formatMessage("codeHost.prTitleRequired", locale), "github");
+  }
+  const headBranch = assertValidGitHubBranch(input.head, "codeHost.prHeadRequired", locale);
+  let headSpec = headBranch;
+  if (input.headRepo) {
+    const cleanHeadRepo = assertValidGitHubRepo(input.headRepo, locale);
+    if (cleanHeadRepo !== repo) {
+      const forkOwner = cleanHeadRepo.split("/")[0];
+      headSpec = `${forkOwner}:${headBranch}`;
+    }
+  }
+  const args = [
+    "pr",
+    "create",
+    "-R",
+    repo,
+    `--title=${title}`,
+    `--body=${input.body ?? ""}`,
+    `--head=${headSpec}`,
+  ];
+  const base = input.base?.trim()
+    ? assertValidGitHubBranch(input.base, "codeHost.prBaseRequired", locale)
+    : undefined;
+  if (base) args.push(`--base=${base}`);
+  if (input.draft) args.push("--draft");
+  let stdout: string;
+  try {
+    stdout = await runGh(args, 25_000);
+  } catch (err) {
+    const normalized = toCodeHostError(err, "github", locale);
+    throw new CodeHostError(normalized.code, redactGitHubTokens(normalized.message), "github", normalized.status);
+  }
+  const urlMatch = /https:\/\/github\.com\/[^\s)\]]+/i.exec(stdout);
+  const parsed = parseGitHub(urlMatch?.[0] ?? stdout.trim(), "pull", locale);
+  return {
+    provider: "github",
+    host: GITHUB_HOST,
+    repo: parsed.repo,
+    key: String(parsed.number),
+    number: parsed.number,
+    url: parsed.url,
+    title: redactGitHubTokens(title),
+    state: "open",
+    ...(input.draft !== undefined ? { isDraft: input.draft } : {}),
+    head: headSpec,
+    ...(base ? { base } : {}),
+  };
 }
 
 function mapIssueStateFilter(state?: CodeHostIssueQuery["state"]): "OPEN" | "CLOSED" | "ALL" {
@@ -179,6 +261,7 @@ export function createGitHubProvider(deps: GitHubProviderDeps): CodeHostProvider
   const reader = deps.reader ?? readGitHub;
   const locale = deps.locale ?? "zh-CN";
   const findPullFn = deps.findPullForBranchFn ?? findPullRequestForBranch;
+  const createPullFn = deps.createPullFn ?? createGitHubPull;
   const mergePullFn = deps.mergePullFn ?? mergeGitHubPull;
   const commentPullFn = deps.commentPullFn ?? postGitHubPullComment;
   const readCheckLogFn = deps.readCheckLogFn ?? readGitHubCheckLog;
@@ -249,6 +332,15 @@ export function createGitHubProvider(deps: GitHubProviderDeps): CodeHostProvider
         };
       } catch (err) {
         throw toCodeHostError(err, "github", locale);
+      }
+    },
+
+    async createPull(repo: CodeHostRepoRef, input: CodeHostCreatePullInput) {
+      try {
+        return await createPullFn(repo.repo, input, locale);
+      } catch (err) {
+        const normalized = toCodeHostError(err, "github", locale);
+        throw new CodeHostError(normalized.code, redactGitHubTokens(normalized.message), "github", normalized.status);
       }
     },
 

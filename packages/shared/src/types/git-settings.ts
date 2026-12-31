@@ -24,6 +24,7 @@ export interface GitPreferences {
   autoRenameWorktree: boolean;
   autoFixCi: boolean;
   autoFixCiMaxRetries: number;
+  codeHostPrCommentAutoApprove?: boolean;
   aiAuthorMode: GitAiAuthorMode;
   aiAuthorTemplate: string;
   reviewDefaults: GitReviewDefaults;
@@ -39,6 +40,7 @@ export const DEFAULT_GIT_PREFERENCES: GitPreferences = {
   autoRenameWorktree: true,
   autoFixCi: false,
   autoFixCiMaxRetries: 3,
+  codeHostPrCommentAutoApprove: false,
   aiAuthorMode: "off",
   aiAuthorTemplate: "Co-Authored-By: {{botName}} <noreply@haoagent.local>",
   reviewDefaults: {
@@ -66,6 +68,7 @@ export const GitPreferencesPatchSchema = z.object({
   autoRenameWorktree: z.boolean().optional(),
   autoFixCi: z.boolean().optional(),
   autoFixCiMaxRetries: z.number().int().min(1).max(5).optional(),
+  codeHostPrCommentAutoApprove: z.boolean().optional(),
   aiAuthorMode: z.enum(["off", "co-author", "custom"]).optional(),
   aiAuthorTemplate: z.string().max(240).optional(),
   reviewDefaults: z
@@ -107,6 +110,10 @@ export function normalizeGitPreferences(raw: unknown): GitPreferences {
       typeof o.autoFixCiMaxRetries === "number" && Number.isFinite(o.autoFixCiMaxRetries)
         ? Math.min(5, Math.max(1, Math.round(o.autoFixCiMaxRetries)))
         : d.autoFixCiMaxRetries,
+    codeHostPrCommentAutoApprove:
+      typeof o.codeHostPrCommentAutoApprove === "boolean"
+        ? o.codeHostPrCommentAutoApprove
+        : false,
     aiAuthorMode:
       o.aiAuthorMode === "co-author" || o.aiAuthorMode === "custom" ? o.aiAuthorMode : "off",
     aiAuthorTemplate:

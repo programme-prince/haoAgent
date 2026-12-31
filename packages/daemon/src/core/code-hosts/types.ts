@@ -143,6 +143,36 @@ export function formatCheckAnnotation(annotation: CodeHostCheckAnnotation): stri
   return prefix ? `${prefix} ${detail}` : detail;
 }
 
+export interface CodeHostCreatePullInput {
+  title: string;
+  body: string;
+  /** Target base branch in the destination repository. */
+  base?: string;
+  /** Source branch name (without repository prefix). */
+  head: string;
+  /** Source repository `owner/repo` when opening a cross-fork PR. */
+  headRepo?: string;
+  draft?: boolean;
+  /** Optional related issue key/number (supported by Gitee OpenAPI v5). */
+  issue?: string;
+  pruneSourceBranch?: boolean;
+  closeRelatedIssue?: boolean;
+}
+
+export interface CodeHostCreatePullResult {
+  provider: CodeHostProviderId;
+  host: string;
+  repo: string;
+  key: string;
+  number?: number;
+  url: string;
+  title: string;
+  state: CodeHostState;
+  isDraft?: boolean;
+  head?: string;
+  base?: string;
+}
+
 export interface CodeHostProvider {
   readonly id: CodeHostProviderId;
   readonly defaultHost: string;
@@ -162,6 +192,9 @@ export interface CodeHostProvider {
 
   /** Find an open (or most recent) pull request matching the branch name. */
   findPullForBranch(repo: CodeHostRepoRef, branch: string): Promise<CodeHostResourceRef | undefined>;
+
+  /** Optional: create a new pull request. */
+  createPull?(repo: CodeHostRepoRef, input: CodeHostCreatePullInput): Promise<CodeHostCreatePullResult>;
 
   /** Merge a pull request using the specified merge method. */
   mergePull(ref: CodeHostResourceRef, method: CodeHostMergeMethod): Promise<{ ok: true; output?: string }>;
