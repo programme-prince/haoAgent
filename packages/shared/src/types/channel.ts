@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AntigravityOrchestratorSchema, type AntigravityOrchestrator } from "../antigravity-orchestrator.js";
 import type { ExternalAgentName } from "./agent-history.js";
+import type { CodeHostProviderId } from "./code-host.js";
 import {
   ApprovalPolicySchema,
   InteractiveRuntimeTypeSchema,
@@ -243,6 +244,10 @@ export interface GitWorkspace {
   baseBranch?: string;
   compareUrl?: string;
   githubRepo?: string;
+  /** Detected non-GitHub code host provider (e.g. `gitee`). */
+  codeHostProvider?: CodeHostProviderId;
+  /** "owner/name" slug on the detected code host. */
+  codeHostRepo?: string;
   worktrees: { path: string; branch: string }[];
   registeredWorktrees?: RegisteredWorktree[];
   changes: GitChange[];

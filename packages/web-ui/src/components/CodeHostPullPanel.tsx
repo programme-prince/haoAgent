@@ -7,6 +7,7 @@ import type {
   GitHubPullAction,
   GitHubPullView,
 } from "@haoagent/shared";
+import { CODE_HOST_CAPABILITIES_BY_PROVIDER } from "@haoagent/shared";
 import { api } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
 import { formatDateTime, useLocale } from "../i18n/index.js";
@@ -27,16 +28,13 @@ const KNOWN_PULL_LABELS = new Set([
   "OPEN", "CLOSED", "MERGED",
 ]);
 
-const DEFAULT_CAPABILITIES: CodeHostCapabilities = {
-  checkLogs: true,
-  reviewThreadsResolved: true,
-  draftPr: true,
-  linkedIssues: true,
-};
+const GITHUB_HOSTS = new Set(["github.com", "www.github.com"]);
 
 export interface CodeHostPullPanelProps {
   channelId: string;
   provider?: CodeHostProviderId;
+  /** PR web URL of the currently bound/auto-discovered PR (used to route merge/comment). */
+  prUrl?: string;
   repo?: string;
   branch?: string;
   capabilities?: Partial<CodeHostCapabilities>;
@@ -45,11 +43,26 @@ export interface CodeHostPullPanelProps {
   onWorktree?: () => void;
   onToast?: (msg: string) => void;
   onAlertChange?: (count: number) => void;
+  /** Rendered instead of the PR area when the workspace remote belongs to an unconnected host. */
+  emptyState?: React.ReactNode;
+}
+
+export function normalizeProviderHost(value?: string): CodeHostProviderId | undefined {
+  if (!value) return undefined;
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    if (GITHUB_HOSTS.has(host)) return "github";
+    if (host === "gitee.com") return "gitee";
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function CodeHostPullPanel({
   channelId,
   provider = "github",
+  prUrl,
   repo,
   branch,
   capabilities: capabilitiesProp,
@@ -58,6 +71,7 @@ export function CodeHostPullPanel({
   onWorktree,
   onToast,
   onAlertChange,
+  emptyState,
 }: CodeHostPullPanelProps) {
   const { t } = useTranslation("git");
   const locale = useLocale();
@@ -71,15 +85,19 @@ export function CodeHostPullPanel({
   const [merging, setMerging] = useState(false);
 
   const capabilities: CodeHostCapabilities = {
-    ...DEFAULT_CAPABILITIES,
+    ...CODE_HOST_CAPABILITIES_BY_PROVIDER[provider],
     ...capabilitiesProp,
   };
   const pr = view.details;
+  const prState = pr?.state?.toUpperCase();
   const effectiveRepo = pr?.repo || repo;
+  const boundPrUrl = pr?.url || prUrl;
+  const hasEmptyState = Boolean(emptyState);
 
   const label = (value?: string) => {
     if (!value) return t("pull.labels.unknown");
-    return KNOWN_PULL_LABELS.has(value) ? t(`pull.labels.${value}` as "pull.labels.unknown") : value;
+    const upper = value.toUpperCase();
+    return KNOWN_PULL_LABELS.has(upper) ? t(`pull.labels.${upper}` as "pull.labels.unknown") : value;
   };
   const date = (iso: string) => formatDateTime(iso, locale);
 
@@ -89,7 +107,7 @@ export function CodeHostPullPanel({
     try {
       const payload: GitHubPullAction =
         action.action === "refresh"
-          ? { action: "refresh", ...(repo ? { repo } : {}), ...(branch ? { branch } : {}) }
+          ? { action: "refresh", ...(provider !== "github" ? { provider } : {}), ...(repo ? { repo } : {}), ...(branch ? { branch } : {}) }
           : action;
       const next = await api.githubPull(channelId, payload);
       if (action.action === "watch" && !action.enabled && !next.failure && next.url === pr?.url) {
@@ -109,8 +127,10 @@ export function CodeHostPullPanel({
   }
 
   useEffect(() => {
+    if (hasEmptyState) return;
     void update({ action: "refresh" });
-  }, [channelId, repo, branch]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelId, provider, repo, branch, hasEmptyState]);
 
   const failedCount = pr?.checksSummary?.failed ?? 0;
   const unresolvedComments = (pr?.commentsList ?? []).filter((c) => !c.isResolved).length;
@@ -138,7 +158,7 @@ export function CodeHostPullPanel({
     if (!ok) return;
     setMerging(true);
     try {
-      await api.githubMergePull(channelId, pr.repo, pr.number, method);
+      await api.codeHostMergePull(channelId, boundPrUrl || pr.url, method);
       onToast?.(t("pull.workbench.mergedToast", { number: pr.number }));
       await update({ action: "refresh" });
     } catch (err) {
@@ -149,14 +169,35 @@ export function CodeHostPullPanel({
   };
 
   const mergeButtonLabel =
-    pr?.state === "MERGED"
+    prState === "MERGED"
       ? t("pull.labels.MERGED")
       : pr?.mergeable === "CONFLICTING"
         ? t("pull.workbench.mergeBlockedConflict")
-        : pr?.review === "REVIEW_REQUIRED" || pr?.review === "CHANGES_REQUESTED"
-          ? t("pull.workbench.mergeNeedsApproval")
-          : t("pull.workbench.mergeAction");
-  const canMerge = Boolean(pr && pr.state === "OPEN" && !pr.isDraft && pr.mergeable !== "CONFLICTING");
+        : pr?.canMergeCheck === false
+          ? t("pull.workbench.mergeNeedsGates")
+          : pr?.review === "REVIEW_REQUIRED" || pr?.review === "CHANGES_REQUESTED"
+            ? t("pull.workbench.mergeNeedsApproval")
+            : t("pull.workbench.mergeAction");
+  const canMerge = Boolean(pr && prState === "OPEN" && !pr.isDraft && pr.mergeable !== "CONFLICTING");
+
+  const externalHostLabel = provider === "gitee" ? "Gitee" : "GitHub";
+
+  if (emptyState && !view.url) {
+    return (
+      <section
+        className="gh-card gh-workbench"
+        data-provider={provider}
+        aria-label={t("pull.sectionAria")}
+      >
+        <div className="gh-wb-subtabs" role="tablist">
+          <button type="button" role="tab" aria-selected className="gh-wb-subtab active">
+            <span>{t("pull.workbench.tabPr")}</span>
+          </button>
+        </div>
+        {emptyState}
+      </section>
+    );
+  }
 
   return (
     <section
@@ -188,21 +229,25 @@ export function CodeHostPullPanel({
       </div>
 
       {subTab === "issues" ? (
-        <CodeHostIssuesBrowser
-          channelId={channelId}
-          provider={provider}
-          repo={effectiveRepo}
-          onDispatchToAi={onAnalyze}
-          onCreateWorktree={onWorktree}
-          onToast={onToast}
-        />
+        capabilities.issuesBrowser === false ? (
+          <div className="gh-wb-muted">{t("pull.issues.unsupportedProvider")}</div>
+        ) : (
+          <CodeHostIssuesBrowser
+            channelId={channelId}
+            provider={provider}
+            repo={effectiveRepo}
+            onDispatchToAi={onAnalyze}
+            onCreateWorktree={onWorktree}
+            onToast={onToast}
+          />
+        )
       ) : (
         <>
           <div className="gh-line">
             <span className="gh-wb-head-left">
-              <strong>{pr ? `#${pr.number}` : t("pull.title")}</strong>
+              <strong>{pr ? `#${pr.number ?? pr.key}` : t("pull.title")}</strong>
               {pr && (
-                <span className={`gh-pill ${pr.state === "OPEN" ? "pass" : pr.state === "MERGED" ? "bot" : "pend"}`}>
+                <span className={`gh-pill ${prState === "OPEN" ? "pass" : prState === "MERGED" ? "bot" : "pend"}`}>
                   {label(pr.state)}
                 </span>
               )}
@@ -212,7 +257,7 @@ export function CodeHostPullPanel({
             </span>
             <span className="gh-wb-head-actions">
               {view.url && (
-                <a href={view.url} target="_blank" rel="noreferrer" className="gh-wb-icon-link" title="GitHub">
+                <a href={view.url} target="_blank" rel="noreferrer" className="gh-wb-icon-link" title={externalHostLabel}>
                   <IconExternalLink size={12} />
                 </a>
               )}
@@ -245,7 +290,9 @@ export function CodeHostPullPanel({
                     action: "bind",
                     url:
                       repo && /^#?\d+$/.test(value)
-                        ? `https://github.com/${repo}/pull/${value.replace("#", "")}`
+                        ? provider === "gitee"
+                          ? `https://gitee.com/${repo}/pulls/${value.replace("#", "")}`
+                          : `https://github.com/${repo}/pull/${value.replace("#", "")}`
                         : value,
                   });
                 }}
@@ -274,7 +321,7 @@ export function CodeHostPullPanel({
                     {pr.headRefName && pr.baseRefName ? ` · ${pr.headRefName} → ${pr.baseRefName}` : ""}
                   </span>
 
-                  {pr.state === "OPEN" && (
+                  {prState === "OPEN" && (
                     <div className="gh-wb-merge-wrap">
                       <button
                         type="button"
@@ -295,6 +342,7 @@ export function CodeHostPullPanel({
                       </button>
                       {mergeMenuOpen && (
                         <div className="gh-wb-merge-menu">
+                          {/* Gitee PUT /merge accepts merge/squash/rebase per G0 §1-10. */}
                           {(["squash", "merge", "rebase"] as const).map((method) => (
                             <button
                               key={method}
@@ -311,16 +359,22 @@ export function CodeHostPullPanel({
                   )}
 
                   <div className="gh-states">
-                    <span data-alert={["ERROR", "FAILURE"].includes(pr.checks ?? "")}>
-                      {t("pull.checks", { status: label(pr.checks) })}
-                    </span>
+                    {capabilities.checkLogs ? (
+                      <span data-alert={["ERROR", "FAILURE"].includes(pr.checks ?? "")}>
+                        {t("pull.checks", { status: label(pr.checks) })}
+                      </span>
+                    ) : (
+                      <a href={view.url} target="_blank" rel="noreferrer" className="gh-wb-muted">
+                        {t("pull.workbench.viewChecksExternal", { host: externalHostLabel })}
+                      </a>
+                    )}
                     <span data-alert={pr.review === "CHANGES_REQUESTED"}>
                       {t("pull.review", { status: label(pr.review) })}
                     </span>
                     <span data-alert={pr.mergeable === "CONFLICTING"}>{label(pr.mergeable)}</span>
                   </div>
 
-                  {pr.checksList && pr.checksList.length > 0 && (
+                  {capabilities.checkLogs && pr.checksList && pr.checksList.length > 0 && (
                     <GitHubChecksSection
                       channelId={channelId}
                       repo={pr.repo}
@@ -338,6 +392,8 @@ export function CodeHostPullPanel({
                       prNumber={pr.number}
                       prUrl={pr.url}
                       comments={pr.commentsList}
+                      capabilities={capabilities}
+                      provider={provider}
                       onFile={onFile}
                       onFixWithAi={onAnalyze}
                       onCommentPosted={() => void update({ action: "refresh" })}

@@ -200,7 +200,10 @@ import { createGitHostService, redactGitHubTokens, type GitHostService } from ".
 import { CredentialStore } from "./core/credential-store.js";
 import {
   createDefaultCodeHostRegistry,
+  redactGiteeSecrets,
+  toCodeHostError,
   GITEE_HOST,
+  type CodeHostProviderId,
   type CodeHostRegistry,
   type GiteeProvider,
 } from "./core/code-hosts/index.js";
@@ -556,6 +559,38 @@ function sendError(
     ...(params ? { params } : {}),
     error: formatMessage(code, locale, params),
   });
+}
+
+/**
+ * Normalizes CodeHostError into an HTTP failure payload (status + sanitized message).
+ * Messages never contain tokens — provider clients already redact before throwing.
+ */
+function toCodeHostFailureResponse(
+  err: unknown,
+  locale: ResolvedUiLocale
+): { status: number; code: SharedMessageKey | "server.unknownErrorType"; message: string } {
+  const codeErr = toCodeHostError(err, undefined, locale);
+  if (err && typeof err === "object" && (err as { name?: string }).name === "CodeHostError") {
+    const message = codeErr.message || formatMessage("codeHost.genericReadFailed", locale);
+    const statusByCode: Record<string, number> = {
+      login: 401,
+      rate: 429,
+      offline: 502,
+      forbidden: 403,
+      invalid: 400,
+      unknown: 500,
+    };
+    const status = codeErr.status && codeErr.status >= 400 && codeErr.status <= 599
+      ? codeErr.status
+      : statusByCode[codeErr.code] ?? 500;
+    return { status, code: "server.unknownErrorType", message };
+  }
+  const rawMessage = err instanceof Error && err.message ? err.message : formatMessage("server.unknownErrorType", locale);
+  return {
+    status: 500,
+    code: "server.unknownErrorType",
+    message: redactGitHubTokens(redactGiteeSecrets(rawMessage)),
+  };
 }
 
 /** 单次树请求递归的最大深度与节点总数，超出部分标记 lazy 由前端按需展开。 */
@@ -1384,7 +1419,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     getLocale: getCurrentUiLocale,
   });
   const giteeProvider = codeHostRegistry.get("gitee") as GiteeProvider | undefined;
-  const pulls = new GitHubPulls(db, githubReader, notificationService, getCurrentUiLocale);
+  // Background polling must never run anonymously for providers with a tiny rate
+  // limit (Gitee allows ~60 anonymous requests/hour): only poll when a credential
+  // or env token is actually configured for that provider.
+  const canPollProvider = (providerId: CodeHostProviderId): boolean => {
+    if (providerId === "github") return true;
+    const provider = codeHostRegistry.get(providerId);
+    if (!provider) return false;
+    if (provider.id === "gitee" && giteeProvider) {
+      return giteeProvider.getTokenSource() !== "none";
+    }
+    return true;
+  };
+  const pulls = new GitHubPulls(db, githubReader, notificationService, getCurrentUiLocale, {
+    registry: codeHostRegistry,
+    canPoll: canPollProvider,
+  });
   const needsYouHub = new NeedsYouHub(db, approvalHub);
   const initialSettings = settingsStore.getSettings();
   const outboundSecretGuard = new OutboundSecretGuard({
@@ -5704,8 +5754,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         }
         const body = await readJsonBody(req) as Record<string, unknown>;
-        const { action, url, enabled, repo, branch } = body;
+        const { action, url, enabled, repo, branch, provider } = body;
+        const providerId = provider === "gitee" ? "gitee" : provider === "github" ? "github" : undefined;
         if (action === "refresh") {
+          // Never burn Gitee's tiny anonymous quota on auto-discovery when unconfigured.
+          if (providerId === "gitee" && giteeProvider?.getTokenSource() === "none") {
+            return sendJson(res, 200, {});
+          }
           return sendJson(
             res,
             200,
@@ -5713,6 +5768,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               action,
               ...(typeof repo === "string" && repo.trim() ? { repo: repo.trim() } : {}),
               ...(typeof branch === "string" && branch.trim() ? { branch: branch.trim() } : {}),
+              ...(providerId ? { provider: providerId } : {}),
             })
           );
         }
@@ -5723,6 +5779,44 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             return sendJson(res, 200, await pulls.action(channelId, { action, url, enabled }));
         }
         return sendError(res, req, 400, "server.invalidPrAction", undefined, resolveRequestLocale(req));
+      }
+
+      // Provider-agnostic PR merge/comment: `url` decides the provider via the registry
+      // (github.com keeps the legacy gh CLI path; gitee.com uses the stored token).
+      const prOpMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/code-host\/pull\/(merge|comment)$/);
+      if (prOpMatch && req.method === "POST") {
+        const origin = req.headers.origin;
+        if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+          return sendError(res, req, 403, "server.githubDesktopOnly", undefined, resolveRequestLocale(req));
+        }
+        if (!req.headers["content-type"]?.startsWith("application/json")) {
+          return sendError(res, req, 415, "server.submitJsonRequired", undefined, resolveRequestLocale(req));
+        }
+        const channelId = decodeURIComponent(prOpMatch[1]);
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const prUrl = typeof body?.url === "string" ? body.url.trim() : "";
+        if (!prUrl || prUrl.length > 2048) {
+          return sendError(res, req, 400, "codeHost.invalidPullUrl", undefined, resolveRequestLocale(req));
+        }
+        const match = codeHostRegistry.providerForUrl(prUrl, "pull");
+        if (!match) {
+          return sendError(res, req, 400, "codeHost.invalidPullUrl", undefined, resolveRequestLocale(req));
+        }
+        try {
+          if (prOpMatch[2] === "merge") {
+            const method = body?.method === "squash" || body?.method === "rebase" ? body.method : "merge";
+            const result = await match.provider.mergePull(match.ref, method);
+            return sendJson(res, 200, result);
+          }
+          const commentBody = typeof body?.body === "string" ? body.body : "";
+          const result = await match.provider.commentPull(match.ref, commentBody);
+          return sendJson(res, 200, result);
+        } catch (err) {
+          const locale = resolveRequestLocale(req);
+          const failure = toCodeHostFailureResponse(err, locale);
+          return sendJson(res, failure.status, { error: failure.message, code: failure.code });
+        }
       }
 
       const ghCheckLogMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/check-log$/);

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { GitHubReviewComment } from "@haoagent/shared";
+import type { CodeHostCapabilities, CodeHostProviderId, GitHubReviewComment } from "@haoagent/shared";
 import { api } from "../api.js";
 import { formatDateTime, useLocale } from "../i18n/index.js";
 import { IconChevronDown, IconChevronRight, IconPlus, IconSparkles } from "../icons.js";
@@ -13,6 +13,8 @@ export function GitHubCommentsSection(props: {
   prNumber: number;
   prUrl: string;
   comments: GitHubReviewComment[];
+  provider?: CodeHostProviderId;
+  capabilities?: Partial<CodeHostCapabilities>;
   onFile?: (path: string, line?: number) => void;
   onFixWithAi?: (prompt: string) => void;
   onCommentPosted?: () => void;
@@ -20,6 +22,7 @@ export function GitHubCommentsSection(props: {
 }) {
   const { t } = useTranslation("git");
   const locale = useLocale();
+  const showResolvedBadges = props.capabilities?.reviewThreadsResolved !== false;
   const [filter, setFilter] = useState<AuthorFilter>("all");
   const [showResolved, setShowResolved] = useState(false);
   const [composing, setComposing] = useState(false);
@@ -42,15 +45,15 @@ export function GitHubCommentsSection(props: {
     [props.comments, filter]
   );
 
-  const activeComments = filtered.filter((c) => !c.isResolved);
-  const resolvedComments = filtered.filter((c) => c.isResolved);
+  const activeComments = showResolvedBadges ? filtered.filter((c) => !c.isResolved) : filtered;
+  const resolvedComments = showResolvedBadges ? filtered.filter((c) => c.isResolved) : [];
 
   const handlePost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft.trim() || posting) return;
     setPosting(true);
     try {
-      await api.githubCommentPull(props.channelId, props.repo, props.prNumber, draft.trim());
+      await api.codeHostCommentPull(props.channelId, props.prUrl, draft.trim());
       setDraft("");
       setComposing(false);
       props.onToast?.(t("pull.workbench.commentPosted"));

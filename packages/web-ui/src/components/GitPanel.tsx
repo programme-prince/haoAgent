@@ -514,6 +514,10 @@ export interface GitPanelProps {
   channelId: string;
   pr: boolean;
   gitPrefs?: GitPreferences;
+  /** Current Gitee connection state; drives the "connect to view PRs" empty state. */
+  giteeState?: string;
+  /** Opens the settings page on the Git tab (used by the "去连接" action). */
+  onOpenGitSettings?: () => void;
   onAnalyzePull?: (text: string) => void;
   onWorktree: () => void;
   onFile: (path: string, line?: number) => void;
@@ -1026,6 +1030,18 @@ export function GitPanel(props: GitPanelProps) {
 
   if (git?.hasGit === false) return null;
 
+  const giteeEmptyState =
+    git.codeHostProvider === "gitee" && (props.giteeState === "not_configured" || props.giteeState === "invalid_token") ? (
+      <div className="gh-wb-muted git-host-pr-empty" data-provider="gitee" data-state={props.giteeState}>
+        <span>{t("pull.giteeEmptyState.hint")}</span>
+        {props.onOpenGitSettings && (
+          <button type="button" className="btn xs primary" onClick={props.onOpenGitSettings}>
+            {t("pull.giteeEmptyState.action")}
+          </button>
+        )}
+      </div>
+    ) : undefined;
+
   if (pr) {
     return (
       <div className="git-pane" ref={paneRef} data-onboarding-anchor="git-panel-status">
@@ -1053,8 +1069,10 @@ export function GitPanel(props: GitPanelProps) {
         </div>
         <CodeHostPullPanel
           channelId={channelId}
-          repo={git.githubRepo}
+          provider={git.codeHostProvider ?? "github"}
+          repo={git.codeHostProvider === "gitee" ? git.codeHostRepo : git.githubRepo}
           branch={git.branch}
+          emptyState={giteeEmptyState}
           onAnalyze={props.onAnalyzePull}
           onFile={props.onFile}
           onWorktree={props.onWorktree}

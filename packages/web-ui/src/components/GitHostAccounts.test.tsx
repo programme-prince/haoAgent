@@ -301,19 +301,70 @@ describe("GitSettings autoFixCi linkage", () => {
     expect(collectKeys(enSettings.git.autoFixCi).sort()).toEqual(collectKeys(zhSettings.git.autoFixCi).sort());
   });
 
-  it("renders only the GitHub row in G2 even when /code-hosts/status includes Gitee", () => {
-    const src = fs.readFileSync(
-      path.join(path.dirname(fileURLToPath(import.meta.url)), "GitHostAccounts.tsx"),
-      "utf8"
-    );
-    expect(src).toContain('res.hosts.find((h) => h.provider === "github")');
-    expect(src).not.toContain('data-provider="gitee"');
-
+  it("always renders the Gitee row from G3 with not_configured state and connect action", () => {
+    const notConfigured: GitHostStatus = {
+      provider: "gitee",
+      state: "not_configured",
+      accounts: [],
+      missingScopes: [],
+      checkedAt,
+    };
     const html = renderToStaticMarkup(
-      <GitHostAccounts initialStatus={connectedStatus} skipInitialFetch />
+      <GitHostAccounts initialStatus={connectedStatus} giteeInitialStatus={notConfigured} skipInitialFetch />
     );
     expect(html).toContain('data-provider="github"');
-    expect(html).not.toContain('data-provider="gitee"');
-    expect(html).not.toContain("gitee.com");
+    expect(html).toContain('data-provider="gitee"');
+    expect(html).toContain('data-state="not_configured"');
+    expect(html).toContain(zhSettings.git.hosts.gitee.state.not_configured);
+    expect(html).toContain(zhSettings.git.hosts.gitee.actions.connect);
+  });
+
+  it("renders gitee row states: connected, missing_scopes, invalid_token, offline", () => {
+    const mk = (state: GitHostStatus["state"], login = "gitee-alice", missing: string[] = []): GitHostStatus => ({
+      provider: "gitee",
+      state,
+      accounts: [{ host: "gitee.com", login, active: true, scopes: [], tokenSource: state === "connected" ? "pat" : undefined }],
+      missingScopes: missing,
+      checkedAt,
+    });
+
+    const connected = renderToStaticMarkup(<GitHostAccounts initialStatus={connectedStatus} skipInitialFetch giteeInitialStatus={mk("connected")} />);
+    expect(connected).toContain(zhSettings.git.hosts.gitee.state.connected.replace("{{login}}", "gitee-alice").replace("{{host}}", "gitee.com"));
+    expect(connected).toContain(zhSettings.git.hosts.gitee.actions.replaceToken);
+    expect(connected).toContain(zhSettings.git.hosts.gitee.actions.disconnect);
+
+    const missing = renderToStaticMarkup(<GitHostAccounts initialStatus={connectedStatus} skipInitialFetch giteeInitialStatus={mk("missing_scopes", "gitee-alice", ["projects"])} />);
+    expect(missing).toContain(zhSettings.git.hosts.gitee.state.missing_scopes.replace("{{login}}", "gitee-alice").replace("{{scopes}}", "projects"));
+    expect(missing).toContain(zhSettings.git.hosts.gitee.actions.replaceToken);
+
+    const invalid = renderToStaticMarkup(<GitHostAccounts initialStatus={connectedStatus} skipInitialFetch giteeInitialStatus={mk("invalid_token")} />);
+    expect(invalid).toContain(zhSettings.git.hosts.gitee.state.invalid_token);
+    expect(invalid).toContain(zhSettings.git.hosts.gitee.actions.reconnect);
+
+    const offline = renderToStaticMarkup(<GitHostAccounts initialStatus={connectedStatus} skipInitialFetch giteeInitialStatus={mk("offline")} />);
+    expect(offline).toContain(zhSettings.git.hosts.gitee.state.offline);
+  });
+
+  it("renders env-token pill and hides disconnect for GITEE_TOKEN source", () => {
+    const envStatus: GitHostStatus = {
+      provider: "gitee",
+      state: "connected",
+      accounts: [{ host: "gitee.com", login: "env-user", active: true, scopes: [], tokenSource: "GITEE_TOKEN" }],
+      missingScopes: [],
+      checkedAt,
+    };
+    const html = renderToStaticMarkup(<GitHostAccounts initialStatus={connectedStatus} skipInitialFetch giteeInitialStatus={envStatus} />);
+    expect(html).toContain(zhSettings.git.hosts.gitee.fromEnv);
+    expect(html).not.toContain(zhSettings.git.hosts.gitee.actions.disconnect);
+  });
+
+  it("keeps zh/en git.hosts.gitee key sets in sync", () => {
+    const collectKeys = (obj: Record<string, unknown>, prefix = ""): string[] =>
+      Object.entries(obj).flatMap(([k, v]) =>
+        v && typeof v === "object" && !Array.isArray(v)
+          ? collectKeys(v as Record<string, unknown>, prefix ? `${prefix}.${k}` : k)
+          : [prefix ? `${prefix}.${k}` : k]
+      );
+    expect(collectKeys(enSettings.git.hosts.gitee).sort()).toEqual(collectKeys(zhSettings.git.hosts.gitee).sort());
   });
 });

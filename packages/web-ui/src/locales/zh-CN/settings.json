@@ -823,6 +823,43 @@
         "success": "GitHub 账号已连接",
         "failed": "GitHub 登录失败，请重试",
         "timeout": "GitHub 登录超时，请重试"
+      },
+      "gitee": {
+        "name": "Gitee",
+        "fromEnv": "令牌来自环境变量",
+        "state": {
+          "checking": "正在检测 Gitee 连接…",
+          "not_configured": "未连接 Gitee",
+          "connected": "已连接 @{{login}} · {{host}}",
+          "missing_scopes": "已连接 @{{login}}，但缺少 {{scopes}} 权限，部分能力可能不可用",
+          "invalid_token": "令牌已失效或被撤销",
+          "offline": "无法连接 Gitee",
+          "rate": "Gitee 已限流",
+          "unknown": "状态检测失败"
+        },
+        "actions": {
+          "connect": "连接 Gitee",
+          "reconnect": "重新连接",
+          "replaceToken": "更换令牌",
+          "disconnect": "断开连接"
+        },
+        "dialog": {
+          "title": "连接 Gitee 账号",
+          "scopesHint": "建议在 Gitee 私人令牌中勾选以下权限：{{scopes}}",
+          "openTokenPage": "打开 Gitee 私人令牌页面",
+          "tokenPlaceholder": "粘贴 Gitee 私人令牌",
+          "verifyAndSave": "验证并保存",
+          "verifying": "正在验证…"
+        },
+        "disconnect": {
+          "title": "断开 Gitee 连接",
+          "body": "断开后将删除已保存的令牌，PR 关注与读取将停止工作。确定要断开连接吗？",
+          "confirm": "断开连接"
+        },
+        "savedToast": "Gitee 账号已连接",
+        "saveFailed": "Gitee 连接失败，请检查令牌后重试",
+        "disconnectedToast": "Gitee 已断开连接",
+        "disconnectFailed": "断开 Gitee 连接失败，请重试"
       }
     },
     "advanced": {

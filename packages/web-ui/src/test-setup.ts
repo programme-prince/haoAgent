@@ -103,5 +103,8 @@ if (!i18n.isInitialized) {
     ],
     interpolation: { escapeValue: false },
     returnNull: false,
+    // Initialize synchronously: SSR-style component tests render immediately and
+    // would otherwise race the async init pipeline (i18next v27 initAsync default).
+    initAsync: false,
   });
 }

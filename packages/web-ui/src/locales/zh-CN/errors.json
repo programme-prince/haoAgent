@@ -11,6 +11,7 @@
     "invalidPullNumber": "无效的 PR 编号",
     "invalidIssueNumber": "无效的 Issue 编号",
     "emptyComment": "评论内容不能为空",
+    "commentTooLong": "评论内容过长，最多 {{max}} 字符",
     "rateLimited": "GitHub 已限流，请稍后刷新",
     "loginRequired": "请确认已安装 GitHub CLI 并登录 github.com",
     "forbidden": "无法读取，资源不存在或当前账号无权限",

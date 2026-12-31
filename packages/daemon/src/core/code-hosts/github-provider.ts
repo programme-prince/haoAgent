@@ -45,6 +45,7 @@ export const GITHUB_CAPABILITIES: CodeHostCapabilities = {
   reviewThreadsResolved: true,
   draftPr: true,
   linkedIssues: true,
+  issuesBrowser: true,
 };
 
 export function toGitHubResource(

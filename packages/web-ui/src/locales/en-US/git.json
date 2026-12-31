@@ -335,7 +335,9 @@
         "squash": "Squash and merge",
         "merge": "Create a merge commit",
         "rebase": "Rebase and merge"
-      }
+      },
+      "mergeNeedsGates": "Awaiting approvals",
+      "viewChecksExternal": "View CI status on {{host}}"
     },
     "issues": {
       "noRepo": "No GitHub remote repository detected for this workspace",
@@ -353,11 +355,16 @@
         "OPEN": "Open",
         "CLOSED": "Closed",
         "ALL": "All"
-      }
+      },
+      "unsupportedProvider": "Issue browsing is not supported for this code host yet"
     },
     "updatedComments_one": "Updated {{time}} · {{count}} comment",
-    "updatedComments_other": "Updated {{time}} · {{count}} comments"
-    },
+    "updatedComments_other": "Updated {{time}} · {{count}} comments",
+    "giteeEmptyState": {
+      "hint": "This repository is hosted on Gitee. Connect an account to view PRs.",
+      "action": "Connect"
+    }
+  },
   "sessionChanges": {
     "truncatedRows": "Showing first {{max}} of {{total}} lines",
     "scopeSession": "This session",
