@@ -587,8 +587,12 @@ describe("ExternalUsageService retention & upsert semantics", () => {
     });
     const db = openDaemonDatabase(":memory:");
     const mockedScan = vi.mocked(scanClaudeUsage);
+    const originalScanClaude = mockedScan.getMockImplementation();
     onTestFinished(() => {
       mockedScan.mockReset();
+      if (originalScanClaude) {
+        mockedScan.mockImplementation(originalScanClaude);
+      }
     });
     try {
       const svc = createService(db);
@@ -660,8 +664,176 @@ describe("ExternalUsageService retention & upsert semantics", () => {
 
       const svc = createService(db);
       const st = await svc.scanNow();
+      expect(st.error).toBeNull();
       expect(st.sources.claude.records).toBe(0);
+      expect(st.sources.claude.failed).toBe(0);
+      expect(st.sources.claude.error).toBeUndefined();
       expect(readSummary(db, "claude")).toEqual({ count: 1, input: 900, output: 100 });
+
+      // Explicit empty excluded set must not emit invalid IN () SQL or clear rows
+      persistExternalSourceRecords(db, "claude", [], new Set());
+      expect(readSummary(db, "claude")).toEqual({ count: 1, input: 900, output: 100 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("updates all mutable columns on conflict and rolls back the entire transaction on batch failure", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const base = {
+        source: "claude" as const,
+        sessionId: "s-cols",
+        cwd: "/work/a",
+        projectKey: "/work/a",
+        model: "claude-sonnet-4-5",
+        input: 100,
+        output: 10,
+        cached: 20,
+        cacheWrite: 30,
+        reportedCostUsd: 0.12,
+        at: "2026-12-01T10:00:00Z",
+        day: "2026-12-01",
+        eventKey: "ek-1",
+        meta: "v1",
+      };
+      persistExternalSourceRecords(db, "claude", [base]);
+      const idBefore = (
+        db.prepare("SELECT id FROM usage_external WHERE source = 'claude' AND event_key = 'ek-1'").get() as {
+          id: number;
+        }
+      ).id;
+
+      persistExternalSourceRecords(db, "claude", [
+        {
+          ...base,
+          cwd: "/work/b",
+          projectKey: "/work/b",
+          model: "claude-opus-4-5",
+          input: 500,
+          output: 50,
+          cached: 80,
+          cacheWrite: 90,
+          reportedCostUsd: 0.99,
+          at: "2026-12-02T11:00:00Z",
+          day: "2026-12-02",
+          meta: undefined,
+        },
+      ]);
+
+      const updated = db
+        .prepare(
+          `SELECT id, cwd, project_key, model, input, output, cached, cache_write,
+                  reported_cost_usd, at, day, meta
+           FROM usage_external WHERE source = 'claude' AND event_key = 'ek-1'`
+        )
+        .get() as Record<string, unknown>;
+      expect(updated).toEqual({
+        id: idBefore,
+        cwd: "/work/b",
+        project_key: "/work/b",
+        model: "claude-opus-4-5",
+        input: 500,
+        output: 50,
+        cached: 80,
+        cache_write: 90,
+        reported_cost_usd: 0.99,
+        at: "2026-12-02T11:00:00Z",
+        day: "2026-12-02",
+        meta: null,
+      });
+
+      // Second batch fails NOT NULL constraint on model -> first batch must roll back too
+      const badBatch = Array.from({ length: 501 }, (_, i) => ({
+        ...base,
+        sessionId: `tx-${i}`,
+        eventKey: `tx-ek-${i}`,
+        model: i === 500 ? (null as unknown as string) : "claude-sonnet-4-5",
+      }));
+      expect(() => persistExternalSourceRecords(db, "claude", badBatch)).toThrow();
+      const txCount = (
+        db.prepare("SELECT COUNT(*) AS n FROM usage_external WHERE session_id LIKE 'tx-%'").get() as { n: number }
+      ).n;
+      expect(txCount).toBe(0);
+      expect(readSummary(db, "claude")).toEqual({ count: 1, input: 500, output: 50 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("cleans up a session linked into runtime_sessions while an async scan is in flight", async ({
+    onTestFinished,
+  }) => {
+    const tmp = makeTmpDir("hao-ext-midscan-");
+    const { createService } = makeClaudeEnv(tmp);
+    const db = openDaemonDatabase(":memory:");
+    const mockedScan = vi.mocked(scanClaudeUsage);
+    const originalScanClaude = mockedScan.getMockImplementation();
+    onTestFinished(() => {
+      mockedScan.mockReset();
+      if (originalScanClaude) {
+        mockedScan.mockImplementation(originalScanClaude);
+      }
+    });
+    try {
+      persistExternalSourceRecords(db, "claude", [
+        {
+          source: "claude",
+          sessionId: "mid-takeover",
+          cwd: "/work/alpha",
+          projectKey: "/work/alpha",
+          model: "claude-sonnet-4-5",
+          input: 400,
+          output: 40,
+          cached: 0,
+          cacheWrite: 0,
+          reportedCostUsd: null,
+          at: "2026-12-01T10:00:00Z",
+          day: null,
+          eventKey: "m-old",
+        },
+      ]);
+
+      mockedScan.mockImplementationOnce(async () => {
+        db.prepare(
+          "INSERT INTO bots (id, name, role, persona_path, memory_path, runtime_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run("b1", "Bot", "", "", "", "claude-sdk", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+        db.prepare(
+          "INSERT INTO channels (id, name, type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
+        ).run("ch1", "Chan", "dm", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+        db.prepare(
+          "INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        ).run("rs1", "b1", "ch1", "claude-sdk", "mid-takeover", "/work/alpha", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z");
+        return {
+          source: "claude",
+          records: [
+            {
+              source: "claude",
+              sessionId: "mid-takeover",
+              cwd: "/work/alpha",
+              projectKey: "/work/alpha",
+              model: "claude-sonnet-4-5",
+              input: 600,
+              output: 60,
+              cached: 0,
+              cacheWrite: 0,
+              reportedCostUsd: null,
+              at: "2026-12-01T10:05:00Z",
+              day: null,
+              eventKey: "m-new",
+            },
+          ],
+          files: 1,
+          sessions: 1,
+          reused: 0,
+          failed: 0,
+        };
+      });
+
+      const svc = createService(db);
+      const st = await svc.scanNow();
+      expect(st.error).toBeNull();
+      expect(readSummary(db, "claude")).toEqual({ count: 0, input: 0, output: 0 });
     } finally {
       db.close();
     }

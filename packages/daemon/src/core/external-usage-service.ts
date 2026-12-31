@@ -627,6 +627,9 @@ export class ExternalUsageService {
     );
 
     if (!this.closed) {
+      // Re-read excluded sessions after async scans finish so sessions linked mid-scan
+      // are cleaned up immediately instead of surviving until the next scan.
+      const latestExcludedBySource = loadExcludedSessionIdsBySource(this.db);
       for (const { name, result, error } of results) {
         if (error || !result) {
           const errText = error ?? "unknown scan error";
@@ -647,7 +650,7 @@ export class ExternalUsageService {
             this.db,
             result.source,
             result.records,
-            excludedBySource.get(result.source)
+            latestExcludedBySource.get(result.source)
           );
         } catch (dbErr) {
           const msg = dbErr instanceof Error ? dbErr.message : String(dbErr);
