@@ -208,7 +208,12 @@ export function normalizeWinPathEntry(entry: string): string {
   const cleaned = entry.trim().replace(/^"(.*)"$/, "$1");
   if (!cleaned) return "";
   const norm = path.win32.normalize(cleaned).toLowerCase();
-  return /^[a-z]:\\$/.test(norm) ? norm : norm.replace(/\\+$/, "");
+  if (/^[a-z]:\\$/.test(norm)) return norm;
+  // Linear-time trailing-backslash trim: `/\\+$/` triggers CodeQL
+  // js/polynomial-redos on long runs of backslashes.
+  let end = norm.length;
+  while (end > 0 && norm.charCodeAt(end - 1) === CHAR_BACKSLASH) end--;
+  return norm.slice(0, end);
 }
 
 function prependDirToPath(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
