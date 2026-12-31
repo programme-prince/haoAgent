@@ -7,7 +7,7 @@ import type {
   GitHubPullAction,
   GitHubPullView,
 } from "@haoagent/shared";
-import { CODE_HOST_CAPABILITIES_BY_PROVIDER } from "@haoagent/shared";
+import { CODE_HOST_CAPABILITIES_BY_PROVIDER, CODE_HOST_META } from "@haoagent/shared";
 import { api } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
 import { formatDateTime, useLocale } from "../i18n/index.js";
@@ -182,7 +182,7 @@ export function CodeHostPullPanel({
             : t("pull.workbench.mergeAction");
   const canMerge = Boolean(pr && prState === "OPEN" && !pr.isDraft && pr.mergeable !== "CONFLICTING");
 
-  const externalHostLabel = effectiveProvider === "gitee" ? "Gitee" : "GitHub";
+  const externalHostLabel = CODE_HOST_META[effectiveProvider].name;
 
   if (emptyState && !view.url) {
     return (
@@ -278,7 +278,7 @@ export function CodeHostPullPanel({
           {!view.url || showBindForm ? (
             <>
               <span className="gh-wb-muted">
-                {t("pull.readOnlyHint")}
+                {effectiveProvider === "gitee" ? t("pull.readOnlyHintGitee") : t("pull.readOnlyHint")}
                 {repo ? ` · ${repo}` : ""}
                 {branch ? ` (${branch})` : ""}
               </span>
@@ -292,7 +292,7 @@ export function CodeHostPullPanel({
                     action: "bind",
                     url:
                       repo && /^#?\d+$/.test(value)
-                        ? provider === "gitee"
+                        ? effectiveProvider === "gitee"
                           ? `https://gitee.com/${repo}/pulls/${value.replace("#", "")}`
                           : `https://github.com/${repo}/pull/${value.replace("#", "")}`
                         : value,
@@ -302,7 +302,7 @@ export function CodeHostPullPanel({
                 <input
                   className="input"
                   aria-label={t("pull.urlAria")}
-                  placeholder={repo ? t("pull.placeholderWithRepo") : t("pull.placeholderDefault")}
+                  placeholder={repo ? t("pull.placeholderWithRepo") : t("pull.placeholderDefault", { host: externalHostLabel })}
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                 />

@@ -34,8 +34,8 @@
     },
     "toasts": {
       "duplicateIssue": "此 Issue 已导入，已定位原工作项",
-      "linkedIssue": "已关联 GitHub Issue",
-      "unlinkedIssue": "已解除本地关联，GitHub Issue 保持不变",
+      "linkedIssue": "已关联 {{provider}} Issue",
+      "unlinkedIssue": "已解除本地关联，{{provider}} Issue 保持不变",
       "created": "已创建工作项",
       "answered": "已提交回复，Bot 将继续推进",
       "done": "工作项已完成",

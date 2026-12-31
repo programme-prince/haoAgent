@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
+import { CODE_HOST_META } from "@haoagent/shared";
 import type {
   GitChange,
   GitCommitEntry,
@@ -1016,13 +1017,16 @@ export function GitPanel(props: GitPanelProps) {
     return <div className="git-file-list">{list.map((c) => renderFileRow(c, section))}</div>;
   };
 
+  const codeHostProvider = git.codeHostProvider ?? "github";
+  const codeHostName = CODE_HOST_META[codeHostProvider].name;
+
   const compareLink = git.compareUrl && (
     <a
       className="btn primary xs git-pr-link"
       href={git.compareUrl}
       target="_blank"
       rel="noreferrer"
-      title={t("panel.pr.createPrTitle")}
+      title={t("panel.pr.createPrTitle", { host: codeHostName })}
     >
       {t("panel.pr.createPr")}
     </a>
@@ -1031,7 +1035,7 @@ export function GitPanel(props: GitPanelProps) {
   if (git?.hasGit === false) return null;
 
   const giteeEmptyState =
-    git.codeHostProvider === "gitee" && (props.giteeState === "not_configured" || props.giteeState === "invalid_token") ? (
+    codeHostProvider === "gitee" && (props.giteeState === "not_configured" || props.giteeState === "invalid_token") ? (
       <div className="gh-wb-muted git-host-pr-empty" data-provider="gitee" data-state={props.giteeState}>
         <span>{t("pull.giteeEmptyState.hint")}</span>
         {props.onOpenGitSettings && (
@@ -1069,8 +1073,8 @@ export function GitPanel(props: GitPanelProps) {
         </div>
         <CodeHostPullPanel
           channelId={channelId}
-          provider={git.codeHostProvider ?? "github"}
-          repo={git.codeHostProvider === "gitee" ? git.codeHostRepo : git.githubRepo}
+          provider={codeHostProvider}
+          repo={codeHostProvider === "gitee" ? git.codeHostRepo : git.githubRepo}
           branch={git.branch}
           emptyState={giteeEmptyState}
           onAnalyze={props.onAnalyzePull}
@@ -1092,7 +1096,7 @@ export function GitPanel(props: GitPanelProps) {
               ? t("panel.pr.switchToFeatureBranch")
               : git.compareUrl
                 ? t("panel.pr.pushedCommitsOnly", { branch: git.branch, base: git.baseBranch || t("panel.pr.defaultBranch") })
-                : t("panel.pr.noCompareUrl")}
+                : t("panel.pr.noCompareUrl", { host: codeHostName })}
           </span>
         </div>
         <button type="button" className="btn git-new" data-onboarding-anchor="git-panel-worktrees" onClick={props.onWorktree}>

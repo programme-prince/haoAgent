@@ -271,6 +271,7 @@ export function CodeHostIssuesBrowser(props: CodeHostIssuesBrowserProps) {
                             onClick={() =>
                               props.onDispatchToAi?.(
                                 t("pull.issues.dispatchPrompt", {
+                                  provider: brandName,
                                   key: formattedKey,
                                   number: formattedKey,
                                   title: issue.title,

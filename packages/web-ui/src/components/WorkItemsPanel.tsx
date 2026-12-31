@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { formatIssueKey, parseCodeHostIssueUrl } from "@haoagent/shared";
+import { CODE_HOST_META, formatIssueKey, parseCodeHostIssueUrl } from "@haoagent/shared";
 import type { BotConfig, ChannelRecord, WorkItemRecord, WorkItemStatus } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconCheckSquare, IconGithub, IconGitee, IconPlus } from "../icons.js";
@@ -41,13 +41,17 @@ export function WorkItemsPanel(props: {
   const [located, setLocated] = useState<WorkItemRecord>();
   const requestId = React.useRef(0);
   const displayed = located ? [items.find(i => i.id === located.id) ?? located, ...items.filter(i => i.id !== located.id)] : items;
+  const issueProviderName = (url?: string) =>
+    CODE_HOST_META[parseCodeHostIssueUrl(url ?? "")?.provider ?? "github"].name;
   const locate = (item: WorkItemRecord, duplicate: boolean) => {
     setLocated(item);
     if (duplicate) {
       setScopeAll(true);
       if (item.closedAt) setIncludeClosed(true);
     }
-    props.onToast(t(duplicate ? "workItems.toasts.duplicateIssue" : "workItems.toasts.linkedIssue"));
+    props.onToast(t(duplicate ? "workItems.toasts.duplicateIssue" : "workItems.toasts.linkedIssue", {
+      provider: issueProviderName(item.githubIssueUrl),
+    }));
     void load();
   };
 
@@ -59,7 +63,9 @@ export function WorkItemsPanel(props: {
         expectedVersion: item.version, url: item.githubIssueUrl });
       setLocated(undefined);
       await load();
-      props.onToast(t("workItems.toasts.unlinkedIssue"));
+      props.onToast(t("workItems.toasts.unlinkedIssue", {
+        provider: issueProviderName(item.githubIssueUrl),
+      }));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
       await load();

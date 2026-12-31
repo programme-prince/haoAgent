@@ -151,6 +151,29 @@ describe("GitHubChecksSection G5 capability fallback", () => {
     expect(html).toContain('data-check-logs="true"');
     expect(html).not.toContain('data-check-external="true"');
     expect(html).not.toContain(zhGit.pull.workbench.openCheckOnGitee);
+    expect(html).toContain('title="在 GitHub 打开检查详情"');
+
+    const giteeHtml = renderToStaticMarkup(
+      <GitHubChecksSection
+        channelId="ch_1"
+        repo="acme/demo"
+        prUrl="https://gitee.com/acme/demo/pulls/1"
+        provider="gitee"
+        capabilities={{ checkLogs: true }}
+        checks={[
+          {
+            id: "2",
+            name: "ci/test",
+            kind: "check_run",
+            status: "COMPLETED",
+            conclusion: "SUCCESS",
+            detailsUrl: "https://gitee.com/acme/demo/builds/2",
+          },
+        ]}
+      />
+    );
+    expect(giteeHtml).toContain('title="在 Gitee 打开检查详情"');
+    expect(giteeHtml).not.toContain("GitHub");
   });
 
   it("keeps zh-CN and en-US git.pull.workbench and errors.codeHost keys in sync", () => {
