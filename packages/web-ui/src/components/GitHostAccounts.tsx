@@ -27,9 +27,13 @@ export interface GitHostAccountsHandle {
 
 export interface GitHostAccountsProps {
   onStatusChange?: (status: GitHostStatus | null) => void;
+  /** Called with the latest Gitee status whenever it changes (also on mount). */
+  onGiteeStatusChange?: (status: GitHostStatus | null) => void;
   onToast?: (msg: string) => void;
   /** Optional controlled/initial status (also used by SSR tests). */
   initialStatus?: GitHostStatus | null;
+  /** Optional initial Gitee status (for tests and pre-seeded state). */
+  giteeInitialStatus?: GitHostStatus | null;
   /** Optional initial install dialog state (for tests). */
   initialInstallOpen?: boolean;
   /** Optional OS override (for tests). */
@@ -40,8 +44,11 @@ export interface GitHostAccountsProps {
 
 const GITHUB_CLI_INSTALL_URL = "https://github.com/cli/cli#installation";
 export const GITHUB_DEVICE_URL = "https://github.com/login/device";
+export const GITEE_TOKEN_URL = "https://gitee.com/profile/personal_access_tokens";
 const RECOMMENDED_SCOPES = ["repo", "workflow", "read:org"] as const;
 const REQUIRED_SCOPES = new Set<string>(["repo"]);
+/** Scopes suggested for the Gitee PAT (G0 §1-2: official scope names). */
+const GITEE_RECOMMENDED_SCOPES = ["user_info", "projects", "pull_requests", "issues", "notes"] as const;
 
 export function sanitizeGitHubDeviceUrl(raw?: string): string {
   if (!raw) return GITHUB_DEVICE_URL;
@@ -78,7 +85,7 @@ export function detectClientOs(): ClientOs {
 
 function dotTone(state: GitHostStatus["state"] | "checking"): "ok" | "muted" | "warn" {
   if (state === "connected") return "ok";
-  if (state === "checking" || state === "not_installed" || state === "logged_out") return "muted";
+  if (state === "checking" || state === "not_installed" || state === "logged_out" || state === "not_configured") return "muted";
   return "warn";
 }
 
@@ -89,9 +96,10 @@ export function getActiveGitHubAccount(status: GitHostStatus | null) {
 
 export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccountsProps>(
   function GitHostAccounts(props, ref) {
-    const { onStatusChange, onToast, initialStatus, initialInstallOpen, osOverride, skipInitialFetch } = props;
+    const { onStatusChange, onGiteeStatusChange, onToast, initialStatus, giteeInitialStatus, initialInstallOpen, osOverride, skipInitialFetch } = props;
     const { t } = useTranslation("settings");
     const [status, setStatus] = useState<GitHostStatus | null>(initialStatus ?? null);
+    const [giteeStatus, setGiteeStatus] = useState<GitHostStatus | null>(giteeInitialStatus ?? null);
     const [loading, setLoading] = useState(initialStatus === undefined && !skipInitialFetch);
     const [refreshing, setRefreshing] = useState(false);
     const [installOpen, setInstallOpen] = useState(Boolean(initialInstallOpen));
@@ -113,16 +121,31 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
     });
     const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+    // Gitee connect dialog state
+    const [giteeDialogOpen, setGiteeDialogOpen] = useState(false);
+    const [giteeTokenDraft, setGiteeTokenDraft] = useState("");
+    const [giteeSaving, setGiteeSaving] = useState(false);
+    const [giteeDialogError, setGiteeDialogError] = useState("");
+    const [giteeDisconnectOpen, setGiteeDisconnectOpen] = useState(false);
+    const [giteeDisconnecting, setGiteeDisconnecting] = useState(false);
+
     const cardRef = useRef<HTMLDivElement | null>(null);
     const abortRef = useRef<AbortController | null>(null);
     const loginActiveRef = useRef(false);
     const mountedRef = useRef(true);
     const onStatusChangeRef = useRef(onStatusChange);
     onStatusChangeRef.current = onStatusChange;
+    const onGiteeStatusChangeRef = useRef(onGiteeStatusChange);
+    onGiteeStatusChangeRef.current = onGiteeStatusChange;
 
     const commitStatus = useCallback((next: GitHostStatus | null) => {
       setStatus(next);
       onStatusChangeRef.current?.(next);
+    }, []);
+
+    const commitGiteeStatus = useCallback((next: GitHostStatus | null) => {
+      setGiteeStatus(next);
+      onGiteeStatusChangeRef.current?.(next);
     }, []);
 
     const fetchStatus = useCallback(async (forceRefresh: boolean) => {
@@ -132,8 +155,8 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
           ? await api.refreshGitHosts()
           : await api.getGitHostsStatus();
         if (!mountedRef.current) return;
-        const github = res.hosts.find((h) => h.provider === "github") ?? null;
-        commitStatus(github);
+        commitStatus(res.hosts.find((h) => h.provider === "github") ?? null);
+        commitGiteeStatus(res.hosts.find((h) => h.provider === "gitee") ?? null);
       } catch (err) {
         if (!mountedRef.current) return;
         const fallback: GitHostStatus = {
@@ -145,13 +168,21 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
           message: err instanceof Error ? err.message : undefined,
         };
         commitStatus(fallback);
+        commitGiteeStatus({
+          provider: "gitee",
+          state: "unknown",
+          accounts: [],
+          missingScopes: [],
+          checkedAt: fallback.checkedAt,
+          message: fallback.message,
+        });
       } finally {
         if (mountedRef.current) {
           setLoading(false);
           setRefreshing(false);
         }
       }
-    }, [commitStatus]);
+    }, [commitGiteeStatus, commitStatus]);
 
     const cancelActiveLogin = useCallback(async (closeCard = true) => {
       const wasActive = loginActiveRef.current;
@@ -299,6 +330,56 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
       }
     };
 
+    const closeGiteeDialog = useCallback(() => {
+      setGiteeDialogOpen(false);
+      setGiteeTokenDraft("");
+      setGiteeDialogError("");
+    }, []);
+
+    const openGiteeDialog = useCallback(() => {
+      setGiteeDialogError("");
+      setGiteeTokenDraft("");
+      setGiteeDialogOpen(true);
+    }, []);
+
+    const saveGiteeToken = useCallback(async () => {
+      const token = giteeTokenDraft.trim();
+      if (!token || giteeSaving) return;
+      setGiteeSaving(true);
+      setGiteeDialogError("");
+      try {
+        const saved = await api.saveGiteeCredential(token);
+        if (!mountedRef.current) return;
+        commitGiteeStatus(saved);
+        setGiteeDialogOpen(false);
+        setGiteeTokenDraft("");
+        onToast?.(t("git.hosts.gitee.savedToast"));
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setGiteeDialogError(err instanceof Error ? err.message : t("git.hosts.gitee.saveFailed"));
+      } finally {
+        if (mountedRef.current) setGiteeSaving(false);
+      }
+    }, [commitGiteeStatus, giteeSaving, giteeTokenDraft, onToast, t]);
+
+    const disconnectGitee = useCallback(async () => {
+      if (giteeDisconnecting) return;
+      setGiteeDisconnecting(true);
+      try {
+        const statusAfter = await api.deleteGiteeCredential();
+        if (!mountedRef.current) return;
+        commitGiteeStatus(statusAfter);
+        setGiteeDisconnectOpen(false);
+        onToast?.(t("git.hosts.gitee.disconnectedToast"));
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setGiteeDisconnectOpen(false);
+        onToast?.(err instanceof Error ? err.message : t("git.hosts.gitee.disconnectFailed"));
+      } finally {
+        if (mountedRef.current) setGiteeDisconnecting(false);
+      }
+    }, [commitGiteeStatus, giteeDisconnecting, onToast, t]);
+
     const effectiveState: GitHostStatus["state"] | "checking" =
       loading || !status ? "checking" : status.state;
     const activeAccount = getActiveGitHubAccount(status);
@@ -331,6 +412,33 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
 
     const showRetryLabel =
       effectiveState === "offline" || effectiveState === "rate" || effectiveState === "unknown";
+
+    // ── Gitee row state mapping ──
+    const giteeEffectiveState: GitHostStatus["state"] | "checking" =
+      loading || !giteeStatus ? "checking" : giteeStatus.state;
+    const giteeAccount = giteeStatus?.accounts.find((a) => a.active) ?? giteeStatus?.accounts[0];
+    const giteeTone = dotTone(giteeEffectiveState);
+    const giteeFromEnv = giteeAccount?.tokenSource === "GITEE_TOKEN";
+    const giteeStatusText = (() => {
+      if (giteeEffectiveState === "checking") return t("git.hosts.gitee.state.checking");
+      if (giteeEffectiveState === "not_configured") return t("git.hosts.gitee.state.not_configured");
+      if (giteeEffectiveState === "connected") {
+        return t("git.hosts.gitee.state.connected", {
+          login: giteeAccount?.login ?? "",
+          host: giteeAccount?.host ?? "gitee.com",
+        });
+      }
+      if (giteeEffectiveState === "missing_scopes") {
+        return t("git.hosts.gitee.state.missing_scopes", {
+          login: giteeAccount?.login ?? "",
+          scopes: giteeStatus?.missingScopes.join(", ") || "projects",
+        });
+      }
+      if (giteeEffectiveState === "invalid_token") return t("git.hosts.gitee.state.invalid_token");
+      if (giteeEffectiveState === "offline") return t("git.hosts.gitee.state.offline");
+      if (giteeEffectiveState === "rate") return t("git.hosts.gitee.state.rate");
+      return t("git.hosts.gitee.state.unknown");
+    })();
 
     const osOptions: ClientOs[] = (() => {
       const current = osOverride ?? detectClientOs();
@@ -417,6 +525,91 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
                   onClick={() => void startLogin("refresh-scopes")}
                 >
                   {t("git.hosts.actions.refreshScopes")}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Gitee row: always visible from G3 onwards (plan §8-5). */}
+          <div className="settings-kv-row git-host-row" data-provider="gitee" data-state={giteeEffectiveState}>
+            <div className="settings-kv-info git-host-info">
+              <div className="settings-kv-label git-host-provider-label">
+                <svg width={16} height={16} viewBox="0 0 1024 1024" fill="currentColor" aria-hidden="true" className="git-host-provider-icon">
+                  <path d="M512 1024C230.4 1024 0 793.6 0 512S230.4 0 512 0s512 230.4 512 512-230.4 512-512 512zm259.2-569.6H480c-12.8 0-25.6 12.8-25.6 25.6v64c0 12.8 12.8 25.6 25.6 25.6h176c12.8 0 25.6 12.8 25.6 25.6v12.8c0 41.6-35.2 76.8-76.8 76.8h-240c-12.8 0-25.6-12.8-25.6-25.6V416c0-41.6 35.2-76.8 76.8-76.8h355.2c12.8 0 25.6-12.8 25.6-25.6v-64c0-12.8-12.8-25.6-25.6-25.6H416c-105.6 0-192 86.4-192 192v256c0 105.6 86.4 192 192 192h256c105.6 0 192-86.4 192-192V480c0-12.8-12.8-25.6-25.6-25.6z" />
+                </svg>
+                <span>{t("git.hosts.gitee.name")}</span>
+              </div>
+              <div className="settings-kv-desc git-host-status-line">
+                <span className={`git-host-dot is-${giteeTone}`} aria-hidden="true" />
+                <span className="git-host-status-text">{giteeStatusText}</span>
+                {giteeFromEnv && (
+                  <span className="settings-mini-pill git-host-scope-pill is-warn" style={{ marginLeft: 8 }}>
+                    {t("git.hosts.gitee.fromEnv")}
+                  </span>
+                )}
+              </div>
+              {giteeEffectiveState === "missing_scopes" && (
+                <div className="git-host-scopes-row">
+                  <span className="git-host-scopes-label">{t("git.hosts.scopes")}</span>
+                  <div className="git-host-scopes-list">
+                    {GITEE_RECOMMENDED_SCOPES.map((scope) => {
+                      const missing = giteeStatus?.missingScopes.includes(scope);
+                      const pillClass = missing
+                        ? "settings-mini-pill git-host-scope-pill is-danger"
+                        : "settings-mini-pill git-host-scope-pill is-ok";
+                      return (
+                        <span key={scope} className={pillClass} data-scope={scope}>
+                          {scope} {missing ? "✗" : "✓"}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="settings-kv-control git-host-actions">
+              {giteeEffectiveState !== "checking" && (
+                <button
+                  type="button"
+                  className="btn-secondary git-host-btn"
+                  disabled={refreshing}
+                  onClick={() => void fetchStatus(true)}
+                >
+                  <IconRefresh size={13} />
+                  <span>
+                    {giteeEffectiveState === "offline" || giteeEffectiveState === "rate" || giteeEffectiveState === "unknown"
+                      ? t("git.hosts.actions.retry")
+                      : t("git.hosts.actions.recheck")}
+                  </span>
+                </button>
+              )}
+              {(giteeEffectiveState === "not_configured" || giteeEffectiveState === "invalid_token") && (
+                <button
+                  type="button"
+                  className="btn primary xs git-host-btn"
+                  onClick={openGiteeDialog}
+                >
+                  {giteeEffectiveState === "invalid_token"
+                    ? t("git.hosts.gitee.actions.reconnect")
+                    : t("git.hosts.gitee.actions.connect")}
+                </button>
+              )}
+              {(giteeEffectiveState === "connected" || giteeEffectiveState === "missing_scopes") && (
+                <button
+                  type="button"
+                  className="btn primary xs git-host-btn"
+                  onClick={openGiteeDialog}
+                >
+                  {t("git.hosts.gitee.actions.replaceToken")}
+                </button>
+              )}
+              {(giteeEffectiveState === "connected" || giteeEffectiveState === "missing_scopes") && !giteeFromEnv && (
+                <button
+                  type="button"
+                  className="btn ghost xs git-host-btn"
+                  onClick={() => setGiteeDisconnectOpen(true)}
+                >
+                  {t("git.hosts.gitee.actions.disconnect")}
                 </button>
               )}
             </div>
@@ -583,6 +776,89 @@ export const GitHostAccounts = forwardRef<GitHostAccountsHandle, GitHostAccounts
               {loginState.waiting && loginState.code && (
                 <p className="question-detail">{t("git.hosts.login.waiting")}</p>
               )}
+            </PromptCard>
+          </div>
+        )}
+
+        {giteeDialogOpen && (
+          <div className="git-host-prompt-wrap">
+            <PromptCard
+              label={t("git.hosts.gitee.dialog.title")}
+              heading={t("git.hosts.gitee.dialog.title")}
+              error={giteeDialogError || undefined}
+              secondaryAction={
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  onClick={closeGiteeDialog}
+                >
+                  {t("git.hosts.actions.cancel")}
+                </button>
+              }
+              actions={
+                <button
+                  type="button"
+                  className="btn primary xs git-host-btn"
+                  disabled={giteeSaving || !giteeTokenDraft.trim()}
+                  onClick={() => void saveGiteeToken()}
+                >
+                  {giteeSaving ? t("git.hosts.gitee.dialog.verifying") : t("git.hosts.gitee.dialog.verifyAndSave")}
+                </button>
+              }
+            >
+              <p className="question-detail">
+                {t("git.hosts.gitee.dialog.scopesHint", { scopes: GITEE_RECOMMENDED_SCOPES.join(", ") })}
+              </p>
+              <button
+                type="button"
+                className="btn-secondary git-host-copy-btn"
+                onClick={() => openExternalUrlFallback(GITEE_TOKEN_URL)}
+              >
+                <IconExternalLink size={12} />
+                <span>{t("git.hosts.gitee.dialog.openTokenPage")}</span>
+              </button>
+              <input
+                type="password"
+                className="settings-input git-host-token-input"
+                autoComplete="off"
+                placeholder={t("git.hosts.gitee.dialog.tokenPlaceholder")}
+                value={giteeTokenDraft}
+                onChange={(e) => setGiteeTokenDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void saveGiteeToken();
+                  if (e.key === "Escape") closeGiteeDialog();
+                }}
+              />
+            </PromptCard>
+          </div>
+        )}
+
+        {giteeDisconnectOpen && (
+          <div className="git-host-prompt-wrap">
+            <PromptCard
+              label={t("git.hosts.gitee.disconnect.title")}
+              heading={t("git.hosts.gitee.disconnect.title")}
+              secondaryAction={
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  onClick={() => setGiteeDisconnectOpen(false)}
+                >
+                  {t("git.hosts.actions.cancel")}
+                </button>
+              }
+              actions={
+                <button
+                  type="button"
+                  className="btn primary xs git-host-btn"
+                  disabled={giteeDisconnecting}
+                  onClick={() => void disconnectGitee()}
+                >
+                  {t("git.hosts.gitee.disconnect.confirm")}
+                </button>
+              }
+            >
+              <p className="question-detail">{t("git.hosts.gitee.disconnect.body")}</p>
             </PromptCard>
           </div>
         )}

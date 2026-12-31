@@ -335,7 +335,9 @@
         "squash": "压缩并合并 (Squash)",
         "merge": "创建合并提交 (Merge)",
         "rebase": "变基并合并 (Rebase)"
-      }
+      },
+      "mergeNeedsGates": "待审查通过",
+      "viewChecksExternal": "在 {{host}} 查看 CI 状态"
     },
     "issues": {
       "noRepo": "当前工作区未检测到 GitHub 仓库远端",
@@ -353,11 +355,16 @@
         "OPEN": "开放",
         "CLOSED": "已关闭",
         "ALL": "全部"
-      }
+      },
+      "unsupportedProvider": "此代码托管平台暂不支持 Issue 浏览"
     },
     "updatedComments_one": "最近更新 {{time}} · {{count}} 条评论",
-    "updatedComments_other": "最近更新 {{time}} · {{count}} 条评论"
-    },
+    "updatedComments_other": "最近更新 {{time}} · {{count}} 条评论",
+    "giteeEmptyState": {
+      "hint": "该仓库托管在 Gitee，连接后可查看 PR",
+      "action": "去连接"
+    }
+  },
   "sessionChanges": {
     "truncatedRows": "仅显示前 {{max}} 行，共 {{total}} 行",
     "scopeSession": "本次会话",

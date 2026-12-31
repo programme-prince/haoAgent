@@ -14,6 +14,7 @@ import type {
   RegisteredWorktree,
 } from "@haoagent/shared";
 
+import { parseGiteeRemote } from "./code-hosts/gitee/parser.js";
 import { githubRepository } from "./github-read.js";
 
 const run = promisify(execFile);
@@ -481,11 +482,13 @@ export async function gitWorkspace(directory: string, includeRegistered = false)
   const worktrees = availableWorktrees(registered, prefix);
   const baseBranch = head.trim().replace(/^origin\//, "") || worktrees.find(t => /^(main|master)$/.test(t.branch))?.branch;
   const repo = githubRepository(remote);
+  const giteeRef = repo ? undefined : parseGiteeRemote(remote);
   const compareUrl = repo && baseBranch !== state.branch && state.branch !== "(detached)"
     ? `https://github.com/${repo}/compare/${baseBranch ? encodeURIComponent(baseBranch) + "..." : ""}${encodeURIComponent(state.branch)}?expand=1` : undefined;
   return {
     hasGit: true,
     directory, ...state, changes: enrichedChanges, totalAdditions, totalDeletions, worktrees, baseBranch, compareUrl, githubRepo: repo,
+    ...(giteeRef ? { codeHostProvider: giteeRef.provider, codeHostRepo: giteeRef.repo } : {}),
     mainWorktree: registered.find(tree => !path.relative(root, tree.path))?.main,
     registeredWorktrees: includeRegistered ? registered.map(tree => ({ ...tree, current: !path.relative(root, tree.path) })) : undefined,
   };

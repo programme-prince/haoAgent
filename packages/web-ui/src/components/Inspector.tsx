@@ -304,6 +304,7 @@ export function Inspector(props: {
   onRefresh: () => Promise<void>;
   onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage", botId?: string) => void;
   onOpenSkills?: (skillName?: string) => void;
+  onOpenGitSettings?: () => void;
   onAnalyzePull?: (text: string) => void;
   onOpenChannel?: (channelId: string) => void;
   onOpenAgentHistoryChannel: (channelId: string) => Promise<void>;
@@ -368,6 +369,28 @@ export function Inspector(props: {
   const groupFileChannel = isGroup && fileScope === "group" ? props.activeChannel : null;
   const groupFileId = groupFileChannel?.id;
   const fileSource = projectView ? "project:" + props.activeChannel?.id : groupFileId ? "group:" + groupFileId : "bot:" + inspectedBotId;
+  // Gitee connection state for the Git panel empty state (only fetched when the
+  // workspace remote resolves to a Gitee repository).
+  const giteeRemote = props.git.git?.codeHostProvider === "gitee";
+  const [giteeState, setGiteeState] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (!giteeRemote) {
+      setGiteeState(undefined);
+      return;
+    }
+    let alive = true;
+    api
+      .getGitHostsStatus()
+      .then((res) => {
+        if (alive) setGiteeState(res.hosts.find((h) => h.provider === "gitee")?.state);
+      })
+      .catch(() => {
+        if (alive) setGiteeState("unknown");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [giteeRemote]);
   const fileSourceRef = useRef(fileSource);
   fileSourceRef.current = fileSource;
   const fileRequest = useRef(0);
@@ -1739,6 +1762,8 @@ export function Inspector(props: {
             channelId={gitChannel.id}
             pr={effectiveTab === "pr"}
             gitPrefs={props.systemInfo?.settings.git}
+            giteeState={giteeState}
+            onOpenGitSettings={props.onOpenGitSettings}
             onAnalyzePull={props.onAnalyzePull}
             onWorktree={() => props.onWorktree(gitChannel)}
             onFile={(file, line) => props.onOpenChannelFile?.(gitChannel, file, true, "workspace", line)}

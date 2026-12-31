@@ -23710,6 +23710,25 @@ textarea.input {
   justify-content: flex-end;
 }
 
+.git-host-provider-icon {
+  flex-shrink: 0;
+}
+
+/* Git panel: "repository hosted on Gitee — connect to view PRs" empty state. */
+.git-host-pr-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.git-host-token-input {
+  width: 100%;
+  margin-top: 8px;
+}
+
 .git-host-btn {
   display: inline-flex;
   align-items: center;

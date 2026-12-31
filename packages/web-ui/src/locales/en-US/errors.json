@@ -11,6 +11,7 @@
     "invalidPullNumber": "Invalid PR number",
     "invalidIssueNumber": "Invalid Issue number",
     "emptyComment": "Comment cannot be empty",
+    "commentTooLong": "Comment is too long; at most {{max}} characters",
     "rateLimited": "GitHub rate limit exceeded. Please refresh later.",
     "loginRequired": "Ensure GitHub CLI is installed and signed in to github.com",
     "forbidden": "Unable to read: resource not found or access denied",

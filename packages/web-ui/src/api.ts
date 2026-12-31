@@ -67,6 +67,7 @@ import type {
   GitHostLoginEvent,
   GitHostLoginMode,
   GitHostsStatusResponse,
+  GitHostStatus,
   GitRefList,
   GitWorkspace,
   GitHubIssueAction,
@@ -422,6 +423,23 @@ export const api = {
       `/api/v1/channels/${encodeURIComponent(channelId)}/github/pull/comment`,
       { method: "POST", body: JSON.stringify({ repo, number, body }) }
     ),
+  /** Provider-agnostic PR merge/comment; `prUrl` decides the provider (github.com or gitee.com). */
+  codeHostMergePull: (channelId: string, prUrl: string, method: GitHubMergeMethod) =>
+    request<{ ok: boolean; output: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/code-host/pull/merge`,
+      { method: "POST", body: JSON.stringify({ url: prUrl, method }) }
+    ),
+  codeHostCommentPull: (channelId: string, prUrl: string, body: string) =>
+    request<{ ok: boolean; output: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/code-host/pull/comment`,
+      { method: "POST", body: JSON.stringify({ url: prUrl, body }) }
+    ),
+  saveGiteeCredential: (token: string) =>
+    request<GitHostStatus>("/api/v1/code-hosts/gitee/credential", {
+      method: "PUT", body: JSON.stringify({ token }),
+    }),
+  deleteGiteeCredential: () =>
+    request<GitHostStatus>("/api/v1/code-hosts/gitee/credential", { method: "DELETE" }),
   githubListIssues: (
     channelId: string,
     repo: string,

@@ -9983,6 +9983,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             onOpenSettings={(tab, botId) => {
               openSettings(tab, botId || "");
             }}
+            onOpenGitSettings={() => {
+              openSettings("git", undefined, "hosts");
+            }}
             onOpenSkills={(skillName) => {
               setShowSettings(false);
               setFocusedSkillName(skillName || "");

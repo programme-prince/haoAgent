@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDaemonDatabase } from "../db/schema.js";
+import { CodeHostError } from "./code-hosts/types.js";
 import { GitHubPulls } from "./github-pulls.js";
 import { readFailure, type GitHubReader } from "./github-read.js";
 
@@ -66,5 +67,116 @@ describe("session PR follow", () => {
     expect(await pending).toEqual({});
     expect(await pulls.action("a", refresh)).toEqual({});
     expect(pullChanged).not.toHaveBeenCalled();
+  });
+});
+
+function isGiteeTestUrl(u: string): boolean {
+  try {
+    return new URL(u).hostname === "gitee.com";
+  } catch {
+    return false;
+  }
+}
+
+describe("provider-grouped polling", () => {
+  it("stops only the failing provider's round on CodeHostError rate and keeps polling GitHub", async () => {
+    db.exec(`INSERT INTO channels(id,name,type,created_at,updated_at) VALUES ('gh','G','dm','',''),('ge','E','dm','',''),('ge2','E2','dm','','')
+      ON CONFLICT(id) DO NOTHING;
+      DELETE FROM github_pulls;
+      INSERT INTO github_pulls(channel_id,provider,url,account,watching,fingerprint,revision)
+        VALUES ('ge','gitee','https://gitee.com/acme/demo/pulls/3','acc2',1,'fp2','r2'),
+               ('ge2','gitee','https://gitee.com/acme/demo/pulls/4','acc2',1,'fp3','r3'),
+               ('gh','github','https://github.com/acme/demo/pull/2','acc1',1,'fp1','r1')`);
+    let giteeReads = 0;
+    const giteeProvider = {
+      id: "gitee",
+      defaultHost: "gitee.com",
+      readPull: vi.fn(async () => {
+        giteeReads += 1;
+        throw new CodeHostError("rate", "rate limited", "gitee", 429);
+      }),
+    };
+    const registry = {
+      get: (id: string) => (id === "gitee" ? giteeProvider : undefined),
+      providerForUrl: (u: string) =>
+        isGiteeTestUrl(u)
+          ? { provider: giteeProvider, ref: { provider: "gitee", host: "gitee.com", repo: "acme/demo", kind: "pull", key: "3", number: 3, url: u } }
+          : undefined,
+    } as never;
+    const reader = vi.fn<GitHubReader>(async ref => ({ account: "1", details: {
+      ...ref, title: "gh title", updatedAt: "2026-10-02", state: "OPEN", comments: 0,
+    } }));
+    const groupPulls = new GitHubPulls(db, reader, { pullChanged: vi.fn() }, () => "zh-CN", {
+      registry,
+      canPoll: () => true,
+    });
+    try {
+      await groupPulls.poll();
+      // GitHub row was read; the gitee read went through the provider and hit rate
+      expect(reader).toHaveBeenCalled();
+      expect(giteeReads).toBe(1);
+    } finally {
+      groupPulls.close();
+    }
+  });
+
+  it("skips background polling entirely for providers whose canPoll returns false", async () => {
+    db.exec(`INSERT INTO channels(id,name,type,created_at,updated_at) VALUES ('gh','G','dm','',''),('ge','E','dm','','')
+      ON CONFLICT(id) DO NOTHING;
+      DELETE FROM github_pulls;
+      INSERT INTO github_pulls(channel_id,provider,url,account,watching,fingerprint,revision)
+        VALUES ('gh','github','https://github.com/acme/demo/pull/2','acc1',1,'fp1','r1'),
+               ('ge','gitee','https://gitee.com/acme/demo/pulls/3','acc2',1,'fp2','r2')`);
+    const reader = vi.fn<GitHubReader>(async ref => ({ account: "1", details: {
+      ...ref, title: "gh title", updatedAt: "", state: "OPEN", comments: 0,
+    } }));
+    const giteeReadPull = vi.fn();
+    const registry = {
+      get: (id: string) => (id === "gitee" ? { id: "gitee", readPull: giteeReadPull } : undefined),
+      providerForUrl: (u: string) =>
+        isGiteeTestUrl(u)
+          ? { provider: { id: "gitee", readPull: giteeReadPull }, ref: { provider: "gitee", host: "gitee.com", repo: "acme/demo", kind: "pull", key: "3", number: 3, url: u } }
+          : undefined,
+    } as never;
+    const groupPulls = new GitHubPulls(db, reader, { pullChanged: vi.fn() }, () => "zh-CN", {
+      registry,
+      canPoll: (provider) => provider === "github",
+    });
+    try {
+      await groupPulls.poll();
+      expect(reader).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: "https://github.com/acme/demo/pull/2" }));
+      expect(giteeReadPull).not.toHaveBeenCalled();
+    } finally {
+      groupPulls.close();
+    }
+  });
+
+  it("routes gitee URLs through the registry provider on explicit action", async () => {
+    db.exec(`INSERT INTO channels(id,name,type,created_at,updated_at) VALUES ('ge','E','dm','','') ON CONFLICT(id) DO NOTHING;
+      DELETE FROM github_pulls`);
+    const details = {
+      provider: "gitee", host: "gitee.com", repo: "acme/demo", kind: "pull" as const, key: "3", number: 3,
+      url: "https://gitee.com/acme/demo/pulls/3", title: "gitee pr", state: "open", rawState: "open",
+      updatedAt: "2026-12-30", comments: 0,
+    };
+    const readPull = vi.fn(async () => ({ account: "gitee-alice", details }));
+    const registry = {
+      providerForUrl: (u: string, kind?: string) =>
+        kind === "pull" && isGiteeTestUrl(u)
+          ? { provider: { id: "gitee", readPull }, ref: { provider: "gitee", host: "gitee.com", repo: "acme/demo", kind: "pull", key: "3", number: 3, url: u } }
+          : undefined,
+      get: () => ({ id: "gitee", readPull }),
+    } as never;
+    const groupPulls = new GitHubPulls(db, vi.fn<GitHubReader>(), { pullChanged: vi.fn() }, () => "zh-CN", { registry });
+    try {
+      const view = await groupPulls.action("ge", { action: "bind", url: "https://gitee.com/acme/demo/pulls/3" });
+      expect(view.details?.title).toBe("gitee pr");
+      expect(readPull).toHaveBeenCalled();
+      const row = db.prepare("SELECT provider,url FROM github_pulls WHERE channel_id='ge'").get() as { provider: string; url: string };
+      expect(row.provider).toBe("gitee");
+      expect(row.url).toBe("https://gitee.com/acme/demo/pulls/3");
+    } finally {
+      groupPulls.close();
+    }
   });
 });

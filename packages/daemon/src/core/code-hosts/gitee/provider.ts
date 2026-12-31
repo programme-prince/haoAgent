@@ -5,6 +5,9 @@ import {
 } from "../../credential-store.js";
 import {
   CodeHostError,
+  type CodeHostCapabilities,
+  type CodeHostMergeMethod,
+  type CodeHostPullDetails,
   type CodeHostProvider,
   type CodeHostRepoRef,
   type CodeHostResourceKind,
@@ -17,6 +20,7 @@ import {
   parseGiteeRemote,
   parseGiteeUrl,
 } from "./parser.js";
+import { GiteePrService } from "./pr-service.js";
 
 export const GITEE_STATUS_CACHE_TTL_MS = 60_000;
 export const GITEE_ENV_TOKEN_NAME = "GITEE_TOKEN";
@@ -55,8 +59,11 @@ export interface GiteeProviderDeps {
 export interface GiteeProvider extends CodeHostProvider {
   clearCache(): void;
   getClient(): GiteeClient;
+  getPrService(): GiteePrService;
   getTokenSource(host?: string): GiteeTokenSource;
   hasStoredCredential(host?: string): boolean;
+  /** Cached login of the active account (undefined until a successful verification). */
+  getCurrentLogin(): string | undefined;
   verifyToken(token: string, options?: { tokenSource?: "pat" | "GITEE_TOKEN"; insecureStorage?: boolean }): Promise<GiteeTokenVerification>;
   dispose(): void;
 }
@@ -135,10 +142,28 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     getLocale,
   });
 
+  // Login of the last verified/connected account, used to prefer own-fork PRs
+  // when findPullForBranch returns multiple candidates for the same branch.
+  let currentLogin: string | undefined;
+  const prService = new GiteePrService({
+    client,
+    getLocale,
+    env,
+    getCurrentLogin: () => currentLogin,
+  });
+
   const clearCache = (): void => {
     cachedStatus = null;
     cachedAtMs = 0;
     cacheGeneration += 1;
+    // Cached login is derived from verification; clear it together with the status cache
+    // so disconnected/invalid credentials do not keep influencing fork preference.
+    if (!deps.credentialStore.hasStoredCredential("gitee", GITEE_HOST)) {
+      const envToken = env[GITEE_ENV_TOKEN_NAME]?.trim();
+      if (!envToken) {
+        currentLogin = undefined;
+      }
+    }
   };
 
   const unsubscribeKey = deps.credentialStore.onKeyChange(() => {
@@ -250,6 +275,8 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
       ...(insecureStorage ? { insecureStorage: true } : {}),
     };
 
+    currentLogin = login;
+
     return {
       ok: true,
       login,
@@ -335,6 +362,13 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     throw new CodeHostError("unknown", formatMessage("codeHost.notImplemented", getLocale()), "gitee", 501);
   };
 
+  const requirePullRef = (ref: CodeHostResourceRef): CodeHostResourceRef => {
+    if (ref.kind !== "pull") {
+      throw new CodeHostError("invalid", formatMessage("codeHost.invalidPullNumber", getLocale()), "gitee");
+    }
+    return ref;
+  };
+
   return {
     id: "gitee",
     defaultHost: GITEE_HOST,
@@ -343,14 +377,25 @@ export function createGiteeProvider(deps: GiteeProviderDeps): GiteeProvider {
     parseUrl: (raw: string, kind: CodeHostResourceKind): CodeHostResourceRef =>
       parseGiteeUrl(raw, kind, getLocale()),
     status,
-    readPull: async () => notImplemented(),
-    findPullForBranch: async () => notImplemented(),
-    mergePull: async () => notImplemented(),
-    commentPull: async () => notImplemented(),
+    readPull: async (ref: CodeHostResourceRef): Promise<{ account: string; details: CodeHostPullDetails }> => {
+      const details = await prService.readPull(ref);
+      const account =
+        currentLogin ??
+        deps.credentialStore.getStorageMeta("gitee", GITEE_HOST)?.login ??
+        "gitee";
+      return { account, details };
+    },
+    findPullForBranch: (repo: CodeHostRepoRef, branch: string) => prService.findPullForBranch(repo, branch),
+    mergePull: (ref: CodeHostResourceRef, method: CodeHostMergeMethod) =>
+      prService.mergePull(requirePullRef(ref), method),
+    commentPull: (ref: CodeHostResourceRef, body: string) =>
+      prService.commentPull(requirePullRef(ref), body),
     listIssues: async () => notImplemented(),
     getIssue: async () => notImplemented(),
     clearCache,
     getClient: () => client,
+    getPrService: () => prService,
+    getCurrentLogin: () => currentLogin,
     getTokenSource,
     hasStoredCredential: (host: string = GITEE_HOST) =>
       deps.credentialStore.hasStoredCredential("gitee", host),

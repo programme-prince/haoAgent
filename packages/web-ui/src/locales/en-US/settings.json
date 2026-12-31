@@ -823,6 +823,43 @@
         "success": "GitHub account connected",
         "failed": "GitHub sign-in failed. Please try again.",
         "timeout": "GitHub sign-in timed out. Please try again."
+      },
+      "gitee": {
+        "name": "Gitee",
+        "fromEnv": "Token from environment variable",
+        "state": {
+          "checking": "Checking Gitee connection…",
+          "not_configured": "Gitee not connected",
+          "connected": "Connected as @{{login}} · {{host}}",
+          "missing_scopes": "Connected as @{{login}}, but missing {{scopes}} permissions; some features may be unavailable",
+          "invalid_token": "Token is invalid or has been revoked",
+          "offline": "Unable to connect to Gitee",
+          "rate": "Gitee is rate limiting",
+          "unknown": "Status check failed"
+        },
+        "actions": {
+          "connect": "Connect Gitee",
+          "reconnect": "Reconnect",
+          "replaceToken": "Replace token",
+          "disconnect": "Disconnect"
+        },
+        "dialog": {
+          "title": "Connect Gitee account",
+          "scopesHint": "Recommended scopes for the Gitee personal access token: {{scopes}}",
+          "openTokenPage": "Open the Gitee token page",
+          "tokenPlaceholder": "Paste a Gitee personal access token",
+          "verifyAndSave": "Verify and save",
+          "verifying": "Verifying…"
+        },
+        "disconnect": {
+          "title": "Disconnect Gitee",
+          "body": "Disconnecting deletes the saved token; PR watching and reading will stop working. Disconnect now?",
+          "confirm": "Disconnect"
+        },
+        "savedToast": "Gitee account connected",
+        "saveFailed": "Failed to connect Gitee. Check the token and try again.",
+        "disconnectedToast": "Gitee disconnected",
+        "disconnectFailed": "Failed to disconnect Gitee. Try again."
       }
     },
     "advanced": {

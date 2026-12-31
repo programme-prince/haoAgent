@@ -15,6 +15,8 @@ export const GITEE_CAPABILITIES: CodeHostCapabilities = {
   reviewThreadsResolved: true,
   draftPr: true,
   linkedIssues: true,
+  // Gitee Issue browsing is G4 scope; the unified Issues tab stays hidden until then.
+  issuesBrowser: false,
 };
 
 const OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;

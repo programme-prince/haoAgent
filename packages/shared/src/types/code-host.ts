@@ -19,7 +19,28 @@ export interface CodeHostCapabilities {
   reviewThreadsResolved: boolean;
   draftPr: boolean;
   linkedIssues: boolean;
+  /** Whether the provider-agnostic Issues browser tab works for this provider (Gitee: false until G4). */
+  issuesBrowser?: boolean;
 }
+
+/** Capability matrix per provider, shared by daemon providers and web-ui panels. */
+export const CODE_HOST_CAPABILITIES_BY_PROVIDER: Record<CodeHostProviderId, CodeHostCapabilities> = {
+  github: {
+    checkLogs: true,
+    reviewThreadsResolved: true,
+    draftPr: true,
+    linkedIssues: true,
+    issuesBrowser: true,
+  },
+  // Per G0 spike: Gitee has no CI log API (checkLogs false) and its Issue browser is G4 scope.
+  gitee: {
+    checkLogs: false,
+    reviewThreadsResolved: true,
+    draftPr: true,
+    linkedIssues: true,
+    issuesBrowser: false,
+  },
+};
 
 export interface CodeHostRepoRef {
   provider: CodeHostProviderId;

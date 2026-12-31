@@ -486,6 +486,16 @@ export class GiteeClient {
     return this.request<T>("GET", pathname, options);
   }
 
+  /** POST never retries (non-idempotent); see request() maxAttempts. */
+  post<T>(pathname: string, options?: GiteeRequestOptions): Promise<GiteeResponse<T>> {
+    return this.request<T>("POST", pathname, options);
+  }
+
+  /** PUT never retries (non-idempotent); see request() maxAttempts. */
+  put<T>(pathname: string, options?: GiteeRequestOptions): Promise<GiteeResponse<T>> {
+    return this.request<T>("PUT", pathname, options);
+  }
+
   async getUser(tokenOverride?: string | null): Promise<GiteeResponse<GiteeUserProfile>> {
     return this.get<GiteeUserProfile>("/user", { tokenOverride });
   }
@@ -495,6 +505,79 @@ export class GiteeClient {
     tokenOverride?: string | null
   ): Promise<GiteeResponse<unknown[]>> {
     return this.get<unknown[]>("/user/repos", { query, tokenOverride });
+  }
+
+  /** GET /repos/{owner}/{repo}/pulls/{number} */
+  async getPull(
+    repo: string,
+    number: number,
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown>> {
+    return this.get<unknown>(`/repos/${repo}/pulls/${number}`, { tokenOverride });
+  }
+
+  /**
+   * GET /repos/{owner}/{repo}/pulls?state=open&head={branch}
+   * Per G0 §3-G3 the bare branch name matches same-repo, same-name-fork and renamed-fork
+   * PRs; `owner:branch` misses renamed forks, so never use it as the only query.
+   */
+  async listPulls(
+    repo: string,
+    query: {
+      state?: "open" | "closed" | "merged" | "all";
+      head?: string;
+      page?: number;
+      per_page?: number;
+    } = {},
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown[]>> {
+    return this.get<unknown[]>(`/repos/${repo}/pulls`, { query, tokenOverride });
+  }
+
+  /** GET /repos/{owner}/{repo}/pulls/{number}/comments */
+  async listPullComments(
+    repo: string,
+    number: number,
+    query: { page?: number; per_page?: number } = {},
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown[]>> {
+    return this.get<unknown[]>(`/repos/${repo}/pulls/${number}/comments`, { query, tokenOverride });
+  }
+
+  /** GET /repos/{owner}/{repo}/pulls/{number}/issues — linked issues (G0 §1-12: publicly readable). */
+  async listPullIssues(
+    repo: string,
+    number: number,
+    query: { page?: number; per_page?: number } = {},
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown[]>> {
+    return this.get<unknown[]>(`/repos/${repo}/pulls/${number}/issues`, { query, tokenOverride });
+  }
+
+  /** POST /repos/{owner}/{repo}/pulls/{number}/comments — plain PR comment (never retried). */
+  async postPullComment(
+    repo: string,
+    number: number,
+    body: string,
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown>> {
+    return this.post<unknown>(`/repos/${repo}/pulls/${number}/comments`, {
+      body: { body },
+      tokenOverride,
+    });
+  }
+
+  /** PUT /repos/{owner}/{repo}/pulls/{number}/merge — merge_method merge|squash|rebase (never retried). */
+  async mergePull(
+    repo: string,
+    number: number,
+    mergeMethod: "merge" | "squash" | "rebase",
+    tokenOverride?: string | null
+  ): Promise<GiteeResponse<unknown>> {
+    return this.put<unknown>(`/repos/${repo}/pulls/${number}/merge`, {
+      body: { merge_method: mergeMethod },
+      tokenOverride,
+    });
   }
 
   /**

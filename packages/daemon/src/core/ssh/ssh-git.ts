@@ -9,6 +9,7 @@ import type {
   RegisteredWorktree,
 } from "@haoagent/shared";
 import { CodedError, validRemoteCwd } from "@haoagent/shared";
+import { parseGiteeRemote } from "../code-hosts/gitee/parser.js";
 import { githubRepository } from "../github-read.js";
 import type { WorkspaceFs } from "../workspace-fs.js";
 import { SshError } from "./ssh-errors.js";
@@ -433,6 +434,7 @@ export async function remoteGitWorkspace(
   const worktrees = registered.filter((t) => !t.missing && t.path !== (directory.replace(/\/+$/, "") || "/")).map((t) => ({ path: t.path, branch: t.branch }));
   const baseBranch = headOut.trim().replace(/^origin\//, "") || worktrees.find((t) => /^(main|master)$/.test(t.branch))?.branch || undefined;
   const repo = githubRepository(remoteOut);
+  const giteeRef = repo ? undefined : parseGiteeRemote(remoteOut);
   const compareUrl = repo && baseBranch !== parsed.branch && parsed.branch !== "(detached)"
     ? `https://github.com/${repo}/compare/${baseBranch ? encodeURIComponent(baseBranch) + "..." : ""}${encodeURIComponent(parsed.branch)}?expand=1`
     : undefined;
@@ -450,6 +452,7 @@ export async function remoteGitWorkspace(
     baseBranch,
     ...(compareUrl ? { compareUrl } : {}),
     ...(repo ? { githubRepo: repo } : {}),
+    ...(giteeRef ? { codeHostProvider: giteeRef.provider, codeHostRepo: giteeRef.repo } : {}),
     ...(registered.length > 0 ? { mainWorktree: registered[0].main } : {}),
     ...(options?.includeRegistered
       ? { registeredWorktrees: registered.map((tree) => ({ ...tree, current: tree.path === normDir })) }
