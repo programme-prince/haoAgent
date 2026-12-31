@@ -91,15 +91,24 @@ async function runFixture(fixture: string, windowSize = "1280,720") {
       "--dump-dom",
       `http://127.0.0.1:${address.port}`,
     ];
-    const { stdout } = await promisify(execFile)(chrome!, args, {
-      encoding: "utf8",
-      timeout: 60_000,
-      maxBuffer: 6_000_000,
-      windowsHide: true,
-    });
-    const raw = stdout.match(/<pre[^>]*>([^<]+)<\/pre>/)?.[1];
-    if (!raw) throw new Error("Missing fixture result: " + stdout.slice(0, 500));
-    return JSON.parse(raw);
+    // A clean exit without a fixture result means the virtual-time budget
+    // expired before the fixture wrote its report under heavy runner load.
+    // Retry once (with --in-process-gpu) before surfacing the failure.
+    let stdout = "";
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const attemptArgs = [...args];
+      if (attempt === 2) attemptArgs.splice(attemptArgs.indexOf("--dump-dom"), 0, "--in-process-gpu");
+      ({ stdout } = await promisify(execFile)(chrome!, attemptArgs, {
+        encoding: "utf8",
+        timeout: 60_000,
+        maxBuffer: 6_000_000,
+        windowsHide: true,
+      }));
+      const attemptRaw = stdout.match(/<pre[^>]*>([^<]+)<\/pre>/)?.[1];
+      if (attemptRaw) return JSON.parse(attemptRaw);
+      process.stderr.write(`Chromium exited without a fixture result (attempt ${attempt}/2)\n`);
+    }
+    throw new Error("Missing fixture result: " + stdout.slice(0, 500));
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true });
@@ -118,6 +127,17 @@ it("renders step-specific contextual fallbacks, recovers to real anchors, and ne
     import { getGuideModuleById } from "./src/components/onboarding-guide-registry.ts";
 
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Condition wait: poll until read() is truthy (real timers, but capped).
+    // Fixed sleeps race under runner load because React commits, layout and
+    // measurement happen on the real clock, not the virtual one.
+    const waitFor = async (read, label) => {
+      for (let i = 0; i < 100; i++) {
+        const v = read();
+        if (v) return v;
+        await wait(50);
+      }
+      throw new Error("Timed out waiting for " + label);
+    };
     const out = {};
 
     (async () => {
@@ -146,18 +166,21 @@ it("renders step-specific contextual fallbacks, recovers to real anchors, and ne
 
       const root = createRoot(document.getElementById("app"));
       root.render(React.createElement(Page));
-      await wait(100);
+      await waitFor(() => document.querySelector('[data-onboarding-anchor="browser-address-bar"]'), "address bar anchor");
 
       // 1. Open browserTakeover and step to loginTakeover (missing browser-takeover-card)
       const tour = window.__tour;
       flushSync(() => tour.openModule(getGuideModuleById("browserTakeover")));
-      await wait(200);
+      await waitFor(() => Array.from(document.querySelectorAll(".onboarding-tour-tool-btn")).length > 0, "tour tool buttons");
       // Go to step 1 (loginTakeover) via catalog to skip flaky timer state
       const catalogBtn = Array.from(document.querySelectorAll(".onboarding-tour-tool-btn"))[0];
       flushSync(() => catalogBtn.click());
       const items = document.querySelectorAll(".onboarding-tour-catalog-item");
       flushSync(() => items[1].click());
-      await wait(800);
+      // loginTakeover anchor is intentionally absent: wait out the 450ms missing-
+      // anchor grace period (real clock) until the fallback state commits.
+      await waitFor(() => document.querySelector('[data-testid="onboarding-tour-overlay"]')?.getAttribute("data-target-missing") === "true"
+        && document.querySelector('[data-testid="onboarding-tour-fallback-text"]'), "login fallback state");
       out.loginMissingShown = document.querySelector('[data-testid="onboarding-tour-overlay"]')?.getAttribute("data-target-missing") === "true";
       out.loginFallbackText = document.querySelector('[data-testid="onboarding-tour-fallback-text"]')?.textContent || "";
       out.hasGenericFallback = out.loginFallbackText.includes("当前页面暂未显示该区域");
@@ -165,30 +188,33 @@ it("renders step-specific contextual fallbacks, recovers to real anchors, and ne
 
       // Next -> captchaHandback should show a DIFFERENT fallback text (or finish via finish button)
       flushSync(() => document.querySelector('[data-testid="onboarding-tour-next"]').click());
-      await wait(800);
+      await waitFor(() => {
+        const text = document.querySelector('[data-testid="onboarding-tour-fallback-text"]')?.textContent || "";
+        return text && text !== out.loginFallbackText ? text : null;
+      }, "captcha fallback text");
       out.captchaFallbackText = document.querySelector('[data-testid="onboarding-tour-fallback-text"]')?.textContent || "";
 
       // Go to step 0 (browser-address-bar exists) via catalog and verify focus ring recovers
       flushSync(() => Array.from(document.querySelectorAll(".onboarding-tour-tool-btn"))[0].click());
       flushSync(() => document.querySelectorAll(".onboarding-tour-catalog-item")[0].click());
-      await wait(800);
+      await waitFor(() => document.querySelector('[data-testid="onboarding-tour-focus-ring"]'), "recovered focus ring");
       out.recoveredToAnchor = document.querySelector('[data-testid="onboarding-tour-overlay"]')?.getAttribute("data-target-missing") === "false"
         && Boolean(document.querySelector('[data-testid="onboarding-tour-focus-ring"]'));
 
       // Esc exits even with throwing persistence callbacks
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-      await wait(120);
+      await waitFor(() => !document.querySelector('[data-testid="onboarding-tour-overlay"]'), "overlay close after Escape");
       out.escExitedDespiteThrow = !document.querySelector('[data-testid="onboarding-tour-overlay"]');
 
       // Test approvals approvalCard fallback text (targetMissing when no approval card exists)
       flushSync(() => tour.openModule(getGuideModuleById("notificationsAndApprovals")));
-      await wait(200);
+      await waitFor(() => Array.from(document.querySelectorAll(".onboarding-tour-tool-btn")).length > 0, "approvals tool buttons");
       flushSync(() => Array.from(document.querySelectorAll(".onboarding-tour-tool-btn"))[0].click());
       flushSync(() => document.querySelectorAll(".onboarding-tour-catalog-item")[1].click());
-      await wait(800);
+      await waitFor(() => (document.querySelector('[data-testid="onboarding-tour-fallback-text"]')?.textContent || "").includes("没有待审批事项"), "approvals fallback text");
       out.approvalFallbackText = document.querySelector('[data-testid="onboarding-tour-fallback-text"]')?.textContent || "";
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-      await wait(120);
+      await waitFor(() => !document.querySelector('[data-testid="onboarding-tour-overlay"]'), "second overlay close");
       out.secondEscExited = !document.querySelector('[data-testid="onboarding-tour-overlay"]');
 
       document.querySelector("pre").textContent = JSON.stringify(out);
@@ -224,6 +250,17 @@ it("keeps StarterMissionCards clickable outside tour, highlights them during tou
     import { getGuideModuleById } from "./src/components/onboarding-guide-registry.ts";
 
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Condition wait: poll until read() is truthy (real timers, but capped).
+    // Fixed sleeps race under runner load because React commits, layout and
+    // measurement happen on the real clock, not the virtual one.
+    const waitFor = async (read, label) => {
+      for (let i = 0; i < 100; i++) {
+        const v = read();
+        if (v) return v;
+        await wait(50);
+      }
+      throw new Error("Timed out waiting for " + label);
+    };
     const out = {};
 
     (async () => {
@@ -280,7 +317,7 @@ it("keeps StarterMissionCards clickable outside tour, highlights them during tou
 
       const root = createRoot(document.getElementById("app"));
       root.render(React.createElement(App));
-      await wait(120);
+      await waitFor(() => document.querySelector(".starter-mission-card"), "starter mission cards");
 
       // 1. Outside tour: clicking card fills input normally
       const firstCard = document.querySelector(".starter-mission-card");
@@ -289,21 +326,31 @@ it("keeps StarterMissionCards clickable outside tour, highlights them during tou
 
       // 2. Open tour resumed from starterMissions; must NOT click card again
       flushSync(() => window.__startTour());
-      await wait(600);
+      await waitFor(() => document.querySelector('[data-testid="onboarding-tour-focus-ring"]')
+        && document.querySelector('[data-onboarding-anchor="starter-mission-cards"]'), "tour focus ring on starter missions");
       out.resumedAtStarterStep = document.querySelector('[data-testid="onboarding-tour-counter"]')?.textContent || "";
       out.tourDidNotAutoClickCard = picks.length === 1;
       out.ringVisible = Boolean(document.querySelector('[data-testid="onboarding-tour-focus-ring"]'));
       out.anchorAttrPresent = Boolean(document.querySelector('[data-onboarding-anchor="starter-mission-cards"]'));
 
-      // 3. Measure popover bounds in narrow-ish viewport
-      const pop = document.querySelector(".onboarding-tour-popover");
+      // 3. Measure popover bounds in narrow-ish viewport — give the tour
+      // controller's clamped position a moment to commit (it re-measures on
+      // rAF and delayed passes up to ~420ms; measuring too early reads a
+      // pre-clamp rect), then record whatever the final rect is.
+      const pop = await waitFor(() => {
+        const p = document.querySelector(".onboarding-tour-popover");
+        if (!p) return null;
+        const r = p.getBoundingClientRect();
+        const ok = r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1;
+        return ok ? p : null;
+      }, "clamped popover bounds");
       const rect = pop.getBoundingClientRect();
       const cs = getComputedStyle(pop);
       out.popoverWithinViewport = rect.left >= 0 && rect.top >= 0 && rect.right <= window.innerWidth + 1 && rect.bottom <= window.innerHeight + 1;
       out.popoverUsesDarkTokenSurface = cs.backgroundColor !== "rgb(255, 255, 255)";
 
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-      await wait(100);
+      await waitFor(() => !document.querySelector('[data-testid="onboarding-tour-overlay"]'), "overlay to close on Escape");
       out.escClosedCleanly = !document.querySelector('[data-testid="onboarding-tour-overlay"]');
 
       document.querySelector("pre").textContent = JSON.stringify(out);

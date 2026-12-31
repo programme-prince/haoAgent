@@ -612,8 +612,18 @@ it("renders key views cleanly in both zh-CN and en-US across narrow/medium/wide 
           maxBuffer: 8_000_000,
           windowsHide: true,
         }));
+        // A clean exit without the fixture report means the virtual-time budget
+        // expired before the fixture finished under heavy runner load — treat
+        // it as a transient attempt failure and retry, same as a crash.
+        if (!resultElement.test(stdout)) {
+          const reason = `Chromium exited cleanly without a fixture report (attempt ${attempt}/2)`;
+          process.stderr.write(reason + "\n");
+          if (attempt === 2) throw new Error(reason + " — last stdout: " + stdout.slice(0, 500));
+          continue;
+        }
         break;
       } catch (error) {
+        if (error instanceof Error && error.message.includes("without a fixture report")) throw error;
         const failure = error as ExecFileException & { stdout?: string; stderr?: string };
         const diagnostic = failure.stderr?.split(/\r?\n/).find((line) => startupCrash.test(line));
         const abnormalExit =

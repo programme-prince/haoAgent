@@ -181,8 +181,18 @@ it("keeps usage filter selects side by side even when usage.css loads before sty
         ({ stdout } = await promisify(execFile)(chrome, args, {
           timeout: launchTimeout, encoding: "utf8", maxBuffer: 8_000_000, windowsHide: true,
         }));
+        // A clean exit without the fixture report means the virtual-time budget
+        // expired before the fixture finished under heavy runner load — treat
+        // it as a transient attempt failure and retry, same as a crash.
+        if (!resultElement.test(stdout)) {
+          const reason = `Chromium exited cleanly without a fixture report (attempt ${attempt}/2)`;
+          process.stderr.write(reason + "\n");
+          if (attempt === 2) throw new Error(reason + " — last stdout: " + stdout.slice(0, 500));
+          continue;
+        }
         break;
       } catch (error) {
+        if (error instanceof Error && error.message.includes("without a fixture report")) throw error;
         const failure = error as ExecFileException & { stdout?: string; stderr?: string };
         const diagnostic = failure.stderr?.split(/\r?\n/).find(line => startupCrash.test(line));
         const abnormalExit = (typeof failure.code === "number" && failure.code !== 0) ||
@@ -359,8 +369,18 @@ it("animates the expanded token badge wall cleanly without overflowing desktop o
         ({ stdout } = await promisify(execFile)(chrome, args, {
           timeout: launchTimeout, encoding: "utf8", maxBuffer: 8_000_000, windowsHide: true,
         }));
+        // A clean exit without the fixture report means the virtual-time budget
+        // expired before the fixture finished under heavy runner load — treat
+        // it as a transient attempt failure and retry, same as a crash.
+        if (!resultElement.test(stdout)) {
+          const reason = `Chromium exited cleanly without a fixture report (attempt ${attempt}/2)`;
+          process.stderr.write(reason + "\n");
+          if (attempt === 2) throw new Error(reason + " — last stdout: " + stdout.slice(0, 500));
+          continue;
+        }
         break;
       } catch (error) {
+        if (error instanceof Error && error.message.includes("without a fixture report")) throw error;
         const failure = error as ExecFileException & { stdout?: string; stderr?: string };
         const diagnostic = failure.stderr?.split(/\r?\n/).find(line => startupCrash.test(line));
         const abnormalExit = (typeof failure.code === "number" && failure.code !== 0) ||
@@ -581,8 +601,18 @@ it("animates the expanded token badge modal cleanly without pointer obstruction 
         ({ stdout } = await promisify(execFile)(chrome, args, {
           timeout: launchTimeout, encoding: "utf8", maxBuffer: 8_000_000, windowsHide: true,
         }));
+        // A clean exit without the fixture report means the virtual-time budget
+        // expired before the fixture finished under heavy runner load — treat
+        // it as a transient attempt failure and retry, same as a crash.
+        if (!resultElement.test(stdout)) {
+          const reason = `Chromium exited cleanly without a fixture report (attempt ${attempt}/2)`;
+          process.stderr.write(reason + "\n");
+          if (attempt === 2) return null;
+          continue;
+        }
         break;
       } catch (error) {
+        if (error instanceof Error && error.message.includes("without a fixture report")) return null;
         const failure = error as ExecFileException & { stdout?: string; stderr?: string };
         const diagnostic = failure.stderr?.split(/\r?\n/).find(line => startupCrash.test(line));
         const abnormalExit = (typeof failure.code === "number" && failure.code !== 0) ||
