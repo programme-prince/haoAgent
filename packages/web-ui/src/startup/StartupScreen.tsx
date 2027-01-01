@@ -80,6 +80,7 @@ export interface StartupScreenProps {
   appVersion?: string;
   daemonReady: boolean;
   daemonError?: Extract<DesktopBootStagePayload, { stage: "daemon_error" }> | null;
+  coreError?: string | null;
   coreLoaded: boolean;
   appRuntimesLoaded: boolean;
   telemetry: BootTelemetryState;
@@ -96,6 +97,7 @@ export function StartupScreen({
   appVersion,
   daemonReady,
   daemonError,
+  coreError,
   coreLoaded,
   appRuntimesLoaded,
   telemetry,
@@ -319,6 +321,7 @@ export function StartupScreen({
         orbitComplete: orbitPhase === "activated",
         skipRequested,
         hasDaemonError: !previewMode && Boolean(daemonError),
+        hasCoreError: !previewMode && Boolean(coreError),
         forceEnter,
         isDesktop,
       }),
@@ -334,6 +337,7 @@ export function StartupScreen({
       skipRequested,
       previewMode,
       daemonError,
+      coreError,
       forceEnter,
       isDesktop,
     ]
@@ -425,9 +429,12 @@ export function StartupScreen({
     }
   };
 
+  const isCoreErrorOnly = !daemonError && Boolean(coreError);
   const isSlowElapsed = elapsedMs >= STARTUP_SLOW_SUBTITLE_MS;
   const subtitle = (() => {
-    if (decision === "error") return t("startup.stage.error");
+    if (decision === "error") {
+      return isCoreErrorOnly ? t("startup.stage.workspaceError") : t("startup.stage.error");
+    }
     if (!effectiveDaemonReady) {
       return isSlowElapsed ? t("startup.stage.slow") : t("startup.stage.daemon");
     }
@@ -441,7 +448,7 @@ export function StartupScreen({
   })();
 
   const orbitOffset = ORBIT_RING_CIRCUMFERENCE * (1 - progress / 100);
-  const errorInfo = daemonError
+  const errorInfo: { title?: string; body: string; detail?: string } | null = daemonError
     ? localizeDaemonBootError(
         daemonError,
         {
@@ -452,9 +459,15 @@ export function StartupScreen({
         },
         t("startup.error.generic")
       )
-    : decision === "error"
-      ? { body: t("startup.error.generic") }
-      : null;
+    : isCoreErrorOnly
+      ? {
+          title: t("startup.error.workspaceTitle"),
+          body: t("startup.error.workspaceBody"),
+          detail: coreError || undefined,
+        }
+      : decision === "error"
+        ? { body: t("startup.error.generic") }
+        : null;
 
   if (!portalRoot) return null;
 
@@ -622,7 +635,7 @@ export function StartupScreen({
           <div className="hao-startup-prompt-wrap">
             <PromptCard
               label={t("startup.error.cardLabel")}
-              heading={t("startup.error.title")}
+              heading={errorInfo.title ?? t("startup.error.title")}
               secondaryAction={
                 <button
                   type="button"

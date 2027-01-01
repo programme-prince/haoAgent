@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_STARTUP_ANIMATION_PREFERENCES,
@@ -19,12 +20,14 @@ import {
 } from "./prefs.js";
 import {
   STARTUP_BROWSER_ERROR_TIMEOUT_MS,
+  STARTUP_CORE_RETRY_MAX_ATTEMPTS,
   STARTUP_ORBIT_TIMINGS,
   STARTUP_SLOW_SUBTITLE_MS,
   computeBootProgressPercent,
   createInitialBootTelemetry,
   evaluateBootGate,
   evaluateOrbitPhase,
+  getCoreBootRetryDelayMs,
   getOrbitEntryDurationMs,
   getOrbitScatterDurationMs,
   getOrbitSlotAngleDeg,
@@ -33,6 +36,7 @@ import {
   mergeBootProgressEvent,
   mergeBootSnapshot,
   shouldMountAppOnBoot,
+  shouldPollDesktopDaemonHealth,
   subscribeDesktopBootStage,
 } from "./useBootProgress.js";
 
@@ -709,5 +713,49 @@ describe("subscribeDesktopBootStage ordering", () => {
     expect(events).toEqual([{ stage: "daemon_ready", port: 18790, elapsedMs: 420 }]);
     unsub();
     expect(listener).toBeNull();
+  });
+});
+
+describe("core load error recovery and desktop health polling regressions", () => {
+  it("surfaces error card when initial core hydration fails and auto-recovers once coreLoaded flips true", () => {
+    const base = {
+      elapsedMs: 1600,
+      minDurationMs: 1500,
+      daemonReady: true,
+      coreLoaded: false,
+      waitForRuntimes: true,
+      runtimesWarmupDone: true,
+      appRuntimesLoaded: true,
+      orbitComplete: true,
+      skipRequested: false,
+      hasDaemonError: false,
+      hasCoreError: true,
+      forceEnter: false,
+      isDesktop: true,
+    };
+    expect(evaluateBootGate(base)).toBe("error");
+    expect(evaluateBootGate({ ...base, skipRequested: true })).toBe("error");
+    expect(evaluateBootGate({ ...base, coreLoaded: true })).toBe("reveal");
+    expect(evaluateBootGate({ ...base, forceEnter: true })).toBe("reveal_fast");
+  });
+
+  it("only runs renderer HTTP health polling on desktop during daemon_error, not daemon_spawning", () => {
+    expect(shouldPollDesktopDaemonHealth("daemon_spawning")).toBe(false);
+    expect(shouldPollDesktopDaemonHealth("daemon_ready")).toBe(false);
+    expect(shouldPollDesktopDaemonHealth("daemon_error")).toBe(true);
+  });
+
+  it("computes bounded exponential backoff for transient initial refreshCore retries", () => {
+    expect(STARTUP_CORE_RETRY_MAX_ATTEMPTS).toBeGreaterThanOrEqual(3);
+    expect(getCoreBootRetryDelayMs(0)).toBe(500);
+    expect(getCoreBootRetryDelayMs(1)).toBe(1000);
+    expect(getCoreBootRetryDelayMs(2)).toBe(2000);
+    expect(getCoreBootRetryDelayMs(3)).toBe(3000);
+    expect(getCoreBootRetryDelayMs(8)).toBe(3000);
+  });
+
+  it("keeps showToastMsg memoized in App.tsx so desktop browser download listener effect never loops", () => {
+    const appSource = readFileSync(new URL("../App.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(appSource).toMatch(/const showToastMsg = useCallback\(/);
   });
 });

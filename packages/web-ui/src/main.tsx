@@ -23,6 +23,7 @@ import {
   mergeBootProgressEvent,
   mergeBootSnapshot,
   shouldMountAppOnBoot,
+  shouldPollDesktopDaemonHealth,
   subscribeDesktopBootStage,
   type BootTelemetryState,
 } from "./startup/useBootProgress.js";
@@ -70,6 +71,7 @@ function BootCoordinator() {
     boot ? boot.initialStage : { stage: "daemon_ready", port: 0, elapsedMs: 0 }
   );
   const [coreLoaded, setCoreLoaded] = useState(false);
+  const [coreError, setCoreError] = useState<string | null>(null);
   const [appRuntimesLoaded, setAppRuntimesLoaded] = useState(false);
   const [appVersion, setAppVersion] = useState<string | undefined>(undefined);
   const [forceEnter, setForceEnter] = useState(false);
@@ -83,6 +85,7 @@ function BootCoordinator() {
   const daemonError = daemonStage.stage === "daemon_error" ? daemonStage : null;
   const localeSyncedRef = useRef(false);
   const markedShownRef = useRef(false);
+  const retryCoreRef = useRef<(() => Promise<boolean>) | null>(null);
 
   // Clear index.html placeholder if no startup overlay will mount.
   useLayoutEffect(() => {
@@ -106,11 +109,25 @@ function BootCoordinator() {
     });
   }, [boot]);
 
-  // Fallback 400ms health poll while desktop daemon is not yet ready (including during error card).
+  // Reconcile desktop daemon boot stage silently via IPC while spawning, and only
+  // run renderer-side HTTP `/api/v1/health` polling during `daemon_error` so cold
+  // starts never spam DevTools with `ERR_CONNECTION_REFUSED`.
   useEffect(() => {
     if (!boot || daemonReady) return;
     let cancelled = false;
+    const pollHttp = shouldPollDesktopDaemonHealth(daemonStage.stage);
     const poll = async () => {
+      if (!pollHttp) {
+        try {
+          const snapshot = await boot.getDaemonStage();
+          if (!cancelled && snapshot.stage !== daemonStage.stage) {
+            setDaemonStage(snapshot);
+          }
+        } catch {
+          // Ignore transient IPC rejection while spawning.
+        }
+        return;
+      }
       try {
         const res = await fetch(`${getApiBase()}/api/v1/health`, {
           signal: AbortSignal.timeout(350),
@@ -119,7 +136,7 @@ function BootCoordinator() {
           setDaemonStage({ stage: "daemon_ready", port: 0, elapsedMs: 0 });
         }
       } catch {
-        // Still starting
+        // Still unavailable
       }
     };
     const timer = window.setInterval(() => void poll(), STARTUP_HEALTH_POLL_MS);
@@ -127,7 +144,7 @@ function BootCoordinator() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [boot, daemonReady]);
+  }, [boot, daemonReady, daemonStage.stage]);
 
   const fetchBootSnapshot = useCallback(async () => {
     try {
@@ -156,7 +173,14 @@ function BootCoordinator() {
     () => ({
       onCoreReady: ({ version }) => {
         if (version) setAppVersion(version);
+        setCoreError(null);
         setCoreLoaded(true);
+      },
+      onCoreError: (message) => {
+        setCoreError(message);
+      },
+      registerCoreRetry: (retryFn) => {
+        retryCoreRef.current = retryFn;
       },
       onRuntimesReady: (runtimes) => {
         setAppRuntimesLoaded(true);
@@ -179,7 +203,13 @@ function BootCoordinator() {
 
   const handleRetryDaemon = useCallback(async () => {
     setRetryAttempt((n) => n + 1);
+    if (daemonReady && coreError && retryCoreRef.current) {
+      setCoreError(null);
+      await retryCoreRef.current();
+      return;
+    }
     if (boot) {
+      setCoreError(null);
       setDaemonStage({ stage: "daemon_spawning", startedAt: Date.now() });
       const next = await boot.retryDaemon();
       setDaemonStage(next);
@@ -190,12 +220,13 @@ function BootCoordinator() {
         signal: AbortSignal.timeout(1500),
       });
       if (res.ok) {
+        setCoreError(null);
         setDaemonStage({ stage: "daemon_ready", port: 0, elapsedMs: 0 });
       }
     } catch {
       // Keep error state
     }
-  }, [boot]);
+  }, [boot, daemonReady, coreError]);
 
   const canMountApp = shouldMountAppOnBoot({
     isDesktop: Boolean(boot),
@@ -226,6 +257,7 @@ function BootCoordinator() {
           appVersion={appVersion}
           daemonReady={daemonReady}
           daemonError={daemonError}
+          coreError={coreError}
           coreLoaded={coreLoaded}
           appRuntimesLoaded={appRuntimesLoaded}
           telemetry={telemetry}
