@@ -387,6 +387,8 @@ describe("FormationOrchestrator pincer lifecycle", () => {
     expect(h.store.getMember(reviewer.id)!.verdict).toBe("passed");
     expect(h.notices.some((n) => n.traceId.startsWith("formation_merge_"))).toBe(true);
     expect(h.wakes.length).toBeGreaterThan(0);
+    await h.orch.recoverFormations();
+    expect(h.store.getFormation(fid)).toMatchObject({ status: "needs_you", resolution: { reason: "merge_confirmation_required" } });
 
     // Non-master cannot complete; master completes with merge_ref and second call is idempotent
     await expect(

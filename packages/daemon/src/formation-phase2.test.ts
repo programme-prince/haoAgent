@@ -451,11 +451,11 @@ describe("Formation Phase 2 integration (orchestrator + 5 MCP tools + real dispa
       status: "pending", expectedWrite: false,
     });
     void rev;
-    // Recovery requests confirmation of the external merge without re-dispatching.
+    // Inserting a pending reviewer reopens the gate. Recovery dispatches only that reviewer.
     await daemon.collabEngine.getFormationOrchestrator()!.recoverFormations();
-    expect(store.getFormation(fid)).toMatchObject({ status: "needs_you", resolution: { reason: "merge_confirmation_required" } });
     const after = store.listMembers(fid);
     expect(after.filter((m) => m.role === "implementer" && m.status === "completed")).toHaveLength(2);
+    expect(store.getMember(rev.id)!.dispatchId).toBeTruthy();
   }, 40_000);
 
   it("restart recovery advances ready pincer gate (all implementers completed, reviewer still pending) without re-dispatching implementers", async () => {
