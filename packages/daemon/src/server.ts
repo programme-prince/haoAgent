@@ -1458,9 +1458,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
         }
         const channelRows = db
-          .prepare("SELECT id, name, workspace_root, project_id FROM channels WHERE archived = 0 AND workspace_root IS NOT NULL AND workspace_root != ''")
-          .all() as Array<{ id: string; name: string; workspace_root: string; project_id: string | null }>;
+          .prepare("SELECT id, name, workspace_root, project_id, host_id FROM channels WHERE archived = 0 AND workspace_root IS NOT NULL AND workspace_root != ''")
+          .all() as Array<{ id: string; name: string; workspace_root: string; project_id: string | null; host_id: string | null }>;
         for (const row of channelRows) {
+          if (row.host_id) continue;
           if (row.project_id && remoteProjectIds.has(row.project_id)) continue;
           if (!path.isAbsolute(row.workspace_root)) continue;
           targets.push({
@@ -3038,7 +3039,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
 
       if (pathname === "/api/v1/system/ports" && req.method === "GET") {
-        if (!isLoopbackRemote(req) || !isTrustedLocalOrigin(req)) {
+        if (!isLoopbackRemote(req) || !isAllowedGitOrigin(req.headers.origin)) {
           sendJson(res, 403, { error: "Forbidden" });
           return;
         }

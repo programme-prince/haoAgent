@@ -78,6 +78,8 @@ describe("PortsStatusBar helpers", () => {
     expect(buildPortUrl({ address: "0.0.0.0", port: 3000, family: "ipv4" })).toBe("http://127.0.0.1:3000");
     expect(buildPortUrl({ address: "::", port: 8080, family: "ipv6" })).toBe("http://127.0.0.1:8080");
     expect(buildPortUrl({ address: "::1", port: 5173, family: "ipv6" })).toBe("http://[::1]:5173");
+    expect(buildPortUrl({ address: "127.0.0.53%lo", port: 53, family: "ipv4" })).toBe("http://127.0.0.53:53");
+    expect(buildPortUrl({ address: "fe80::1%12", port: 135, family: "ipv6" })).toBe("http://[fe80::1%2512]:135");
   });
 
   it("groups workspace ports by workspace and preserves all external ports", () => {
@@ -129,6 +131,23 @@ describe("PortsStatusBar & PortsPopoverContent rendering", () => {
     expect(html).toContain("aria-expanded=\"false\"");
     // External rows are hidden while collapsed.
     expect(html).not.toContain("svchost.exe");
+
+    // When expanded in zh-CN, badge uses localized Chinese label.
+    const expandedHtml = renderToStaticMarkup(
+      React.createElement(PortsPopoverContent, {
+        data: SAMPLE_RESPONSE,
+        loading: false,
+        fetchError: null,
+        externalExpanded: true,
+        copiedKey: null,
+        onToggleExternal: () => {},
+        onRefresh: () => {},
+        onClose: () => {},
+        onCopyUrl: () => {},
+        onOpenUrl: () => {},
+      })
+    );
+    expect(expandedHtml).toContain("<span class=\"ports-external-badge\">外部</span>");
   });
 
   it("shows external ports with external badge when expanded and supports en-US copy", async () => {

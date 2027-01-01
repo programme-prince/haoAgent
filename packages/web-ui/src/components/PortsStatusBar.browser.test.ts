@@ -127,6 +127,17 @@ it("opens the ports popover above the statusbar, groups workspaces, collapses ex
 
             trigger.click();
             await waitFor(() => document.querySelector(".ports-popover"), "popover reopened");
+
+            // Escape inside an open modal must NOT close the ports popover.
+            const modal = document.createElement("div");
+            modal.setAttribute("aria-modal", "true");
+            const modalInput = document.createElement("input");
+            modal.appendChild(modalInput);
+            document.body.appendChild(modal);
+            modalInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            const stayedOpenDuringModal = Boolean(document.querySelector(".ports-popover"));
+            modal.remove();
+
             document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
             await waitFor(() => !document.querySelector(".ports-popover"), "popover closed on Escape");
             const focusedBack = document.activeElement === trigger;
@@ -140,6 +151,7 @@ it("opens the ports popover above the statusbar, groups workspaces, collapses ex
               aboveTrigger: popRect.bottom <= triggerRect.top + 1,
               insideViewport: popRect.left >= 0 && popRect.right <= document.documentElement.clientWidth + 1 && popRect.top >= 0,
               opened,
+              stayedOpenDuringModal,
               focusedBack,
               fetchCalls,
             };
@@ -246,6 +258,7 @@ it("opens the ports popover above the statusbar, groups workspaces, collapses ex
     expect(parsed.aboveTrigger).toBe(true);
     expect(parsed.insideViewport).toBe(true);
     expect(parsed.opened).toEqual(["http://127.0.0.1:18790"]);
+    expect(parsed.stayedOpenDuringModal).toBe(true);
     expect(parsed.focusedBack).toBe(true);
     expect(Number(parsed.fetchCalls)).toBeGreaterThanOrEqual(2);
   } finally {

@@ -504,7 +504,7 @@ export function parseMacLsofSockets(output: string): RawListeningSocket[] {
     if (!line || line.startsWith("COMMAND ")) continue;
     const parts = line.split(/\s+/);
     if (parts.length < 9) continue;
-    const processName = parts[0];
+    const processName = parts[0].replaceAll("\\x20", " ");
     const pid = Number(parts[1]);
     if (!Number.isInteger(pid) || pid <= 0) continue;
     const isListenToken = parts[parts.length - 1] === "(LISTEN)";
@@ -538,6 +538,32 @@ export function parseLsofCwd(output: string): Map<number, string> {
     } else if (tag === "n" && currentPid !== undefined && value.trim()) {
       map.set(currentPid, value.trim());
     }
+  }
+  return map;
+}
+
+/**
+ * Parse `ps -e -o pid=,ppid=,args=` output into ProcessInfo map (macOS/Linux).
+ * Avoids `comm=` splitting bugs when executable paths contain spaces.
+ * `name` is intentionally left empty so socket-level process names (lsof/ss) take precedence.
+ */
+export function parsePsArgsOutput(output: string): Map<number, ProcessInfo> {
+  const map = new Map<number, ProcessInfo>();
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/^(\d+)\s+(\d+)\s+(.*)$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const parentPid = Number(match[2]);
+    const args = match[3].trim();
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    map.set(pid, {
+      pid,
+      parentPid: Number.isInteger(parentPid) && parentPid > 0 ? parentPid : undefined,
+      name: "",
+      commandLine: args || undefined,
+    });
   }
   return map;
 }
@@ -904,17 +930,26 @@ async function collectMacSnapshot(): Promise<RawPortsSnapshot> {
     const lsofOut = await runCmd(lsofBin, ["-nP", "-iTCP", "-sTCP:LISTEN"]);
     sockets = parseMacLsofSockets(lsofOut);
   } catch (err) {
-    return {
-      sockets: [],
-      processes,
-      error: formatError(err),
-      errorCode: "enumeration_failed",
-    };
+    const execErr = err as { code?: unknown; stdout?: string; stderr?: string };
+    // lsof exits with code 1 and empty output when no sockets match the filter.
+    const noMatches =
+      execErr?.code === 1 &&
+      !(execErr.stdout && execErr.stdout.trim()) &&
+      !(execErr.stderr && execErr.stderr.trim());
+    if (!noMatches) {
+      return {
+        sockets: [],
+        processes,
+        error: formatError(err),
+        errorCode: "enumeration_failed",
+      };
+    }
+    sockets = [];
   }
 
   try {
-    const psOut = await runCmd(psBin, ["-e", "-o", "pid=,ppid=,comm=,args="]);
-    processes = parsePsOutput(psOut);
+    const psOut = await runCmd(psBin, ["-e", "-o", "pid=,ppid=,args="]);
+    processes = parsePsArgsOutput(psOut);
   } catch {
     // Non-fatal: we still have socket-level process names from lsof.
   }
@@ -1125,8 +1160,9 @@ export class PortsScanner {
           error: raw.error,
           errorCode: raw.errorCode,
         });
+        const ttlMs = raw.error ? Math.min(this.cacheTtlMs, 1000) : this.cacheTtlMs;
         this.cached = {
-          expiresAt: this.now() + this.cacheTtlMs,
+          expiresAt: this.now() + ttlMs,
           response,
         };
         return response;

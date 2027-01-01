@@ -268,7 +268,7 @@
     "emptyAll": "未检测到正在监听的 TCP 端口",
     "emptyWorkspace": "当前没有匹配到工作区的监听端口",
     "externalGroup": "外部端口",
-    "externalBadge": "external",
+    "externalBadge": "外部",
     "copyAddress": "复制地址",
     "copied": "已复制 {{url}}",
     "copyFailed": "复制地址失败",

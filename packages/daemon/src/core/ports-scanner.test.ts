@@ -9,6 +9,7 @@ import {
   parseLinuxSs,
   parseLsofCwd,
   parseMacLsofSockets,
+  parsePsArgsOutput,
   parsePsOutput,
   parseWindowsNetstat,
   parseWindowsProcessesJson,
@@ -176,6 +177,38 @@ describe("platform output parsers", () => {
       parentPid: 100,
       name: "node",
     });
+
+    // Space-containing macOS app/workspace paths stay intact with parsePsArgsOutput,
+    // and lsof \x20 escapes are unescaped without being overwritten by a truncated comm.
+    const lsofSpaced = [
+      "COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME",
+      "Google\\x20Chrome 54321 dev 22u IPv4 0x789 0t0 TCP 127.0.0.1:9222 (LISTEN)",
+    ].join("\n");
+    const spacedSockets = parseMacLsofSockets(lsofSpaced);
+    expect(spacedSockets[0]?.processName).toBe("Google Chrome");
+
+    const psArgsOut = [
+      "54321 1 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=9222",
+      "54322 1 /Users/dev/My Project/bin/server --port 4000",
+    ].join("\n");
+    const psArgsMap = parsePsArgsOutput(psArgsOut);
+    expect(psArgsMap.get(54321)).toMatchObject({
+      pid: 54321,
+      parentPid: 1,
+      name: "",
+      commandLine: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=9222",
+    });
+    const macRes = buildListeningPortsResponse(
+      [
+        ...spacedSockets,
+        { port: 4000, pid: 54322, address: "127.0.0.1", family: "ipv4", processName: "server" },
+      ],
+      psArgsMap,
+      [{ id: "project:spaced", path: "/Users/dev/My Project", name: "My Project", kind: "project" }],
+      { platform: "darwin", scannedAt: "2027-01-01T00:00:00.000Z" }
+    );
+    expect(macRes.ports.find((p) => p.port === 9222)?.processName).toBe("Google Chrome");
+    expect(macRes.ports.find((p) => p.port === 4000)?.workspaceName).toBe("My Project");
   });
 
   it("parses Linux ss -ltnpH and /proc/net/tcp outputs", () => {
@@ -291,5 +324,42 @@ describe("buildListeningPortsResponse & PortsScanner", () => {
     expect(calls).toBe(3);
     expect(e.error).toBeUndefined();
     expect(e.ports[0].port).toBe(3003);
+  });
+
+  it("uses a short TTL when collectRawSnapshot returns a soft error", async () => {
+    let clock = 1000;
+    let calls = 0;
+    const scanner = new PortsScanner({
+      platform: "win32",
+      cacheTtlMs: 60_000,
+      now: () => clock,
+      resolveWorkspaces: async () => [],
+      collectRawSnapshot: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            sockets: [],
+            processes: new Map(),
+            error: "transient soft failure",
+            errorCode: "enumeration_failed",
+          };
+        }
+        return {
+          sockets: [{ port: 4100, pid: 1, address: "127.0.0.1", family: "ipv4" }],
+          processes: new Map([[1, { pid: 1, name: "node.exe" }]]),
+        };
+      },
+    });
+
+    const first = await scanner.scan();
+    expect(first.error).toBe("transient soft failure");
+    expect(calls).toBe(1);
+
+    // After 1.5s (well before 60s normal TTL), soft error cache expires and retries.
+    clock += 1500;
+    const second = await scanner.scan();
+    expect(calls).toBe(2);
+    expect(second.error).toBeUndefined();
+    expect(second.ports[0].port).toBe(4100);
   });
 });

@@ -49,10 +49,16 @@ export function buildPortUrl(entry: Pick<ListeningPortEntry, "address" | "port" 
     return `http://127.0.0.1:${entry.port}`;
   }
   if (entry.family === "ipv6" || raw.includes(":")) {
-    const clean = raw.startsWith("[") && raw.endsWith("]") ? raw : `[${raw}]`;
-    return `http://${clean}:${entry.port}`;
+    const unwrapped = raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+    const encoded =
+      unwrapped.includes("%") && !unwrapped.includes("%25")
+        ? unwrapped.replaceAll("%", "%25")
+        : unwrapped;
+    return `http://[${encoded}]:${entry.port}`;
   }
-  return `http://${raw}:${entry.port}`;
+  const zoneIdx = raw.indexOf("%");
+  const host = zoneIdx > 0 ? raw.slice(0, zoneIdx) : raw;
+  return `http://${host}:${entry.port}`;
 }
 
 export function groupListeningPorts(ports: ListeningPortEntry[]): GroupedListeningPorts {
@@ -405,10 +411,12 @@ export const PortsStatusBar: React.FC<PortsStatusBarProps> = ({
       setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-        triggerRef.current?.focus();
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest("[aria-modal=\"true\"], dialog[open]")) {
+        return;
       }
+      setOpen(false);
+      triggerRef.current?.focus();
     };
     const onResize = () => setResizeTick((n) => n + 1);
     document.addEventListener("pointerdown", onPointerDown, true);

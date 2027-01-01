@@ -85,6 +85,12 @@ describe("GET /api/v1/system/ports", () => {
       headers: { Origin: "https://evil.example" },
     });
     expect(forbidden.status).toBe(403);
+
+    // Sandboxed iframe / data URL Origin: null rejected
+    const nullOrigin = await fetch(`${daemon.baseUrl}/api/v1/system/ports`, {
+      headers: { Origin: "null" },
+    });
+    expect(nullOrigin.status).toBe(403);
   });
 
   it("returns 200 with empty list and error when port enumeration fails", async () => {
