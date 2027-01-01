@@ -678,6 +678,12 @@ describe("Formation MVP integration (sendToBot / dispatchSubsession / lifecycle 
 
 
   it("dispatchSubsession supports relay and injects prompt for worker subsession", async () => {
+    const settingsResponse = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agentLanguage: "zh-CN" }),
+    });
+    expect(settingsResponse.ok).toBe(true);
     const { master } = seedBots();
     const prompts: string[] = [];
     mockRuntime(undefined, prompts);
