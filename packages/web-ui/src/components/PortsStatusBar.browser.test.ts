@@ -218,11 +218,13 @@ it("opens the ports popover above the statusbar, groups workspaces, collapses ex
           lastError = `Attempt ${attempt}: missing <pre> report`;
           continue;
         }
-        const decoded = match[1]
-          .replaceAll("&quot;", "\"")
-          .replaceAll("&amp;", "&")
-          .replaceAll("&lt;", "<")
-          .replaceAll("&gt;", ">");
+        const htmlEntities: Record<string, string> = {
+          "&quot;": "\"",
+          "&lt;": "<",
+          "&gt;": ">",
+          "&amp;": "&",
+        };
+        const decoded = match[1].replace(/&(?:quot|lt|gt|amp);/g, (entity) => htmlEntities[entity] ?? entity);
         parsed = JSON.parse(decoded) as Record<string, unknown>;
         break;
       } catch (err) {
