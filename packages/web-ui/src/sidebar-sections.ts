@@ -10,6 +10,53 @@ export function isSidebarSectionOpen(open: boolean, query: string): boolean {
   return open || Boolean(query);
 }
 
+export interface SidebarSectionState {
+  groupChatsOpen: boolean;
+  botsOpen: boolean;
+}
+
+export const SIDEBAR_SECTION_STORAGE_KEY = "haoagent:sidebarSections";
+export const DEFAULT_SIDEBAR_SECTION_STATE: SidebarSectionState = {
+  groupChatsOpen: true,
+  botsOpen: true,
+};
+
+/** Parses persisted sidebar section state; malformed or partial values fall back per field. */
+export function parseSidebarSectionState(raw: string | null): SidebarSectionState {
+  if (!raw) return DEFAULT_SIDEBAR_SECTION_STATE;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return DEFAULT_SIDEBAR_SECTION_STATE;
+    }
+    const record = parsed as Record<string, unknown>;
+    return {
+      groupChatsOpen:
+        typeof record.groupChatsOpen === "boolean"
+          ? record.groupChatsOpen
+          : DEFAULT_SIDEBAR_SECTION_STATE.groupChatsOpen,
+      botsOpen:
+        typeof record.botsOpen === "boolean"
+          ? record.botsOpen
+          : DEFAULT_SIDEBAR_SECTION_STATE.botsOpen,
+    };
+  } catch {
+    return DEFAULT_SIDEBAR_SECTION_STATE;
+  }
+}
+
+export function serializeSidebarSectionState(state: SidebarSectionState): string {
+  return JSON.stringify({ groupChatsOpen: state.groupChatsOpen, botsOpen: state.botsOpen });
+}
+
+export function readSidebarSectionState(): SidebarSectionState {
+  try {
+    return parseSidebarSectionState(localStorage.getItem(SIDEBAR_SECTION_STORAGE_KEY));
+  } catch {
+    return DEFAULT_SIDEBAR_SECTION_STATE;
+  }
+}
+
 /** Resolves which sidebar category owns a channel that navigation just revealed. */
 export function resolveSidebarRevealTarget(
   channel: Pick<ChannelRecord, "type" | "projectId" | "memberBotIds"> | null | undefined

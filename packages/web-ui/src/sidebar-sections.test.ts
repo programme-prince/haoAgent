@@ -4,9 +4,11 @@ import {
   filterSidebarBots,
   filterSidebarGroupChats,
   isSidebarSectionOpen,
+  parseSidebarSectionState,
   resolveBotsEmptyKey,
   resolveGroupChatsEmptyKey,
   resolveSidebarRevealTarget,
+  serializeSidebarSectionState,
 } from "./sidebar-sections.js";
 
 const NOW = "2026-12-08T10:00:00.000Z";
@@ -55,6 +57,22 @@ describe("sidebar sections", () => {
     expect(isSidebarSectionOpen(false, "")).toBe(false);
     expect(isSidebarSectionOpen(false, "query")).toBe(true);
     expect(isSidebarSectionOpen(true, "query")).toBe(true);
+  });
+
+  it("persists sidebar section collapse state and tolerates malformed stored values", () => {
+    expect(parseSidebarSectionState(null)).toEqual({ groupChatsOpen: true, botsOpen: true });
+    expect(parseSidebarSectionState("not json")).toEqual({ groupChatsOpen: true, botsOpen: true });
+    expect(parseSidebarSectionState("[]")).toEqual({ groupChatsOpen: true, botsOpen: true });
+    expect(parseSidebarSectionState(JSON.stringify({ botsOpen: false }))).toEqual({
+      groupChatsOpen: true,
+      botsOpen: false,
+    });
+    expect(parseSidebarSectionState(JSON.stringify({ botsOpen: "no", groupChatsOpen: false }))).toEqual({
+      groupChatsOpen: false,
+      botsOpen: true,
+    });
+    const saved = serializeSidebarSectionState({ groupChatsOpen: false, botsOpen: false });
+    expect(parseSidebarSectionState(saved)).toEqual({ groupChatsOpen: false, botsOpen: false });
   });
 
   it("reveals the category that owns a navigated channel", () => {
