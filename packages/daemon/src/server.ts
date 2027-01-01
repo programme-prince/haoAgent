@@ -183,6 +183,7 @@ import {
   gitSync,
   gitUnstage,
   gitWorkspace,
+  listRegisteredWorktrees,
   localDirectory,
   removeWorktree,
   resolveWorktree,
@@ -261,6 +262,7 @@ import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { NotificationService } from "./core/notification-service.js";
 import { OfferHub } from "./core/offer-hub.js";
 import { SettingsStore } from "./core/settings-store.js";
+import { PortsScanner, type WorkspaceTarget } from "./core/ports-scanner.js";
 import { discoverLocalSkills, readLocalSkillContent, syncBotSkills } from "./core/skills-sync.js";
 import {
   ExternalUsageService,
@@ -422,6 +424,8 @@ export interface DaemonServerOptions {
   giteeEnv?: NodeJS.ProcessEnv;
   giteeBaseUrl?: string;
   giteeRetryDelayMs?: number;
+  /** Allows route tests to inject a deterministic listening-port scanner. */
+  portsScanner?: PortsScanner;
 }
 
 export interface DaemonInstance {
@@ -1405,6 +1409,71 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader);
   };
   const getCurrentUiLocale = () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
+  const portsScanner =
+    options.portsScanner ??
+    new PortsScanner({
+      resolveWorkspaces: async (): Promise<WorkspaceTarget[]> => {
+        const targets: WorkspaceTarget[] = [];
+        const allProjects = listProjects();
+        const localProjects = allProjects.filter((project) => !project.hostId && project.root);
+        const remoteProjectIds = new Set(
+          allProjects
+            .filter((project) => Boolean(project.hostId))
+            .map((project) => project.id)
+        );
+        for (const project of localProjects) {
+          targets.push({
+            id: `project:${project.id}`,
+            path: project.root,
+            name: project.name || path.basename(project.root),
+            kind: "project",
+          });
+        }
+        const worktreeLookups = await Promise.allSettled(
+          localProjects.map(async (project) => ({
+            project,
+            listed: await listRegisteredWorktrees(project.root),
+          }))
+        );
+        for (const result of worktreeLookups) {
+          if (result.status !== "fulfilled") continue;
+          const { project, listed } = result.value;
+          for (const tree of listed.worktrees) {
+            if (tree.missing) continue;
+            if (tree.main) {
+              targets.push({
+                id: `project:${project.id}`,
+                path: tree.path,
+                name: project.name || path.basename(tree.path),
+                kind: "project",
+              });
+            } else {
+              targets.push({
+                id: `worktree:${tree.path}`,
+                path: tree.path,
+                name: path.basename(tree.path) || tree.branch || project.name,
+                kind: "worktree",
+              });
+            }
+          }
+        }
+        const channelRows = db
+          .prepare("SELECT id, name, workspace_root, project_id, host_id FROM channels WHERE archived = 0 AND workspace_root IS NOT NULL AND workspace_root != ''")
+          .all() as Array<{ id: string; name: string; workspace_root: string; project_id: string | null; host_id: string | null }>;
+        for (const row of channelRows) {
+          if (row.host_id) continue;
+          if (row.project_id && remoteProjectIds.has(row.project_id)) continue;
+          if (!path.isAbsolute(row.workspace_root)) continue;
+          targets.push({
+            id: `channel:${row.id}`,
+            path: row.workspace_root,
+            name: path.basename(row.workspace_root) || row.name,
+            kind: "channel",
+          });
+        }
+        return targets;
+      },
+    });
   const githubReader = options.githubReader ?? readGitHub;
   const gitHosts = options.gitHostService ?? createGitHostService();
   const credentialStore = options.credentialStore ?? new CredentialStore(db, getCurrentUiLocale);
@@ -2966,6 +3035,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           daemonUrl: `http://${host}:${actualPort}`,
           settings: maskSettingsForApi(settingsStore.getSettings()),
         });
+        return;
+      }
+
+      if (pathname === "/api/v1/system/ports" && req.method === "GET") {
+        if (!isLoopbackRemote(req) || !isAllowedGitOrigin(req.headers.origin)) {
+          sendJson(res, 403, { error: "Forbidden" });
+          return;
+        }
+        const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const snapshot = await portsScanner.scan(forceRefresh);
+        sendJson(res, 200, snapshot);
         return;
       }
 

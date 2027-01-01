@@ -48,5 +48,6 @@ export * from "./types/session-window.js";
 export * from "./types/desktop-control.js";
 export * from "./types/ai-accounts.js";
 export * from "./types/agent-history.js";
+export * from "./types/ports.js";
 export * from "./agent-paths.js";
 export * from "./protocol-markers.js";

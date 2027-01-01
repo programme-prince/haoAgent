@@ -1,0 +1,363 @@
+/* Bottom status bar Ports chip + popover — DESIGN.md tokens only */
+
+.ports-status {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ports-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 20px;
+  padding: 0 var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-secondary);
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-label-xs-size);
+  font-weight: var(--font-label-xs-weight);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.ports-trigger:hover,
+.ports-trigger[aria-expanded="true"] {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.ports-trigger.has-error {
+  color: var(--color-warning);
+}
+
+.ports-trigger-count {
+  min-width: 8px;
+  text-align: center;
+}
+
+.ports-popover {
+  position: fixed;
+  z-index: 260;
+  width: min(392px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  color: var(--color-primary);
+  font-size: var(--font-body-sm-size);
+  overflow: hidden;
+}
+
+.ports-popover-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-lg) var(--space-lg) var(--space-md);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ports-popover-title-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+}
+
+.ports-popover-title {
+  font-size: var(--font-headline-sm-size);
+  font-weight: var(--font-headline-sm-weight);
+  line-height: var(--font-headline-sm-line-height);
+  color: var(--color-primary);
+}
+
+.ports-popover-summary {
+  font-size: var(--font-label-xs-size);
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ports-popover-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  flex: none;
+}
+
+.ports-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-secondary);
+  cursor: pointer;
+  transition:
+    background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.ports-icon-btn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.ports-icon-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.ports-icon-btn .is-spinning {
+  animation: ports-spin 800ms linear infinite;
+}
+
+@keyframes ports-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ports-icon-btn .is-spinning {
+    animation: none;
+  }
+}
+
+.ports-popover-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--space-sm) var(--space-sm) var(--space-md);
+  gap: var(--space-sm);
+}
+
+.ports-banner {
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-label-xs-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ports-banner.error {
+  background: var(--color-error-soft);
+  border: 1px solid var(--color-error-border);
+  color: var(--color-error);
+}
+
+.ports-banner.warning {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.ports-state-msg {
+  padding: var(--space-xl) var(--space-md);
+  text-align: center;
+  font-size: var(--font-body-sm-size);
+  color: var(--color-muted);
+}
+
+.ports-empty-hint {
+  padding: var(--space-sm) var(--space-md);
+  font-size: var(--font-label-xs-size);
+  color: var(--color-muted);
+}
+
+.ports-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+}
+
+.ports-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  min-width: 0;
+  font-size: var(--font-label-xs-size);
+  font-weight: var(--font-label-xs-weight);
+  color: var(--color-secondary);
+}
+
+.ports-group-head-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--color-muted);
+}
+
+.ports-group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-primary);
+}
+
+.ports-group-count {
+  flex: none;
+  padding: 1px var(--space-sm);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-active);
+  color: var(--color-secondary);
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-label-xs-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.ports-external-section {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-sm);
+}
+
+.ports-external-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  width: 100%;
+  padding: var(--space-xs) var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-secondary);
+  font: inherit;
+  font-size: var(--font-label-xs-size);
+  font-weight: var(--font-label-xs-weight);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.ports-external-toggle:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.ports-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ports-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) minmax(0, auto) auto;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+  transition: background var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.ports-row:hover,
+.ports-row:focus-within {
+  background: var(--color-surface-hover);
+}
+
+.ports-row-port {
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-label-sm-size);
+  font-weight: var(--font-label-sm-weight);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-primary);
+  white-space: nowrap;
+}
+
+.ports-row-proc-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.ports-row-proc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-label-xs-size);
+  color: var(--color-secondary);
+}
+
+.ports-external-badge {
+  flex: none;
+  padding: 0 var(--space-xs);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface-active);
+  color: var(--color-muted);
+  font-family: var(--font-code-sm-family);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.ports-row-addr {
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-label-xs-size);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted);
+  text-align: right;
+}
+
+.ports-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.72;
+  transition: opacity var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.ports-row:hover .ports-row-actions,
+.ports-row:focus-within .ports-row-actions {
+  opacity: 1;
+}
+
+.ports-row-action-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-secondary);
+  cursor: pointer;
+}
+
+.ports-row-action-btn:hover {
+  background: var(--color-surface-active);
+  color: var(--color-primary);
+}
+
+@media (max-width: 480px) {
+  .ports-row {
+    grid-template-columns: 48px minmax(0, 1fr) auto;
+  }
+
+  .ports-row-addr {
+    display: none;
+  }
+}
