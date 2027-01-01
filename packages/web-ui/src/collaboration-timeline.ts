@@ -7,6 +7,7 @@ import {
   type BotConfig,
   type BotDispatchTimelineBlock,
   type ChannelRecord,
+  type FormationTimelineBlock,
   type MessageRecord,
   type RuntimeType,
   type SubsessionTimelineBlock,
@@ -516,6 +517,29 @@ export function buildCollaborationTimeline(params: {
         addSubsession(msg, parsed.block, 0, parsed.fullText);
         continue;
       }
+      const formationBlocks = msg.blocks?.filter((b): b is FormationTimelineBlock => b.type === "formation") ?? [];
+      for (const fb of formationBlocks) {
+        const templateLabel = tr(`activity:formation.template.${fb.template}`);
+        pushNode({
+          id: `formation-${fb.formationId}`,
+          kind: "incoming_notice",
+          isCollab: true,
+          isIssue: fb.status === "failed",
+          tone: fb.status === "completed" ? "success" : fb.status === "failed" ? "error" : fb.status === "needs_you" ? "warning" : "accent",
+          dotStyle: "solid",
+          title: tr("activity:formation.title", { template: templateLabel }),
+          summary: fb.goal ? summarizeText(fb.goal) : tr(`activity:formation.status.${fb.status}`),
+          statusText: tr(`activity:formation.status.${fb.status}`),
+          statusTone: fb.status === "failed" ? "error" : fb.status === "needs_you" ? "warning" : "accent",
+          timestamp: msg.createdAt,
+          timeLabel,
+          messageId: msg.id,
+          avatar: { kind: "system", label: templateLabel },
+        });
+      }
+      if (formationBlocks.length > 0) {
+        continue;
+      }
       // Generic system notice (skip empty)
       if (taskView) continue;
       const sysSummary = summarizeText(msg.content);
@@ -605,7 +629,9 @@ export function buildCollaborationTimeline(params: {
 
     const blocks = msg.blocks ?? [];
     for (const [i, block] of blocks.entries()) {
-      if (block.type === "subsession") {
+      if (block.type === "formation") {
+        continue;
+      } else if (block.type === "subsession") {
         addSubsession(msg, block, i);
       } else if (block.type === "bot_dispatch") {
         const key = JSON.stringify([block.dispatchId, block.kind]);

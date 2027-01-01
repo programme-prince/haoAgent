@@ -450,7 +450,10 @@ export class FormationStore {
         memberId
       );
     if (statusChanged || patch.verdict !== undefined) {
-      this.recomputeFormationStatus(current.formationId);
+      const formation = this.getFormation(current.formationId);
+      if (formation?.orchestratorMode !== "auto") {
+        this.recomputeFormationStatus(current.formationId);
+      }
     }
   }
 
@@ -464,7 +467,25 @@ export class FormationStore {
     if (!member) return undefined;
     if (!ACTIVE_MEMBER_STATUSES.includes(member.status)) return member;
     const status = mapDispatchTerminalStatus(dispatchStatus);
-    const verdict = member.role === "reviewer" && status === "completed" ? parseReviewerVerdict(summary) : undefined;
+    const formation = this.getFormation(member.formationId);
+    if (formation?.orchestratorMode === "auto") {
+      // If submit_formation_review already recorded a verdict, preserve its notes/verdict/markers.
+      // Otherwise record reply text so the orchestrator can inspect explicit verdict markers.
+      if (member.verdict) {
+        this.db
+          .prepare("UPDATE formation_members SET status = ?, updated_at = ? WHERE id = ?")
+          .run(status, new Date().toISOString(), member.id);
+      } else {
+        this.db
+          .prepare("UPDATE formation_members SET status = ?, summary = ?, updated_at = ? WHERE id = ?")
+          .run(status, summary.slice(0, 4000), new Date().toISOString(), member.id);
+      }
+      return this.getMember(member.id);
+    }
+    const verdict =
+      member.role === "reviewer" && status === "completed" && !member.verdict
+        ? parseReviewerVerdict(summary)
+        : undefined;
     this.settleMember(member.id, { status, summary: summary.slice(0, 4000), ...(verdict ? { verdict } : {}) });
     return this.getMember(member.id);
   }
@@ -479,7 +500,17 @@ export class FormationStore {
     if (!ACTIVE_MEMBER_STATUSES.includes(member.status)) return member;
     const status: FormationMemberStatus =
       taskState === "done" ? "completed" : taskState === "cancelled" ? "cancelled" : "failed";
-    const verdict = member.role === "reviewer" && status === "completed" ? parseReviewerVerdict(summary) : undefined;
+    const formation = this.getFormation(member.formationId);
+    if (formation?.orchestratorMode === "auto") {
+      this.db
+        .prepare("UPDATE formation_members SET status = ?, updated_at = ? WHERE id = ?")
+        .run(status, new Date().toISOString(), member.id);
+      return this.getMember(member.id);
+    }
+    const verdict =
+      member.role === "reviewer" && status === "completed" && !member.verdict
+        ? parseReviewerVerdict(summary)
+        : undefined;
     this.settleMember(member.id, { status, summary: summary.slice(0, 4000), ...(verdict ? { verdict } : {}) });
     return this.getMember(member.id);
   }
@@ -629,6 +660,162 @@ export class FormationStore {
       )
       .run(status, JSON.stringify({ ...current.resolution, ...(resolution ?? {}) }), now, now, id);
     return this.getFormation(id);
+  }
+
+  setFormationStatus(
+    id: string,
+    status: FormationStatus,
+    resolutionPatch?: Record<string, unknown>,
+    expectedVersion?: number
+  ): FormationDraftRecord | undefined {
+    const current = this.getFormation(id);
+    if (!current) return undefined;
+    if (isTerminalFormationStatus(current.status)) return current;
+    if (expectedVersion !== undefined && current.version !== expectedVersion) return undefined;
+    const now = new Date().toISOString();
+    const closedAt = isTerminalFormationStatus(status) ? current.closedAt || now : "";
+    const nextResolution = resolutionPatch ? { ...current.resolution, ...resolutionPatch } : current.resolution;
+    const res = this.db
+      .prepare(
+        `UPDATE formations SET status = ?, resolution_json = ?, updated_at = ?, closed_at = ?, version = version + 1
+         WHERE id = ? AND version = ?`
+      )
+      .run(status, JSON.stringify(nextResolution), now, closedAt, id, current.version);
+    return Number(res.changes) > 0 ? this.getFormation(id) : undefined;
+  }
+
+  mergeResolution(id: string, patch: Record<string, unknown>): FormationDraftRecord | undefined {
+    const current = this.getFormation(id);
+    if (!current) return undefined;
+    const res = this.db
+      .prepare("UPDATE formations SET resolution_json = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ?")
+      .run(JSON.stringify({ ...current.resolution, ...patch }), new Date().toISOString(), id, current.version);
+    return Number(res.changes) > 0 ? this.getFormation(id) : undefined;
+  }
+
+  /** Binds a planned/rework slot to a newly started dispatch/subsession execution. */
+  activateMemberExecution(
+    memberId: string,
+    exec: {
+      incrementRound: boolean;
+      dispatchId?: string | null;
+      subsessionTaskId?: string | null;
+      targetChannelId?: string | null;
+      runtimeType: string;
+      model?: string;
+      modelFamily?: string;
+      workspaceRoot?: string;
+      worktreeBranch?: string | null;
+      heteroBasis?: Array<"runtime" | "model_family">;
+    }
+  ): FormationMemberRecord | undefined {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE formation_members SET
+           round = round + ?, status = 'running', verdict = '', summary = '',
+           dispatch_id = COALESCE(?, dispatch_id), subsession_task_id = COALESCE(?, subsession_task_id),
+           target_channel_id = COALESCE(?, target_channel_id),
+           runtime_type = ?, model = ?, model_family = ?,
+           hetero_basis_json = ?, workspace_root = COALESCE(?, workspace_root),
+           worktree_branch = COALESCE(?, worktree_branch), updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        exec.incrementRound ? 1 : 0,
+        exec.dispatchId ?? null,
+        exec.subsessionTaskId ?? null,
+        exec.targetChannelId ?? null,
+        exec.runtimeType,
+        exec.model ?? "",
+        exec.modelFamily ?? "",
+        JSON.stringify(exec.heteroBasis ?? []),
+        exec.workspaceRoot ?? null,
+        exec.worktreeBranch ?? null,
+        now,
+        memberId
+      );
+    return this.getMember(memberId);
+  }
+
+  markMemberPending(memberId: string, opts?: { incrementRound?: boolean; resetRound?: boolean }): void {
+    const current = this.getMember(memberId);
+    if (!current) return;
+    const nextRound = opts?.resetRound ? 0 : current.round + (opts?.incrementRound ? 1 : 0);
+    this.db
+      .prepare(
+        `UPDATE formation_members SET status = 'pending', verdict = '',
+           round = ?, updated_at = ? WHERE id = ?`
+      )
+      .run(nextRound, new Date().toISOString(), memberId);
+  }
+
+  /** Appends internal handled marker once, leaving user-visible review summary intact for orchestrator consumers. */
+  updateMemberSummaryMarker(memberId: string): void {
+    const m = this.getMember(memberId);
+    if (!m) return;
+    if (m.summary.includes("\n[formation_handled]")) return;
+    const next = m.summary ? `${m.summary}\n[formation_handled]` : "[formation_handled]";
+    this.db.prepare("UPDATE formation_members SET summary = ?, updated_at = ? WHERE id = ?").run(next, new Date().toISOString(), memberId);
+  }
+
+  updateSpecJson(formationId: string, patch: Record<string, unknown>): void {
+    const f = this.getFormation(formationId);
+    if (!f) return;
+    this.db
+      .prepare("UPDATE formations SET spec_json = ? WHERE id = ?")
+      .run(JSON.stringify({ ...f.spec, ...patch }), formationId);
+  }
+
+  updateMemberIdentity(
+    memberId: string,
+    patch: { runtimeType?: string; model?: string; modelFamily?: string; workspaceRoot?: string; worktreeBranch?: string | null }
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE formation_members SET
+           runtime_type = COALESCE(?, runtime_type), model = COALESCE(?, model), model_family = COALESCE(?, model_family),
+           workspace_root = COALESCE(?, workspace_root), worktree_branch = COALESCE(?, worktree_branch), updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.runtimeType ?? null,
+        patch.model ?? null,
+        patch.modelFamily ?? null,
+        patch.workspaceRoot ?? null,
+        patch.worktreeBranch ?? null,
+        new Date().toISOString(),
+        memberId
+      );
+  }
+
+  /** Idempotent submit-verdict write on a specific reviewer member; returns updated formation. */
+  applyReviewerVerdict(
+    reviewerMemberId: string,
+    verdict: FormationVerdict,
+    notes?: string
+  ): FormationMemberRecord | undefined {
+    const m = this.getMember(reviewerMemberId);
+    if (!m || m.role !== "reviewer") return undefined;
+    this.db
+      .prepare(
+        `UPDATE formation_members SET verdict = ?, status = 'completed',
+           summary = COALESCE(?, summary), updated_at = ? WHERE id = ?`
+      )
+      .run(verdict, notes ?? null, new Date().toISOString(), reviewerMemberId);
+    return this.getMember(reviewerMemberId);
+  }
+
+  markImplementerVerdict(memberId: string, verdict: FormationVerdict): void {
+    this.db
+      .prepare("UPDATE formation_members SET verdict = ?, updated_at = ? WHERE id = ?")
+      .run(verdict, new Date().toISOString(), memberId);
+  }
+
+  listPendingOrRunningMembers(formationId: string): FormationMemberRecord[] {
+    return this.listMembers(formationId).filter(
+      (m) => m.status === "pending" || m.status === "running" || m.status === "rework"
+    );
   }
 
   backfillDispatchFormationId(dispatchId: string, formationId: string): void {

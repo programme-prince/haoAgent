@@ -122,7 +122,8 @@ export type FormationErrorCode =
   | "collab.formationRemoteUnsupported"
   | "collab.formationBudgetTripped"
   | "collab.formationVerdictInvalid"
-  | "collab.formationNotReviewer";
+  | "collab.formationNotReviewer"
+  | "collab.formationRosterInvalid";
 
 export type FormationValidationResult =
   | { ok: true; warnings: string[] }

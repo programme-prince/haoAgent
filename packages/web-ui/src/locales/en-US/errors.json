@@ -718,7 +718,8 @@
     "formationRemoteUnsupported": "Formation templates that need worktrees are not supported on remote-host projects yet",
     "formationBudgetTripped": "Daily budget circuit breaker is tripped; automatic formation dispatch is blocked",
     "formationVerdictInvalid": "Invalid review verdict: {{reason}}",
-    "formationNotReviewer": "Only the reviewer registered for this formation may submit a review verdict"
+    "formationNotReviewer": "Only the reviewer registered for this formation may submit a review verdict",
+    "formationRosterInvalid": "Invalid formation member roster: {{reason}}"
   },
   "runtime": {
     "auth": {

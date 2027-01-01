@@ -297,6 +297,55 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
       limit: "Maximum entries to return (default 50, max 200)",
     },
   },
+  create_formation: {
+    description:
+      "Declaratively create a formation (relay/pincer/race/cover) and orchestrate it. Submits template, goal and member roster at once: the server validates the whole roster BEFORE creating any worktree (heterogeneous review, member counts, contiguous steps). On success it creates worktrees, dispatches members in parallel, progresses review/rework on settlement, and notifies you when merging is needed. Only a master Bot (global master or this group's master) may call it in this group.",
+    properties: {
+      template: "Formation template: relay = sequential handoff; pincer = parallel module implementation + unified heterogeneous review; race = parallel same-goal race picking a winner; cover = per-milestone implement-then-heterogeneous-review lockstep",
+      title: "Optional: formation title (up to 80 chars)",
+      goal: "Formation goal and acceptance criteria",
+      members: "Member roster (server validates roles, counts, steps and heterogeneity as a whole)",
+      auto_orchestrate: "Whether the daemon automatically creates worktrees, dispatches members in parallel, and advances review/rework on callbacks (false creates a draft roster only)",
+      item_id: "Optional: associated work item ID",
+      max_review_rounds: "Maximum review rework rounds before entering needs_you (1–5, default 2)",
+      workspace_root: "Absolute project root path; defaults to the group channel's bound project/workspace",
+    },
+  },
+  list_formations: {
+    description:
+      "List formations and member states. Pass formation_id for full detail and member list; omit to list the most recent 20 formations in the current group.",
+    properties: {
+      formation_id: "Optional: formation ID (fmt_...); omit to list formations in the current group",
+    },
+  },
+  submit_formation_review: {
+    description:
+      "Submit a formation review verdict. Only a reviewer registered for this formation (its Bot or execution session) or the group master may call it. passed advances to merging (or next milestone); needs_changes triggers automatic rework reusing the implementer's session with round+1 (needs_you once max_review_rounds is reached); for race use verdict=winner with winner_member_id.",
+    properties: {
+      formation_id: "Formation ID",
+      step: "Optional: step/milestone number (specifies the reviewer slot for cover multi-milestone reviews)",
+      verdict: "Review verdict: passed / needs_changes / winner",
+      winner_member_id: "Required for race with verdict=winner: winning implementer member ID (fmm_...)",
+      notes: "Review summary and rework instructions",
+    },
+  },
+  cancel_formation: {
+    description:
+      "Cancel an entire formation (master Bot only): stops all unfinished running members (keeps all worktrees) and marks the formation cancelled. Idempotent: repeated calls return already_terminal=true.",
+    properties: {
+      formation_id: "Formation ID to cancel",
+      reason: "Optional: cancellation reason",
+    },
+  },
+  complete_formation: {
+    description:
+      "Close a formation after the master has finished merging/integrating (master Bot only): marks it completed and records merge_ref. The orchestrator never runs git merge or push; merging is always done by the master via PR + CI.",
+    properties: {
+      formation_id: "Formation ID",
+      merge_ref: "Optional: merge commit hash, PR number or branch reference",
+      notes: "Optional: closing notes",
+    },
+  },
   cancel_dispatch: {
     description:
       "Cancel an in-flight dispatch created via send_to_bot. [Allowed only for global master Bot, the dispatch's group coordinator, or its initiator.] Idempotent: returns already_terminal and final status if already ended. If another cancel/settlement is in progress, returns cancelled=false and already_terminal=false so you can retry later. Aborts the target Bot's active turn, posts a cancellation receipt in project mode, and never kills a newer task reusing the same session. Query dispatch_id via list_active_dispatches first.",

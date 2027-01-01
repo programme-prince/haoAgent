@@ -148,6 +148,7 @@ import {
 import { SessionSearch, SidebarMessageSearch } from "./components/SessionSearch.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
+import { FormationCapsule } from "./components/FormationCapsule.js";
 import { SubsessionLogoStrip } from "./components/SubsessionLogoStrip.js";
 import { orderTaskNotices } from "./task-notice-order.js";
 import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtTranslation.js";
@@ -538,9 +539,10 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
     else if (b.type === "subsession") score += 25;
     else if (b.type === "bot_dispatch") score += 25;
     else if (b.type === "group_milestone") score += 25;
+    else if (b.type === "formation") score += 25;
     else if (b.type === "steering") score += 25;
     else if (b.type === "plan" || b.type === "compaction") score += 20;
-    else score += b.text.length;
+    else if (b.type === "text" || b.type === "thought") score += b.text.length;
   }
   return score;
 }
@@ -6653,6 +6655,25 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       );
     }
     if (m.senderType === "system") {
+      const formationBlock = m.blocks?.find(
+        (b): b is import("@haoagent/shared").FormationTimelineBlock =>
+          b.type === "formation"
+      );
+      if (formationBlock) {
+        return (
+          <div
+            data-msg-id={m.id}
+            className={`msg-row system-notice formation-card-row ${highlighted ? "msg-jump-highlight" : ""}`}
+          >
+            <FormationCapsule
+              block={formationBlock}
+              botMap={botMap}
+              defaultExpanded={true}
+              onJumpToSession={id => messageActions.current.jumpToSession(id)}
+            />
+          </div>
+        );
+      }
       const milestoneBlock = m.blocks?.find(
         (b): b is import("@haoagent/shared").GroupMilestoneTimelineBlock =>
           b.type === "group_milestone"

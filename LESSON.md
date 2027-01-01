@@ -266,6 +266,20 @@
 
 ---
 
+
+### 6. 编排器（Orchestrator）与回合内工具回调的竞态与状态归属
+- 现象 → 根因：
+  1. 审查者子会话在回合内调用 `submit_formation_review` 成功落库（verdict/notes/handled 标记），但回合结束的 `settleByDispatch` 用最终回复正文覆盖了 `summary`/`verdict`，导致下一轮推进时把同一结论当成未处理结论再返工一次；
+  2. `submit_review` 强制校验 `ctx.channelId === formation.channelId`：项目模式下审查者实际在子会话 DM 里调用 MCP，其 `ctx.channelId` 是执行会话 ID，直接拒掉 `formationChannelMismatch`；
+  3. 用 `if (status === "reviewing")` 判断审查结论是否处理：当 `submit_formation_review` 在实现者/审查者状态迁移前或并发结算时到达，`status` 尚未切到 `reviewing`，结论被永久漏处理；`setNeedsYou` 在每次 watchdog tick 重复发通知/唤醒主控造成风暴；重启恢复把“尚未派发的 pending 槽位”当孤儿成员批量 `cancelled`。
+- 以后怎么做：
+  - 工具结论为权威：auto 模式结算钩子在成员已有 `verdict` 时只更新执行状态（绝不覆盖 `summary`/`verdict`/处理标记），未给工具结论时只解析显式 `verdict:` 标记，模糊回复进 `needs_you` 绝不默认放行；
+  - 频道归属通过 `channel.sourceGroupId` 回溯所属群聊，允许群聊成员的执行会话调用；
+  - 门推进幂等以「成员槽位状态 + 持久化处理标记（如 `[formation_handled]`）」为准而非瞬时 `formations.status`；`needs_you` 同 reason 幂等不重复发通知；重启恢复只结算 `running` 成员，`pending` 槽位交给编排器门调和补派。
+- Seen 1× (2027-01-02)
+
+---
+
 ## 七、打包与跨平台通用性教训
 
 ### 1. `ELECTRON_RUN_AS_NODE=1` 下的子进程是纯 Node，读不到 `app.asar` 里的文件

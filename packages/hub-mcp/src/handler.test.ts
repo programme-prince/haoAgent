@@ -54,6 +54,11 @@ function makeBridge(getLocale: () => HubAgentLocale): HubBackendBridge {
     reportSubsessionBlocker: async () => ({ ok: true }),
     waitSubsessions: async () => ({ ok: true }),
     listSubsessions: async () => ({ subsessions: [] }),
+    cancelFormation: async () => ({ cancelled: true }),
+    completeFormation: async () => ({ completed: true }),
+    createFormation: async () => ({ formation_id: "fmt_mock" }),
+    listFormations: async () => ({ formations: [] }),
+    submitFormationReview: async () => ({ ok: true }),
     cancelDispatch: async () => ({ cancelled: true }),
     listActiveDispatches: async () => ({ dispatches: [] }),
     postToChannel: async () => ({ posted: true }),
@@ -751,5 +756,109 @@ describe("send_to_bot / dispatch_subsession formation params", () => {
       const bad = await call("send_to_bot", badArgs);
       expect(bad.result.isError).toBe(true);
     }
+  });
+});
+
+describe("Phase 2 formation tools (create/list/submit_review/cancel/complete)", () => {
+  it("exposes English descriptions with zero Han characters on all new tools and their properties", async () => {
+    const bridge = makeBridge(() => "en-US");
+    const handler = new HubMcpHandler(bridge);
+    const ctx: HubCallerContext = { botId: "b_master", channelId: "ch_grp_1", traceId: "t_p2_tools", hopDepth: 0, issuedAt: Date.now() };
+    const res = (await handler.handleJsonRpc(ctx, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: {},
+    })) as { result: { tools: Array<{ name: string; description: string; inputSchema: { properties?: Record<string, { description?: string }> } }> } };
+    const names = ["create_formation", "list_formations", "submit_formation_review", "cancel_formation", "complete_formation"];
+    for (const name of names) {
+      const tool = res.result.tools.find((t) => t.name === name);
+      expect(tool, name).toBeTruthy();
+      expect(tool!.description).toBeTruthy();
+      expect(tool!.description).not.toMatch(HAN_RE);
+      for (const [key, prop] of Object.entries(tool!.inputSchema.properties ?? {})) {
+        expect(prop.description, `${name}.${key} EN description`).toBeTruthy();
+        expect(prop.description!).not.toMatch(HAN_RE);
+      }
+    }
+  });
+
+  it("parses, validates, and forwards all 5 tools to bridge; rejects invalid inputs and surfaces CodedError codes", async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const bridge = {
+      ...makeBridge(() => "zh-CN"),
+      createFormation: async (_ctx: HubCallerContext, params: Record<string, unknown>) => {
+        calls.push({ method: "createFormation", params });
+        return { formation_id: "fmt_1", status: "active" };
+      },
+      listFormations: async (_ctx: HubCallerContext, params: Record<string, unknown>) => {
+        calls.push({ method: "listFormations", params });
+        return { formations: [] };
+      },
+      submitFormationReview: async (_ctx: HubCallerContext, params: Record<string, unknown>) => {
+        calls.push({ method: "submitFormationReview", params });
+        return { formation_id: "fmt_1", status: "merging" };
+      },
+      cancelFormation: async (_ctx: HubCallerContext, params: Record<string, unknown>) => {
+        calls.push({ method: "cancelFormation", params });
+        return { formation_id: "fmt_1", status: "cancelled", already_terminal: false };
+      },
+      completeFormation: async (_ctx: HubCallerContext, params: Record<string, unknown>) => {
+        calls.push({ method: "completeFormation", params });
+        return { formation_id: "fmt_1", status: "completed" };
+      },
+    } as unknown as HubBackendBridge;
+    const handler = new HubMcpHandler(bridge);
+    const ctx: HubCallerContext = { botId: "b_master", channelId: "ch_grp_1", traceId: "t_p2_pass", hopDepth: 0, issuedAt: Date.now() };
+    const call = (name: string, args: Record<string, unknown>) =>
+      handler.handleJsonRpc(ctx, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }) as Promise<{ result: { isError?: boolean; content: Array<{ text: string }> } }>;
+
+    const c = await call("create_formation", {
+      template: "cover",
+      goal: "里程碑任务",
+      title: "封面编队",
+      max_review_rounds: 3,
+      members: [{ bot_id: "b1", role: "implementer", step: 1 }, { bot_id: "b2", role: "reviewer", step: 1 }],
+    });
+    expect(c.result.isError).toBeFalsy();
+    expect(calls[0]!.method).toBe("createFormation");
+    expect(calls[0]!.params).toMatchObject({ template: "cover", goal: "里程碑任务", maxReviewRounds: 3 });
+
+    await call("list_formations", { formation_id: "fmt_1" });
+    expect(calls[1]).toEqual({ method: "listFormations", params: { formationId: "fmt_1" } });
+
+    const sr = await call("submit_formation_review", {
+      formation_id: "fmt_1",
+      verdict: "winner",
+      winner_member_id: "fmm_2",
+      notes: "选 B",
+    });
+    expect(sr.result.isError).toBeFalsy();
+    expect(calls[2]!.params).toEqual({ formationId: "fmt_1", verdict: "winner", winnerMemberId: "fmm_2", notes: "选 B" });
+
+    await call("cancel_formation", { formation_id: "fmt_1", reason: "停" });
+    expect(calls[3]!.params).toEqual({ formationId: "fmt_1", reason: "停" });
+
+    await call("complete_formation", { formation_id: "fmt_1", merge_ref: "abc" });
+    expect(calls[4]!.params).toEqual({ formationId: "fmt_1", mergeRef: "abc" });
+
+    const invalidCalls: Array<[string, Record<string, unknown>]> = [
+      ["create_formation", { template: "bad", goal: "g", members: [] }],
+      ["create_formation", { template: "pincer", goal: "g", members: [{ bot_id: "b1", role: "boss" }] }],
+      ["submit_formation_review", { formation_id: "fmt_1", verdict: "maybe" }],
+      ["submit_formation_review", { verdict: "passed" }],
+      ["cancel_formation", {}],
+      ["complete_formation", {}],
+    ];
+    for (const [name, args] of invalidCalls) {
+      const r = await call(name, args);
+      expect(r.result.isError, name).toBe(true);
+    }
+    expect(calls.length).toBe(5);
   });
 });

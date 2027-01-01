@@ -45,11 +45,13 @@ import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { fileChangeRows, fileChanges, type FileChange } from "../file-changes.js";
 import { SubsessionCard } from "./SubsessionCard.js";
 import { BotDispatchCapsule } from "./BotDispatchCapsule.js";
+import { FormationCapsule } from "./FormationCapsule.js";
 import type {
   ApprovalRecord,
   BotConfig,
   BotDispatchStatus,
   BotDispatchTimelineBlock,
+  FormationTimelineBlock,
   GroupMilestoneTimelineBlock,
 } from "@haoagent/shared";
 import { ThoughtBody } from "./ThoughtTranslation.js";
@@ -268,6 +270,7 @@ type TimelineItem =
   | { kind: "tool"; key: string; step: ResolvedToolStep }
   | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
   | { kind: "bot_dispatch"; key: string; block: BotDispatchTimelineBlock }
+  | { kind: "formation"; key: string; block: FormationTimelineBlock }
   | { kind: "group_milestone"; key: string; block: GroupMilestoneTimelineBlock };
 
 type ProcessEntry =
@@ -282,6 +285,7 @@ type TimelineSegment =
   | { kind: "text"; key: string; text: string }
   | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
   | { kind: "bot_dispatch"; key: string; block: BotDispatchTimelineBlock }
+  | { kind: "formation"; key: string; block: FormationTimelineBlock }
   | { kind: "group_milestone"; key: string; block: GroupMilestoneTimelineBlock };
 
 function extractLegacySubsessionBlock(tc: ToolCallSnapshot): SubsessionTimelineBlock | null {
@@ -1534,6 +1538,12 @@ export function MessageTimeline(props: {
             key: `b-dsp-${block.dispatchId}-${block.kind}-${idx}`,
             block,
           });
+        } else if (block.type === "formation") {
+          result.push({
+            kind: "formation",
+            key: `b-fmt-${block.formationId}-${idx}`,
+            block,
+          });
         } else if (block.type === "group_milestone") {
           result.push({
             kind: "group_milestone",
@@ -1598,6 +1608,14 @@ export function MessageTimeline(props: {
     }
     return result;
   }, [props.blocks, props.thought, props.content, steps]);
+
+  const latestFormationBlocks = useMemo(() => {
+    const map = new Map<string, { key: string; block: FormationTimelineBlock }>();
+    for (const item of items) {
+      if (item.kind === "formation") map.set(item.block.formationId, { key: item.key, block: item.block });
+    }
+    return map;
+  }, [items]);
 
   const segments = useMemo<TimelineSegment[]>(() => {
     const grouped: TimelineSegment[] = [];
@@ -2224,6 +2242,20 @@ export function MessageTimeline(props: {
             );
           }
 
+          if (seg.kind === "formation") {
+            const latest = latestFormationBlocks.get(seg.block.formationId);
+            if (!latest || latest.key !== seg.key) return null;
+            return (
+              <FormationCapsule
+                key={seg.key}
+                block={latest.block}
+                botMap={props.botMap}
+                defaultExpanded={true}
+                onJumpToSession={props.onJumpToSession}
+              />
+            );
+          }
+
           if (seg.kind === "group_milestone") {
             return (
               <div key={seg.key} className="group-milestone-card">
@@ -2294,6 +2326,7 @@ export function MessageTimeline(props: {
     | SteeringItem
     | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
     | { kind: "bot_dispatch"; key: string; block: BotDispatchTimelineBlock }
+    | { kind: "formation"; key: string; block: FormationTimelineBlock }
     | { kind: "group_milestone"; key: string; block: GroupMilestoneTimelineBlock }
   >;
   type CompletedSegment =
@@ -2315,7 +2348,7 @@ export function MessageTimeline(props: {
     }
   };
   for (const item of rawProcessItems) {
-    if (item.kind === "subsession" || item.kind === "bot_dispatch" || item.kind === "group_milestone") continue;
+    if (item.kind === "subsession" || item.kind === "bot_dispatch" || item.kind === "formation" || item.kind === "group_milestone") continue;
     if (item.kind === "context_injection" || item.kind === "compaction" || item.kind === "steering") {
       flushCompletedChunk();
       completedSegments.push(item);
@@ -2526,6 +2559,19 @@ export function MessageTimeline(props: {
                     onRework={props.onReworkDispatch}
                   />
                 </div>
+              );
+            }
+            if (item.kind === "formation") {
+              const latest = latestFormationBlocks.get(item.block.formationId);
+              if (!latest || latest.key !== item.key) return null;
+              return (
+                <FormationCapsule
+                  key={item.key}
+                  block={latest.block}
+                  botMap={props.botMap}
+                  defaultExpanded={true}
+                  onJumpToSession={props.onJumpToSession}
+                />
               );
             }
             if (item.kind === "group_milestone") {

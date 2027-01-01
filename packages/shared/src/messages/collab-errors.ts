@@ -147,6 +147,7 @@ export const ZH_CN_COLLAB_ERRORS = {
   "collab.formationBudgetTripped": "今日预算已触发熔断，已阻止编队自动派发",
   "collab.formationVerdictInvalid": "审查结论无效：{{reason}}",
   "collab.formationNotReviewer": "只有该编队登记的审查者可以提交审查结论",
+  "collab.formationRosterInvalid": "编队成员名册不合法：{{reason}}",
 } as const;
 
 export const EN_US_COLLAB_ERRORS: Record<keyof typeof ZH_CN_COLLAB_ERRORS, string> = {
@@ -295,4 +296,5 @@ export const EN_US_COLLAB_ERRORS: Record<keyof typeof ZH_CN_COLLAB_ERRORS, strin
   "collab.formationBudgetTripped": "Daily budget circuit breaker is tripped; automatic formation dispatch is blocked",
   "collab.formationVerdictInvalid": "Invalid review verdict: {{reason}}",
   "collab.formationNotReviewer": "Only the reviewer registered for this formation may submit a review verdict",
+  "collab.formationRosterInvalid": "Invalid formation member roster: {{reason}}",
 };

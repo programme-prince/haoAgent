@@ -718,7 +718,8 @@
     "formationRemoteUnsupported": "远程主机上的项目暂不支持需要 Worktree 的编队模板",
     "formationBudgetTripped": "今日预算已触发熔断，已阻止编队自动派发",
     "formationVerdictInvalid": "审查结论无效：{{reason}}",
-    "formationNotReviewer": "只有该编队登记的审查者可以提交审查结论"
+    "formationNotReviewer": "只有该编队登记的审查者可以提交审查结论",
+    "formationRosterInvalid": "编队成员名册不合法：{{reason}}"
   },
   "runtime": {
     "auth": {
