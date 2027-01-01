@@ -429,7 +429,7 @@ export function StartupScreen({
     }
   };
 
-  const isCoreErrorOnly = !daemonError && Boolean(coreError);
+  const isCoreErrorOnly = !daemonError && effectiveDaemonReady && Boolean(coreError);
   const isSlowElapsed = elapsedMs >= STARTUP_SLOW_SUBTITLE_MS;
   const subtitle = (() => {
     if (decision === "error") {

@@ -22,6 +22,7 @@ import {
   markBootWarmupDone,
   mergeBootProgressEvent,
   mergeBootSnapshot,
+  reconcilePolledDaemonStage,
   shouldMountAppOnBoot,
   shouldPollDesktopDaemonHealth,
   subscribeDesktopBootStage,
@@ -120,8 +121,8 @@ function BootCoordinator() {
       if (!pollHttp) {
         try {
           const snapshot = await boot.getDaemonStage();
-          if (!cancelled && snapshot.stage !== daemonStage.stage) {
-            setDaemonStage(snapshot);
+          if (!cancelled) {
+            setDaemonStage((prev) => reconcilePolledDaemonStage(prev, snapshot));
           }
         } catch {
           // Ignore transient IPC rejection while spawning.
@@ -202,12 +203,11 @@ function BootCoordinator() {
   );
 
   const handleRetryDaemon = useCallback(async () => {
-    setRetryAttempt((n) => n + 1);
     if (daemonReady && coreError && retryCoreRef.current) {
-      setCoreError(null);
       await retryCoreRef.current();
       return;
     }
+    setRetryAttempt((n) => n + 1);
     if (boot) {
       setCoreError(null);
       setDaemonStage({ stage: "daemon_spawning", startedAt: Date.now() });

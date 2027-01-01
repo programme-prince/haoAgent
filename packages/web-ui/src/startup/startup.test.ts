@@ -35,6 +35,8 @@ import {
   markBootWarmupDone,
   mergeBootProgressEvent,
   mergeBootSnapshot,
+  reconcilePolledDaemonStage,
+  resolveCoreBootFailureAction,
   shouldMountAppOnBoot,
   shouldPollDesktopDaemonHealth,
   subscribeDesktopBootStage,
@@ -734,9 +736,89 @@ describe("core load error recovery and desktop health polling regressions", () =
       isDesktop: true,
     };
     expect(evaluateBootGate(base)).toBe("error");
+    expect(evaluateBootGate({ ...base, daemonReady: false })).toBe("playing");
     expect(evaluateBootGate({ ...base, skipRequested: true })).toBe("error");
     expect(evaluateBootGate({ ...base, coreLoaded: true })).toBe("reveal");
     expect(evaluateBootGate({ ...base, forceEnter: true })).toBe("reveal_fast");
+  });
+
+  it("handles core retry decisions without dropping manual retries into hidden backoff loops", () => {
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        hasAppliedCore: false,
+        isLatestSeq: true,
+        isUnmounted: false,
+      })
+    ).toBe("retry");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: STARTUP_CORE_RETRY_MAX_ATTEMPTS,
+        hasAppliedCore: false,
+        isLatestSeq: true,
+        isUnmounted: false,
+      })
+    ).toBe("error");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        manualRetry: true,
+        hasAppliedCore: false,
+        isLatestSeq: true,
+        isUnmounted: false,
+      })
+    ).toBe("error");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        manualRetry: true,
+        hasAppliedCore: false,
+        isLatestSeq: false,
+        isUnmounted: false,
+      })
+    ).toBe("ignore");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        hasAppliedCore: true,
+        isLatestSeq: true,
+        isUnmounted: false,
+      })
+    ).toBe("ignore");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        hasAppliedCore: false,
+        isLatestSeq: true,
+        isUnmounted: true,
+      })
+    ).toBe("ignore");
+  });
+
+  it("prevents stale polled daemon snapshots from regressing daemon_ready", () => {
+    const ready = { stage: "daemon_ready" as const, port: 18790, elapsedMs: 120 };
+    const spawning = { stage: "daemon_spawning" as const, startedAt: 100 };
+    const errored = {
+      stage: "daemon_error" as const,
+      code: "timeout" as const,
+      message: "timed out",
+    };
+
+    expect(reconcilePolledDaemonStage(ready, spawning)).toBe(ready);
+    expect(reconcilePolledDaemonStage(ready, errored)).toBe(ready);
+    expect(reconcilePolledDaemonStage(spawning, { stage: "daemon_spawning", startedAt: 200 })).toBe(spawning);
+    expect(reconcilePolledDaemonStage(spawning, errored)).toBe(errored);
+    expect(reconcilePolledDaemonStage(spawning, ready)).toBe(ready);
+  });
+
+  it("defers overlapping core retries and keeps coreError visible during manual retry", () => {
+    const appSource = readFileSync(new URL("../App.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const mainSource = readFileSync(new URL("../main.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(appSource).toMatch(/coreRetryPendingRef\.current = true/);
+    expect(appSource).toMatch(/runRefreshCore\(false, \{ manualRetry: true \}\)/);
+    expect(appSource).not.toMatch(/registerCoreRetry\?\.\(async \(\) => \{[\s\S]{0,160}onCoreError\?\.\(null\)/);
+    expect(mainSource).toMatch(/reconcilePolledDaemonStage\(prev, snapshot\)/);
+    expect(mainSource).not.toMatch(/if \(daemonReady && coreError && retryCoreRef\.current\) \{\s*setCoreError\(null\)/);
   });
 
   it("only runs renderer HTTP health polling on desktop during daemon_error, not daemon_spawning", () => {

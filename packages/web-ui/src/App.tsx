@@ -184,6 +184,7 @@ import {
   STARTUP_CORE_RETRY_MAX_ATTEMPTS,
   createInitialBootTelemetry,
   getCoreBootRetryDelayMs,
+  resolveCoreBootFailureAction,
   type BootProgressWsEvent,
 } from "./startup/useBootProgress.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
@@ -705,6 +706,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const coreInFlightCountRef = useRef(0);
   const hasAppliedCoreRef = useRef(false);
   const coreRetryTimerRef = useRef<number | null>(null);
+  const coreRetryPendingRef = useRef(false);
   const coreRetryAttemptRef = useRef(0);
   const refreshRuntimesSeqRef = useRef(0);
   const refreshFullRuntimesSeqRef = useRef(0);
@@ -3109,8 +3111,12 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       coreRetryTimerRef.current = null;
     }
   };
-  const refreshCore = async (forceRuntimeRefresh = false) => {
+  const runRefreshCore = async (
+    forceRuntimeRefresh = false,
+    options?: { manualRetry?: boolean }
+  ) => {
     clearCoreRetry();
+    coreRetryPendingRef.current = false;
     const reqSeq = ++refreshCoreSeqRef.current;
     const startEpoch = channelMutationEpochRef.current;
     coreInFlightCountRef.current += 1;
@@ -3147,6 +3153,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       syncStartupPrefsFromServer(sRes.settings.startupAnimation);
       hasAppliedCoreRef.current = true;
       coreRetryAttemptRef.current = 0;
+      coreRetryPendingRef.current = false;
       bootCallbacksRef.current?.onCoreError?.(null);
       bootCallbacksRef.current?.onCoreReady?.({ version: sRes.version });
       setMcpServers(mRes.servers);
@@ -3194,33 +3201,47 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     } catch (err) {
       const errText = err instanceof Error ? err.message : String(err);
       setDaemonError(tc("ws.cannotConnectDaemon", { error: errText }));
-      if (
-        !appUnmountedRef.current &&
-        reqSeq === refreshCoreSeqRef.current &&
-        !hasAppliedCoreRef.current
-      ) {
-        if (coreRetryAttemptRef.current < STARTUP_CORE_RETRY_MAX_ATTEMPTS) {
-          const delayMs = getCoreBootRetryDelayMs(coreRetryAttemptRef.current);
-          coreRetryAttemptRef.current += 1;
-          coreRetryTimerRef.current = window.setTimeout(() => {
-            coreRetryTimerRef.current = null;
-            if (
-              !appUnmountedRef.current &&
-              !hasAppliedCoreRef.current &&
-              coreInFlightCountRef.current === 0
-            ) {
-              void refreshCore();
-            }
-          }, delayMs);
-        } else {
-          bootCallbacksRef.current?.onCoreError?.(errText);
-        }
+      const failureAction = resolveCoreBootFailureAction({
+        attempt: coreRetryAttemptRef.current,
+        maxAttempts: STARTUP_CORE_RETRY_MAX_ATTEMPTS,
+        manualRetry: options?.manualRetry,
+        hasAppliedCore: hasAppliedCoreRef.current,
+        isLatestSeq: reqSeq === refreshCoreSeqRef.current,
+        isUnmounted: appUnmountedRef.current,
+      });
+      if (failureAction === "retry") {
+        const delayMs = getCoreBootRetryDelayMs(coreRetryAttemptRef.current);
+        coreRetryAttemptRef.current += 1;
+        coreRetryTimerRef.current = window.setTimeout(() => {
+          coreRetryTimerRef.current = null;
+          if (appUnmountedRef.current || hasAppliedCoreRef.current) return;
+          if (coreInFlightCountRef.current > 0) {
+            // Defer instead of dropping so overlapping in-flight requests can never stall boot retry.
+            coreRetryPendingRef.current = true;
+            return;
+          }
+          void refreshCore();
+        }, delayMs);
+      } else if (failureAction === "error") {
+        coreRetryPendingRef.current = false;
+        bootCallbacksRef.current?.onCoreError?.(errText);
       }
       return false;
     } finally {
       coreInFlightCountRef.current = Math.max(0, coreInFlightCountRef.current - 1);
+      if (
+        coreInFlightCountRef.current === 0 &&
+        coreRetryPendingRef.current &&
+        !appUnmountedRef.current &&
+        !hasAppliedCoreRef.current &&
+        coreRetryTimerRef.current === null
+      ) {
+        coreRetryPendingRef.current = false;
+        void refreshCore();
+      }
     }
   };
+  const refreshCore = (forceRuntimeRefresh = false) => runRefreshCore(forceRuntimeRefresh);
 
   // Daemon-generated default session/branch names follow the daemon uiLocale.
   // After a language switch, wait for the locale PATCH and refresh channels so
@@ -3235,10 +3256,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   useEffect(() => {
     appUnmountedRef.current = false;
     bootCallbacksRef.current?.registerCoreRetry?.(async () => {
-      coreRetryAttemptRef.current = 0;
       clearCoreRetry();
-      bootCallbacksRef.current?.onCoreError?.(null);
-      return await refreshCore();
+      coreRetryPendingRef.current = false;
+      return await runRefreshCore(false, { manualRetry: true });
     });
     void refreshCore();
     let pendingStreamChunks: BufferedStreamChunk[] = [];
@@ -3687,6 +3707,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       appUnmountedRef.current = true;
       bootCallbacksRef.current?.registerCoreRetry?.(null);
       clearCoreRetry();
+      coreRetryPendingRef.current = false;
       clearRuntimesRetry();
       if (streamFlushTimer !== null) {
         window.clearTimeout(streamFlushTimer);

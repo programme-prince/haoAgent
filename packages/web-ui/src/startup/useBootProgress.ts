@@ -149,6 +149,36 @@ export function getCoreBootRetryDelayMs(attempt: number): number {
   return Math.min(3000, 500 * 2 ** safeAttempt);
 }
 
+export type CoreBootFailureAction = "ignore" | "retry" | "error";
+
+export function resolveCoreBootFailureAction(input: {
+  attempt: number;
+  maxAttempts?: number;
+  manualRetry?: boolean;
+  hasAppliedCore: boolean;
+  isLatestSeq: boolean;
+  isUnmounted: boolean;
+}): CoreBootFailureAction {
+  if (input.isUnmounted || !input.isLatestSeq || input.hasAppliedCore) {
+    return "ignore";
+  }
+  if (input.manualRetry) {
+    return "error";
+  }
+  const maxAttempts = input.maxAttempts ?? STARTUP_CORE_RETRY_MAX_ATTEMPTS;
+  return input.attempt < maxAttempts ? "retry" : "error";
+}
+
+export function reconcilePolledDaemonStage(
+  prev: DesktopBootStagePayload,
+  snapshot: DesktopBootStagePayload
+): DesktopBootStagePayload {
+  if (prev.stage === "daemon_ready" || prev.stage === snapshot.stage) {
+    return prev;
+  }
+  return snapshot;
+}
+
 /**
  * During normal desktop `daemon_spawning`, the Electron main process already
  * polls `/api/v1/health` in Node and pushes `haoagent:boot-stage` via IPC.
@@ -358,7 +388,7 @@ export interface BootGateInput {
 export function evaluateBootGate(input: BootGateInput): BootGateDecision {
   if (input.forceEnter) return "reveal_fast";
   if (input.hasDaemonError && !input.daemonReady) return "error";
-  if (input.hasCoreError && !input.coreLoaded) return "error";
+  if (input.hasCoreError && input.daemonReady && !input.coreLoaded) return "error";
 
   // Browser mode falls back to an error diagnostic if daemon stays unreachable for 30s.
   if (
