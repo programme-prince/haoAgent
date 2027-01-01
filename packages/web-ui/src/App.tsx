@@ -155,6 +155,7 @@ import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
 import { StatusUsageChip, StatusUsagePopover, useStatusUsage } from "./components/StatusUsage.js";
+import { PortsStatusBar } from "./components/PortsStatusBar.js";
 import { pickStatusUsageItems } from "./components/ai-account-shared.js";
 import { LinkedHistoryTranscript } from "./components/LinkedHistoryTranscript.js";
 import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
@@ -10294,6 +10295,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           )}
         </div>
         <div className="status-group">
+          <PortsStatusBar
+            onOpenUrl={(url) => openBrowserTab(url, "default", activeChannel?.id, "full", { applyHomepage: false })}
+            onToast={showToastMsg}
+          />
           <TerminalStatusBar items={backgroundTerminalItems} />
           {developerMode && <span>Bots: {bots.length}</span>}
           {developerMode && <span>{tc("ws.groupsCount", { count: channels.filter((c) => c.type === "group").length })}</span>}
