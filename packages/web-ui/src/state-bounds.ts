@@ -83,6 +83,7 @@ export function pruneDispatchProgressMap(
 
   for (const [id] of candidates) {
     if (map.size <= maxEntries) break;
+    if (activeIds.has(id)) continue;
     map.delete(id);
     removed += 1;
   }

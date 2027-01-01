@@ -49,7 +49,8 @@ function readPositiveIntEnv(name: string, fallback: number, min = 1, max = 10_00
 }
 
 export function classifyHttpRoute(method: string | undefined, pathname: string): HttpRouteClass {
-  if (method === "OPTIONS") return "bypass";
+  const normalizedMethod = method?.toUpperCase();
+  if (normalizedMethod === "OPTIONS") return "bypass";
   if (
     pathname === "/api/v1/health" ||
     pathname === "/api/v1/boot/status" ||
@@ -60,7 +61,7 @@ export function classifyHttpRoute(method: string | undefined, pathname: string):
   if (
     pathname === "/mcp" ||
     pathname === "/api/v1/git-hosts/github/login" ||
-    /\/file\/raw$/.test(pathname)
+    /\/file\/(?:raw|download)$/.test(pathname)
   ) {
     return "stream";
   }
@@ -72,7 +73,10 @@ export function classifyHttpRoute(method: string | undefined, pathname: string):
     pathname.startsWith("/api/v1/swarm/") ||
     /\/(?:git|github|code-host)(?:\/|$)/.test(pathname) ||
     /\/(?:checkpoints|side-chats|review-guide)(?:\/|$)/.test(pathname) ||
-    pathname === "/api/v1/github-issue"
+    pathname === "/api/v1/github-issue" ||
+    pathname === "/api/v1/usage/scan" ||
+    pathname === "/api/v1/ai-accounts/quota/refresh" ||
+    /\/ai-accounts\/[^/]+\/quota$/.test(pathname)
   ) {
     return "long";
   }

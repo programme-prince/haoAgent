@@ -105,6 +105,21 @@ describe("CoreRefreshCoordinator (startup deadlock & storm protection)", () => {
     expect(coordinator.getMetrics().abortedCount).toBe(1);
   });
 
+  it("settles an aborted round immediately when its task ignores AbortSignal", async () => {
+    const coordinator = new CoreRefreshCoordinator(60_000);
+    const first = coordinator.run(async () => {
+      await new Promise<void>(() => {
+        // Simulate a third-party request that ignores AbortSignal forever.
+      });
+      return true;
+    });
+
+    coordinator.abort();
+
+    await expect(first).resolves.toBe(false);
+    expect(coordinator.inFlight).toBe(false);
+  });
+
   it("debounces bursty schedule triggers into a single call", async () => {
     vi.useFakeTimers();
     const coordinator = new CoreRefreshCoordinator(5_000);
@@ -206,6 +221,31 @@ describe("frontend state bounds (dispatchProgress & finishedChannels)", () => {
     expect(state.has("d_stale_in_state")).toBe(false);
     expect(state.has("d_active_old")).toBe(true);
     expect(state.size).toBe(1);
+  });
+
+  it("keeps every active dispatch entry when active work exceeds the LRU cap", () => {
+    const now = 1_000_000;
+    const map = new Map<string, TrackedDispatchProgressEntry>();
+    for (let i = 0; i < 3; i += 1) {
+      map.set(`d_active_${i}`, {
+        entry: { status: "running" },
+        updatedAt: now,
+        lastAccessedAt: now + i,
+      });
+    }
+    map.set("d_done", {
+      entry: { status: "completed" },
+      updatedAt: now,
+      lastAccessedAt: now - 1,
+    });
+
+    pruneDispatchProgressMap(map, new Set(["d_active_0", "d_active_1", "d_active_2"]), {
+      now,
+      maxEntries: 2,
+      ttlMs: 60_000,
+    });
+
+    expect([...map.keys()]).toEqual(["d_active_0", "d_active_1", "d_active_2"]);
   });
 
   it("filters finishedChannels by valid IDs, TTL, and capacity cap", () => {

@@ -53,8 +53,13 @@ class FakeWsSocket implements WsSendableSocket {
   bufferedAmount = 0;
   sent: Array<Record<string, unknown>> = [];
   terminated = false;
+  failSends = 0;
 
   send(data: string): void {
+    if (this.failSends > 0) {
+      this.failSends -= 1;
+      throw new Error("synthetic send failure");
+    }
     this.sent.push(JSON.parse(data) as Record<string, unknown>);
   }
 
@@ -93,8 +98,11 @@ describe("DaemonHttpGuard", () => {
     expect(classifyHttpRoute("POST", "/mcp")).toBe("stream");
     expect(classifyHttpRoute("POST", "/api/v1/git-hosts/github/login")).toBe("stream");
     expect(classifyHttpRoute("GET", "/api/v1/channels/c1/file/raw")).toBe("stream");
+    expect(classifyHttpRoute("get", "/api/v1/channels/c1/file/download")).toBe("stream");
     expect(classifyHttpRoute("POST", "/api/v1/channels/c1/upload")).toBe("long");
     expect(classifyHttpRoute("POST", "/api/v1/runtimes/pi/install")).toBe("long");
+    expect(classifyHttpRoute("POST", "/api/v1/usage/scan")).toBe("long");
+    expect(classifyHttpRoute("POST", "/api/v1/ai-accounts/quota/refresh")).toBe("long");
     expect(classifyHttpRoute("GET", "/api/v1/bots")).toBe("normal");
   });
 
@@ -304,6 +312,24 @@ describe("WsBroadcastHub hard caps, global coalescing, and slow socket isolation
     expect(slow.terminated).toBe(true);
     expect(hub.clientCount).toBe(0);
     expect(hub.getMetrics().slowSocketsTerminatedTotal).toBe(1);
+    hub.close();
+  });
+
+  it("retains resync notifications when a socket send fails", () => {
+    const hub = new WsBroadcastHub<FakeWsSocket>({ coalesceMs: 40_000, maxPendingChunks: 1 });
+    const ws = new FakeWsSocket();
+    hub.register(ws);
+    hub.subscribe(ws, ["ch_1"]);
+
+    hub.publish(makeEnv("ch_1", { type: "message.delta", messageId: "m1", botId: "b1", delta: "a" }));
+    hub.publish(makeEnv("ch_1", { type: "message.delta", messageId: "m2", botId: "b1", delta: "b" }));
+    ws.failSends = 2;
+    hub.flush();
+
+    expect(hub.getSubscription(ws)?.droppedChannels.has("ch_1")).toBe(true);
+    hub.flush();
+    expect(ws.sent.some((m) => m.type === "resync_required" && m.channelId === "ch_1")).toBe(true);
+    expect(hub.getSubscription(ws)?.droppedChannels.size).toBe(0);
     hub.close();
   });
 });

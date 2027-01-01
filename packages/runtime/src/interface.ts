@@ -205,15 +205,14 @@ function isStructuralRuntimeEvent(item: unknown): boolean {
 }
 
 function estimateQueueItemBytes(item: unknown): number {
-  if (typeof item === "string") return item.length * 2 + 16;
-  if (!item || typeof item !== "object") return 64;
-  const rec = item as Record<string, unknown>;
-  let bytes = 128;
-  for (const field of ["text", "delta", "output", "message", "finalText", "data"]) {
-    const val = rec[field];
-    if (typeof val === "string") bytes += val.length * 2;
+  try {
+    const serialized = JSON.stringify(item);
+    if (typeof serialized === "string") return serialized.length * 2 + 64;
+  } catch {
+    // Circular or otherwise non-serializable values are rare runtime failures.
+    // Reserve a conservative amount so they cannot bypass the byte cap.
   }
-  return bytes;
+  return 1024;
 }
 
 function tryCoalesceTail(tailItem: unknown, incoming: unknown): number | null {
@@ -249,6 +248,7 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
   private buffer: Array<QueuedEntry<T> | undefined> = [];
   private head = 0;
   private bytes = 0;
+  private itemCount = 0;
   private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
   private closed = false;
   private readonly maxItems: number;
@@ -290,7 +290,7 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
   }
 
   get depth(): number {
-    return this.buffer.length - this.head;
+    return this.itemCount;
   }
 
   push(item: T): void {
@@ -332,6 +332,11 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
       if (incomingStructural) {
         // Evict buffered replayable entries first so structural / final events survive.
         this.evictReplayableFor(itemBytes);
+        if (this.closed) return;
+        if (this.depth >= this.maxItems || this.bytes + itemBytes > this.maxBytes) {
+          this.recordOverflow(true);
+          return;
+        }
       } else if (incomingReplayable) {
         this.recordOverflow(true);
         return;
@@ -349,7 +354,10 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
       }
     }
 
+    if (this.closed) return;
+
     this.buffer.push({ item, bytes: itemBytes, enqueuedAtMs: now });
+    this.itemCount += 1;
     this.bytes += itemBytes;
     const depth = this.depth;
     if (depth > this.peakDepth) this.peakDepth = depth;
@@ -364,6 +372,7 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
       if (!entry || getReplayableKind(entry.item) === null) continue;
       this.bytes = Math.max(0, this.bytes - entry.bytes);
       this.buffer[i] = undefined;
+      this.itemCount = Math.max(0, this.itemCount - 1);
       this.droppedCount += 1;
       lifetimeQueueDropped += 1;
       evicted = true;
@@ -381,6 +390,7 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
       this.head += 1;
       if (entry) {
         this.bytes = Math.max(0, this.bytes - entry.bytes);
+        this.itemCount = Math.max(0, this.itemCount - 1);
         this.droppedCount += 1;
         lifetimeQueueDropped += 1;
         break;
@@ -396,6 +406,7 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
       this.head += 1;
       if (entry) {
         this.bytes = Math.max(0, this.bytes - entry.bytes);
+        this.itemCount = Math.max(0, this.itemCount - 1);
         this.compact();
         return entry;
       }
@@ -464,11 +475,7 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
   }
 
   private computeLiveDepth(): number {
-    let count = 0;
-    for (let i = this.head; i < this.buffer.length; i += 1) {
-      if (this.buffer[i] !== undefined) count += 1;
-    }
-    return count;
+    return this.itemCount;
   }
 
   end(): void {

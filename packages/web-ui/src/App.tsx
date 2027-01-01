@@ -2097,7 +2097,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     if (archivedTarget) {
       try {
         await api.restoreChannel(channelId);
-        await refreshCore();
+        await refreshCore(false, { revalidate: true });
         revealChannelInSidebar(archivedTarget);
         setHistoryContext([]);
         openChannelTab(channelId);
@@ -3112,12 +3112,15 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       coreRetryTimerRef.current = null;
     }
   };
+  type RefreshCoreOptions = { manualRetry?: boolean; abortPrevious?: boolean; revalidate?: boolean };
   const runRefreshCore = (
     forceRuntimeRefresh = false,
-    options?: { manualRetry?: boolean; abortPrevious?: boolean }
+    options?: RefreshCoreOptions
   ): Promise<boolean> => {
     const coordinator = coreRefreshCoordinatorRef.current!;
-    const shouldAbortPrevious = Boolean(options?.manualRetry || options?.abortPrevious || forceRuntimeRefresh);
+    const shouldAbortPrevious = Boolean(
+      options?.manualRetry || options?.abortPrevious || options?.revalidate || forceRuntimeRefresh
+    );
     if (!shouldAbortPrevious && coordinator.inFlight) {
       return coordinator.run(async () => true, { abortPrevious: false });
     }
@@ -3128,6 +3131,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         const reqSeq = ++refreshCoreSeqRef.current;
         const startEpoch = channelMutationEpochRef.current;
         coreInFlightCountRef.current += 1;
+        let releasedCoreFlight = false;
+        const releaseCoreFlight = () => {
+          if (releasedCoreFlight) return;
+          releasedCoreFlight = true;
+          coreInFlightCountRef.current = Math.max(0, coreInFlightCountRef.current - 1);
+        };
+        signal.addEventListener("abort", releaseCoreFlight, { once: true });
         void recoverProjectRuns().catch(error => showToastMsg(error.message));
         // Kick off runtime health check in parallel without blocking fast local SQLite data
         // (bots, projects, channels). Only await it when the caller explicitly requested a forced probe.
@@ -3256,7 +3266,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           }
           return false;
         } finally {
-          coreInFlightCountRef.current = Math.max(0, coreInFlightCountRef.current - 1);
+          signal.removeEventListener("abort", releaseCoreFlight);
+          releaseCoreFlight();
           if (
             coreInFlightCountRef.current === 0 &&
             coreRetryPendingRef.current &&
@@ -3303,7 +3314,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       return false;
     });
   };
-  const refreshCore = (forceRuntimeRefresh = false) => runRefreshCore(forceRuntimeRefresh);
+  const refreshCore = (
+    forceRuntimeRefresh = false,
+    options?: RefreshCoreOptions | RuntimeType[]
+  ) => runRefreshCore(forceRuntimeRefresh, Array.isArray(options) ? undefined : options);
   const scheduleRefreshCore = () => {
     coreRefreshCoordinatorRef.current?.schedule(() => {
       if (!appUnmountedRef.current) {
@@ -3319,7 +3333,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   useEffect(() => {
     if (syncedLocaleRef.current === locale) return;
     syncedLocaleRef.current = locale;
-    void syncUiLocaleToDaemon(readLanguagePref()).then(() => refreshCore());
+    void syncUiLocaleToDaemon(readLanguagePref()).then(() => refreshCore(false, { revalidate: true }));
   }, [locale]);
 
   useEffect(() => {
@@ -3921,7 +3935,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   };
 
   const handleRefreshProgress = async () => {
-    await refreshCore();
+    await refreshCore(false, { revalidate: true });
     if (activeChannelRef.current) {
       await syncChannelState(activeChannelRef.current, { notifyOnError: true });
       showToastMsg(tc("toast.refreshedSessionState"));
@@ -5220,7 +5234,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     ) {
       return;
     }
-    try { await api.removeProject(project.id); setProjectSettings(null); await refreshCore(); }
+    try { await api.removeProject(project.id); setProjectSettings(null); await refreshCore(false, { revalidate: true }); }
     catch (e) { showToastMsg(String(e)); }
   };
   const handleReorderBot = async (bot: BotConfig, direction: "up" | "down") => {
@@ -5418,7 +5432,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     setSelectedPromptId(current => current === id ? "" : current);
     if (notice) showToastMsg(notice);
     if (refresh) {
-      void refreshCore();
+      void refreshCore(false, { revalidate: true });
       setAutomationsRefreshSignal(n => n + 1);
     }
   };
@@ -5998,7 +6012,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     const next = isMuted ? current.filter((id) => id !== channelId) : [...current, channelId];
     try {
       await api.updateSettings({ notifications: { mutedChannelIds: next } });
-      await refreshCore();
+      await refreshCore(false, { revalidate: true });
       showToastMsg(isMuted ? tc("toast.unmutedChannel") : tc("toast.mutedChannel"));
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
@@ -6014,7 +6028,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const handleToggleBotEnabled = async (bot: BotConfig) => {
     try {
       await api.updateBot(bot.id, { enabled: !bot.enabled });
-      await refreshCore();
+      await refreshCore(false, { revalidate: true });
       showToastMsg(bot.enabled ? tc("toast.pausedBot", { name: bot.name }) : tc("toast.resumedBot", { name: bot.name }));
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
@@ -6035,7 +6049,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     try {
       await api.updateChannel(channel.id, { pinned: nextPinned });
       showToastMsg(nextPinned ? tc("toast.pinnedChannel", { name: channel.name }) : tc("toast.unpinnedChannel", { name: channel.name }));
-      await refreshCore();
+      await refreshCore(false, { revalidate: true });
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
@@ -6062,7 +6076,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           ? tc("toast.archivedGroupWithLinks", { name: channel.name, count: linkedSessionCount })
           : tc("toast.archivedChannel", { name: channel.name })
       );
-      await refreshCore();
+      await refreshCore(false, { revalidate: true });
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
@@ -6073,7 +6087,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       await api.restoreChannel(channel.id);
       revealChannelInSidebar(channel);
       showToastMsg(tc("toast.restoredChannel", { name: channel.name }));
-      await refreshCore();
+      await refreshCore(false, { revalidate: true });
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
@@ -6150,7 +6164,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         await api.deleteBot(deleteDialog.id);
         cleanupDeletedBotTabs(deleteDialog.id);
         showToastMsg(tc("toast.deletedBot", { name: deleteDialog.name }));
-        await refreshCore();
+        await refreshCore(false, { revalidate: true });
         setDeleteDialog(null);
       } catch (err) {
         showToastMsg(err instanceof Error ? err.message : String(err));
@@ -6185,7 +6199,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         return next;
       });
       showToastMsg(tc("toast.deletedChannel", { name }));
-      void refreshCore();
+      void refreshCore(false, { revalidate: true });
     } catch (err) {
       setDeletingChannelIds((prev) => {
         if (!(id in prev)) return prev;
@@ -8536,7 +8550,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               bots={bots}
               channels={channels}
               milestones={tokenMilestones}
-              onRefresh={refreshCore}
+              onRefresh={(forceRuntimeRefresh) => refreshCore(forceRuntimeRefresh, { revalidate: true })}
               onOpenCreateBot={() => setShowCreateBot(true)}
               onOpenSkills={() => {
                 setShowSettings(false);
@@ -8634,7 +8648,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             <div className="daemon-error-banner" role="alert">
               <div className="daemon-error-row">
                 <span>{daemonError}</span>
-                <button className="btn xs" onClick={() => void refreshCore()}>
+                <button className="btn xs" onClick={() => void refreshCore(false, { revalidate: true })}>
                   {tc("views.retryConnect")}
                 </button>
               </div>
@@ -9717,7 +9731,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                                 showToastMsg(tc("toast.sessionModelSavedBotDefaultFailed"));
                                 return;
                               }
-                              await refreshCore();
+                              await refreshCore(false, { revalidate: true });
                             }
                             const scopeText = syncBotDefault ? tc("composer.thisSessionAndBotDefault") : tc("composer.onlyThisSession");
                             if (!patch.model && !remoteCli) {
@@ -9904,7 +9918,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 onBuffer={trackBuffer}
                 workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
                   projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
-                onSaved={tab.scope === "workspace" ? async () => refreshProject() : async () => { await refreshCore(); }}
+                onSaved={tab.scope === "workspace" ? async () => refreshProject() : async () => { await refreshCore(false, { revalidate: true }); }}
                 recordingChannelId={activeChannelId}
                 onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
                 onToast={showToastMsg}
@@ -10144,7 +10158,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             activeFilePath={activeFileTab?.relPath}
             itemsRefreshSignal={itemsRefreshSignal}
             automationsRefreshSignal={automationsRefreshSignal}
-            onRefresh={async () => { await refreshCore(); }}
+            onRefresh={async () => { await refreshCore(false, { revalidate: true }); }}
             onOpenSettings={(tab, botId) => {
               openSettings(tab, botId || "");
             }}
@@ -10160,7 +10174,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             onOpenAgentHistoryChannel={async (id) => {
               if (!channelMap.has(id)) {
                 await api.restoreChannel(id);
-                await refreshCore();
+                await refreshCore(false, { revalidate: true });
               }
               openChannelTab(id);
             }}
@@ -10339,7 +10353,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           onClose={() => setShowCreateBot(false)}
           onSubmit={async (input) => {
             const res = await api.createBot(input);
-            await refreshCore();
+            await refreshCore(false, { revalidate: true });
             openChannelTab(`ch_dm_${res.bot.id}`);
             showToastMsg(tc("toast.createdBot", { name: res.bot.name, id: res.bot.id }));
           }}
@@ -10358,7 +10372,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           onSubmit={async (input) => {
             const res = await api.createChannel(input);
             recordChannelUpsert(res.channel);
-            await refreshCore();
+            await refreshCore(false, { revalidate: true });
             openChannelTab(res.channel.id);
             showToastMsg(tc("toast.createdGroup", { name: res.channel.name }));
           }}
@@ -10734,10 +10748,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             }
             if (createdChannel) {
               recordChannelUpsert(createdChannel);
-              await refreshCore();
+              await refreshCore(false, { revalidate: true });
               openChannelTab(createdChannel.id);
             } else if (createdBot) {
-              await refreshCore();
+              await refreshCore(false, { revalidate: true });
               openChannelTab(`ch_dm_${createdBot.id}`);
             }
             if (returnToHub) {

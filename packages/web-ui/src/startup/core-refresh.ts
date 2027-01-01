@@ -61,6 +61,7 @@ export class CoreRefreshCoordinator {
   private lastDurationMs = 0;
   private maxDurationMs = 0;
   private lastError: string | null = null;
+  private cancelActiveFlight: (() => void) | null = null;
 
   constructor(private readonly defaultDeadlineMs = CORE_HYDRATION_DEADLINE_MS) {}
 
@@ -84,8 +85,10 @@ export class CoreRefreshCoordinator {
     if (this.activeController) {
       this.abortedCount += 1;
       this.activeController.abort(createAbortError());
+      this.cancelActiveFlight?.();
       this.activeController = null;
       this.activePromise = null;
+      this.cancelActiveFlight = null;
     }
 
     const gen = ++this.generation;
@@ -114,6 +117,9 @@ export class CoreRefreshCoordinator {
         reject(err);
       }, deadlineMs);
     });
+    const cancellationPromise = new Promise<boolean>((resolve) => {
+      this.cancelActiveFlight = () => resolve(false);
+    });
 
     let taskPromise: Promise<boolean>;
     try {
@@ -122,7 +128,7 @@ export class CoreRefreshCoordinator {
       taskPromise = Promise.reject(err);
     }
 
-    const promise = Promise.race([taskPromise, deadlinePromise])
+    const promise = Promise.race([taskPromise, deadlinePromise, cancellationPromise])
       .catch((err) => {
         if (this.generation === gen) {
           this.failureCount += 1;
@@ -138,6 +144,7 @@ export class CoreRefreshCoordinator {
           if (durationMs > this.maxDurationMs) this.maxDurationMs = durationMs;
           this.activeController = null;
           this.activePromise = null;
+          this.cancelActiveFlight = null;
         }
       });
 
@@ -152,6 +159,7 @@ export class CoreRefreshCoordinator {
   schedule(trigger: () => void, delayMs = REFRESH_CORE_COALESCE_MS): void {
     if (this.scheduledTimer !== null) {
       clearTimeout(this.scheduledTimer);
+      this.coalescedCount += 1;
     }
     this.scheduledTimer = setTimeout(() => {
       this.scheduledTimer = null;
@@ -172,8 +180,10 @@ export class CoreRefreshCoordinator {
       this.abortedCount += 1;
       this.generation += 1;
       this.activeController.abort(createAbortError());
+      this.cancelActiveFlight?.();
       this.activeController = null;
       this.activePromise = null;
+      this.cancelActiveFlight = null;
     }
   }
 

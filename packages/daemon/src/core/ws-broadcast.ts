@@ -411,9 +411,9 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
       for (const droppedChannelId of sub.droppedChannels) {
         if (this.safeSend(ws, JSON.stringify({ type: "resync_required", channelId: droppedChannelId }))) {
           this.resyncEmittedTotal += 1;
+          sub.droppedChannels.delete(droppedChannelId);
         }
       }
-      sub.droppedChannels.clear();
     }
   }
 
@@ -543,18 +543,18 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
             sendFailed = true;
             break;
           }
+          sub.droppedChannels.delete(droppedChannelId);
           this.resyncEmittedTotal += 1;
         }
-        sub.droppedChannels.clear();
         if (sendFailed) continue;
       } else if (
         sub.droppedChannels.has(channelId) &&
         eventType === "message.done"
       ) {
-        sub.droppedChannels.delete(channelId);
         if (!this.safeSend(ws, JSON.stringify({ type: "resync_required", channelId }))) {
           continue;
         }
+        sub.droppedChannels.delete(channelId);
         this.resyncEmittedTotal += 1;
       }
 

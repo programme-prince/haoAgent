@@ -64,4 +64,22 @@ describe("AsyncEventQueue hard bounds & observability", () => {
     queue.end();
     expect(getRuntimeQueueAggregateMetrics().activeQueues).toBe(before);
   });
+
+  it("keeps structural events inside hard item and byte caps", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const queue = new AsyncEventQueue<{ type: string; detail?: string }>({
+      maxItems: 2,
+      maxBytes: 256,
+    });
+
+    queue.push({ type: "turn_complete", detail: "first" });
+    queue.push({ type: "turn_complete", detail: "second" });
+    queue.push({ type: "turn_complete", detail: "x".repeat(1_000) });
+
+    const metrics = queue.getMetrics();
+    expect(metrics.depth).toBeLessThanOrEqual(2);
+    expect(metrics.bytes).toBeLessThanOrEqual(256);
+    expect(metrics.droppedCount).toBeGreaterThan(0);
+    queue.end();
+  });
 });

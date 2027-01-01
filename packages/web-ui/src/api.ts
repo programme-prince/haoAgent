@@ -312,11 +312,32 @@ export interface ApiRequestOptions {
 }
 
 export const DEFAULT_API_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_LONG_API_REQUEST_TIMEOUT_MS = 5 * 60_000;
+
+function resolveDefaultApiRequestTimeout(pathname: string): number {
+  if (
+    /^\/api\/v1\/runtimes\/[^/]+\/(?:install|update|login)$/.test(pathname) ||
+    pathname === "/api/v1/runtimes/dsh/open-desktop-updater" ||
+    pathname.startsWith("/api/v1/remote-hosts/") ||
+    pathname.startsWith("/api/v1/agent-history/") ||
+    pathname.startsWith("/api/v1/swarm/") ||
+    pathname === "/api/v1/github-issue" ||
+    pathname === "/api/v1/usage/scan" ||
+    pathname === "/api/v1/ai-accounts/quota/refresh" ||
+    /\/ai-accounts\/[^/]+\/quota$/.test(pathname) ||
+    /\/(?:upload|file-upload)$/.test(pathname) ||
+    /\/(?:git|github|code-host)(?:\/|$)/.test(pathname) ||
+    /\/(?:checkpoints|side-chats|review-guide)(?:\/|$)/.test(pathname)
+  ) {
+    return DEFAULT_LONG_API_REQUEST_TIMEOUT_MS;
+  }
+  return DEFAULT_API_REQUEST_TIMEOUT_MS;
+}
 
 function combineRequestSignals(
   callerSignal: AbortSignal | null | undefined,
   timeoutMs: number
-): { signal?: AbortSignal; didTimeout: () => boolean; cleanup: () => void } {
+): { signal?: AbortSignal; timeoutPromise?: Promise<never>; didTimeout: () => boolean; cleanup: () => void } {
   const effectiveTimeout = timeoutMs > 0 ? timeoutMs : 0;
   if (!callerSignal && effectiveTimeout === 0) {
     return { signal: undefined, didTimeout: () => false, cleanup: () => {} };
@@ -337,15 +358,19 @@ function combineRequestSignals(
     }
     callerSignal.addEventListener("abort", onCallerAbort, { once: true });
   }
-  timer = setTimeout(() => {
-    timer = null;
-    timedOut = true;
-    const err = new Error(`Request timed out after ${effectiveTimeout}ms`);
-    err.name = "TimeoutError";
-    controller.abort(err);
-  }, effectiveTimeout);
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timer = null;
+      timedOut = true;
+      const err = new Error(`Request timed out after ${effectiveTimeout}ms`);
+      err.name = "TimeoutError";
+      controller.abort(err);
+      reject(err);
+    }, effectiveTimeout);
+  });
   return {
     signal: controller.signal,
+    timeoutPromise,
     didTimeout: () => timedOut,
     cleanup: () => {
       if (timer !== null) {
@@ -366,11 +391,11 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
   const detachedSshRequest = typeof window !== "undefined" && window.__HAOAGENT_WINDOW__?.channelId &&
     (/^\/api\/v1\/remote-hosts(?:\/|$)/.test(pathname) ||
       ((!init?.method || init.method.toUpperCase() === "GET") && isDetachedChannelFileRead(pathname)));
-  const timeoutMs = init?.timeoutMs ?? DEFAULT_API_REQUEST_TIMEOUT_MS;
+  const timeoutMs = init?.timeoutMs ?? resolveDefaultApiRequestTimeout(pathname);
   const combined = combineRequestSignals(init?.signal, timeoutMs);
   let res: Response;
   try {
-    res = await fetch(`${getApiBase()}${path}`, {
+    const fetchPromise = fetch(`${getApiBase()}${path}`, {
       ...init,
       ...(combined.signal ? { signal: combined.signal } : {}),
       ...(control || detachedSshRequest ? { redirect: "error" } : {}),
@@ -381,6 +406,21 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
         ...(init?.headers ?? {}),
       },
     });
+    res = await (combined.timeoutPromise
+      ? Promise.race([fetchPromise, combined.timeoutPromise])
+      : fetchPromise);
+    const bodyPromise = res.json();
+    const data = (await (combined.timeoutPromise
+      ? Promise.race([bodyPromise, combined.timeoutPromise])
+      : bodyPromise)) as T & {
+      error?: string;
+      code?: string;
+      params?: Record<string, string | number>;
+    };
+    if (!res.ok) {
+      throw new ApiError(res.status, resolveApiErrorMessage(data, res.status), data.code, data.params);
+    }
+    return data;
   } catch (err) {
     if (combined.didTimeout()) {
       throw new ApiError(
@@ -397,15 +437,6 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
   } finally {
     combined.cleanup();
   }
-  const data = (await res.json()) as T & {
-    error?: string;
-    code?: string;
-    params?: Record<string, string | number>;
-  };
-  if (!res.ok) {
-    throw new ApiError(res.status, resolveApiErrorMessage(data, res.status), data.code, data.params);
-  }
-  return data;
 }
 
 export interface BotFileEntry {

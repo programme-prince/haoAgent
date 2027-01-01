@@ -845,6 +845,7 @@ export class OpenCodeServerSession implements RuntimeSession {
           code: "RUNTIME_QUEUE_OVERFLOW",
           message: "Runtime event queue overflow; aborting turn to prevent memory exhaustion",
         });
+        queue.end();
         void this.cancelTurn().catch(() => {});
       },
     });
