@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WsServerEnvelope } from "@haoagent/shared";
 import { DaemonHttpGuard, classifyHttpRoute } from "./http-guard.js";
-import { TurnConcurrencyLimiter } from "./turn-concurrency.js";
+import { TurnConcurrencyLimiter, resolveDefaultMaxConcurrentTurns } from "./turn-concurrency.js";
 import { WsBroadcastHub, type WsSendableSocket } from "./ws-broadcast.js";
 
 function createFakeReqRes(method = "GET", url = "/api/v1/bots") {
@@ -161,6 +161,12 @@ describe("TurnConcurrencyLimiter", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("keeps default global turn limit >= GROUP_REPLY_CONCURRENCY (6) and bounded", () => {
+    const def = resolveDefaultMaxConcurrentTurns();
+    expect(def).toBeGreaterThanOrEqual(6);
+    expect(def).toBeLessThanOrEqual(12);
   });
 
   it("caps active turns, queues excess, rejects beyond maxQueued with 429, and transfers slots cleanly", async () => {

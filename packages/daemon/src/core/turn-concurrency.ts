@@ -1,8 +1,8 @@
 import os from "node:os";
 import { CodedError } from "@haoagent/shared";
 
-export const DEFAULT_MIN_CONCURRENT_TURNS = 4;
-export const DEFAULT_MAX_CONCURRENT_TURNS_CAP = 8;
+export const DEFAULT_MIN_CONCURRENT_TURNS = 6;
+export const DEFAULT_MAX_CONCURRENT_TURNS_CAP = 12;
 export const DEFAULT_MAX_QUEUED_TURNS = 32;
 export const DEFAULT_TURN_QUEUE_TIMEOUT_MS = 60_000;
 const PERF_WARN_INTERVAL_MS = 10_000;
