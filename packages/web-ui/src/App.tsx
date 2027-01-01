@@ -334,9 +334,12 @@ import {
   filterSidebarBots,
   filterSidebarGroupChats,
   isSidebarSectionOpen,
+  readSidebarSectionState,
   resolveBotsEmptyKey,
   resolveGroupChatsEmptyKey,
   resolveSidebarRevealTarget,
+  serializeSidebarSectionState,
+  SIDEBAR_SECTION_STORAGE_KEY,
 } from "./sidebar-sections.js";
 import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
 import { BrowserTabHost, type BrowserTabHostHandle } from "./components/BrowserTabHost.js";
@@ -826,8 +829,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const canvasRef = useRef<HTMLElement>(null);
   const chatStageRef = useRef<HTMLDivElement>(null);
   const [settingsBotId, setSettingsBotId] = useState("");
-  const [groupChatsOpen, setGroupChatsOpen] = useState(true);
-  const [botsOpen, setBotsOpen] = useState(true);
+  const [groupChatsOpen, setGroupChatsOpen] = useState(() => readSidebarSectionState().groupChatsOpen);
+  const [botsOpen, setBotsOpen] = useState(() => readSidebarSectionState().botsOpen);
   const [paletteQuery, setPaletteQuery] = useState("");
   const sidebarSearchRef = useRef<HTMLInputElement>(null);
   const shortcutPrefs = systemInfo?.settings.shortcuts ?? cloneDefaultKeyboardShortcuts();
@@ -1463,6 +1466,18 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       // ignore storage errors
     }
   }, [collapsedBotIds]);
+
+  useEffect(() => {
+    if (child) return;
+    try {
+      localStorage.setItem(
+        SIDEBAR_SECTION_STORAGE_KEY,
+        serializeSidebarSectionState({ groupChatsOpen, botsOpen })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [groupChatsOpen, botsOpen]);
 
   useEffect(() => {
     if (child) return;
