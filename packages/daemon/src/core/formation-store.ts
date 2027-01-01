@@ -278,6 +278,37 @@ export class FormationStore {
     return Number(res.changes) > 0 ? this.getFormation(id) : undefined;
   }
 
+  /** Atomically claims an untouched draft shell (e.g. from /formation) by version so concurrent creates do not race. */
+  claimDraftFormation(
+    id: string,
+    expectedVersion: number,
+    patch: {
+      title: string;
+      goal: string;
+      itemId?: string | null;
+      orchestratorMode: "auto" | "manual";
+      projectRoot: string;
+      maxReviewRounds: number;
+      spec: Record<string, unknown>;
+    }
+  ): FormationDraftRecord | undefined {
+    const current = this.getFormation(id);
+    const mergedSpec = { ...(current?.spec ?? {}), ...patch.spec };
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare(
+        `UPDATE formations SET title = ?, goal = ?, item_id = ?, status = 'active', orchestrator_mode = ?,
+           project_root = ?, max_review_rounds = ?, spec_json = ?, updated_at = ?, version = version + 1
+         WHERE id = ? AND version = ? AND status = 'draft'`
+      )
+      .run(
+        patch.title, patch.goal, patch.itemId ?? null, patch.orchestratorMode,
+        patch.projectRoot, patch.maxReviewRounds, JSON.stringify(mergedSpec),
+        now, id, expectedVersion
+      );
+    return Number(res.changes) > 0 ? this.getFormation(id) : undefined;
+  }
+
   touchFormation(id: string, patch?: { title?: string; goal?: string; itemId?: string }): void {
     this.db
       .prepare(

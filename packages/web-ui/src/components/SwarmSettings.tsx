@@ -210,8 +210,9 @@ export function FormationTemplatesCard({ formations }: { formations: FormationSp
         {formations.map((f) => (
           <div key={f.id} className="settings-kv-row settings-kv-row--loose">
             <div className="settings-vstack settings-vstack--tight">
-              <div className="settings-hstack">
-                <strong>{f.id}</strong>
+              <div className="settings-hstack settings-hstack--wrap">
+                <strong>{t(`swarm.formation.${f.id}.name` as never) || f.id}</strong>
+                <span className="settings-page-note mono">{f.id}</span>
                 {f.requiresHeterogeneousReview && (
                   <span className="status-pill">{t("swarm.heterogeneousReview")}</span>
                 )}
@@ -228,6 +229,7 @@ export function FormationTemplatesCard({ formations }: { formations: FormationSp
       <div className="settings-vstack settings-vstack--tight settings-card--mt">
         <strong className="settings-card-title">{t("swarm.formationUsageTitle")}</strong>
         <p className="settings-card-desc">{t("swarm.formationUsageDesc")}</p>
+        <p className="settings-card-desc">{t("swarm.formationAutoVsManual")}</p>
         <span className="settings-page-note">{t("swarm.formationCommandExample")}</span>
       </div>
     </div>

@@ -6472,11 +6472,23 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       }
     })();
   };
+  const jumpToItem = useCallback(async (itemId: string) => {
+    try {
+      const item = await api.getItem(itemId);
+      const record = item.item;
+      if (!record?.id) return;
+      setTasksTab("items");
+      setWorkspaceView("tasks");
+      setItemTarget({ id: record.id, closed: record.status === "done" || record.status === "cancelled" });
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
   const actions = {
     openSideChat, openAttachment, stopAndRetry, openChatFile, messageAttachmentSource, openMessageImageLightbox, openToolImageLightbox,
     openToolOutput: toolOutputs.openOutput, handleReconnectNow, handleRefreshProgress, handleCopyMessage,
     handleQuoteMessage, handleForkFromMessage, handleRevertRevision, handleLocateRevision,
-    jumpToMessage, jumpToMessageById, jumpToSession, setDraft, showToastMsg,
+    jumpToMessage, jumpToMessageById, jumpToSession, jumpToItem, setDraft, showToastMsg,
   };
   const messageActions = useRef(actions);
   useLayoutEffect(() => { messageActions.current = actions; });
@@ -6670,6 +6682,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               botMap={botMap}
               defaultExpanded={true}
               onJumpToSession={id => messageActions.current.jumpToSession(id)}
+              onJumpToItem={id => void messageActions.current.jumpToItem(id)}
             />
           </div>
         );
@@ -6838,6 +6851,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 }
               }}
               onJumpToMessage={(channelId, messageId) => void messageActions.current.jumpToMessage(channelId, messageId)}
+              onJumpToItem={(itemId) => void messageActions.current.jumpToItem(itemId)}
               connectionState={wsState}
               runtimeNotice={m.runtimeNotice}
               runtimeNoticeMeta={m.runtimeNoticeMeta}

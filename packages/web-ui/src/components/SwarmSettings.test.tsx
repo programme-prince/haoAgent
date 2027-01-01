@@ -26,7 +26,12 @@ describe("FormationTemplatesCard (MVP usage & copy)", () => {
     expect(html).toContain("钳形：多个 Bot 并行实现不同模块");
     expect(html).toContain("需异构审查");
     expect(html).toContain("多 Worktree");
+    expect(html).toContain("/formation pincer 实现设置页导出并补文档");
+    expect(html).toContain("自动编排 vs 手动");
+    expect(html).toContain("submit_formation_review");
     expect(html).not.toContain('type="checkbox"');
+    expect(html).not.toContain("<input");
+    expect(html).not.toContain("<select");
   });
 
   it("renders localized en-US descriptions", async () => {
@@ -36,6 +41,10 @@ describe("FormationTemplatesCard (MVP usage & copy)", () => {
     expect(html).toContain("How to use formations");
     expect(html).toContain("Sequential handoff: each step builds on the previous result.");
     expect(html).toContain("Pincer: parallel module implementation followed by a unified review pass.");
+    expect(html).toContain("Auto vs manual");
+    expect(html).toContain("/formation help");
     expect(html).not.toContain('type="checkbox"');
+    expect(html).not.toContain("<input");
+    expect(html).not.toContain("<select");
   });
 });

@@ -1415,6 +1415,7 @@ export function MessageTimeline(props: {
   onOpenApproval?: (approvalId: string) => void;
   onReworkDispatch?: (block: BotDispatchTimelineBlock) => void;
   onJumpToSession?: (sessionId: string, messageId?: string) => void;
+  onJumpToItem?: (itemId: string) => void;
   onJumpToMessage?: (channelId: string, messageId: string) => void;
   connectionState?: WsConnectionState;
   runtimeNotice?: string;
@@ -2252,6 +2253,7 @@ export function MessageTimeline(props: {
                 botMap={props.botMap}
                 defaultExpanded={true}
                 onJumpToSession={props.onJumpToSession}
+                onJumpToItem={props.onJumpToItem}
               />
             );
           }
@@ -2571,6 +2573,7 @@ export function MessageTimeline(props: {
                   botMap={props.botMap}
                   defaultExpanded={true}
                   onJumpToSession={props.onJumpToSession}
+                  onJumpToItem={props.onJumpToItem}
                 />
               );
             }

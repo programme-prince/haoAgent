@@ -278,6 +278,7 @@ export interface HubBackendBridge {
     ctx: HubCallerContext,
     params: {
       template: string;
+      formationId?: string;
       title?: string;
       goal: string;
       members: Array<{
@@ -1054,6 +1055,7 @@ export const HUB_MCP_TOOLS = [
           description: "编队模板：relay=串行接力；pincer=并行分模块+统一异构审查；race=同目标并行竞速择优；cover=按里程碑实现→异构审查锁步",
         },
         title: { type: "string", description: "编队标题（≤80 字）" },
+        formation_id: { type: "string", description: "可选：接管已有草稿编队 ID（如 /formation 创建的草稿）；不传则新建编队" },
         goal: { type: "string", description: "编队目标与验收标准" },
         members: {
           type: "array",
@@ -3037,6 +3039,7 @@ export class HubMcpHandler {
           template,
           goal,
           members,
+          ...(typeof args.formation_id === "string" && args.formation_id.trim() ? { formationId: args.formation_id.trim() } : {}),
           ...(typeof args.title === "string" && args.title.trim() ? { title: args.title.trim().slice(0, 80) } : {}),
           ...(typeof args.auto_orchestrate === "boolean" ? { autoOrchestrate: args.auto_orchestrate } : {}),
           ...(typeof args.item_id === "string" && args.item_id.trim() ? { itemId: args.item_id.trim() } : {}),

@@ -284,6 +284,59 @@ describe("FormationOrchestrator roster & budget prevalidation", () => {
   });
 });
 
+describe("FormationOrchestrator draft claim from /formation", () => {
+  it("validates roster and budget before claiming draft; preserves draft intact on invalid roster", async () => {
+    const h = makeHarness();
+    const draft = h.store.createFormation({
+      channelId: "ch_grp", template: "pincer", title: "草稿", goal: "draft goal",
+      status: "draft", orchestratorMode: "manual", createdByBotId: "m1",
+    });
+    // Invalid roster (only 1 implementer) on claim must fail AND leave draft untouched
+    await expect(
+      h.orch.createFormation(ctx, {
+        formationId: draft.id,
+        template: "pincer",
+        goal: "draft goal",
+        members: [{ botId: "i1", role: "implementer" }, { botId: "r1", role: "reviewer" }],
+      })
+    ).rejects.toMatchObject({ code: "collab.formationRosterInvalid" });
+    expect(h.worktrees).toHaveLength(0);
+    expect(h.store.getFormation(draft.id)!.status).toBe("draft");
+    expect(h.store.listMembers(draft.id)).toHaveLength(0);
+
+    // Non-empty active formation cannot be overwritten via formationId
+    // Different channel claim rejected
+    await expect(
+      h.orch.createFormation(ctx, {
+        formationId: draft.id,
+        template: "race",
+        goal: "wrong template",
+        members: [
+          { botId: "i1", role: "implementer" },
+          { botId: "i2", role: "implementer" },
+          { botId: "r1", role: "reviewer" },
+        ],
+      })
+    ).rejects.toMatchObject({ code: "collab.formationTemplateMismatch" });
+    expect(h.worktrees).toHaveLength(0);
+
+    // Valid claim upgrades same draft id in place
+    const ok = await h.orch.createFormation(ctx, {
+      formationId: draft.id,
+      template: "pincer",
+      goal: "confirmed goal",
+      members: [
+        { botId: "i1", role: "implementer" },
+        { botId: "i2", role: "implementer" },
+        { botId: "r1", role: "reviewer" },
+      ],
+    });
+    expect(ok.formation_id).toBe(draft.id);
+    expect(ok.status).toBe("active");
+    expect(h.worktrees).toHaveLength(2);
+  });
+});
+
 describe("FormationOrchestrator pincer lifecycle", () => {
   const pincerMembers: FormationRosterItem[] = [
     { botId: "i1", role: "implementer", task: "module A" },

@@ -303,6 +303,7 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
     properties: {
       template: "Formation template: relay = sequential handoff; pincer = parallel module implementation + unified heterogeneous review; race = parallel same-goal race picking a winner; cover = per-milestone implement-then-heterogeneous-review lockstep",
       title: "Optional: formation title (up to 80 chars)",
+      formation_id: "Optional: existing draft formation ID to claim and upgrade in place (for example a draft created by /formation); omit to create a new formation",
       goal: "Formation goal and acceptance criteria",
       members: "Member roster (server validates roles, counts, steps and heterogeneity as a whole)",
       auto_orchestrate: "Whether the daemon automatically creates worktrees, dispatches members in parallel, and advances review/rework on callbacks (false creates a draft roster only)",

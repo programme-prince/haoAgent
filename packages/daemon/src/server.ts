@@ -6815,6 +6815,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         dataDir,
         eventBus,
         settingsStore,
+        pricingService,
         botRegistry,
         collabEngine,
         boardEngine,

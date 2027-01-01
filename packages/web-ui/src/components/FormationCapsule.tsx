@@ -47,12 +47,15 @@ export interface FormationCapsuleProps {
   botMap?: Map<string, BotConfig>;
   defaultExpanded?: boolean;
   onJumpToSession?: (channelId: string, messageId?: string) => void;
+  /** Jump to the linked work item detail (Tasks -> Items). */
+  onJumpToItem?: (itemId: string) => void;
 }
 
 export function FormationCapsule(props: FormationCapsuleProps) {
   const { t } = useTranslation("activity");
-  const { block, botMap, onJumpToSession } = props;
+  const { block, botMap, onJumpToSession, onJumpToItem } = props;
   const [expanded, setExpanded] = useState(Boolean(props.defaultExpanded));
+  const [openDetails, setOpenDetails] = useState<Set<string>>(() => new Set());
   const tone = resolveFormationTone(block.status);
   const templateLabel = t(`formation.template.${block.template}` as never);
   const statusLabel = t(`formation.status.${block.status}` as never);
@@ -61,6 +64,15 @@ export function FormationCapsule(props: FormationCapsuleProps) {
     ? block.members.find((m) => m.memberId === block.winnerMemberId)
     : undefined;
   const winnerBot = winnerMember ? botMap?.get(winnerMember.botId) : undefined;
+
+  const toggleMemberDetail = (memberId: string) => {
+    setOpenDetails((prev) => {
+      const next = new Set(prev);
+      if (next.has(memberId)) next.delete(memberId);
+      else next.add(memberId);
+      return next;
+    });
+  };
 
   return (
     <div
@@ -102,6 +114,15 @@ export function FormationCapsule(props: FormationCapsuleProps) {
             {expanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
             <span>{expanded ? t("dispatch.collapse") : t("dispatch.expand")}</span>
           </button>
+          {block.itemId && onJumpToItem && (
+            <button
+              type="button"
+              className="dispatch-capsule-btn primary formation-capsule-item-btn"
+              onClick={() => onJumpToItem(block.itemId!)}
+            >
+              <span>{t("formation.openItem" as never)}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -117,13 +138,13 @@ export function FormationCapsule(props: FormationCapsuleProps) {
           {block.goal && (
             <div className="dispatch-capsule-section">
               <div className="dispatch-capsule-section-label">{t("formation.goalLabel")}</div>
-              <div className="dispatch-capsule-result">{block.goal}</div>
+              <div className="dispatch-capsule-result formation-capsule-wrap">{block.goal}</div>
             </div>
           )}
           {block.mergeRef && (
             <div className="dispatch-capsule-section">
               <div className="dispatch-capsule-section-label">{t("formation.mergeRefLabel")}</div>
-              <div className="dispatch-capsule-result mono">{block.mergeRef}</div>
+              <div className="dispatch-capsule-result mono formation-capsule-wrap">{block.mergeRef}</div>
             </div>
           )}
 
@@ -134,6 +155,10 @@ export function FormationCapsule(props: FormationCapsuleProps) {
               const verdictLabel = member.verdict
                 ? t(`formation.verdict.${member.verdict}` as never)
                 : "";
+              const detailOpen = openDetails.has(member.memberId);
+              const modelLabel = member.model
+                ? member.runtimeType ? `${member.runtimeType} / ${member.model}` : member.model
+                : member.runtimeType || "";
               return (
                 <div
                   key={member.memberId}
@@ -162,10 +187,18 @@ export function FormationCapsule(props: FormationCapsuleProps) {
                     {verdictLabel && (
                       <span className="dispatch-capsule-tag">{verdictLabel}</span>
                     )}
+                    <button
+                      type="button"
+                      className="dispatch-capsule-btn formation-detail-toggle"
+                      aria-expanded={detailOpen}
+                      onClick={() => toggleMemberDetail(member.memberId)}
+                    >
+                      {detailOpen ? t("formation.hideDetails" as never) : t("formation.details" as never)}
+                    </button>
                     {member.targetChannelId && onJumpToSession && (
                       <button
                         type="button"
-                        className="dispatch-capsule-btn primary"
+                        className="dispatch-capsule-btn primary formation-session-jump"
                         onClick={() => onJumpToSession(member.targetChannelId!)}
                       >
                         {t("formation.openSession")}
@@ -173,12 +206,26 @@ export function FormationCapsule(props: FormationCapsuleProps) {
                     )}
                   </div>
                   {member.worktreeBranch && (
-                    <div className="dispatch-capsule-meta mono" title={member.workspaceRoot}>
+                    <div className="dispatch-capsule-meta mono formation-capsule-wrap" title={member.workspaceRoot}>
                       {t("formation.worktree", { branch: member.worktreeBranch })}
                     </div>
                   )}
+                  {detailOpen && (
+                    <div className="formation-capsule-detail">
+                      <div>{t("formation.memberIdLabel" as never)}: <span className="mono">{member.memberId}</span></div>
+                      {modelLabel && (
+                        <div>{t("formation.modelLabel" as never)}: <span className="mono">{modelLabel}</span></div>
+                      )}
+                      {member.workspaceRoot && (
+                        <div>{t("formation.dirLabel" as never)}: <span className="mono">{member.workspaceRoot}</span></div>
+                      )}
+                      {member.targetChannelId && (
+                        <div>{t("formation.sessionLabel" as never)}: <span className="mono">{member.targetChannelId}</span></div>
+                      )}
+                    </div>
+                  )}
                   {member.summary && (
-                    <div className="formation-capsule-member-summary">{member.summary}</div>
+                    <div className="formation-capsule-member-summary formation-capsule-wrap">{member.summary}</div>
                   )}
                 </div>
               );

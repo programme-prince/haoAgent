@@ -590,6 +590,13 @@
     "round": "Round {{round}}",
     "openSession": "Open member session",
     "goalLabel": "Goal",
-    "mergeRefLabel": "Merge ref"
+    "mergeRefLabel": "Merge ref",
+    "details": "Details",
+    "hideDetails": "Hide details",
+    "memberIdLabel": "Member ID",
+    "modelLabel": "Runtime / Model",
+    "dirLabel": "Directory",
+    "sessionLabel": "Session ID",
+    "openItem": "Linked work item"
   }
 }

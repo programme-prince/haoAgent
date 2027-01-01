@@ -31,6 +31,14 @@ import { FormationStore } from "./formation-store.js";
 import { FormationOrchestrator } from "./formation-orchestrator.js";
 import { resolveAgentIdentity, validateFormationDispatch } from "./formation-guard.js";
 import { buildFormationInstructions, computeTodaySpendUsd, evaluateBudgetBreaker, type FormationInstructionContext } from "./swarm-guard.js";
+import {
+  buildFormationActiveConflictText,
+  buildFormationCommandErrorText,
+  buildFormationDraftMasterPrompt,
+  buildFormationDraftNoticeText,
+  buildFormationHelpText,
+  parseFormationCommand,
+} from "./formation-command.js";
 import type { HistoryRestoreBinding } from "../agent-history/service.js";
 import { isInternalHistoryBinding, recordTransientInternalRuntime } from "../agent-history/internal.js";
 import { canonicalDirectory } from "../agent-history/paths.js";
@@ -972,9 +980,71 @@ export class CollabEngine implements HubBackendBridge {
     return this.formationOrchestrator;
   }
 
+  /**
+   * /formation Phase 3: creates an untouched draft formation shell (no members, no worktrees)
+   * and returns a draft record, or null if the command targets a non-group or conflicts with active formation.
+   */
+  createFormationDraftFromCommand(
+    channelId: string,
+    template: FormationTemplate,
+    goal: string,
+    masterBotId: string
+  ): { ok: true; formationId: string } | { ok: false; code: string; activeId?: string } {
+    const store = this.getFormationStore();
+    const active = store.findActiveForChannel(channelId);
+    if (active) return { ok: false, code: "collab.formationActiveExists", activeId: active.id };
+    const rec = store.createFormation({
+      channelId,
+      template,
+      title: goal.slice(0, 60),
+      goal,
+      status: "draft",
+      orchestratorMode: "manual",
+      createdByBotId: masterBotId,
+      spec: { source: "slash_command", pendingMasterConfirmation: true },
+    });
+    return { ok: true, formationId: rec.id };
+  }
+
+  postFormationSystemNotice(channelId: string, traceId: string, content: string): void {
+    this.postSystemNotice(channelId, traceId, content);
+  }
+
+  buildFormationTimelineBlockSnapshot(formationId: string): FormationTimelineBlock | undefined {
+    const f = this.getFormationStore().getFormation(formationId);
+    if (!f) return undefined;
+    const members = this.getFormationStore().listMembers(f.id).map((m) => ({
+      memberId: m.id,
+      botId: m.botId,
+      role: m.role,
+      step: m.step,
+      status: m.status,
+      ...(m.runtimeType ? { runtimeType: m.runtimeType } : {}),
+      ...(m.model ? { model: m.model } : {}),
+      ...(m.worktreeBranch ? { worktreeBranch: m.worktreeBranch } : {}),
+      ...(m.verdict ? { verdict: m.verdict } : {}),
+      round: m.round,
+      ...(m.targetChannelId ? { targetChannelId: m.targetChannelId } : {}),
+      ...(m.workspaceRoot ? { workspaceRoot: m.workspaceRoot } : {}),
+      ...(m.summary ? { summary: m.summary.slice(0, 240) } : {}),
+    }));
+    return {
+      type: "formation",
+      formationId: f.id,
+      template: f.template,
+      title: f.title,
+      status: f.status,
+      members,
+      itemId: f.itemId ?? undefined,
+      goal: f.goal,
+      maxReviewRounds: f.maxReviewRounds,
+    };
+  }
+
   async createFormation(
     ctx: HubCallerContext,
     params: {
+      formationId?: string;
       template: string;
       title?: string;
       goal: string;
@@ -997,6 +1067,7 @@ export class CollabEngine implements HubBackendBridge {
     return this.requireFormationOrchestrator().createFormation(
       { botId: ctx.botId, channelId: ctx.channelId },
       {
+        ...(params.formationId ? { formationId: params.formationId } : {}),
         template: params.template as FormationTemplate,
         goal: params.goal,
         members: params.members,
@@ -3837,6 +3908,66 @@ export class CollabEngine implements HubBackendBridge {
     if (replyMode) {
       const userMessage = this.reserveGroupReplies(activeChannel, userMessageData, targetBotIds, replyMode);
       return { userMessage, triggeredBotIds: targetBotIds, traceId };
+    }
+
+    // Phase 3: /formation slash command interception (group chats only, normal non-steer/queue mode, no attachments-only).
+    if (activeChannel.type === "group" && mode === "normal") {
+      const cmd = parseFormationCommand(input.content);
+      if (cmd) {
+        const locale = this.currentAgentLanguage();
+        const userMessage = this.insertMessage(userMessageData);
+        if (activeChannel.type === "group") this.syncGroupChatLog(channelId);
+        if (cmd.kind === "help") {
+          this.postSystemNotice(channelId, `formation_help_${traceId}`, buildFormationHelpText(locale));
+          return { userMessage, triggeredBotIds: [], traceId };
+        }
+        if (cmd.kind === "error") {
+          this.postSystemNotice(channelId, `formation_cmd_err_${traceId}`, buildFormationCommandErrorText(cmd, locale));
+          return { userMessage, triggeredBotIds: [], traceId };
+        }
+        const masterBotId = activeChannel.masterBotId || this.botRegistry.getMasterBot()?.id || activeChannel.memberBotIds[0];
+        if (!masterBotId) {
+          this.postSystemNotice(channelId, `formation_cmd_nomaster_${traceId}`, buildFormationCommandErrorText({ kind: "error", reason: "missing_goal", detail: cmd.template }, locale));
+          return { userMessage, triggeredBotIds: [], traceId };
+        }
+        const draftRes = this.createFormationDraftFromCommand(channelId, cmd.template, cmd.goal, masterBotId);
+        if (!draftRes.ok) {
+          const msg = buildFormationActiveConflictText(locale, draftRes.activeId);
+          this.postSystemNotice(channelId, `formation_cmd_conflict_${traceId}`, msg);
+          return { userMessage, triggeredBotIds: [], traceId };
+        }
+        const notice = buildFormationDraftNoticeText({ locale, formationId: draftRes.formationId, template: cmd.template, goal: cmd.goal });
+        const noticeMsg = this.insertMessage({
+          channelId,
+          traceId: `formation_notice_${traceId}`,
+          parentMessageId: userMessage.id,
+          senderType: "system",
+          senderBotId: null,
+          targetBotId: null,
+          hopDepth: 0,
+          content: notice,
+          thought: "",
+          toolCalls: [],
+          attachments: [],
+          blocks: [this.buildFormationTimelineBlockSnapshot(draftRes.formationId)!],
+          status: "done",
+          sourceGateway: "api",
+        });
+        // Persist card message id into formation.spec.timelineMessageId so updates overwrite this card.
+        this.getFormationStore().updateSpecJson(draftRes.formationId, { timelineMessageId: noticeMsg.id });
+        this.syncGroupChatLog(channelId);
+        const masterPrompt = `${input.content}\n\n${buildFormationDraftMasterPrompt({ locale, formationId: draftRes.formationId, template: cmd.template, goal: cmd.goal, channelId })}`;
+        void this.runBotTurn({
+          botId: masterBotId,
+          channel: activeChannel,
+          traceId,
+          hopDepth: 0,
+          prompt: masterPrompt,
+          parentMessageId: userMessage.id,
+          sourceGateway: input.sourceGateway ?? "desktop",
+        }).catch((error) => console.error("Formation command master turn failed", error));
+        return { userMessage, triggeredBotIds: [masterBotId], traceId };
+      }
     }
 
     const userMessage = this.insertMessage(userMessageData);
@@ -12879,12 +13010,12 @@ export class CollabEngine implements HubBackendBridge {
               `  - New independent task or worktree: pass \`wait_reply=false\`, \`session_mode="auto"\` (or \`"new"\`), and a concise \`title\`.\n` +
               `  - Rework, follow-up, or review fixes: pass the original \`target_session_id\` (or same \`item_id\`) to reuse the session and avoid sidebar clutter.\n` +
               `  - Parallel writes: call \`create_worktree\` first and pass \`workspace_root\`; read-only research/review: pass \`expected_write=false\`.\n` +
-              `  - Adjust member responsibilities directly via \`update_bot\` (\`role\` / \`persona\`).`
+              `  - Adjust member responsibilities directly via \`update_bot\` (\`role\` / \`persona\`).\n- Formation templates: use \`create_formation\` with template="pincer" (parallel modules + unified hetero review), "race" (winner selection), "relay" (sequential steps), or "cover" (milestone lockstep); reviewers call \`submit_formation_review\` and you close with \`complete_formation\` after merging.`
             : `\n- 统筹能力（控制面 / 执行面分离模式）: 你是本群的轻量化总控协调者，负责需求澄清、任务拆解、Worktree 隔离规划、派活、验收与汇总。**不要直接在群聊中执行重度编码、大范围文件扫描或耗时测试**，请通过 \`send_to_bot\` 委派给成员 Bot 的左侧项目主会话执行。\n` +
               `  - 新独立任务或新 Worktree：传 \`wait_reply=false\`、\`session_mode="auto"\`（或 \`"new"\`）及简洁 \`title\`。\n` +
               `  - 返工、补充要求或 Review 修复：务必传入原 \`target_session_id\`（或相同 \`item_id\`）复用会话，避免在侧边栏制造碎片会话。\n` +
               `  - 并行写入型任务：先调用 \`create_worktree\` 分配独立目录并通过 \`workspace_root\` 派发；纯只读调研/审查传 \`expected_write=false\`。\n` +
-              `  - 调整成员职责时可直接调用 \`update_bot\` 更新角色（\`role\`）和人设（\`persona\`）。`
+              `  - 调整成员职责时可直接调用 \`update_bot\` 更新角色（\`role\`）和人设（\`persona\`）。\n- 编队模板: 多模块并行实现+异构审查用 \`create_formation\`(template="pincer")，同目标择优用 "race"，步骤接力用 "relay"，核心里程碑锁步用 "cover"；审查结论用 \`submit_formation_review\` 提交，合并收口用 \`complete_formation\`。`
           : isEn
             ? `\n- Coordination: You are this group's coordinator. Call \`update_bot\` directly to update members' \`role\` and \`persona\` (effective immediately without confirmation). For isolated edits, create a worktree via \`create_worktree\` and dispatch with \`send_to_bot(wait_reply=false, workspace_root=...)\`; results merge into a callback wakeup once the batch completes.\n- Formation templates: use \`create_formation\` with template="pincer" (parallel modules + unified hetero review), "race" (winner selection), "relay" (sequential steps), or "cover" (milestone lockstep); reviewers call \`submit_formation_review\` and you close with \`complete_formation\` after merging.`
             : `\n- 统筹能力: 你是本群主控协调者。可直接调用 \`update_bot\` 调整群成员的角色（\`role\`）和人设（\`persona\`，直接生效无需确认）；需要隔离开发时，自己或让开发 Bot 调用 \`create_worktree\` 新建独立 Worktree，并用 \`send_to_bot(wait_reply=false, workspace_root=...)\` 派活，同批任务全部完成后会自动合并回调唤醒你。\n- 编队模板: 多模块并行实现+异构审查用 \`create_formation\`(template="pincer")，同目标择优用 "race"，步骤接力用 "relay"，核心里程碑锁步用 "cover"；审查结论用 \`submit_formation_review\` 提交，合并收口用 \`complete_formation\`。`

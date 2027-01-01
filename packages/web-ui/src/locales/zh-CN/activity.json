@@ -590,6 +590,13 @@
     "round": "第 {{round}} 轮",
     "openSession": "查看成员会话",
     "goalLabel": "目标",
-    "mergeRefLabel": "合并引用"
+    "mergeRefLabel": "合并引用",
+    "details": "成员详情",
+    "hideDetails": "收起详情",
+    "memberIdLabel": "成员 ID",
+    "modelLabel": "引擎/模型",
+    "dirLabel": "目录",
+    "sessionLabel": "会话 ID",
+    "openItem": "关联工作项"
   }
 }

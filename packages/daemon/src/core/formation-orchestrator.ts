@@ -41,6 +41,8 @@ export interface FormationRosterItem {
 }
 
 export interface CreateFormationRequest {
+  /** Optional existing draft id (e.g. created by /formation) to claim in place. */
+  formationId?: string;
   template: FormationTemplate;
   title?: string;
   goal: string;
@@ -186,17 +188,11 @@ export class FormationOrchestrator {
       throw new CodedError("collab.formationMasterOnly", undefined, 403);
     }
 
-    // Q4=A: one active formation per channel
-    const active = this.store.findActiveForChannel(ctx.channelId);
-    if (active) {
-      throw new CodedError("collab.formationActiveExists", { id: active.id, template: active.template }, 409);
-    }
-
     const autoOrchestrate = req.autoOrchestrate !== false;
     const maxReviewRounds = clampInt(req.maxReviewRounds ?? DEFAULT_FORMATION_MAX_REVIEW_ROUNDS, 1, 5);
     const baseWorkspace = req.workspaceRoot?.trim() || channel.workspaceRoot || "";
 
-    // 1. Full roster validation BEFORE creating any worktree
+    // 1. Full roster validation BEFORE creating any worktree (or touching existing draft)
     const roster = this.normalizeRoster(req.template, req.members, req.goal);
     this.validateRoster({ template: req.template, roster, channel, autoOrchestrate, baseWorkspace });
 
@@ -205,32 +201,71 @@ export class FormationOrchestrator {
       this.assertBudgetNotTripped();
     }
 
+    // Q4=A: one active formation per channel, except an untouched draft shell explicitly claimed via formationId.
+    const requestedDraft = req.formationId ? this.store.getFormation(req.formationId) : undefined;
+    if (req.formationId) {
+      if (!requestedDraft) throw new CodedError("collab.formationNotFound", { id: req.formationId }, 404);
+      if (requestedDraft.channelId !== ctx.channelId) throw new CodedError("collab.formationChannelMismatch", undefined, 400);
+      if (isTerminalFormationStatus(requestedDraft.status)) {
+        throw new CodedError("collab.formationClosed", { id: requestedDraft.id, status: requestedDraft.status }, 409);
+      }
+      if (requestedDraft.template !== req.template) {
+        throw new CodedError("collab.formationTemplateMismatch", { id: requestedDraft.id, expected: requestedDraft.template, actual: req.template }, 400);
+      }
+      const memberCount = this.store.listMembers(requestedDraft.id).length;
+      if (memberCount > 0) {
+        throw new CodedError("collab.formationActiveExists", { id: requestedDraft.id, template: requestedDraft.template }, 409);
+      }
+    }
+    const active = this.store.findActiveForChannel(ctx.channelId);
+    if (active && active.id !== requestedDraft?.id) {
+      throw new CodedError("collab.formationActiveExists", { id: active.id, template: active.template }, 409);
+    }
+
     // 3. Create formation record (status=draft while provisioning worktrees)
-    const formation = this.store.createFormation({
-      channelId: ctx.channelId,
-      template: req.template,
-      title: req.title?.slice(0, 80) || req.goal.slice(0, 60),
-      goal: req.goal,
-      status: "draft",
-      orchestratorMode: autoOrchestrate ? "auto" : "manual",
-      createdByBotId: ctx.botId,
-      itemId: req.itemId ?? null,
-      projectRoot: baseWorkspace,
-      maxReviewRounds,
-      spec: {
-        templateSnapshot: req.template,
-        roster: roster.map((s) => ({
-          botId: s.botId,
-          role: s.role,
-          step: s.step,
-          runtimeType: s.runtimeType,
-          model: s.model,
-          task: s.task,
-          key: s.key,
-        })),
-        reviewPolicy: "runtime_or_family",
-      },
-    });
+    const specPayload = {
+      templateSnapshot: req.template,
+      roster: roster.map((s) => ({
+        botId: s.botId,
+        role: s.role,
+        step: s.step,
+        runtimeType: s.runtimeType,
+        model: s.model,
+        task: s.task,
+        key: s.key,
+      })),
+      reviewPolicy: "runtime_or_family",
+    };
+    let formation: FormationDraftRecord;
+    if (requestedDraft) {
+      const claimed = this.store.claimDraftFormation(requestedDraft.id, requestedDraft.version, {
+        title: req.title?.slice(0, 80) || requestedDraft.title || req.goal.slice(0, 60),
+        goal: req.goal,
+        itemId: req.itemId ?? requestedDraft.itemId,
+        orchestratorMode: autoOrchestrate ? "auto" : "manual",
+        projectRoot: baseWorkspace,
+        maxReviewRounds,
+        spec: specPayload,
+      });
+      if (!claimed) {
+        throw new CodedError("collab.formationActiveExists", { id: requestedDraft.id, template: requestedDraft.template }, 409);
+      }
+      formation = claimed;
+    } else {
+      formation = this.store.createFormation({
+        channelId: ctx.channelId,
+        template: req.template,
+        title: req.title?.slice(0, 80) || req.goal.slice(0, 60),
+        goal: req.goal,
+        status: "draft",
+        orchestratorMode: autoOrchestrate ? "auto" : "manual",
+        createdByBotId: ctx.botId,
+        itemId: req.itemId ?? null,
+        projectRoot: baseWorkspace,
+        maxReviewRounds,
+        spec: specPayload,
+      });
+    }
 
     // 4. Pre-insert member slots (status='pending') + optionally provision worktrees.
     const plannedByKey = new Map<string, { member: FormationMemberRecord; meta: PlannedSlotMeta }>();

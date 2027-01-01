@@ -17793,6 +17793,34 @@ textarea.input {
   color: var(--color-accent);
 }
 
+.formation-capsule-wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.formation-capsule-detail {
+  font-size: 11.5px;
+  color: var(--color-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.formation-capsule-detail .mono {
+  overflow-wrap: anywhere;
+}
+
+.formation-capsule .dispatch-capsule-main {
+  min-width: 0;
+}
+
+.formation-capsule .dispatch-capsule-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
 .formation-capsule-members {
   display: flex;
   flex-direction: column;
