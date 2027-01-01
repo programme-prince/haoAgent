@@ -405,11 +405,14 @@
       "slow": "Core services are taking longer than usual…",
       "slowWorkspace": "Workspace data is taking longer than usual…",
       "slowRuntimes": "Local agent runtime checks are taking longer than usual…",
-      "error": "Core services failed to start"
+      "error": "Core services failed to start",
+      "workspaceError": "Failed to load workspace data"
     },
     "error": {
       "cardLabel": "Startup diagnostics",
       "title": "Core service failed to start",
+      "workspaceTitle": "Failed to load workspace data",
+      "workspaceBody": "Core services are ready, but loading workspace data failed due to a transient network or service error. Retry or enter anyway.",
       "missing_build": "Daemon build output was not found. Run pnpm build and try again.",
       "exited": "The daemon exited unexpectedly during startup. Check logs and try again.",
       "timeout": "Daemon startup timed out. Check port conflicts or security software and try again.",

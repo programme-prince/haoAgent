@@ -142,6 +142,55 @@ export const STARTUP_EXIT_LIGHT_MS = 320;
 export const STARTUP_EXIT_DARK_MS = 420;
 export const STARTUP_SKIP_EXIT_MS = 220;
 export const STARTUP_HEALTH_POLL_MS = 400;
+export const STARTUP_CORE_RETRY_MAX_ATTEMPTS = 4;
+
+export function getCoreBootRetryDelayMs(attempt: number): number {
+  const safeAttempt = Math.max(0, Math.min(10, Math.floor(attempt)));
+  return Math.min(3000, 500 * 2 ** safeAttempt);
+}
+
+export type CoreBootFailureAction = "ignore" | "retry" | "error";
+
+export function resolveCoreBootFailureAction(input: {
+  attempt: number;
+  maxAttempts?: number;
+  manualRetry?: boolean;
+  hasAppliedCore: boolean;
+  isLatestSeq: boolean;
+  isUnmounted: boolean;
+}): CoreBootFailureAction {
+  if (input.isUnmounted || !input.isLatestSeq || input.hasAppliedCore) {
+    return "ignore";
+  }
+  if (input.manualRetry) {
+    return "error";
+  }
+  const maxAttempts = input.maxAttempts ?? STARTUP_CORE_RETRY_MAX_ATTEMPTS;
+  return input.attempt < maxAttempts ? "retry" : "error";
+}
+
+export function reconcilePolledDaemonStage(
+  prev: DesktopBootStagePayload,
+  snapshot: DesktopBootStagePayload
+): DesktopBootStagePayload {
+  if (prev.stage === "daemon_ready" || prev.stage === snapshot.stage) {
+    return prev;
+  }
+  return snapshot;
+}
+
+/**
+ * During normal desktop `daemon_spawning`, the Electron main process already
+ * polls `/api/v1/health` in Node and pushes `haoagent:boot-stage` via IPC.
+ * Only fall back to renderer-side HTTP health polling when the desktop boot
+ * stage is `daemon_error` so DevTools is not spammed with `ERR_CONNECTION_REFUSED`
+ * during routine cold starts while external daemon recovery still works.
+ */
+export function shouldPollDesktopDaemonHealth(
+  stage: DesktopBootStagePayload["stage"]
+): boolean {
+  return stage === "daemon_error";
+}
 
 export type BootProgressWsEvent = Extract<WsServerEvent, { type: "boot.progress" }>;
 
@@ -331,6 +380,7 @@ export interface BootGateInput {
   orbitComplete?: boolean;
   skipRequested: boolean;
   hasDaemonError: boolean;
+  hasCoreError?: boolean;
   forceEnter: boolean;
   isDesktop: boolean;
 }
@@ -338,6 +388,7 @@ export interface BootGateInput {
 export function evaluateBootGate(input: BootGateInput): BootGateDecision {
   if (input.forceEnter) return "reveal_fast";
   if (input.hasDaemonError && !input.daemonReady) return "error";
+  if (input.hasCoreError && input.daemonReady && !input.coreLoaded) return "error";
 
   // Browser mode falls back to an error diagnostic if daemon stays unreachable for 30s.
   if (

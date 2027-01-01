@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_STARTUP_ANIMATION_PREFERENCES,
@@ -19,12 +20,14 @@ import {
 } from "./prefs.js";
 import {
   STARTUP_BROWSER_ERROR_TIMEOUT_MS,
+  STARTUP_CORE_RETRY_MAX_ATTEMPTS,
   STARTUP_ORBIT_TIMINGS,
   STARTUP_SLOW_SUBTITLE_MS,
   computeBootProgressPercent,
   createInitialBootTelemetry,
   evaluateBootGate,
   evaluateOrbitPhase,
+  getCoreBootRetryDelayMs,
   getOrbitEntryDurationMs,
   getOrbitScatterDurationMs,
   getOrbitSlotAngleDeg,
@@ -32,7 +35,10 @@ import {
   markBootWarmupDone,
   mergeBootProgressEvent,
   mergeBootSnapshot,
+  reconcilePolledDaemonStage,
+  resolveCoreBootFailureAction,
   shouldMountAppOnBoot,
+  shouldPollDesktopDaemonHealth,
   subscribeDesktopBootStage,
 } from "./useBootProgress.js";
 
@@ -709,5 +715,129 @@ describe("subscribeDesktopBootStage ordering", () => {
     expect(events).toEqual([{ stage: "daemon_ready", port: 18790, elapsedMs: 420 }]);
     unsub();
     expect(listener).toBeNull();
+  });
+});
+
+describe("core load error recovery and desktop health polling regressions", () => {
+  it("surfaces error card when initial core hydration fails and auto-recovers once coreLoaded flips true", () => {
+    const base = {
+      elapsedMs: 1600,
+      minDurationMs: 1500,
+      daemonReady: true,
+      coreLoaded: false,
+      waitForRuntimes: true,
+      runtimesWarmupDone: true,
+      appRuntimesLoaded: true,
+      orbitComplete: true,
+      skipRequested: false,
+      hasDaemonError: false,
+      hasCoreError: true,
+      forceEnter: false,
+      isDesktop: true,
+    };
+    expect(evaluateBootGate(base)).toBe("error");
+    expect(evaluateBootGate({ ...base, daemonReady: false })).toBe("playing");
+    expect(evaluateBootGate({ ...base, skipRequested: true })).toBe("error");
+    expect(evaluateBootGate({ ...base, coreLoaded: true })).toBe("reveal");
+    expect(evaluateBootGate({ ...base, forceEnter: true })).toBe("reveal_fast");
+  });
+
+  it("handles core retry decisions without dropping manual retries into hidden backoff loops", () => {
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        hasAppliedCore: false,
+        isLatestSeq: true,
+        isUnmounted: false,
+      })
+    ).toBe("retry");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: STARTUP_CORE_RETRY_MAX_ATTEMPTS,
+        hasAppliedCore: false,
+        isLatestSeq: true,
+        isUnmounted: false,
+      })
+    ).toBe("error");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        manualRetry: true,
+        hasAppliedCore: false,
+        isLatestSeq: true,
+        isUnmounted: false,
+      })
+    ).toBe("error");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        manualRetry: true,
+        hasAppliedCore: false,
+        isLatestSeq: false,
+        isUnmounted: false,
+      })
+    ).toBe("ignore");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        hasAppliedCore: true,
+        isLatestSeq: true,
+        isUnmounted: false,
+      })
+    ).toBe("ignore");
+    expect(
+      resolveCoreBootFailureAction({
+        attempt: 0,
+        hasAppliedCore: false,
+        isLatestSeq: true,
+        isUnmounted: true,
+      })
+    ).toBe("ignore");
+  });
+
+  it("prevents stale polled daemon snapshots from regressing daemon_ready", () => {
+    const ready = { stage: "daemon_ready" as const, port: 18790, elapsedMs: 120 };
+    const spawning = { stage: "daemon_spawning" as const, startedAt: 100 };
+    const errored = {
+      stage: "daemon_error" as const,
+      code: "timeout" as const,
+      message: "timed out",
+    };
+
+    expect(reconcilePolledDaemonStage(ready, spawning)).toBe(ready);
+    expect(reconcilePolledDaemonStage(ready, errored)).toBe(ready);
+    expect(reconcilePolledDaemonStage(spawning, { stage: "daemon_spawning", startedAt: 200 })).toBe(spawning);
+    expect(reconcilePolledDaemonStage(spawning, errored)).toBe(errored);
+    expect(reconcilePolledDaemonStage(spawning, ready)).toBe(ready);
+  });
+
+  it("defers overlapping core retries and keeps coreError visible during manual retry", () => {
+    const appSource = readFileSync(new URL("../App.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const mainSource = readFileSync(new URL("../main.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(appSource).toMatch(/coreRetryPendingRef\.current = true/);
+    expect(appSource).toMatch(/runRefreshCore\(false, \{ manualRetry: true \}\)/);
+    expect(appSource).not.toMatch(/registerCoreRetry\?\.\(async \(\) => \{[\s\S]{0,160}onCoreError\?\.\(null\)/);
+    expect(mainSource).toMatch(/reconcilePolledDaemonStage\(prev, snapshot\)/);
+    expect(mainSource).not.toMatch(/if \(daemonReady && coreError && retryCoreRef\.current\) \{\s*setCoreError\(null\)/);
+  });
+
+  it("only runs renderer HTTP health polling on desktop during daemon_error, not daemon_spawning", () => {
+    expect(shouldPollDesktopDaemonHealth("daemon_spawning")).toBe(false);
+    expect(shouldPollDesktopDaemonHealth("daemon_ready")).toBe(false);
+    expect(shouldPollDesktopDaemonHealth("daemon_error")).toBe(true);
+  });
+
+  it("computes bounded exponential backoff for transient initial refreshCore retries", () => {
+    expect(STARTUP_CORE_RETRY_MAX_ATTEMPTS).toBeGreaterThanOrEqual(3);
+    expect(getCoreBootRetryDelayMs(0)).toBe(500);
+    expect(getCoreBootRetryDelayMs(1)).toBe(1000);
+    expect(getCoreBootRetryDelayMs(2)).toBe(2000);
+    expect(getCoreBootRetryDelayMs(3)).toBe(3000);
+    expect(getCoreBootRetryDelayMs(8)).toBe(3000);
+  });
+
+  it("keeps showToastMsg memoized in App.tsx so desktop browser download listener effect never loops", () => {
+    const appSource = readFileSync(new URL("../App.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(appSource).toMatch(/const showToastMsg = useCallback\(/);
   });
 });

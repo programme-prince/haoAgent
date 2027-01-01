@@ -180,7 +180,13 @@ import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js
 import { GroupDigestEntry } from "./components/GroupDigestPanel.js";
 import { readStartupPrefs, syncStartupPrefsFromServer } from "./startup/prefs.js";
 import { StartupScreen } from "./startup/StartupScreen.js";
-import { createInitialBootTelemetry, type BootProgressWsEvent } from "./startup/useBootProgress.js";
+import {
+  STARTUP_CORE_RETRY_MAX_ATTEMPTS,
+  createInitialBootTelemetry,
+  getCoreBootRetryDelayMs,
+  resolveCoreBootFailureAction,
+  type BootProgressWsEvent,
+} from "./startup/useBootProgress.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
 import { clearAskSession } from "./components/ask-session.js";
@@ -537,6 +543,8 @@ function isAppForeground(): boolean {
 
 export interface AppBootCallbacks {
   onCoreReady?: (info: { version?: string }) => void;
+  onCoreError?: (message: string | null) => void;
+  registerCoreRetry?: (retryFn: (() => Promise<boolean>) | null) => void;
   onRuntimesReady?: (runtimes: RuntimeHealthInfo[]) => void;
   onBootProgress?: (event: BootProgressWsEvent) => void;
   onWsConnected?: () => void;
@@ -695,6 +703,11 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const activeFileTabIdRef = useRef(activeFileTabId);
   activeFileTabIdRef.current = activeFileTabId;
   const refreshCoreSeqRef = useRef(0);
+  const coreInFlightCountRef = useRef(0);
+  const hasAppliedCoreRef = useRef(false);
+  const coreRetryTimerRef = useRef<number | null>(null);
+  const coreRetryPendingRef = useRef(false);
+  const coreRetryAttemptRef = useRef(0);
   const refreshRuntimesSeqRef = useRef(0);
   const refreshFullRuntimesSeqRef = useRef(0);
   const refreshRuntimeTypeSeqRef = useRef<Partial<Record<RuntimeType, number>>>({});
@@ -1671,10 +1684,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     );
   }, [activeChannel, channelMap]);
 
-  const showToastMsg = (msg: string) => {
+  const showToastMsg = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2600);
-  };
+  }, []);
 
   const openOnboardingShowcase = useCallback(() => {
     onboardingOpenedFromHubRef.current = false;
@@ -2662,8 +2675,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   useEffect(() => {
     const bridge = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
     if (!bridge?.supported) return;
+    let cancelled = false;
     void bridge.listDownloads?.().then((items) => {
-      if (Array.isArray(items)) setBrowserDownloads(items);
+      if (!cancelled && Array.isArray(items)) setBrowserDownloads(items);
     }).catch(() => {});
     const offDl = bridge.onDownloadUpdated?.((record) => {
       setBrowserDownloads((prev) => {
@@ -2701,6 +2715,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       showToastMsg(i18n.t("settings:browser.proxy.authFailedToast", { host: ev.host, port: ev.port }));
     });
     return () => {
+      cancelled = true;
       offDl?.();
       offSec?.();
       offProxy?.();
@@ -3090,9 +3105,21 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       runtimesInFlightCountRef.current = Math.max(0, runtimesInFlightCountRef.current - 1);
     }
   };
-  const refreshCore = async (forceRuntimeRefresh = false) => {
+  const clearCoreRetry = () => {
+    if (coreRetryTimerRef.current !== null) {
+      window.clearTimeout(coreRetryTimerRef.current);
+      coreRetryTimerRef.current = null;
+    }
+  };
+  const runRefreshCore = async (
+    forceRuntimeRefresh = false,
+    options?: { manualRetry?: boolean }
+  ) => {
+    clearCoreRetry();
+    coreRetryPendingRef.current = false;
     const reqSeq = ++refreshCoreSeqRef.current;
     const startEpoch = channelMutationEpochRef.current;
+    coreInFlightCountRef.current += 1;
     void recoverProjectRuns().catch(error => showToastMsg(error.message));
     // Kick off runtime health check in parallel without blocking fast local SQLite data
     // (bots, projects, channels). Only await it when the caller explicitly requested a forced probe.
@@ -3124,6 +3151,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       setArchivedChannels(aRes.channels);
       setSystemInfo(sRes);
       syncStartupPrefsFromServer(sRes.settings.startupAnimation);
+      hasAppliedCoreRef.current = true;
+      coreRetryAttemptRef.current = 0;
+      coreRetryPendingRef.current = false;
+      bootCallbacksRef.current?.onCoreError?.(null);
       bootCallbacksRef.current?.onCoreReady?.({ version: sRes.version });
       setMcpServers(mRes.servers);
       setDaemonError("");
@@ -3168,12 +3199,49 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       }
       return true;
     } catch (err) {
-      setDaemonError(
-        tc("ws.cannotConnectDaemon", { error: err instanceof Error ? err.message : String(err) })
-      );
+      const errText = err instanceof Error ? err.message : String(err);
+      setDaemonError(tc("ws.cannotConnectDaemon", { error: errText }));
+      const failureAction = resolveCoreBootFailureAction({
+        attempt: coreRetryAttemptRef.current,
+        maxAttempts: STARTUP_CORE_RETRY_MAX_ATTEMPTS,
+        manualRetry: options?.manualRetry,
+        hasAppliedCore: hasAppliedCoreRef.current,
+        isLatestSeq: reqSeq === refreshCoreSeqRef.current,
+        isUnmounted: appUnmountedRef.current,
+      });
+      if (failureAction === "retry") {
+        const delayMs = getCoreBootRetryDelayMs(coreRetryAttemptRef.current);
+        coreRetryAttemptRef.current += 1;
+        coreRetryTimerRef.current = window.setTimeout(() => {
+          coreRetryTimerRef.current = null;
+          if (appUnmountedRef.current || hasAppliedCoreRef.current) return;
+          if (coreInFlightCountRef.current > 0) {
+            // Defer instead of dropping so overlapping in-flight requests can never stall boot retry.
+            coreRetryPendingRef.current = true;
+            return;
+          }
+          void refreshCore();
+        }, delayMs);
+      } else if (failureAction === "error") {
+        coreRetryPendingRef.current = false;
+        bootCallbacksRef.current?.onCoreError?.(errText);
+      }
       return false;
+    } finally {
+      coreInFlightCountRef.current = Math.max(0, coreInFlightCountRef.current - 1);
+      if (
+        coreInFlightCountRef.current === 0 &&
+        coreRetryPendingRef.current &&
+        !appUnmountedRef.current &&
+        !hasAppliedCoreRef.current &&
+        coreRetryTimerRef.current === null
+      ) {
+        coreRetryPendingRef.current = false;
+        void refreshCore();
+      }
     }
   };
+  const refreshCore = (forceRuntimeRefresh = false) => runRefreshCore(forceRuntimeRefresh);
 
   // Daemon-generated default session/branch names follow the daemon uiLocale.
   // After a language switch, wait for the locale PATCH and refresh channels so
@@ -3187,6 +3255,11 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
 
   useEffect(() => {
     appUnmountedRef.current = false;
+    bootCallbacksRef.current?.registerCoreRetry?.(async () => {
+      clearCoreRetry();
+      coreRetryPendingRef.current = false;
+      return await runRefreshCore(false, { manualRetry: true });
+    });
     void refreshCore();
     let pendingStreamChunks: BufferedStreamChunk[] = [];
     let streamFlushTimer: number | null = null;
@@ -3602,6 +3675,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             void syncChannelState(currentChannelId);
           }
         } else {
+          if (!hasAppliedCoreRef.current && coreInFlightCountRef.current === 0) {
+            void refreshCore();
+          }
           void Promise.allSettled([loadApprovals(), loadNotifications()]);
           if (!hasAppliedRuntimesRef.current && runtimesInFlightCountRef.current === 0) {
             void refreshRuntimes(false);
@@ -3629,6 +3705,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     wsHandleRef.current = disconnect;
     return () => {
       appUnmountedRef.current = true;
+      bootCallbacksRef.current?.registerCoreRetry?.(null);
+      clearCoreRetry();
+      coreRetryPendingRef.current = false;
       clearRuntimesRetry();
       if (streamFlushTimer !== null) {
         window.clearTimeout(streamFlushTimer);
