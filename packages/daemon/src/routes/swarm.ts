@@ -1,20 +1,7 @@
-import { evaluateBudgetBreaker, FORMATION_TEMPLATES } from "../core/swarm-guard.js";
+import { computeTodaySpendUsd, evaluateBudgetBreaker, FORMATION_TEMPLATES } from "../core/swarm-guard.js";
 import type { AlmaRouteHandler } from "./types.js";
 
-export function computeTodaySpendUsd(db: import("node:sqlite").DatabaseSync): number {
-  const dayStart = new Date();
-  dayStart.setHours(0, 0, 0, 0);
-  const iso = dayStart.toISOString();
-  try {
-    const row = db
-      .prepare("SELECT COALESCE(SUM(reported_cost_usd), 0) AS total FROM token_usage WHERE at >= ?")
-      .get(iso) as { total?: number } | undefined;
-    const total = Number(row?.total ?? 0);
-    return Number.isFinite(total) ? Math.round(total * 10000) / 10000 : 0;
-  } catch {
-    return 0;
-  }
-}
+export { computeTodaySpendUsd } from "../core/swarm-guard.js";
 
 export const handleSwarmRoute: AlmaRouteHandler = async (ctx, req, res, _url, pathname) => {
   if (!pathname.startsWith("/api/v1/swarm")) return false;

@@ -201,6 +201,14 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
         "Optional: reasoning effort natively supported by the chosen model (from efforts returned by list_available_models, e.g. none / minimal / low / medium / high / xhigh / max / persistent; omit if unsupported)",
       approval_policy:
         "Optional: override approval policy for the target execution session (e.g. auto-safe for read-only review); omit to keep the session's policy",
+      formation:
+        "Optional: formation template. Creates a formation on first use (when formation_id is omitted); subsequent members join with the same formation_id. relay = sequential handoff; pincer = parallel module implementation + unified heterogeneous review (multi-worktree); race = parallel same-goal competition + winner-picking heterogeneous review (multi-worktree); cover = per-milestone implement-then-heterogeneous-review lockstep (single worktree)",
+      formation_id:
+        "Optional: join an existing formation (fmt_... returned by the first formation dispatch)",
+      formation_role:
+        "Optional: role of this member. reviewer must be heterogeneous from every implementer (different runtime or model family) and must not reuse an implementer's execution session",
+      formation_step:
+        "Optional: step number. relay: sequential step index starting at 1; cover: milestone index; pincer/race: defaults to 1",
     },
   },
   list_available_models: {
@@ -256,6 +264,14 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
       notify_on_complete:
         "When wait_result=false and not consumed by wait_subsessions, automatically send a completion callback to the primary session",
       timeout_sec: "Wait timeout in seconds (default 600)",
+      formation:
+        "Optional: formation template. Creates a formation on first use (when formation_id is omitted); subsequent members join with the same formation_id. relay = sequential handoff; pincer = parallel module implementation + unified heterogeneous review (multi-worktree); race = parallel same-goal competition + winner-picking heterogeneous review (multi-worktree); cover = per-milestone implement-then-heterogeneous-review lockstep (single worktree)",
+      formation_id:
+        "Optional: join an existing formation (fmt_... returned by the first formation dispatch)",
+      formation_role:
+        "Optional: role of this member. reviewer must be heterogeneous from every implementer (different runtime or model family) and must not reuse an implementer's execution session",
+      formation_step:
+        "Optional: step number. relay: sequential step index starting at 1; cover: milestone index; pincer/race: defaults to 1",
     },
   },
   report_subsession_blocker: {

@@ -667,3 +667,89 @@ describe("Hub MCP bilingual tool definitions and outputs", () => {
     expect(zhErr.result.content[0]?.text).toContain("代码托管工具");
   });
 });
+
+describe("send_to_bot / dispatch_subsession formation params", () => {
+  it("localizes the 4 new optional properties in en-US with zero Han characters and preserves schema", () => {
+    const enTools = getHubMcpTools("en-US");
+    for (const name of ["send_to_bot", "dispatch_subsession"]) {
+      const tool = enTools.find((t) => t.name === name)!;
+      const props = tool.inputSchema.properties as Record<string, { enum?: string[]; minimum?: number; description?: string }>;
+      expect(props.formation?.enum).toEqual(["relay", "pincer", "race", "cover"]);
+      expect(props.formation_role?.enum).toEqual(["implementer", "reviewer"]);
+      expect(props.formation_step?.minimum).toBe(1);
+      for (const key of ["formation", "formation_id", "formation_role", "formation_step"]) {
+        expect(props[key]?.description, `${name}.${key} EN description`).toBeTruthy();
+        expect(props[key]!.description!).not.toMatch(HAN_RE);
+      }
+    }
+  });
+
+  it("parses and passes formation arguments to bridge and rejects invalid values", async () => {
+    const seen: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const bridge = {
+      ...makeBridge(() => "en-US"),
+      sendToBot: async (_ctx: HubCallerContext, params: Record<string, unknown>) => {
+        seen.push({ method: "sendToBot", params });
+        return { ok: true, formation_id: "fmt_1" };
+      },
+      dispatchSubsession: async (_ctx: HubCallerContext, params: Record<string, unknown>) => {
+        seen.push({ method: "dispatchSubsession", params });
+        return { ok: true, formation_id: "fmt_2" };
+      },
+    } as unknown as HubBackendBridge;
+    const handler = new HubMcpHandler(bridge);
+    const ctx: HubCallerContext = { botId: "b_master", channelId: "ch_grp_1", traceId: "t_1", hopDepth: 0, issuedAt: Date.now() };
+
+    const call = (name: string, args: Record<string, unknown>) =>
+      handler.handleJsonRpc(ctx, {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }) as Promise<{ result: { isError?: boolean; content: Array<{ text: string }> } }>;
+
+    const ok1 = await call("send_to_bot", {
+      target_bot_id: "b2",
+      message: "do part 1",
+      formation: "pincer",
+      formation_id: "fmt_abc",
+      formation_role: "implementer",
+      formation_step: 2,
+    });
+    expect(ok1.result.isError).toBeFalsy();
+    expect(seen[0]).toEqual({
+      method: "sendToBot",
+      params: expect.objectContaining({
+        formation: "pincer",
+        formationId: "fmt_abc",
+        formationRole: "implementer",
+        formationStep: 2,
+      }),
+    });
+
+    const ok2 = await call("dispatch_subsession", {
+      title: "review",
+      task: "review code",
+      formation_id: "fmt_abc",
+      formation_role: "reviewer",
+    });
+    expect(ok2.result.isError).toBeFalsy();
+    expect(seen[1]!.params).toMatchObject({ formationId: "fmt_abc", formationRole: "reviewer" });
+    expect(seen[1]!.params.formation).toBeUndefined();
+
+    // Non-formation calls do not pass formation keys
+    await call("send_to_bot", { target_bot_id: "b2", message: "plain" });
+    expect("formation" in seen[2]!.params).toBe(false);
+    expect("formationId" in seen[2]!.params).toBe(false);
+
+    // Invalid enum / invalid step rejected with isError
+    for (const badArgs of [
+      { target_bot_id: "b2", message: "x", formation: "bogus" },
+      { target_bot_id: "b2", message: "x", formation_role: "boss" },
+      { target_bot_id: "b2", message: "x", formation_step: 0 },
+    ]) {
+      const bad = await call("send_to_bot", badArgs);
+      expect(bad.result.isError).toBe(true);
+    }
+  });
+});

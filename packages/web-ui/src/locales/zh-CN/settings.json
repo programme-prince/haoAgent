@@ -1503,8 +1503,17 @@
     "saved": "协作守护设置已保存",
     "saveFailed": "保存失败",
     "formationsTitle": "编队模板",
-    "formationsDesc": "多 Bot 协同派活可选编队约束。",
+    "formationsDesc": "编队不是开关项。由主控 Bot 在派活时通过 `formation` 参数启用，或在群聊输入 `/formation <模板> <目标>`。",
     "heterogeneousReview": "需异构审查",
-    "multiWorktree": "多 Worktree"
+    "multiWorktree": "多 Worktree",
+    "formationUsageTitle": "怎么用编队",
+    "formationUsageDesc": "主控 Bot 先用 `create_worktree` 为并行成员准备独立 Worktree，再派活；审查者需与实现者引擎或模型族不同。",
+    "formation": {
+      "relay": { "desc": "串行接力：后一步在前一步成果上继续。", "when": "适用于步骤有明确先后依赖的任务。" },
+      "pincer": { "desc": "钳形：多个 Bot 并行实现不同模块，最后统一审查。", "when": "适用于可拆成互不重叠模块的任务（需多 Worktree + 异构审查）。" },
+      "race": { "desc": "竞速：多个 Bot 各自在独立 Worktree 尝试同一目标，审查者择优。", "when": "适用于不确定最佳实现方案、需要对比择优的任务（需多 Worktree + 异构审查）。" },
+      "cover": { "desc": "掩护：按里程碑成对「实现→异构审查」锁步推进。", "when": "适用于核心路径改动，每一步都要先过审再继续（单 Worktree + 异构审查）。" }
+    },
+    "formationCommandExample": "示例：在群聊输入 `/formation pincer 实现设置页导出并补文档`"
   }
 }

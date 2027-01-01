@@ -189,36 +189,47 @@ export function SwarmSettings(props: {
       </div>
 
       {/* Formation templates */}
-      {formations.length > 0 && (
-        <div className="settings-card settings-card--mt">
-          <div className="settings-card-head">
-            <div>
-              <div className="settings-card-title-row">
-                <span className="settings-card-title">{t("swarm.formationsTitle")}</span>
+      {formations.length > 0 && <FormationTemplatesCard formations={formations} />}
+    </div>
+  );
+}
+
+export function FormationTemplatesCard({ formations }: { formations: FormationSpec[] }) {
+  const { t } = useTranslation("settings");
+  return (
+    <div className="settings-card settings-card--mt">
+      <div className="settings-card-head">
+        <div>
+          <div className="settings-card-title-row">
+            <span className="settings-card-title">{t("swarm.formationsTitle")}</span>
+          </div>
+          <p className="settings-card-desc">{t("swarm.formationsDesc")}</p>
+        </div>
+      </div>
+      <div className="settings-kv-list settings-card--mt">
+        {formations.map((f) => (
+          <div key={f.id} className="settings-kv-row settings-kv-row--loose">
+            <div className="settings-vstack settings-vstack--tight">
+              <div className="settings-hstack">
+                <strong>{f.id}</strong>
+                {f.requiresHeterogeneousReview && (
+                  <span className="status-pill">{t("swarm.heterogeneousReview")}</span>
+                )}
+                {f.usesMultipleWorktrees && (
+                  <span className="status-pill">{t("swarm.multiWorktree")}</span>
+                )}
               </div>
-              <p className="settings-card-desc">{t("swarm.formationsDesc")}</p>
+              <span className="settings-page-note">{t(`swarm.formation.${f.id}.desc` as never)}</span>
+              <span className="settings-page-note">{t(`swarm.formation.${f.id}.when` as never)}</span>
             </div>
           </div>
-          <div className="settings-kv-list settings-card--mt">
-            {formations.map((f) => (
-              <div key={f.id} className="settings-kv-row settings-kv-row--loose">
-                <div className="settings-vstack settings-vstack--tight">
-                  <div className="settings-hstack">
-                    <strong>{f.id}</strong>
-                    {f.requiresHeterogeneousReview && (
-                      <span className="status-pill">{t("swarm.heterogeneousReview")}</span>
-                    )}
-                    {f.usesMultipleWorktrees && (
-                      <span className="status-pill">{t("swarm.multiWorktree")}</span>
-                    )}
-                  </div>
-                  <span className="settings-page-note">{f.description}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+        ))}
+      </div>
+      <div className="settings-vstack settings-vstack--tight settings-card--mt">
+        <strong className="settings-card-title">{t("swarm.formationUsageTitle")}</strong>
+        <p className="settings-card-desc">{t("swarm.formationUsageDesc")}</p>
+        <span className="settings-page-note">{t("swarm.formationCommandExample")}</span>
+      </div>
     </div>
   );
 }

@@ -36,6 +36,7 @@ export * from "./types/im-gateways.js";
 export * from "./types/chrome-relay.js";
 export * from "./types/rearview.js";
 export * from "./types/swarm-settings.js";
+export * from "./types/formation.js";
 export * from "./types/api-error.js";
 export * from "./messages/index.js";
 export * from "./types/composer-assist.js";

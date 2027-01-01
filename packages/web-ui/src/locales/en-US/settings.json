@@ -1503,8 +1503,17 @@
     "saved": "Swarm Guard settings saved",
     "saveFailed": "Failed to save",
     "formationsTitle": "Formation templates",
-    "formationsDesc": "Optional coordination constraints for multi-Bot dispatch.",
+    "formationsDesc": "Formations are not a toggle. Enable one via the `formation` parameter of `send_to_bot` / `dispatch_subsession`, or type `/formation <template> <goal>` in a group chat.",
     "heterogeneousReview": "Heterogeneous review",
-    "multiWorktree": "Multi-worktree"
+    "multiWorktree": "Multi-worktree",
+    "formationUsageTitle": "How to use formations",
+    "formationUsageDesc": "The coordinator creates a separate worktree per parallel member with `create_worktree` before dispatching; the reviewer must use a different runtime or model family from every implementer.",
+    "formation": {
+      "relay": { "desc": "Sequential handoff: each step builds on the previous result.", "when": "Use when steps depend on each other in order." },
+      "pincer": { "desc": "Pincer: parallel module implementation followed by a unified review pass.", "when": "Use for tasks split into non-overlapping modules (needs multiple worktrees + heterogeneous review)." },
+      "race": { "desc": "Race: parallel isolated worktrees attempt the same goal; the reviewer picks the winner.", "when": "Use when the best approach is unclear and you want to compare candidates (needs multiple worktrees + heterogeneous review)." },
+      "cover": { "desc": "Cover: tight implement-and-review lockstep pairs per milestone.", "when": "Use for critical-path changes that must pass review at every milestone (single worktree + heterogeneous review)." }
+    },
+    "formationCommandExample": "Example: type `/formation pincer add settings export and docs` in a group chat"
   }
 }

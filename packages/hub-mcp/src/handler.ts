@@ -43,6 +43,7 @@ import {
   WorkItemComment,
   WorkItemRecord,
   WorkItemStatus,
+  FormationTemplate,
   HookScope,
   StoredHookRule,
   HookAuditEntry,
@@ -205,6 +206,10 @@ export interface HubBackendBridge {
       model?: string;
       reasoningEffort?: ReasoningEffort;
       approvalPolicy?: ApprovalPolicy;
+      formation?: FormationTemplate;
+      formationId?: string;
+      formationRole?: "implementer" | "reviewer";
+      formationStep?: number;
     }
   ): Promise<Record<string, unknown>>;
   dispatchSubsession(
@@ -223,6 +228,10 @@ export interface HubBackendBridge {
       waitResult: boolean;
       notifyOnComplete: boolean;
       timeoutSec: number;
+      formation?: FormationTemplate;
+      formationId?: string;
+      formationRole?: "implementer" | "reviewer";
+      formationStep?: number;
     }
   ): Promise<Record<string, unknown>>;
   listAvailableModels(
@@ -760,6 +769,26 @@ export const HUB_MCP_TOOLS = [
           enum: ["ask-all", "auto-safe", "full-auto"],
           description: "可选：覆盖目标执行会话的权限策略（如只读审查用 auto-safe）；不传则沿用会话默认权限",
         },
+        formation: {
+          type: "string",
+          enum: ["relay", "pincer", "race", "cover"],
+          description: "可选：编队模板。首次携带且不传 formation_id 时创建编队；后续成员用同一 formation_id 加入。relay=串行接力；pincer=并行分模块+统一异构审查（需多 worktree）；race=同目标并行竞速+异构审查择优（需多 worktree）；cover=按里程碑实现→异构审查锁步（单 worktree）",
+        },
+        formation_id: {
+          type: "string",
+          description: "可选：加入已有编队（fmt_ 开头，由首次带 formation 派活返回）",
+        },
+        formation_role: {
+          type: "string",
+          enum: ["implementer", "reviewer"],
+          default: "implementer",
+          description: "可选：本成员在编队中的角色。reviewer 必须与所有实现者异构（runtime 或模型族不同），且不得复用实现者的执行会话",
+        },
+        formation_step: {
+          type: "integer",
+          minimum: 1,
+          description: "可选：步骤序号。relay 为接力第几步（从 1 连续递增）；cover 为里程碑序号；pincer/race 默认 1",
+        },
       },
     },
   },
@@ -892,6 +921,26 @@ export const HUB_MCP_TOOLS = [
           description: "wait_result=false 且未被 wait_subsessions 消费时，分会话完成后是否自动把结果回调给主会话",
         },
         timeout_sec: { type: "integer", default: 600, description: "等待超时秒数（默认 600）" },
+        formation: {
+          type: "string",
+          enum: ["relay", "pincer", "race", "cover"],
+          description: "可选：编队模板。首次携带且不传 formation_id 时创建编队；后续成员用同一 formation_id 加入。relay=串行接力；pincer=并行分模块+统一异构审查（需多 worktree）；race=同目标并行竞速+异构审查择优（需多 worktree）；cover=按里程碑实现→异构审查锁步（单 worktree）",
+        },
+        formation_id: {
+          type: "string",
+          description: "可选：加入已有编队（fmt_ 开头，由首次带 formation 派活返回）",
+        },
+        formation_role: {
+          type: "string",
+          enum: ["implementer", "reviewer"],
+          default: "implementer",
+          description: "可选：本成员在编队中的角色。reviewer 必须与所有实现者异构（runtime 或模型族不同），且不得复用实现者的执行会话",
+        },
+        formation_step: {
+          type: "integer",
+          minimum: 1,
+          description: "可选：步骤序号。relay 为接力第几步（从 1 连续递增）；cover 为里程碑序号；pincer/race 默认 1",
+        },
       },
     },
   },
@@ -2070,6 +2119,51 @@ function localizeToolDefinition<
   return { ...tool, description: tr.description, inputSchema: nextSchema };
 }
 
+
+function parseFormationArgs(
+  args: Record<string, unknown>,
+  t: (zh: string, en: string) => string
+): {
+  formation?: FormationTemplate;
+  formationId?: string;
+  formationRole?: "implementer" | "reviewer";
+  formationStep?: number;
+} {
+  const out: {
+    formation?: FormationTemplate;
+    formationId?: string;
+    formationRole?: "implementer" | "reviewer";
+    formationStep?: number;
+  } = {};
+  const fRaw = args.formation;
+  if (fRaw !== undefined && fRaw !== null && fRaw !== "") {
+    if (typeof fRaw !== "string" || !["relay", "pincer", "race", "cover"].includes(fRaw)) {
+      throw new Error(t(`不支持的 formation: ${String(fRaw)}（可选 relay / pincer / race / cover）`, `Unsupported formation: ${String(fRaw)} (expected relay / pincer / race / cover)`));
+    }
+    out.formation = fRaw as FormationTemplate;
+  }
+  if (args.formation_id !== undefined && args.formation_id !== null && args.formation_id !== "") {
+    if (typeof args.formation_id !== "string" || !args.formation_id.trim()) {
+      throw new Error(t("formation_id 必须是非空字符串", "formation_id must be a non-empty string"));
+    }
+    out.formationId = args.formation_id.trim();
+  }
+  if (args.formation_role !== undefined && args.formation_role !== null && args.formation_role !== "") {
+    if (args.formation_role !== "implementer" && args.formation_role !== "reviewer") {
+      throw new Error(t(`不支持的 formation_role: ${String(args.formation_role)}`, `Unsupported formation_role: ${String(args.formation_role)}`));
+    }
+    out.formationRole = args.formation_role;
+  }
+  if (args.formation_step !== undefined && args.formation_step !== null && args.formation_step !== "") {
+    const n = Number(args.formation_step);
+    if (!Number.isInteger(n) || n < 1) {
+      throw new Error(t("formation_step 必须是 ≥1 的整数", "formation_step must be an integer >= 1"));
+    }
+    out.formationStep = n;
+  }
+  return out;
+}
+
 export function getHubMcpTools(locale: HubAgentLocale = "zh-CN") {
   return locale === "en-US"
     ? HUB_MCP_TOOLS.map((t) => localizeToolDefinition(t, locale))
@@ -2312,7 +2406,9 @@ export class HubMcpHandler {
             isError: true,
             content: [{ type: "text", text: JSON.stringify(err instanceof CodedError && err.code.startsWith("hooks.")
               ? { error: formatMessage(err.code, this.resolveLocale(ctx), err.params), code: err.code }
-              : { error: message }) }],
+              : err instanceof CodedError && err.code.startsWith("collab.formation")
+                ? { error: message, code: err.code }
+                : { error: message }) }],
           },
         };
       }
@@ -2652,6 +2748,7 @@ export class HubMcpHandler {
           model,
           reasoningEffort,
           approvalPolicy,
+          ...parseFormationArgs(args, t),
         });
       }
       case "list_available_models": {
@@ -2747,6 +2844,7 @@ export class HubMcpHandler {
           waitResult: args.wait_result === true,
           notifyOnComplete: args.notify_on_complete !== false,
           timeoutSec: Math.max(15, Math.min(1800, Number(args.timeout_sec) || 600)),
+          ...parseFormationArgs(args, t),
         });
       }
       case "report_subsession_blocker": return this.bridge.reportSubsessionBlocker(ctx, String(args.summary ?? ""));
