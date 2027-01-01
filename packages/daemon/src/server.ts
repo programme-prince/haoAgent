@@ -1,5 +1,6 @@
 import { WindowOccupancy } from "./core/window-occupancy.js";
-import { WsBroadcastHub } from "./core/ws-broadcast.js";
+import { WsBroadcastHub, type WsBroadcastMetrics } from "./core/ws-broadcast.js";
+import { DaemonHttpGuard } from "./core/http-guard.js";
 import {
   evaluateChannelFileAccess,
   hasProtectedWorkspaceSegment,
@@ -146,6 +147,7 @@ import { BotMemoryStore, MemoryFileWatcher } from "@haoagent/memory";
 import {
   AuthDetailCodes,
   AuthLabelCodes,
+  getRuntimeQueueAggregateMetrics,
   launchDshDesktopApp,
   readAntigravitySubagentTrace,
   RuntimeManager,
@@ -516,6 +518,7 @@ function safeErrorMessage(error: unknown): string {
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
+  if (res.headersSent || res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
@@ -2126,10 +2129,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   }
 
   function resolveRequestLocale(req: IncomingMessage): ResolvedUiLocale {
-    return (
-      parseLocaleHeader(req) ??
-      resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint())
-    );
+    const header = parseLocaleHeader(req);
+    if (header) return header;
+    try {
+      return resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
+    } catch {
+      return resolveUiLocale("system", getSystemLocaleHint());
+    }
   }
 
   /**
@@ -2160,6 +2166,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     sendJson(res, status, { error: message });
   }
 
+  let getWsMetrics: (() => WsBroadcastMetrics) | null = null;
+  const httpGuard = new DaemonHttpGuard({
+    onOverload: (res, req) => {
+      sendError(res, req, 503, "server.overloaded", undefined, resolveRequestLocale(req));
+    },
+    onTimeout: (res, req, timeoutMs) => {
+      sendError(res, req, 504, "server.requestTimeout", { timeoutMs }, resolveRequestLocale(req));
+    },
+  });
+
   const server = http.createServer(async (req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
@@ -2175,6 +2191,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     const url = new URL(req.url || "/", `http://${host}:${actualPort}`);
     const pathname = url.pathname;
 
+    await httpGuard.run(req, res, pathname, async () => {
     try {
       const side = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/side-chats$/);
       if (side) {
@@ -2949,6 +2966,30 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       if (pathname === "/api/v1/boot/status" && req.method === "GET") {
         sendJson(res, 200, getBootStatusSnapshot());
+        return;
+      }
+
+      if (pathname === "/api/v1/metrics" && req.method === "GET") {
+        if (!localRequest(req)) {
+          sendJson(res, 403, { error: "Forbidden" });
+          return;
+        }
+        const mem = process.memoryUsage();
+        sendJson(res, 200, {
+          ok: true,
+          timestamp: new Date().toISOString(),
+          http: httpGuard.getMetrics(),
+          turns: collabEngine.getTurnConcurrencyMetrics(),
+          ws: getWsMetrics ? getWsMetrics() : null,
+          runtimeQueues: getRuntimeQueueAggregateMetrics(),
+          process: {
+            uptimeSec: Math.floor(process.uptime()),
+            rssBytes: mem.rss,
+            heapUsedBytes: mem.heapUsed,
+            heapTotalBytes: mem.heapTotal,
+            externalBytes: mem.external,
+          },
+        });
         return;
       }
 
@@ -6631,6 +6672,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const message = err instanceof Error && err.message ? err.message : "Request failed";
       sendJson(res, 400, { error: message });
     }
+    });
   });
 
   // ── WebSocket 实时事件总线 (/ws) ──
@@ -6674,6 +6716,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       return envelope;
     },
   });
+  getWsMetrics = () => wsHub.getMetrics();
 
   wss.on("connection", (ws, req) => {
     const url = new URL(req.url || "/", "http://localhost");

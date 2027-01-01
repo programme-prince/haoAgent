@@ -224,6 +224,7 @@ import { isRoutingGroupModel, ModelPricingService } from "./model-pricing.js";
 import { MagpieUsageResolver } from "./magpie-usage.js";
 import { AntigravityTranscriptUsageResolver } from "./antigravity-usage.js";
 import { TurnGenerationMetrics } from "./generation-metrics.js";
+import { TurnConcurrencyLimiter, type TurnConcurrencyMetrics } from "./turn-concurrency.js";
 import { computeChannelSessionStats, type ActiveTurnTimerState } from "./session-stats.js";
 
 const GROUP_REPLY_CONCURRENCY = 6;
@@ -760,6 +761,7 @@ function syncGroupScaffoldFile(file: string, content: string): void {
 
 export class CollabEngine implements HubBackendBridge {
   private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController; cwd?: string; dispatchId?: string }>();
+  private readonly turnConcurrencyLimiter = new TurnConcurrencyLimiter();
   private readonly removingWorktrees = new Set<string>();
   private readonly activeTurnBlockAppenders = new Map<string, TurnBlockAppender>();
   private readonly scheduledDispatchCallbacks = new Set<string>();
@@ -2991,7 +2993,11 @@ export class CollabEngine implements HubBackendBridge {
     this.emitTurnState(channel.id, bot.id, traceId, true);
 
     let session: RuntimeSession | null = null;
+    let releaseTurnSlot: (() => void) | null = null;
     try {
+      releaseTurnSlot =
+        this.turnConcurrencyLimiter.tryAcquire() ??
+        (await this.turnConcurrencyLimiter.acquire(controller.signal));
       const runtimeType = channel.session?.runtimeType ?? bot.runtimeType;
       const existingSession = this.db
         .prepare(
@@ -3244,6 +3250,7 @@ export class CollabEngine implements HubBackendBridge {
         message: this.rowToMessage(latestRow),
       };
     } finally {
+      releaseTurnSlot?.();
       if (session) {
         this.untrackSession(channel.id, session);
         await session.close().catch(() => {});
@@ -4409,9 +4416,14 @@ export class CollabEngine implements HubBackendBridge {
     this.activeTurns.set(key, { botId: params.botId, channelId: channel.id, controller, dispatchId: params.dispatchId });
     this.botRegistry.setBusy(params.botId, true);
     this.emitTurnState(channel.id, params.botId, params.traceId, true);
+    let releaseTurnSlot: (() => void) | null = null;
     try {
+      releaseTurnSlot =
+        this.turnConcurrencyLimiter.tryAcquire() ??
+        (await this.turnConcurrencyLimiter.acquire(controller.signal));
       return await this.executeBotTurn({ ...params, channel }, controller.signal);
     } finally {
+      releaseTurnSlot?.();
       this.activeTurns.delete(key);
       this.notifyChannelIdleIfReady(channel.id);
       this.botRegistry.setBusy(params.botId, [...this.activeTurns.values()].some((turn) => turn.botId === params.botId));
@@ -4448,6 +4460,10 @@ export class CollabEngine implements HubBackendBridge {
 
   private isSessionBusy(channelId: string): boolean {
     return this.activeGroupReplies.has(channelId) || [...this.activeTurns.values()].some((turn) => turn.channelId === channelId);
+  }
+
+  getTurnConcurrencyMetrics(): TurnConcurrencyMetrics {
+    return this.turnConcurrencyLimiter.getMetrics();
   }
 
   hasActiveWork(): boolean {

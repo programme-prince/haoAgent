@@ -17,6 +17,8 @@ export interface WsClientSubscription {
   globalEvents: Set<string> | null;
   droppedChannels: Set<string>;
   droppedCount: number;
+  backpressureSinceMs: number | null;
+  consecutiveDrops: number;
 }
 
 export interface WsBroadcastHubOptions {
@@ -24,12 +26,44 @@ export interface WsBroadcastHubOptions {
   coalesceMs?: number;
   /** Backpressure threshold in bytes for `ws.bufferedAmount`. */
   maxBufferedBytes?: number;
+  /** Hard cap on entries buffered in `pendingChunks` before dropping low-priority deltas. */
+  maxPendingChunks?: number;
+  /** Hard cap on estimated bytes buffered in `pendingChunks`. */
+  maxPendingChunkBytes?: number;
+  /** Terminate a socket after sustained high-watermark backpressure (ms). 0 disables termination. */
+  maxSustainedBackpressureMs?: number;
+  /** Terminate a socket after this many consecutive dropped events under high watermark. 0 disables. */
+  maxSustainedDrops?: number;
   /** Optional transform applied before JSON serialization (e.g. redacting sensitive payloads). */
   transformEnvelope?: (envelope: WsServerEnvelope) => WsServerEnvelope;
 }
 
+export interface WsBroadcastMetrics {
+  clientCount: number;
+  pendingChunks: number;
+  pendingChunkBytes: number;
+  maxPendingChunks: number;
+  maxPendingChunkBytes: number;
+  peakPendingChunks: number;
+  peakPendingChunkBytes: number;
+  pendingStats: number;
+  pendingGlobalEvents: number;
+  droppedChunksTotal: number;
+  droppedOnCapTotal: number;
+  droppedOnBackpressureTotal: number;
+  resyncEmittedTotal: number;
+  slowSocketsTerminatedTotal: number;
+  coalescedGlobalEventsTotal: number;
+}
+
 export const DEFAULT_WS_COALESCE_MS = 40;
 export const DEFAULT_WS_MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_WS_MAX_PENDING_CHUNKS = 2_000;
+export const DEFAULT_WS_MAX_PENDING_CHUNK_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_WS_MAX_BACKPRESSURE_MS = 30_000;
+export const DEFAULT_WS_MAX_SUSTAINED_DROPS = 5_000;
+const WS_PERF_WARN_INTERVAL_MS = 10_000;
+const WS_MIN_DROPS_FOR_TIME_TERMINATE = 100;
 
 interface PendingStreamChunk {
   channelId: string;
@@ -37,9 +71,14 @@ interface PendingStreamChunk {
   botId: string;
   type: "message.delta" | "message.thought";
   delta: string;
+  bytes: number;
   seq: number;
   timestamp: string;
   traceId: string;
+}
+
+function estimateChunkBytes(delta: string): number {
+  return delta.length * 2 + 128;
 }
 
 function isDroppableOnBackpressure(type: WsServerEvent["type"]): boolean {
@@ -90,15 +129,43 @@ function chunkBufferKey(channelId: string, messageId: string, type: "message.del
 export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket> {
   private readonly subs = new Map<TSocket, WsClientSubscription>();
   private readonly pendingChunks = new Map<string, PendingStreamChunk>();
+  private pendingChunkBytes = 0;
   private readonly pendingStats = new Map<string, WsServerEnvelope>();
+  private readonly pendingGlobalStatus = new Map<string, WsServerEnvelope>();
+  private readonly pendingGlobalBusy = new Map<string, WsServerEnvelope>();
   private readonly coalesceMs: number;
   private readonly maxBufferedBytes: number;
+  private readonly maxPendingChunks: number;
+  private readonly maxPendingChunkBytes: number;
+  private readonly maxSustainedBackpressureMs: number;
+  private readonly maxSustainedDrops: number;
   private readonly transformEnvelope?: (envelope: WsServerEnvelope) => WsServerEnvelope;
   private flushTimer: NodeJS.Timeout | null = null;
+  private droppedOnCapTotal = 0;
+  private droppedOnBackpressureTotal = 0;
+  private resyncEmittedTotal = 0;
+  private slowSocketsTerminatedTotal = 0;
+  private coalescedGlobalEventsTotal = 0;
+  private peakPendingChunks = 0;
+  private peakPendingChunkBytes = 0;
+  private lastWarnAtMs = 0;
 
   constructor(options: WsBroadcastHubOptions = {}) {
     this.coalesceMs = Math.max(0, options.coalesceMs ?? DEFAULT_WS_COALESCE_MS);
     this.maxBufferedBytes = Math.max(1024, options.maxBufferedBytes ?? DEFAULT_WS_MAX_BUFFERED_BYTES);
+    this.maxPendingChunks = Math.max(1, options.maxPendingChunks ?? DEFAULT_WS_MAX_PENDING_CHUNKS);
+    this.maxPendingChunkBytes = Math.max(
+      256,
+      options.maxPendingChunkBytes ?? DEFAULT_WS_MAX_PENDING_CHUNK_BYTES
+    );
+    this.maxSustainedBackpressureMs = Math.max(
+      0,
+      options.maxSustainedBackpressureMs ?? DEFAULT_WS_MAX_BACKPRESSURE_MS
+    );
+    this.maxSustainedDrops = Math.max(
+      0,
+      options.maxSustainedDrops ?? DEFAULT_WS_MAX_SUSTAINED_DROPS
+    );
     this.transformEnvelope = options.transformEnvelope;
   }
 
@@ -108,6 +175,8 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
       globalEvents: null,
       droppedChannels: new Set(),
       droppedCount: 0,
+      backpressureSinceMs: null,
+      consecutiveDrops: 0,
     });
   }
 
@@ -128,6 +197,8 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
       globalEvents: Array.isArray(globalEvents) ? new Set(globalEvents) : null,
       droppedChannels: retainedDropped,
       droppedCount: existing?.droppedCount ?? 0,
+      backpressureSinceMs: existing?.backpressureSinceMs ?? null,
+      consecutiveDrops: existing?.consecutiveDrops ?? 0,
     };
     this.subs.set(socket, next);
   }
@@ -160,24 +231,47 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
         ev.type === "message.delta" ? "message.thought" : "message.delta"
       );
       const key = chunkBufferKey(envelope.channelId, ev.messageId, ev.type);
+      const deltaBytes = ev.delta.length * 2;
       const existing = this.pendingChunks.get(key);
       if (existing) {
+        if (this.pendingChunkBytes + deltaBytes > this.maxPendingChunkBytes) {
+          this.markChannelDroppedForCap(envelope.channelId);
+          return;
+        }
         existing.delta += ev.delta;
+        existing.bytes += deltaBytes;
         existing.seq = envelope.seq;
         existing.timestamp = envelope.timestamp;
         existing.traceId = envelope.traceId;
         existing.botId = ev.botId;
+        this.pendingChunkBytes += deltaBytes;
       } else {
+        const entryBytes = estimateChunkBytes(ev.delta);
+        if (
+          this.pendingChunks.size >= this.maxPendingChunks ||
+          this.pendingChunkBytes + entryBytes > this.maxPendingChunkBytes
+        ) {
+          this.markChannelDroppedForCap(envelope.channelId);
+          return;
+        }
         this.pendingChunks.set(key, {
           channelId: envelope.channelId,
           messageId: ev.messageId,
           botId: ev.botId,
           type: ev.type,
           delta: ev.delta,
+          bytes: entryBytes,
           seq: envelope.seq,
           timestamp: envelope.timestamp,
           traceId: envelope.traceId,
         });
+        this.pendingChunkBytes += entryBytes;
+      }
+      if (this.pendingChunks.size > this.peakPendingChunks) {
+        this.peakPendingChunks = this.pendingChunks.size;
+      }
+      if (this.pendingChunkBytes > this.peakPendingChunkBytes) {
+        this.peakPendingChunkBytes = this.pendingChunkBytes;
       }
       this.scheduleFlush();
       return;
@@ -189,10 +283,36 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
       return;
     }
 
+    // Coalesce bursty global metadata events so only the latest state per bot/channel is sent.
+    if (this.coalesceMs > 0 && ev.type === "bot.status") {
+      if (this.pendingGlobalStatus.has(ev.botId)) {
+        this.coalescedGlobalEventsTotal += 1;
+      }
+      this.pendingGlobalStatus.set(ev.botId, envelope);
+      this.scheduleFlush();
+      return;
+    }
+
+    if (this.coalesceMs > 0 && ev.type === "session.busy") {
+      if (this.pendingGlobalBusy.has(envelope.channelId)) {
+        this.coalescedGlobalEventsTotal += 1;
+      }
+      this.pendingGlobalBusy.set(envelope.channelId, envelope);
+      this.scheduleFlush();
+      return;
+    }
+
     // Flush buffered deltas/thoughts for this channel before delivering any structural event
     // so client-side ordering between text, thoughts, tools, and completion stays exact.
     if (this.pendingChunks.size > 0 && envelope.channelId) {
       this.flushPendingForChannel(envelope.channelId);
+    }
+    if (ev.type === "message.done" && envelope.channelId) {
+      const pendingBusy = this.pendingGlobalBusy.get(envelope.channelId);
+      if (pendingBusy) {
+        this.pendingGlobalBusy.delete(envelope.channelId);
+        this.dispatch(pendingBusy);
+      }
     }
 
     this.dispatch(envelope);
@@ -206,8 +326,23 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
     if (this.pendingChunks.size > 0) {
       const chunks = Array.from(this.pendingChunks.values());
       this.pendingChunks.clear();
+      this.pendingChunkBytes = 0;
       for (const chunk of chunks) {
         this.dispatch(this.chunkToEnvelope(chunk));
+      }
+    }
+    if (this.pendingGlobalBusy.size > 0) {
+      const busies = Array.from(this.pendingGlobalBusy.values());
+      this.pendingGlobalBusy.clear();
+      for (const envelope of busies) {
+        this.dispatch(envelope);
+      }
+    }
+    if (this.pendingGlobalStatus.size > 0) {
+      const statuses = Array.from(this.pendingGlobalStatus.values());
+      this.pendingGlobalStatus.clear();
+      for (const envelope of statuses) {
+        this.dispatch(envelope);
       }
     }
     if (this.pendingStats.size > 0) {
@@ -217,6 +352,7 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
         this.dispatch(envelope);
       }
     }
+    this.flushResyncNotifications();
   }
 
   close(): void {
@@ -225,11 +361,74 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
       this.flushTimer = null;
     }
     this.pendingChunks.clear();
+    this.pendingChunkBytes = 0;
     this.pendingStats.clear();
+    this.pendingGlobalStatus.clear();
+    this.pendingGlobalBusy.clear();
     for (const socket of this.subs.keys()) {
       socket.terminate?.();
     }
     this.subs.clear();
+  }
+
+  getMetrics(): WsBroadcastMetrics {
+    return {
+      clientCount: this.subs.size,
+      pendingChunks: this.pendingChunks.size,
+      pendingChunkBytes: this.pendingChunkBytes,
+      maxPendingChunks: this.maxPendingChunks,
+      maxPendingChunkBytes: this.maxPendingChunkBytes,
+      peakPendingChunks: this.peakPendingChunks,
+      peakPendingChunkBytes: this.peakPendingChunkBytes,
+      pendingStats: this.pendingStats.size,
+      pendingGlobalEvents: this.pendingGlobalStatus.size + this.pendingGlobalBusy.size,
+      droppedChunksTotal: this.droppedOnCapTotal + this.droppedOnBackpressureTotal,
+      droppedOnCapTotal: this.droppedOnCapTotal,
+      droppedOnBackpressureTotal: this.droppedOnBackpressureTotal,
+      resyncEmittedTotal: this.resyncEmittedTotal,
+      slowSocketsTerminatedTotal: this.slowSocketsTerminatedTotal,
+      coalescedGlobalEventsTotal: this.coalescedGlobalEventsTotal,
+    };
+  }
+
+  private markChannelDroppedForCap(channelId: string): void {
+    this.droppedOnCapTotal += 1;
+    this.warnRateLimited("pendingChunks cap hit; dropping delta and marking resync_required", channelId);
+    for (const sub of this.subs.values()) {
+      if (sub.channelIds.has("*") || sub.channelIds.has(channelId)) {
+        sub.droppedCount += 1;
+        if (channelId) sub.droppedChannels.add(channelId);
+      }
+    }
+    this.scheduleFlush();
+  }
+
+  private flushResyncNotifications(): void {
+    for (const [ws, sub] of this.subs) {
+      if (ws.readyState !== ws.OPEN || sub.droppedChannels.size === 0) continue;
+      const buffered = ws.bufferedAmount ?? 0;
+      if (buffered > this.maxBufferedBytes / 2) continue;
+      for (const droppedChannelId of sub.droppedChannels) {
+        if (this.safeSend(ws, JSON.stringify({ type: "resync_required", channelId: droppedChannelId }))) {
+          this.resyncEmittedTotal += 1;
+        }
+      }
+      sub.droppedChannels.clear();
+    }
+  }
+
+  private warnRateLimited(message: string, channelId: string): void {
+    const now = Date.now();
+    if (now - this.lastWarnAtMs < WS_PERF_WARN_INTERVAL_MS) return;
+    this.lastWarnAtMs = now;
+    console.warn(`[perf][ws-broadcast] ${message}`, {
+      channelId,
+      pendingChunks: this.pendingChunks.size,
+      pendingChunkBytes: this.pendingChunkBytes,
+      droppedOnCapTotal: this.droppedOnCapTotal,
+      droppedOnBackpressureTotal: this.droppedOnBackpressureTotal,
+      slowSocketsTerminatedTotal: this.slowSocketsTerminatedTotal,
+    });
   }
 
   private scheduleFlush(): void {
@@ -250,6 +449,7 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
     const pending = this.pendingChunks.get(key);
     if (!pending) return;
     this.pendingChunks.delete(key);
+    this.pendingChunkBytes = Math.max(0, this.pendingChunkBytes - pending.bytes);
     this.dispatch(this.chunkToEnvelope(pending));
   }
 
@@ -259,6 +459,7 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
       if (chunk.channelId === channelId) {
         toFlush.push(chunk);
         this.pendingChunks.delete(key);
+        this.pendingChunkBytes = Math.max(0, this.pendingChunkBytes - chunk.bytes);
       }
     }
     for (const chunk of toFlush) {
@@ -302,10 +503,37 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
       if (!channelMatch && !globalMatch) continue;
 
       const buffered = ws.bufferedAmount ?? 0;
+      const now = Date.now();
       if (droppable && buffered > this.maxBufferedBytes) {
         sub.droppedCount += 1;
+        sub.consecutiveDrops += 1;
+        this.droppedOnBackpressureTotal += 1;
+        if (sub.backpressureSinceMs === null) {
+          sub.backpressureSinceMs = now;
+        }
         if (channelId) sub.droppedChannels.add(channelId);
+        const sustainedTooLong =
+          this.maxSustainedBackpressureMs > 0 &&
+          sub.consecutiveDrops >= WS_MIN_DROPS_FOR_TIME_TERMINATE &&
+          now - sub.backpressureSinceMs >= this.maxSustainedBackpressureMs;
+        const tooManyDrops =
+          this.maxSustainedDrops > 0 && sub.consecutiveDrops >= this.maxSustainedDrops;
+        if (sustainedTooLong || tooManyDrops) {
+          this.slowSocketsTerminatedTotal += 1;
+          this.warnRateLimited("terminating sustained slow socket", channelId);
+          this.subs.delete(ws);
+          try {
+            ws.terminate?.();
+          } catch {
+            // ignore terminate errors
+          }
+        }
         continue;
+      }
+
+      if (buffered <= this.maxBufferedBytes / 2) {
+        sub.backpressureSinceMs = null;
+        sub.consecutiveDrops = 0;
       }
 
       if (sub.droppedChannels.size > 0 && buffered <= this.maxBufferedBytes / 2) {
@@ -315,6 +543,7 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
             sendFailed = true;
             break;
           }
+          this.resyncEmittedTotal += 1;
         }
         sub.droppedChannels.clear();
         if (sendFailed) continue;
@@ -326,6 +555,7 @@ export class WsBroadcastHub<TSocket extends WsSendableSocket = WsSendableSocket>
         if (!this.safeSend(ws, JSON.stringify({ type: "resync_required", channelId }))) {
           continue;
         }
+        this.resyncEmittedTotal += 1;
       }
 
       if (globalMatch && eventType === "message.done") {
