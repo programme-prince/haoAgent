@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { BotDispatchGitSummary } from "@haoagent/shared";
 import { runGitCommand } from "./git-exec.js";
+import { replaceBracketedText } from "./bracketed-text.js";
 
 export const GROUP_RESULT_START_MARKER = "<!-- GROUP_RESULT_SUMMARY -->";
 export const GROUP_RESULT_END_MARKER = "<!-- /GROUP_RESULT_SUMMARY -->";
@@ -18,8 +19,7 @@ export function normalizeWorkspacePath(input: string): string {
 }
 
 export function deriveSessionTitleFromPrompt(prompt: string, fallback = "协作任务"): string {
-  const cleaned = prompt
-    .replace(/\[[^\]]*\]/g, " ")
+  const cleaned = replaceBracketedText(prompt, () => " ")
     .replace(/[#*_`>~]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();

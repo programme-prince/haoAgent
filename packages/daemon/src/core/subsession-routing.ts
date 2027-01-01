@@ -16,6 +16,7 @@ import {
   type SubsessionRoutingPreferences,
   CodedError,
 } from "@haoagent/shared";
+import { replaceBracketedText } from "./bracketed-text.js";
 
 export const RUNTIME_UNAVAILABLE_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -187,7 +188,7 @@ export function extractModelFamilyVersion(
   if (!lower) return null;
 
   // Mask bracketed suffixes like `[1m]` so we never parse them as versions.
-  const masked = lower.replace(/\[[^\]]*\]/g, (m) => " ".repeat(m.length));
+  const masked = replaceBracketedText(lower, (length) => " ".repeat(length));
 
   // 1. Prefer dotted semantic versions like `6.3`, `5.2.1`, `3.5` (not followed by size units k/m/b/t).
   const dottedRe = /(?<![a-z0-9])(\d{1,2})\.(\d{1,2})(?:\.(\d{1,2}))?(?![a-z0-9])/gi;
