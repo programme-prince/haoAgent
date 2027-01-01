@@ -305,23 +305,98 @@ export function requiresSshControl(path: string): boolean {
   return /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|file-upload|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|offers(?:\?|$|\/[^/]+\/decide$)|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path);
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export interface ApiRequestOptions {
+  signal?: AbortSignal;
+  /** Per-request timeout in ms. Pass 0 to disable timeout for long operations. */
+  timeoutMs?: number;
+}
+
+export const DEFAULT_API_REQUEST_TIMEOUT_MS = 30_000;
+
+function combineRequestSignals(
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number
+): { signal?: AbortSignal; didTimeout: () => boolean; cleanup: () => void } {
+  const effectiveTimeout = timeoutMs > 0 ? timeoutMs : 0;
+  if (!callerSignal && effectiveTimeout === 0) {
+    return { signal: undefined, didTimeout: () => false, cleanup: () => {} };
+  }
+  if (effectiveTimeout === 0 && callerSignal) {
+    return { signal: callerSignal, didTimeout: () => false, cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+      return { signal: controller.signal, didTimeout: () => false, cleanup: () => {} };
+    }
+    callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  timer = setTimeout(() => {
+    timer = null;
+    timedOut = true;
+    const err = new Error(`Request timed out after ${effectiveTimeout}ms`);
+    err.name = "TimeoutError";
+    controller.abort(err);
+  }, effectiveTimeout);
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (callerSignal) {
+        callerSignal.removeEventListener("abort", onCallerAbort);
+      }
+    },
+  };
+}
+
+async function request<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
   const control = requiresSshControl(path) ? await sshControlAccess() : null;
   const resolvedLocale = resolveLocale(readLanguagePref());
   const pathname = path.split("?")[0]!;
   const detachedSshRequest = typeof window !== "undefined" && window.__HAOAGENT_WINDOW__?.channelId &&
     (/^\/api\/v1\/remote-hosts(?:\/|$)/.test(pathname) ||
       ((!init?.method || init.method.toUpperCase() === "GET") && isDetachedChannelFileRead(pathname)));
-  const res = await fetch(`${getApiBase()}${path}`, {
-    ...init,
-    ...(control || detachedSshRequest ? { redirect: "error" } : {}),
-    headers: {
-      "Content-Type": "application/json",
-      "X-HaoAgent-Locale": resolvedLocale,
-      ...(control ? { Authorization: "Bearer " + control } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  const timeoutMs = init?.timeoutMs ?? DEFAULT_API_REQUEST_TIMEOUT_MS;
+  const combined = combineRequestSignals(init?.signal, timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`${getApiBase()}${path}`, {
+      ...init,
+      ...(combined.signal ? { signal: combined.signal } : {}),
+      ...(control || detachedSshRequest ? { redirect: "error" } : {}),
+      headers: {
+        "Content-Type": "application/json",
+        "X-HaoAgent-Locale": resolvedLocale,
+        ...(control ? { Authorization: "Bearer " + control } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    if (combined.didTimeout()) {
+      throw new ApiError(
+        408,
+        resolveApiErrorMessage(
+          { code: "server.requestTimeout", params: { timeoutMs } },
+          408
+        ),
+        "server.requestTimeout",
+        { timeoutMs }
+      );
+    }
+    throw err;
+  } finally {
+    combined.cleanup();
+  }
   const data = (await res.json()) as T & {
     error?: string;
     code?: string;
@@ -658,7 +733,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ milestoneId }),
     }),
-  getSystemInfo: () => request<SystemInfoResponse>("/api/v1/system/info"),
+  getSystemInfo: (options?: ApiRequestOptions) => request<SystemInfoResponse>("/api/v1/system/info", options),
   getBootStatus: () => request<BootStatusResponse>("/api/v1/boot/status"),
   updateSettings: (patch: UpdateAppSettingsInput) =>
     request<{ settings: AppSettings }>("/api/v1/settings", {
@@ -764,7 +839,7 @@ export const api = {
 
   listDiscoveredMcpServers: () =>
     request<DiscoveredMcpServersResponse>("/api/v1/mcp-servers/discovered"),
-  listMcpServers: () => request<{ servers: GlobalMcpServerRecord[] }>("/api/v1/mcp-servers"),
+  listMcpServers: (options?: ApiRequestOptions) => request<{ servers: GlobalMcpServerRecord[] }>("/api/v1/mcp-servers", options),
   createMcpServer: (input: CreateGlobalMcpInput) =>
     request<{ server: GlobalMcpServerRecord }>("/api/v1/mcp-servers", {
       method: "POST",
@@ -780,7 +855,7 @@ export const api = {
       method: "DELETE",
     }),
 
-  listBots: () => request<{ bots: BotConfig[] }>("/api/v1/bots"),
+  listBots: (options?: ApiRequestOptions) => request<{ bots: BotConfig[] }>("/api/v1/bots", options),
   createBot: (input: CreateBotInput) =>
     request<{ bot: BotConfig }>("/api/v1/bots", { method: "POST", body: JSON.stringify(input) }),
   updateBot: (botId: string, patch: UpdateBotInput) =>
@@ -1205,8 +1280,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
-  listChannels: () => request<{ channels: ChannelRecord[]; projects: ProjectRecord[] }>("/api/v1/channels"),
-  listArchivedChannels: () => request<{ channels: ChannelRecord[] }>("/api/v1/channels/archived"),
+  listChannels: (options?: ApiRequestOptions) => request<{ channels: ChannelRecord[]; projects: ProjectRecord[] }>("/api/v1/channels", options),
+  listArchivedChannels: (options?: ApiRequestOptions) => request<{ channels: ChannelRecord[] }>("/api/v1/channels/archived", options),
   createChannel: (input: CreateChannelInput) =>
     request<{ channel: ChannelRecord }>("/api/v1/channels", {
       method: "POST",
@@ -1507,7 +1582,7 @@ export const api = {
       { method: "POST" }
     ),
 
-  listPendingApprovals: () => request<{ approvals: ApprovalRecord[] }>("/api/v1/approvals/pending"),
+  listPendingApprovals: (options?: ApiRequestOptions) => request<{ approvals: ApprovalRecord[] }>("/api/v1/approvals/pending", options),
   decideApproval: (approvalId: string, decision: "allow" | "deny", note = "", answers?: Record<string, string>) =>
     request<{ approval: ApprovalRecord }>(
       `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
@@ -1808,13 +1883,14 @@ export const api = {
   listRearviewRecent: (limit = 20) =>
     request<{ lines: string[] }>(`/api/v1/rearview/recent?limit=${limit}`),
 
-  listNotifications: (params?: { limit?: number; unreadOnly?: boolean }) => {
+  listNotifications: (params?: { limit?: number; unreadOnly?: boolean }, options?: ApiRequestOptions) => {
     const qs = new URLSearchParams();
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.unreadOnly) qs.set("unreadOnly", "1");
     const q = qs.toString();
     return request<{ notifications: NotificationRecord[]; unreadCount: number }>(
-      `/api/v1/notifications${q ? `?${q}` : ""}`
+      `/api/v1/notifications${q ? `?${q}` : ""}`,
+      options
     );
   },
   markNotificationRead: (id: string) =>
@@ -1863,13 +1939,13 @@ export const api = {
       body: JSON.stringify({ status, reason }),
     }),
 
-  listOffers: (params?: { channelId?: string; status?: string; allPending?: boolean }) => {
+  listOffers: (params?: { channelId?: string; status?: string; allPending?: boolean }, options?: ApiRequestOptions) => {
     const qs = new URLSearchParams();
     if (params?.channelId) qs.set("channelId", params.channelId);
     if (params?.status) qs.set("status", params.status);
     if (params?.allPending) qs.set("allPending", "1");
     const q = qs.toString();
-    return request<{ offers: OfferRecord[] }>(`/api/v1/offers${q ? `?${q}` : ""}`);
+    return request<{ offers: OfferRecord[] }>(`/api/v1/offers${q ? `?${q}` : ""}`, options);
   },
   decideOffer: (
     offerId: string,

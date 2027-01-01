@@ -3,7 +3,23 @@ import { host, child, ownsSession, useSessionWindow, type BufferState } from "./
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "./i18n/format.js";
-import { appendStreamChunk, type BufferedStreamChunk } from "./stream-chunks.js";
+import { BoundedStreamChunkBuffer, type BufferedStreamChunk } from "./stream-chunks.js";
+import {
+  CORE_HYDRATION_DEADLINE_MS,
+  CORE_OPTIONAL_REQUEST_TIMEOUT_MS,
+  CORE_REQUIRED_REQUEST_TIMEOUT_MS,
+  CoreRefreshCoordinator,
+  settleOptionalCoreRequest,
+} from "./startup/core-refresh.js";
+import {
+  addFinishedChannel,
+  isSameDispatchProgress,
+  pruneDispatchProgressMap,
+  pruneFinishedChannels,
+  syncActiveDispatchProgressState,
+  type DispatchProgressEntry,
+  type TrackedDispatchProgressEntry,
+} from "./state-bounds.js";
 import { i18n, readLanguagePref, useLocale, type ResolvedLocale } from "./i18n/index.js";
 import { formatMessageError, localizeDaemonError } from "./i18n/daemon-compat.js";
 import { localizeNotification } from "./i18n/localize-notification.js";
@@ -69,6 +85,7 @@ import {
   getBotFileRawUrl,
   getChannelFileRawUrl,
   syncUiLocaleToDaemon,
+  type ApiRequestOptions,
   type FileTreeAction,
   type FileTreeBatchAction,
   type FileTreeMoveConflictStrategy,
@@ -703,11 +720,16 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const activeFileTabIdRef = useRef(activeFileTabId);
   activeFileTabIdRef.current = activeFileTabId;
   const refreshCoreSeqRef = useRef(0);
+  const coreRefreshCoordinatorRef = useRef<CoreRefreshCoordinator | null>(null);
+  if (!coreRefreshCoordinatorRef.current) {
+    coreRefreshCoordinatorRef.current = new CoreRefreshCoordinator(CORE_HYDRATION_DEADLINE_MS);
+  }
   const coreInFlightCountRef = useRef(0);
   const hasAppliedCoreRef = useRef(false);
   const coreRetryTimerRef = useRef<number | null>(null);
   const coreRetryPendingRef = useRef(false);
   const coreRetryAttemptRef = useRef(0);
+  const finishedChannelTimestampsRef = useRef<Map<string, number>>(new Map());
   const refreshRuntimesSeqRef = useRef(0);
   const refreshFullRuntimesSeqRef = useRef(0);
   const refreshRuntimeTypeSeqRef = useRef<Partial<Record<RuntimeType, number>>>({});
@@ -986,13 +1008,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   );
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
   const allChannelMap = useMemo(() => new Map([...channels, ...archivedChannels].map((c) => [c.id, c])), [channels, archivedChannels]);
-  type DispatchProgressEntry = {
-    status: import("@haoagent/shared").BotDispatchStatus;
-    activity?: string;
-    pendingApprovals?: number;
-    needsHumanInput?: boolean;
-  };
-  const dispatchProgressRef = useRef<Map<string, DispatchProgressEntry>>(new Map());
+  const dispatchProgressRef = useRef<Map<string, TrackedDispatchProgressEntry>>(new Map());
   const [dispatchProgressMap, setDispatchProgressMap] = useState<Map<string, DispatchProgressEntry>>(
     () => new Map()
   );
@@ -1013,27 +1029,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     return next;
   }, [visibleMessages]);
   useEffect(() => {
-    if (activeDispatchIds.size === 0) return;
-    setDispatchProgressMap((prev) => {
-      let next: Map<string, DispatchProgressEntry> | null = null;
-      for (const id of activeDispatchIds) {
-        const latest = dispatchProgressRef.current.get(id);
-        if (!latest) continue;
-        const current = prev.get(id);
-        if (
-          current &&
-          current.status === latest.status &&
-          current.activity === latest.activity &&
-          current.pendingApprovals === latest.pendingApprovals &&
-          current.needsHumanInput === latest.needsHumanInput
-        ) {
-          continue;
-        }
-        if (!next) next = new Map(prev);
-        next.set(id, latest);
-      }
-      return next ?? prev;
-    });
+    pruneDispatchProgressMap(dispatchProgressRef.current, activeDispatchIds);
+    setDispatchProgressMap((prev) =>
+      syncActiveDispatchProgressState(prev, dispatchProgressRef.current, activeDispatchIds)
+    );
   }, [activeDispatchIds]);
   const [syncingToGroup, setSyncingToGroup] = useState(false);
   const away = !!activeChannelId && !ownsSession(activeChannelId);
@@ -3009,8 +3008,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const fileAvoidActive =
     workbenchFxActive && isFileTabVisible && bgfxPrefs.fileViewMode === "sides";
 
-  const loadApprovals = () => refreshApprovals(async () => (await api.listPendingApprovals()).approvals);
-  const loadNotifications = () => refreshNotifications(async () => (await api.listNotifications({ limit: 200 })).notifications);
+  const loadApprovals = (options?: ApiRequestOptions) =>
+    refreshApprovals(async () => (await api.listPendingApprovals(options)).approvals);
+  const loadNotifications = (options?: ApiRequestOptions) =>
+    refreshNotifications(async () => (await api.listNotifications({ limit: 200 }, options)).notifications);
   const clearRuntimesRetry = () => {
     if (runtimesRetryTimerRef.current !== null) {
       window.clearTimeout(runtimesRetryTimerRef.current);
@@ -3111,94 +3112,168 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       coreRetryTimerRef.current = null;
     }
   };
-  const runRefreshCore = async (
+  const runRefreshCore = (
     forceRuntimeRefresh = false,
-    options?: { manualRetry?: boolean }
-  ) => {
+    options?: { manualRetry?: boolean; abortPrevious?: boolean }
+  ): Promise<boolean> => {
+    const coordinator = coreRefreshCoordinatorRef.current!;
+    const shouldAbortPrevious = Boolean(options?.manualRetry || options?.abortPrevious || forceRuntimeRefresh);
+    if (!shouldAbortPrevious && coordinator.inFlight) {
+      return coordinator.run(async () => true, { abortPrevious: false });
+    }
     clearCoreRetry();
     coreRetryPendingRef.current = false;
-    const reqSeq = ++refreshCoreSeqRef.current;
-    const startEpoch = channelMutationEpochRef.current;
-    coreInFlightCountRef.current += 1;
-    void recoverProjectRuns().catch(error => showToastMsg(error.message));
-    // Kick off runtime health check in parallel without blocking fast local SQLite data
-    // (bots, projects, channels). Only await it when the caller explicitly requested a forced probe.
-    const runtimeRefreshPromise = refreshRuntimes(forceRuntimeRefresh);
-    try {
-      const [bRes, cRes, aRes, sRes, mRes] = await Promise.all([
-        api.listBots(),
-        api.listChannels(),
-        api.listArchivedChannels(),
-        api.getSystemInfo(),
-        api.listMcpServers(),
-        refreshOffers(async () => (await api.listOffers({ status: "pending", allPending: true })).offers),
-        loadApprovals(),
-        loadNotifications(),
-      ]);
-      // Drop superseded refresh responses so an older slow refresh never overwrites a newer one.
-      if (reqSeq !== refreshCoreSeqRef.current) {
-        return forceRuntimeRefresh ? await runtimeRefreshPromise : true;
-      }
-      const effectiveChannels = mergeRefreshedChannels(
-        cRes.channels,
-        channelRefreshMutationsRef.current,
-        startEpoch
-      );
-      pruneChannelRefreshMutations(channelRefreshMutationsRef.current, startEpoch);
-      setBots(bRes.bots);
-      setChannels(effectiveChannels);
-      setProjects(cRes.projects ?? []);
-      setArchivedChannels(aRes.channels);
-      setSystemInfo(sRes);
-      syncStartupPrefsFromServer(sRes.settings.startupAnimation);
-      hasAppliedCoreRef.current = true;
-      coreRetryAttemptRef.current = 0;
-      coreRetryPendingRef.current = false;
-      bootCallbacksRef.current?.onCoreError?.(null);
-      bootCallbacksRef.current?.onCoreReady?.({ version: sRes.version });
-      setMcpServers(mRes.servers);
-      setDaemonError("");
+    return coordinator.run(
+      async ({ signal }) => {
+        const reqSeq = ++refreshCoreSeqRef.current;
+        const startEpoch = channelMutationEpochRef.current;
+        coreInFlightCountRef.current += 1;
+        void recoverProjectRuns().catch(error => showToastMsg(error.message));
+        // Kick off runtime health check in parallel without blocking fast local SQLite data
+        // (bots, projects, channels). Only await it when the caller explicitly requested a forced probe.
+        const runtimeRefreshPromise = refreshRuntimes(forceRuntimeRefresh);
+        const optionalReqOpts: ApiRequestOptions = {
+          signal,
+          timeoutMs: CORE_OPTIONAL_REQUEST_TIMEOUT_MS,
+        };
+        const requiredReqOpts: ApiRequestOptions = {
+          signal,
+          timeoutMs: CORE_REQUIRED_REQUEST_TIMEOUT_MS,
+        };
+        // Non-critical lists must never block or fail the startup boot gate.
+        void settleOptionalCoreRequest(() =>
+          refreshOffers(async () => (await api.listOffers({ status: "pending", allPending: true }, optionalReqOpts)).offers)
+        );
+        void settleOptionalCoreRequest(() => loadApprovals(optionalReqOpts));
+        void settleOptionalCoreRequest(() => loadNotifications(optionalReqOpts));
+        try {
+          const [bRes, cRes, aRes, sRes, mRes] = await Promise.all([
+            api.listBots(requiredReqOpts),
+            api.listChannels(requiredReqOpts),
+            api.listArchivedChannels(requiredReqOpts),
+            api.getSystemInfo(requiredReqOpts),
+            api.listMcpServers(requiredReqOpts),
+          ]);
+          // Drop superseded refresh responses so an older slow refresh never overwrites a newer one.
+          if (signal.aborted || reqSeq !== refreshCoreSeqRef.current) {
+            return forceRuntimeRefresh ? await runtimeRefreshPromise : true;
+          }
+          const effectiveChannels = mergeRefreshedChannels(
+            cRes.channels,
+            channelRefreshMutationsRef.current,
+            startEpoch
+          );
+          pruneChannelRefreshMutations(channelRefreshMutationsRef.current, startEpoch);
+          setBots(bRes.bots);
+          setChannels(effectiveChannels);
+          setProjects(cRes.projects ?? []);
+          setArchivedChannels(aRes.channels);
+          setSystemInfo(sRes);
+          syncStartupPrefsFromServer(sRes.settings.startupAnimation);
+          hasAppliedCoreRef.current = true;
+          coreRetryAttemptRef.current = 0;
+          coreRetryPendingRef.current = false;
+          bootCallbacksRef.current?.onCoreError?.(null);
+          bootCallbacksRef.current?.onCoreReady?.({ version: sRes.version });
+          setMcpServers(mRes.servers);
+          setDaemonError("");
 
-      // 清理已不存在的会话与文件标签页，并在当前激活标签被删时平滑回退到剩余有效标签
-      const validChannelIds = new Set(effectiveChannels.map((c) => c.id));
-      const validBotIds = new Set(bRes.bots.map((b) => b.id));
-      const reconciled = reconcileWorkspaceTabs(
-        {
-          openTabIds: openTabIdsRef.current,
-          activeChannelId: activeChannelRef.current,
-          openFileTabs: openFileTabsRef.current,
-          activeFileTabId: activeFileTabIdRef.current,
-        },
-        validChannelIds,
-        validBotIds
-      );
-      if (
-        reconciled.openTabIds.length !== openTabIdsRef.current.length ||
-        reconciled.openTabIds.some((id, idx) => id !== openTabIdsRef.current[idx])
-      ) {
-        openTabIdsRef.current = reconciled.openTabIds;
-        setOpenTabIds(reconciled.openTabIds);
+          // 清理已不存在的会话与文件标签页，并在当前激活标签被删时平滑回退到剩余有效标签
+          const validChannelIds = new Set(effectiveChannels.map((c) => c.id));
+          setFinishedChannels((previous) => {
+            const pruned = pruneFinishedChannels(previous, finishedChannelTimestampsRef.current, {
+              validChannelIds,
+            });
+            return pruned === previous ? previous : new Set(pruned);
+          });
+          const validBotIds = new Set(bRes.bots.map((b) => b.id));
+          const reconciled = reconcileWorkspaceTabs(
+            {
+              openTabIds: openTabIdsRef.current,
+              activeChannelId: activeChannelRef.current,
+              openFileTabs: openFileTabsRef.current,
+              activeFileTabId: activeFileTabIdRef.current,
+            },
+            validChannelIds,
+            validBotIds
+          );
+          if (
+            reconciled.openTabIds.length !== openTabIdsRef.current.length ||
+            reconciled.openTabIds.some((id, idx) => id !== openTabIdsRef.current[idx])
+          ) {
+            openTabIdsRef.current = reconciled.openTabIds;
+            setOpenTabIds(reconciled.openTabIds);
+          }
+          if (reconciled.activeChannelId !== activeChannelRef.current) {
+            activeChannelRef.current = reconciled.activeChannelId;
+            setActiveChannelId(reconciled.activeChannelId);
+          }
+          if (
+            reconciled.openFileTabs.length !== openFileTabsRef.current.length ||
+            reconciled.openFileTabs.some((t, idx) => t.tabId !== openFileTabsRef.current[idx]?.tabId)
+          ) {
+            openFileTabsRef.current = reconciled.openFileTabs;
+            setOpenFileTabs(reconciled.openFileTabs);
+          }
+          if (reconciled.activeFileTabId !== activeFileTabIdRef.current) {
+            activeFileTabIdRef.current = reconciled.activeFileTabId;
+            setActiveFileTabId(reconciled.activeFileTabId);
+          }
+          if (forceRuntimeRefresh) {
+            return await runtimeRefreshPromise;
+          }
+          return true;
+        } catch (err) {
+          if (signal.aborted) {
+            return false;
+          }
+          const errText = err instanceof Error ? err.message : String(err);
+          setDaemonError(tc("ws.cannotConnectDaemon", { error: errText }));
+          const failureAction = resolveCoreBootFailureAction({
+            attempt: coreRetryAttemptRef.current,
+            maxAttempts: STARTUP_CORE_RETRY_MAX_ATTEMPTS,
+            manualRetry: options?.manualRetry,
+            hasAppliedCore: hasAppliedCoreRef.current,
+            isLatestSeq: reqSeq === refreshCoreSeqRef.current,
+            isUnmounted: appUnmountedRef.current,
+          });
+          if (failureAction === "retry") {
+            const delayMs = getCoreBootRetryDelayMs(coreRetryAttemptRef.current);
+            coreRetryAttemptRef.current += 1;
+            coreRetryTimerRef.current = window.setTimeout(() => {
+              coreRetryTimerRef.current = null;
+              if (appUnmountedRef.current || hasAppliedCoreRef.current) return;
+              if (coreInFlightCountRef.current > 0) {
+                // Defer instead of dropping so overlapping in-flight requests can never stall boot retry.
+                coreRetryPendingRef.current = true;
+                return;
+              }
+              void refreshCore();
+            }, delayMs);
+          } else if (failureAction === "error") {
+            coreRetryPendingRef.current = false;
+            bootCallbacksRef.current?.onCoreError?.(errText);
+          }
+          return false;
+        } finally {
+          coreInFlightCountRef.current = Math.max(0, coreInFlightCountRef.current - 1);
+          if (
+            coreInFlightCountRef.current === 0 &&
+            coreRetryPendingRef.current &&
+            !appUnmountedRef.current &&
+            !hasAppliedCoreRef.current &&
+            coreRetryTimerRef.current === null
+          ) {
+            coreRetryPendingRef.current = false;
+            void refreshCore();
+          }
+        }
+      },
+      { abortPrevious: shouldAbortPrevious, deadlineMs: CORE_HYDRATION_DEADLINE_MS }
+    ).catch((err) => {
+      if (err instanceof Error && err.name === "AbortError") {
+        return false;
       }
-      if (reconciled.activeChannelId !== activeChannelRef.current) {
-        activeChannelRef.current = reconciled.activeChannelId;
-        setActiveChannelId(reconciled.activeChannelId);
-      }
-      if (
-        reconciled.openFileTabs.length !== openFileTabsRef.current.length ||
-        reconciled.openFileTabs.some((t, idx) => t.tabId !== openFileTabsRef.current[idx]?.tabId)
-      ) {
-        openFileTabsRef.current = reconciled.openFileTabs;
-        setOpenFileTabs(reconciled.openFileTabs);
-      }
-      if (reconciled.activeFileTabId !== activeFileTabIdRef.current) {
-        activeFileTabIdRef.current = reconciled.activeFileTabId;
-        setActiveFileTabId(reconciled.activeFileTabId);
-      }
-      if (forceRuntimeRefresh) {
-        return await runtimeRefreshPromise;
-      }
-      return true;
-    } catch (err) {
       const errText = err instanceof Error ? err.message : String(err);
       setDaemonError(tc("ws.cannotConnectDaemon", { error: errText }));
       const failureAction = resolveCoreBootFailureAction({
@@ -3206,7 +3281,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         maxAttempts: STARTUP_CORE_RETRY_MAX_ATTEMPTS,
         manualRetry: options?.manualRetry,
         hasAppliedCore: hasAppliedCoreRef.current,
-        isLatestSeq: reqSeq === refreshCoreSeqRef.current,
+        isLatestSeq: true,
         isUnmounted: appUnmountedRef.current,
       });
       if (failureAction === "retry") {
@@ -3216,7 +3291,6 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           coreRetryTimerRef.current = null;
           if (appUnmountedRef.current || hasAppliedCoreRef.current) return;
           if (coreInFlightCountRef.current > 0) {
-            // Defer instead of dropping so overlapping in-flight requests can never stall boot retry.
             coreRetryPendingRef.current = true;
             return;
           }
@@ -3227,21 +3301,16 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         bootCallbacksRef.current?.onCoreError?.(errText);
       }
       return false;
-    } finally {
-      coreInFlightCountRef.current = Math.max(0, coreInFlightCountRef.current - 1);
-      if (
-        coreInFlightCountRef.current === 0 &&
-        coreRetryPendingRef.current &&
-        !appUnmountedRef.current &&
-        !hasAppliedCoreRef.current &&
-        coreRetryTimerRef.current === null
-      ) {
-        coreRetryPendingRef.current = false;
-        void refreshCore();
-      }
-    }
+    });
   };
   const refreshCore = (forceRuntimeRefresh = false) => runRefreshCore(forceRuntimeRefresh);
+  const scheduleRefreshCore = () => {
+    coreRefreshCoordinatorRef.current?.schedule(() => {
+      if (!appUnmountedRef.current) {
+        void refreshCore();
+      }
+    });
+  };
 
   // Daemon-generated default session/branch names follow the daemon uiLocale.
   // After a language switch, wait for the locale PATCH and refresh channels so
@@ -3261,18 +3330,31 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       return await runRefreshCore(false, { manualRetry: true });
     });
     void refreshCore();
-    let pendingStreamChunks: BufferedStreamChunk[] = [];
+    const pendingStreamChunks = new BoundedStreamChunkBuffer();
     let streamFlushTimer: number | null = null;
+    const onBrowserOnline = () => {
+      scheduleRefreshCore();
+    };
+    window.addEventListener("online", onBrowserOnline);
+    (window as unknown as { __HAOAGENT_PERF_METRICS__?: () => Record<string, unknown> }).__HAOAGENT_PERF_METRICS__ = () => ({
+      coreRefresh: coreRefreshCoordinatorRef.current?.getMetrics() ?? null,
+      streamBuffer: pendingStreamChunks.getMetrics(),
+      dispatchProgressCount: dispatchProgressRef.current.size,
+      finishedChannelsCount: finishedChannelTimestampsRef.current.size,
+    });
 
     const flushStreamChunks = () => {
       if (streamFlushTimer !== null) {
         window.clearTimeout(streamFlushTimer);
         streamFlushTimer = null;
       }
-      if (pendingStreamChunks.length === 0) return;
-      const batch = pendingStreamChunks;
-      pendingStreamChunks = [];
+      const { chunks: batch, droppedChannelIds } = pendingStreamChunks.drain();
+      if (batch.length === 0 && droppedChannelIds.length === 0) return;
       const activeId = activeChannelRef.current;
+      if (droppedChannelIds.includes(activeId) && activeId) {
+        void syncChannelState(activeId);
+      }
+      if (batch.length === 0) return;
       const relevant = batch.filter((item) => item.channelId === activeId);
       if (relevant.length === 0) return;
       const byMessage = new Map<string, BufferedStreamChunk[]>();
@@ -3314,7 +3396,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     };
 
     const enqueueStreamChunk = (chunk: BufferedStreamChunk) => {
-      appendStreamChunk(pendingStreamChunks, chunk);
+      pendingStreamChunks.push(chunk);
       if (streamFlushTimer === null) {
         streamFlushTimer = window.setTimeout(flushStreamChunks, 48);
       }
@@ -3349,9 +3431,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         }));
       } else if (ev.type === "message.done" && (ev.status === "done" || ev.status === "error")) {
         if (env.channelId !== visibleChatIdRef.current || !isAppForeground()) {
-          setFinishedChannels(previous => previous.has(env.channelId)
-            ? previous
-            : new Set(previous).add(env.channelId));
+          setFinishedChannels((previous) => {
+            const next = addFinishedChannel(previous, finishedChannelTimestampsRef.current, env.channelId);
+            return next === previous ? previous : new Set(next);
+          });
         }
         if (ev.status === "done") {
           if (milestoneCheckTimerRef.current !== null) {
@@ -3380,7 +3463,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       } else if (ev.type === "channel.updated") {
         if (ev.channel.archived) {
           recordChannelRemove(ev.channel.id);
-          void refreshCore();
+          scheduleRefreshCore();
         } else {
           recordChannelUpsert(ev.channel);
           setArchivedChannels((previous) => previous.filter((item) => item.id !== ev.channel.id));
@@ -3408,23 +3491,24 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       } else if (ev.type === "queue.updated") {
         setChannelQueues((prev) => ({ ...prev, [env.channelId]: ev.queue }));
       } else if (ev.type === "dispatch.progress") {
-        const existing = dispatchProgressRef.current.get(ev.dispatchId);
-        if (
-          existing &&
-          existing.status === ev.status &&
-          existing.activity === ev.activity &&
-          existing.pendingApprovals === ev.pendingApprovals &&
-          existing.needsHumanInput === ev.needsHumanInput
-        ) {
-          return;
-        }
-        const entry = {
+        const now = Date.now();
+        const existingRecord = dispatchProgressRef.current.get(ev.dispatchId);
+        const entry: DispatchProgressEntry = {
           status: ev.status,
           activity: ev.activity,
           pendingApprovals: ev.pendingApprovals,
           needsHumanInput: ev.needsHumanInput,
         };
-        dispatchProgressRef.current.set(ev.dispatchId, entry);
+        if (existingRecord && isSameDispatchProgress(existingRecord.entry, entry)) {
+          existingRecord.lastAccessedAt = now;
+          return;
+        }
+        dispatchProgressRef.current.set(ev.dispatchId, {
+          entry,
+          updatedAt: now,
+          lastAccessedAt: now,
+        });
+        pruneDispatchProgressMap(dispatchProgressRef.current, activeDispatchIdsRef.current, { now });
         if (!activeDispatchIdsRef.current.has(ev.dispatchId)) return;
         setDispatchProgressMap((prev) => {
           const next = new Map(prev);
@@ -3462,7 +3546,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         setSelectedPromptId(current => current === ev.offer.id ? "" : current);
         if (ev.offer.kind === "hook_change") window.dispatchEvent(new Event("haoagent:hooks-changed"));
         if (ev.offer.status === "accepted") {
-          void refreshCore();
+          scheduleRefreshCore();
           setAutomationsRefreshSignal((n) => n + 1);
         }
       } else if (ev.type === "item.created" || ev.type === "item.updated" || ev.type === "item.commented") {
@@ -3669,7 +3753,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           reconnectBannerTimerRef.current = setTimeout(() => {
             setWsReconnectedNotice(false);
           }, 3500);
-          void refreshCore();
+          scheduleRefreshCore();
           const currentChannelId = activeChannelRef.current;
           if (currentChannelId) {
             void syncChannelState(currentChannelId);
@@ -3705,6 +3789,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     wsHandleRef.current = disconnect;
     return () => {
       appUnmountedRef.current = true;
+      window.removeEventListener("online", onBrowserOnline);
+      delete (window as unknown as { __HAOAGENT_PERF_METRICS__?: unknown }).__HAOAGENT_PERF_METRICS__;
+      coreRefreshCoordinatorRef.current?.abort();
       bootCallbacksRef.current?.registerCoreRetry?.(null);
       clearCoreRetry();
       coreRetryPendingRef.current = false;
@@ -3713,7 +3800,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         window.clearTimeout(streamFlushTimer);
         streamFlushTimer = null;
       }
-      pendingStreamChunks = [];
+      pendingStreamChunks.clear();
       if (reconnectBannerTimerRef.current) {
         clearTimeout(reconnectBannerTimerRef.current);
         reconnectBannerTimerRef.current = null;
