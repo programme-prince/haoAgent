@@ -236,7 +236,9 @@ import type { AttachmentRootCandidates } from "./gateways/attachment-resolver.js
 import { TelegramGatewayAdapter } from "./gateways/telegram-adapter.js";
 import { telegramProviderId } from "./gateways/im-text.js";
 import { FeishuGatewayAdapter } from "./gateways/feishu-adapter.js";
-import { SwarmStallSentinel, evaluateBudgetBreaker } from "./core/swarm-guard.js";
+import { SwarmStallSentinel, evaluateBudgetBreaker, computeTodaySpendUsd as computeSwarmTodaySpendUsd } from "./core/swarm-guard.js";
+import { FormationOrchestrator } from "./core/formation-orchestrator.js";
+import type { FormationEnginePort } from "./core/formation-orchestrator.js";
 import { runToolFree } from "./core/tool-free.js";
 import { maskImGatewayPreferences, sideChatEngine as sideChatRuntimePicker, type AppSettings } from "@haoagent/shared";
 import { handleHooksRoute } from "./routes/hooks.js";
@@ -1968,6 +1970,135 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   };
   const swarmStallTimer = setInterval(runSwarmStallTick, 30_000);
   swarmStallTimer.unref();
+
+  // Formation orchestrator + engine port adapter (Phase 2)
+  const formationEnginePort: FormationEnginePort = {
+    validateWorktreeBase: async (directory) => {
+      try {
+        await listRegisteredWorktrees(directory);
+      } catch {
+        throw new CodedError("collab.gitWorkspaceNotFound", { dir: directory }, 404);
+      }
+    },
+    createWorktree: async (botId, channelId, branch, baseDirectory) => {
+      const res = await collabEngine.createWorktree(
+        { botId, channelId, traceId: `formation_wt_${branch}`, hopDepth: 0, issuedAt: Date.now() },
+        { branch, baseDirectory }
+      );
+      return { path: String(res.path), branch: String(res.branch) };
+    },
+    sendToBotAsMaster: async (masterBotId, groupChannelId, params) => {
+      const res = await collabEngine.sendToBot(
+        { botId: masterBotId, channelId: groupChannelId, traceId: `formation_send_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, hopDepth: 0, issuedAt: Date.now() },
+        {
+          targetBotId: params.targetBotId,
+          message: params.message,
+          title: params.title,
+          sessionMode: params.sessionMode,
+          targetSessionId: params.targetSessionId,
+          workspaceRoot: params.workspaceRoot,
+          expectedWrite: params.expectedWrite,
+          runtimeType: isInteractiveRuntimeType(params.runtimeType) ? params.runtimeType : undefined,
+          model: params.model,
+          reasoningEffort: params.reasoningEffort as never,
+          approvalPolicy: params.approvalPolicy,
+          waitReply: false,
+          notifyOnComplete: true,
+          timeoutSec: 300,
+          formationId: params.formationId,
+          formationRole: params.formationRole,
+          formationStep: params.formationStep,
+          formationManaged: {
+            formationId: params.formationId,
+            memberId: params.formationManagedSlot.memberId,
+            role: params.formationRole,
+            step: params.formationStep,
+            isRework: params.formationManagedSlot.isRework,
+          },
+        } as Parameters<CollabEngine["sendToBot"]>[1]
+      );
+      return {
+        dispatchId: res.dispatch_id ? String(res.dispatch_id) : undefined,
+        targetChannelId: String(res.target_channel_id || res.message_id || ""),
+        workspaceRoot: res.workspace_root ? String(res.workspace_root) : undefined,
+        worktreeBranch: res.worktree_branch ? String(res.worktree_branch) : undefined,
+        runtimeType: params.runtimeType || "",
+        model: params.model || undefined,
+      };
+    },
+    cancelDispatchById: async (dispatchId) => {
+      await collabEngine.cancelDispatchByIdInternal(dispatchId);
+    },
+    cancelSessionTurn: async (channelId) => {
+      await collabEngine.cancelChannel(channelId, { drainQueue: false });
+    },
+    postNotice: (channelId, traceId, content) => {
+      collabEngine.postSystemNotice(channelId, traceId, content);
+    },
+    upsertFormationTimelineBlock: (groupChannelId, formation, members) => {
+      const resolution = formation.resolution as { winnerMemberId?: string; mergeRef?: string };
+      collabEngine.upsertFormationCard({
+        id: formation.id,
+        channelId: groupChannelId,
+        template: formation.template,
+        title: formation.title,
+        status: formation.status,
+        goal: formation.goal,
+        itemId: formation.itemId,
+        maxReviewRounds: formation.maxReviewRounds,
+        winnerMemberId: resolution.winnerMemberId,
+        mergeRef: resolution.mergeRef,
+        ...(formation.resolution.blockedBy === "budget" ? { blockedBy: "budget" as const } : {}),
+        members: members.map((m) => ({
+          memberId: m.id,
+          botId: m.botId,
+          role: m.role,
+          step: m.step,
+          status: m.status,
+          runtimeType: m.runtimeType || undefined,
+          model: m.model || undefined,
+          worktreeBranch: m.worktreeBranch || undefined,
+          verdict: m.verdict || undefined,
+          round: m.round,
+          targetChannelId: m.targetChannelId || undefined,
+          workspaceRoot: m.workspaceRoot || undefined,
+          summary: m.summary ? m.summary.slice(0, 240) : undefined,
+        })),
+      });
+    },
+    emitFormationUpdated: () => {
+      // Emitted by upsertFormationCard above (formation.updated + message.updated)
+    },
+    wakeMaster: ({ groupChannelId, masterBotId, prompt, traceId }) => {
+      collabEngine.wakeMasterForFormation(groupChannelId, masterBotId, prompt, traceId);
+    },
+    getChannelRecord: (channelId) => {
+      const ch = collabEngine.getChannel(channelId);
+      if (!ch) return undefined;
+      return { id: ch.id, type: ch.type, masterBotId: ch.masterBotId, projectId: ch.projectId, workspaceRoot: ch.workspaceRoot, hostId: ch.hostId, sourceGroupId: ch.sourceGroupId ?? null };
+    },
+    getBotInfo: (botId) => {
+      const b = botRegistry.getBot(botId);
+      if (!b) return undefined;
+      return { id: b.id, enabled: b.enabled, isMaster: b.isMaster, runtimeType: b.runtimeType, model: b.runtimeConfig.model };
+    },
+    listEnabledBots: () =>
+      botRegistry.listBots().map((b) => ({ id: b.id, enabled: b.enabled, isMaster: b.isMaster, runtimeType: b.runtimeType, model: b.runtimeConfig.model })),
+    computeTodaySpendUsd: () => computeSwarmTodaySpendUsd(db),
+    getBudgetLimitUsd: () => {
+      const swarm = settingsStore.getSettings().swarm;
+      return swarm?.budgetEnabled ? swarm.budgetLimitUsd : undefined;
+    },
+    getLocale: () => collabEngine.currentAgentLanguage(),
+    getMessageContentByDispatch: (dispatchId) => collabEngine.getMessageTextForDispatch(dispatchId),
+  };
+  const formationOrchestrator = new FormationOrchestrator(collabEngine.getFormationStore(), formationEnginePort);
+  collabEngine.setFormationOrchestrator(formationOrchestrator);
+  const formationWatchdogTimer = setInterval(() => {
+    void formationOrchestrator.tick().catch((err) => console.error("[formation] watchdog tick failed", err));
+  }, 30_000);
+  formationWatchdogTimer.unref();
+
   collabEngine.setAlmaExtensions({
     boardEngine,
     referenceService,
@@ -3017,6 +3148,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return;
         }
         const rpcReq = (await readJsonBody(req)) as McpJsonRpcRequest;
+        const toolName = rpcReq.method === "tools/call" ? rpcReq.params?.name : undefined;
+        if (typeof toolName === "string" && ["create_formation", "list_formations", "submit_formation_review", "cancel_formation", "complete_formation"].includes(toolName) &&
+            (!isLoopbackRemote(req) || !isTrustedLocalOrigin(req))) {
+          sendJson(res, 403, { error: "Forbidden" });
+          return;
+        }
         const rpcRes = await hubMcpHandler.handleJsonRpc(caller, rpcReq);
         if (rpcRes === null) {
           res.writeHead(202);
@@ -6692,6 +6829,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         dataDir,
         eventBus,
         settingsStore,
+        pricingService,
         botRegistry,
         collabEngine,
         boardEngine,
@@ -7242,6 +7380,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       imGatewayManager.pauseOutbox();
       clearInterval(checkpointCleanup);
       clearInterval(swarmStallTimer);
+      clearInterval(formationWatchdogTimer);
+      formationOrchestrator.stop();
       clearTimeout(autoArchiveInitialTimer);
       clearInterval(autoArchiveTimer);
       if (walCheckpointTimer) clearInterval(walCheckpointTimer);

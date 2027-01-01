@@ -23,6 +23,7 @@ const SUBSESSION_TASK_COLUMNS = `
     activity TEXT NOT NULL DEFAULT '已派发',
     created_at TEXT,
     report_recorded INTEGER NOT NULL DEFAULT 0,
+    formation_id TEXT,
     updated_at TEXT NOT NULL
 `;
 
@@ -341,6 +342,60 @@ CREATE INDEX IF NOT EXISTS idx_dispatch_target ON bot_dispatches(target_message_
 CREATE INDEX IF NOT EXISTS idx_dispatch_callback ON bot_dispatches(callback_status, channel_id, id)
   WHERE callback_status = 'pending' OR callback_status = 'sending';
 CREATE INDEX IF NOT EXISTS idx_dispatch_unsettled ON bot_dispatches(id) WHERE terminal_json IS NULL;
+
+CREATE TABLE IF NOT EXISTS formations (
+    id                  TEXT PRIMARY KEY,
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    template            TEXT NOT NULL,
+    title               TEXT NOT NULL DEFAULT '',
+    goal                TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'draft',
+    orchestrator_mode   TEXT NOT NULL DEFAULT 'manual',
+    created_by_bot_id   TEXT NOT NULL,
+    item_id             TEXT REFERENCES work_items(id) ON DELETE SET NULL,
+    project_root        TEXT NOT NULL DEFAULT '',
+    base_branch         TEXT NOT NULL DEFAULT '',
+    max_review_rounds   INTEGER NOT NULL DEFAULT 2,
+    spec_json           TEXT NOT NULL DEFAULT '{}',
+    resolution_json     TEXT NOT NULL DEFAULT '{}',
+    version             INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    closed_at           TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_formations_channel_status
+  ON formations(channel_id, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS formation_members (
+    id                  TEXT PRIMARY KEY,
+    formation_id        TEXT NOT NULL REFERENCES formations(id) ON DELETE CASCADE,
+    role                TEXT NOT NULL,
+    step                INTEGER NOT NULL DEFAULT 1,
+    bot_id              TEXT NOT NULL,
+    dispatch_type       TEXT NOT NULL,
+    dispatch_id         TEXT,
+    subsession_task_id  TEXT,
+    target_channel_id   TEXT,
+    runtime_type        TEXT NOT NULL DEFAULT '',
+    model               TEXT NOT NULL DEFAULT '',
+    model_family        TEXT NOT NULL DEFAULT '',
+    hetero_basis_json   TEXT NOT NULL DEFAULT '[]',
+    workspace_root      TEXT NOT NULL DEFAULT '',
+    worktree_branch     TEXT,
+    expected_write      INTEGER NOT NULL DEFAULT 1,
+    status              TEXT NOT NULL DEFAULT 'pending',
+    round               INTEGER NOT NULL DEFAULT 0,
+    verdict             TEXT NOT NULL DEFAULT '',
+    summary             TEXT NOT NULL DEFAULT '',
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_formation_members_form
+  ON formation_members(formation_id, step, id);
+CREATE INDEX IF NOT EXISTS idx_formation_members_dispatch
+  ON formation_members(dispatch_id) WHERE dispatch_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_formation_members_subtask
+  ON formation_members(subsession_task_id) WHERE subsession_task_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS dm_session_settings (
     channel_id       TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
@@ -768,11 +823,12 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       }
       // A completed receipt belongs to the parent until it has been delivered.
       if (hasChildTaskCascade()) {
+        const formationExpr = columns.some(({ name }) => name === "formation_id") ? "formation_id" : "NULL";
         db.exec(`CREATE TABLE subsession_tasks_new (${SUBSESSION_TASK_COLUMNS});
           INSERT INTO subsession_tasks_new (rowid, id, parent_id, child_id, title, state, delivery, batch_id,
-            wake_trace_id, result, activity, created_at, report_recorded, updated_at)
+            wake_trace_id, result, activity, created_at, report_recorded, formation_id, updated_at)
           SELECT rowid, id, parent_id, child_id, title, state, delivery, batch_id,
-            wake_trace_id, result, activity, created_at, report_recorded, updated_at FROM subsession_tasks;
+            wake_trace_id, result, activity, created_at, report_recorded, ${formationExpr}, updated_at FROM subsession_tasks;
           DROP TABLE subsession_tasks;
           ALTER TABLE subsession_tasks_new RENAME TO subsession_tasks;
           ${SUBSESSION_TASK_INDEXES}`);
@@ -830,6 +886,18 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       throw error;
     }
   }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_subtask_formation
+      ON subsession_tasks(formation_id) WHERE formation_id IS NOT NULL;
+  `);
+  const dispatchFormationCols = db.prepare("PRAGMA table_info(bot_dispatches)").all();
+  if (!dispatchFormationCols.some((c) => c.name === "formation_id")) {
+    db.exec("ALTER TABLE bot_dispatches ADD COLUMN formation_id TEXT");
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_dispatch_formation
+      ON bot_dispatches(formation_id) WHERE formation_id IS NOT NULL;
+  `);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_dispatch_target_channel
       ON bot_dispatches(target_channel_id) WHERE target_channel_id IS NOT NULL;

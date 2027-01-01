@@ -13,6 +13,7 @@ import type { McpOAuthManager } from "../core/mcp-oauth-manager.js";
 import type { RearviewLedger } from "../core/rearview-ledger.js";
 import type { ReferenceService } from "../core/reference-service.js";
 import type { SettingsStore } from "../core/settings-store.js";
+import type { ModelPricingService } from "../core/model-pricing.js";
 import type { UserHooksRunner } from "../core/user-hooks.js";
 import type { ImGatewayManager } from "../gateways/gateway-manager.js";
 
@@ -21,6 +22,8 @@ export interface AlmaRouteContext {
   dataDir: string;
   eventBus: DaemonEventBus;
   settingsStore: SettingsStore;
+  /** Shared ModelPricingService instance (same pricing catalog used by session stats & budget breaker). */
+  pricingService?: ModelPricingService;
   botRegistry: BotRegistry;
   collabEngine: CollabEngine;
   boardEngine: BoardEngine;

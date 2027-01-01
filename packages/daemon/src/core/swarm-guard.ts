@@ -40,23 +40,94 @@ export function validateFormationChoice(
   if (spec.requiresHeterogeneousReview && !options.hasHeterogeneousReviewer) {
     return {
       ok: false,
-      error: `Formation "${formation}" requires a reviewer on a different runtime than the implementer`,
+      error: `Formation "${formation}" requires a reviewer on a different runtime or model family than the implementer`,
     };
   }
   return { ok: true, spec };
 }
 
-export function buildFormationInstructions(formation: FormationTemplate): string {
+export interface FormationInstructionContext {
+  locale?: "zh-CN" | "en-US";
+  formationId?: string;
+  memberNumber?: number;
+  role?: "implementer" | "reviewer";
+  step?: number;
+  workspaceRoot?: string;
+  worktreeBranch?: string;
+  expectedWrite?: boolean;
+  implementerSummaries?: Array<{ botId: string; branch?: string; workspaceRoot?: string; summary?: string }>;
+}
+
+export function buildFormationInstructions(formation: FormationTemplate, context?: FormationInstructionContext): string {
   const spec = FORMATION_TEMPLATES[formation];
+  const en = context?.locale !== "zh-CN";
+  if (!context || Object.values(context).every((v) => v === undefined)) {
+    return [
+      `[Formation: ${spec.id}] ${spec.description}`,
+      ...(spec.usesMultipleWorktrees
+        ? ["- Create isolated Git worktrees via `create_worktree` for parallel write tasks."]
+        : []),
+      ...(spec.requiresHeterogeneousReview
+        ? ["- Assign final review to a Bot using a different runtime/model family than the implementer."]
+        : []),
+    ].join("\n");
+  }
+
+  const zhSummary: Record<FormationTemplate, string> = {
+    relay: "串行接力：后一步基于前一步成果继续。",
+    pincer: "钳形：并行分模块实现，最后统一异构审查。",
+    race: "竞速：多个独立 Worktree 并行尝试同一目标，异构审查者择优。",
+    cover: "掩护：按里程碑成对「实现→异构审查」锁步推进。",
+  };
   const lines = [
-    `[Formation: ${spec.id}] ${spec.description}`,
+    en
+      ? `[Formation: ${spec.id}] ${spec.description}`
+      : `[Formation: ${spec.id}] ${zhSummary[spec.id]}`,
     ...(spec.usesMultipleWorktrees
-      ? ["- Create isolated Git worktrees via `create_worktree` for parallel write tasks."]
+      ? [en
+          ? "- Parallel write tasks run in isolated Git worktrees created via `create_worktree`."
+          : "- 并行写入任务在通过 `create_worktree` 创建的独立 Git Worktree 中执行。"]
       : []),
     ...(spec.requiresHeterogeneousReview
-      ? ["- Assign final review to a Bot using a different runtime/model family than the implementer."]
+      ? [en
+          ? "- Review is assigned to a reviewer on a different runtime or model family than the implementer(s)."
+          : "- 审查由与实现者引擎或模型族不同的审查者执行。"]
       : []),
   ];
+
+  if (context.role) {
+    const roleLabel = context.role === "implementer" ? (en ? "implementer" : "实现者") : (en ? "reviewer" : "审查者");
+    const header = en
+      ? `[Formation role] You are member #${context.memberNumber ?? 1} (${context.role}, step ${context.step ?? 1}) of formation ${context.formationId ?? "(new)"} (${roleLabel}).`
+      : `[编队角色] 你是编队 ${context.formationId ?? "(待创建)"} 的成员 #${context.memberNumber ?? 1}（角色：${roleLabel}，步骤：${context.step ?? 1}）。`;
+    lines.push(header);
+    if (context.role === "implementer") {
+      if (context.workspaceRoot) {
+        lines.push(en
+          ? `- Work only inside your assigned directory: ${context.workspaceRoot}${context.worktreeBranch ? ` (branch: ${context.worktreeBranch})` : ""}.`
+          : `- 只在分配给你的工作目录内改动：${context.workspaceRoot}${context.worktreeBranch ? `（分支：${context.worktreeBranch}）` : ""}。`);
+      }
+      lines.push(en
+        ? "- Do not merge to main or push to remote main branches; commit only to your own branch if required and report branch, changed files, and verification."
+        : "- 不要合并到 main，也不要推送远端主分支；如需要只在本人分支提交，并在最终回复中说明分支、改动文件和验证结果。");
+    } else {
+      lines.push(en
+        ? "- Perform a read-only review (expected_write=false): do not modify files or commit changes. Inspect each implementer's diff/branch."
+        : "- 执行只读审查（expected_write=false）：不要修改文件或提交改动，逐一检查各实现者的 diff/分支。");
+      if (context.implementerSummaries?.length) {
+        lines.push(en ? "- Implementer deliverables to review:" : "- 待审查的实现者产出：");
+        for (const item of context.implementerSummaries) {
+          lines.push(`  - bot=${item.botId}${item.branch ? ` branch=${item.branch}` : ""}${item.workspaceRoot ? ` dir=${item.workspaceRoot}` : ""}${item.summary ? ` summary=${item.summary.slice(0, 300)}` : ""}`);
+        }
+      }
+      lines.push(en
+        ? '- In your final reply include a clear conclusion (`passed` or `needs_changes`, or for race `winner: <member_id>` plus rationale) and concrete findings.'
+        : '- 请在最终回复开头明确给出审查结论（`passed` 或 `needs_changes`；race 模板给出 `winner: <成员ID>` 及理由）与具体问题清单。');
+    }
+    lines.push(en
+      ? "- If blocked, call report_subsession_blocker (subsessions) or stop and report the blocker clearly."
+      : "- 若遇到阻断，分会话调用 report_subsession_blocker，或直接停止并清晰报告阻断原因。");
+  }
   return lines.join("\n");
 }
 
@@ -153,4 +224,19 @@ export function evaluateBudgetBreaker(spentUsd: number, limitUsd?: number): {
   if (!limitUsd || limitUsd <= 0) return { tripped: false, ratio: 0 };
   const ratio = spentUsd / limitUsd;
   return { tripped: spentUsd >= limitUsd, ratio };
+}
+
+export function computeTodaySpendUsd(db: import("node:sqlite").DatabaseSync): number {
+  const dayStart = new Date();
+  dayStart.setHours(0, 0, 0, 0);
+  const iso = dayStart.toISOString();
+  try {
+    const row = db
+      .prepare("SELECT COALESCE(SUM(reported_cost_usd), 0) AS total FROM token_usage WHERE at >= ?")
+      .get(iso) as { total?: number } | undefined;
+    const total = Number(row?.total ?? 0);
+    return Number.isFinite(total) ? Math.round(total * 10000) / 10000 : 0;
+  } catch {
+    return 0;
+  }
 }

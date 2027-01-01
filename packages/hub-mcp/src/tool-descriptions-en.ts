@@ -201,6 +201,14 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
         "Optional: reasoning effort natively supported by the chosen model (from efforts returned by list_available_models, e.g. none / minimal / low / medium / high / xhigh / max / persistent; omit if unsupported)",
       approval_policy:
         "Optional: override approval policy for the target execution session (e.g. auto-safe for read-only review); omit to keep the session's policy",
+      formation:
+        "Optional: formation template. Creates a formation on first use (when formation_id is omitted); subsequent members join with the same formation_id. relay = sequential handoff; pincer = parallel module implementation + unified heterogeneous review (multi-worktree); race = parallel same-goal competition + winner-picking heterogeneous review (multi-worktree); cover = per-milestone implement-then-heterogeneous-review lockstep (single worktree)",
+      formation_id:
+        "Optional: join an existing formation (fmt_... returned by the first formation dispatch)",
+      formation_role:
+        "Optional: role of this member. reviewer must be heterogeneous from every implementer (different runtime or model family) and must not reuse an implementer's execution session",
+      formation_step:
+        "Optional: step number. relay: sequential step index starting at 1; cover: milestone index; pincer/race: defaults to 1",
     },
   },
   list_available_models: {
@@ -256,6 +264,14 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
       notify_on_complete:
         "When wait_result=false and not consumed by wait_subsessions, automatically send a completion callback to the primary session",
       timeout_sec: "Wait timeout in seconds (default 600)",
+      formation:
+        "Optional: formation template. Creates a formation on first use (when formation_id is omitted); subsequent members join with the same formation_id. relay = sequential handoff; pincer = parallel module implementation + unified heterogeneous review (multi-worktree); race = parallel same-goal competition + winner-picking heterogeneous review (multi-worktree); cover = per-milestone implement-then-heterogeneous-review lockstep (single worktree)",
+      formation_id:
+        "Optional: join an existing formation (fmt_... returned by the first formation dispatch)",
+      formation_role:
+        "Optional: role of this member. reviewer must be heterogeneous from every implementer (different runtime or model family) and must not reuse an implementer's execution session",
+      formation_step:
+        "Optional: step number. relay: sequential step index starting at 1; cover: milestone index; pincer/race: defaults to 1",
     },
   },
   report_subsession_blocker: {
@@ -279,6 +295,56 @@ export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
       "List in-flight or awaiting-approval (non-terminal) dispatches with dispatch_id, target Bot, title, and start time so you can find the dispatch_id before cancelling. Global master Bots see all; group coordinators see their group; regular Bots see dispatches they initiated.",
     properties: {
       limit: "Maximum entries to return (default 50, max 200)",
+    },
+  },
+  create_formation: {
+    description:
+      "Declaratively create a formation (relay/pincer/race/cover) and orchestrate it. Submits template, goal and member roster at once: the server validates the whole roster BEFORE creating any worktree (heterogeneous review, member counts, contiguous steps). On success it creates worktrees, dispatches members in parallel, progresses review/rework on settlement, and notifies you when merging is needed. Only a master Bot (global master or this group's master) may call it in this group.",
+    properties: {
+      template: "Formation template: relay = sequential handoff; pincer = parallel module implementation + unified heterogeneous review; race = parallel same-goal race picking a winner; cover = per-milestone implement-then-heterogeneous-review lockstep",
+      title: "Optional: formation title (up to 80 chars)",
+      formation_id: "Optional: existing draft formation ID to claim and upgrade in place (for example a draft created by /formation); omit to create a new formation",
+      goal: "Formation goal and acceptance criteria",
+      members: "Member roster (server validates roles, counts, steps and heterogeneity as a whole)",
+      auto_orchestrate: "Whether the daemon automatically creates worktrees, dispatches members in parallel, and advances review/rework on callbacks (false creates a draft roster only)",
+      item_id: "Optional: associated work item ID",
+      max_review_rounds: "Maximum review rework rounds before entering needs_you (1–5, default 2)",
+      workspace_root: "Absolute project root path; defaults to the group channel's bound project/workspace",
+    },
+  },
+  list_formations: {
+    description:
+      "List formations and member states. Pass formation_id for full detail and member list; omit to list the most recent 20 formations in the current group.",
+    properties: {
+      formation_id: "Optional: formation ID (fmt_...); omit to list formations in the current group",
+    },
+  },
+  submit_formation_review: {
+    description:
+      "Submit a formation review verdict. Only a reviewer registered for this formation (its Bot or execution session) or the group master may call it. passed advances to merging (or next milestone); needs_changes triggers automatic rework reusing the implementer's session with round+1 (needs_you once max_review_rounds is reached); for race use verdict=winner with winner_member_id.",
+    properties: {
+      formation_id: "Formation ID",
+      step: "Optional: step/milestone number (specifies the reviewer slot for cover multi-milestone reviews)",
+      verdict: "Review verdict: passed / needs_changes / winner",
+      winner_member_id: "Required for race with verdict=winner: winning implementer member ID (fmm_...)",
+      notes: "Review summary and rework instructions",
+    },
+  },
+  cancel_formation: {
+    description:
+      "Cancel an entire formation (master Bot only): stops all unfinished running members (keeps all worktrees) and marks the formation cancelled. Idempotent: repeated calls return already_terminal=true.",
+    properties: {
+      formation_id: "Formation ID to cancel",
+      reason: "Optional: cancellation reason",
+    },
+  },
+  complete_formation: {
+    description:
+      "Close a formation after the master has finished merging/integrating (master Bot only): marks it completed and records merge_ref. The orchestrator never runs git merge or push; merging is always done by the master via PR + CI.",
+    properties: {
+      formation_id: "Formation ID",
+      merge_ref: "Optional: merge commit hash, PR number or branch reference",
+      notes: "Optional: closing notes",
     },
   },
   cancel_dispatch: {

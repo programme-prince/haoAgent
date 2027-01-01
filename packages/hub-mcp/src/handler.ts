@@ -43,6 +43,7 @@ import {
   WorkItemComment,
   WorkItemRecord,
   WorkItemStatus,
+  FormationTemplate,
   HookScope,
   StoredHookRule,
   HookAuditEntry,
@@ -205,6 +206,10 @@ export interface HubBackendBridge {
       model?: string;
       reasoningEffort?: ReasoningEffort;
       approvalPolicy?: ApprovalPolicy;
+      formation?: FormationTemplate;
+      formationId?: string;
+      formationRole?: "implementer" | "reviewer";
+      formationStep?: number;
     }
   ): Promise<Record<string, unknown>>;
   dispatchSubsession(
@@ -223,6 +228,10 @@ export interface HubBackendBridge {
       waitResult: boolean;
       notifyOnComplete: boolean;
       timeoutSec: number;
+      formation?: FormationTemplate;
+      formationId?: string;
+      formationRole?: "implementer" | "reviewer";
+      formationStep?: number;
     }
   ): Promise<Record<string, unknown>>;
   listAvailableModels(
@@ -256,6 +265,42 @@ export interface HubBackendBridge {
   listSubsessions(
     ctx: HubCallerContext,
     params: { includeLastReply: boolean }
+  ): Promise<Record<string, unknown>>;
+  cancelFormation(
+    ctx: HubCallerContext,
+    params: { formationId: string; reason?: string }
+  ): Promise<Record<string, unknown>>;
+  completeFormation(
+    ctx: HubCallerContext,
+    params: { formationId: string; mergeRef?: string; notes?: string }
+  ): Promise<Record<string, unknown>>;
+  createFormation(
+    ctx: HubCallerContext,
+    params: {
+      template: string;
+      formationId?: string;
+      title?: string;
+      goal: string;
+      members: Array<{
+        botId: string;
+        role: "implementer" | "reviewer";
+        step?: number;
+        runtimeType?: string;
+        model?: string;
+        reasoningEffort?: string;
+        selectionReason?: string;
+        task?: string;
+      }>;
+      autoOrchestrate?: boolean;
+      itemId?: string;
+      maxReviewRounds?: number;
+      workspaceRoot?: string;
+    }
+  ): Promise<Record<string, unknown>>;
+  listFormations(ctx: HubCallerContext, params: { formationId?: string }): Promise<Record<string, unknown>>;
+  submitFormationReview(
+    ctx: HubCallerContext,
+    params: { formationId: string; step?: number; verdict: "passed" | "needs_changes" | "winner"; winnerMemberId?: string; notes?: string }
   ): Promise<Record<string, unknown>>;
   cancelDispatch(
     ctx: HubCallerContext,
@@ -760,6 +805,26 @@ export const HUB_MCP_TOOLS = [
           enum: ["ask-all", "auto-safe", "full-auto"],
           description: "可选：覆盖目标执行会话的权限策略（如只读审查用 auto-safe）；不传则沿用会话默认权限",
         },
+        formation: {
+          type: "string",
+          enum: ["relay", "pincer", "race", "cover"],
+          description: "可选：编队模板。首次携带且不传 formation_id 时创建编队；后续成员用同一 formation_id 加入。relay=串行接力；pincer=并行分模块+统一异构审查（需多 worktree）；race=同目标并行竞速+异构审查择优（需多 worktree）；cover=按里程碑实现→异构审查锁步（单 worktree）",
+        },
+        formation_id: {
+          type: "string",
+          description: "可选：加入已有编队（fmt_ 开头，由首次带 formation 派活返回）",
+        },
+        formation_role: {
+          type: "string",
+          enum: ["implementer", "reviewer"],
+          default: "implementer",
+          description: "可选：本成员在编队中的角色。reviewer 必须与所有实现者异构（runtime 或模型族不同），且不得复用实现者的执行会话",
+        },
+        formation_step: {
+          type: "integer",
+          minimum: 1,
+          description: "可选：步骤序号。relay 为接力第几步（从 1 连续递增）；cover 为里程碑序号；pincer/race 默认 1",
+        },
       },
     },
   },
@@ -892,6 +957,26 @@ export const HUB_MCP_TOOLS = [
           description: "wait_result=false 且未被 wait_subsessions 消费时，分会话完成后是否自动把结果回调给主会话",
         },
         timeout_sec: { type: "integer", default: 600, description: "等待超时秒数（默认 600）" },
+        formation: {
+          type: "string",
+          enum: ["relay", "pincer", "race", "cover"],
+          description: "可选：编队模板。首次携带且不传 formation_id 时创建编队；后续成员用同一 formation_id 加入。relay=串行接力；pincer=并行分模块+统一异构审查（需多 worktree）；race=同目标并行竞速+异构审查择优（需多 worktree）；cover=按里程碑实现→异构审查锁步（单 worktree）",
+        },
+        formation_id: {
+          type: "string",
+          description: "可选：加入已有编队（fmt_ 开头，由首次带 formation 派活返回）",
+        },
+        formation_role: {
+          type: "string",
+          enum: ["implementer", "reviewer"],
+          default: "implementer",
+          description: "可选：本成员在编队中的角色。reviewer 必须与所有实现者异构（runtime 或模型族不同），且不得复用实现者的执行会话",
+        },
+        formation_step: {
+          type: "integer",
+          minimum: 1,
+          description: "可选：步骤序号。relay 为接力第几步（从 1 连续递增）；cover 为里程碑序号；pincer/race 默认 1",
+        },
       },
     },
   },
@@ -953,6 +1038,105 @@ export const HUB_MCP_TOOLS = [
           description:
             "可选：派活所属的群聊频道 ID，用于校验归属；通常无需传入——系统会按 dispatch 记录自动解析所属频道，传入不匹配的 group_id 会返回未找到派活记录。",
         },
+      },
+    },
+  },
+  {
+    name: "create_formation",
+    description:
+      "声明式创建编队（relay/pincer/race/cover）并自动编排：一次性提交模板、目标与成员名册，服务端先做整体校验（异构审查、成员数、步骤连续性等，校验不通过不会创建任何 Worktree），通过后自动建 Worktree、并行派活、回调后推进审查/返工并在需要合并时通知主控。仅主控 Bot（全局主控或本群主控）可在本群调用。【仅全局主控或本群主控可用】",
+    inputSchema: {
+      type: "object",
+      required: ["template", "goal", "members"],
+      properties: {
+        template: {
+          type: "string",
+          enum: ["relay", "pincer", "race", "cover"],
+          description: "编队模板：relay=串行接力；pincer=并行分模块+统一异构审查；race=同目标并行竞速择优；cover=按里程碑实现→异构审查锁步",
+        },
+        title: { type: "string", description: "编队标题（≤80 字）" },
+        formation_id: { type: "string", description: "可选：接管已有草稿编队 ID（如 /formation 创建的草稿）；不传则新建编队" },
+        goal: { type: "string", description: "编队目标与验收标准" },
+        members: {
+          type: "array",
+          description: "成员名册（服务端整体校验角色、数量、步骤与异构关系）",
+          items: {
+            type: "object",
+            required: ["bot_id", "role"],
+            properties: {
+              bot_id: { type: "string", description: "成员 Bot ID" },
+              role: { type: "string", enum: ["implementer", "reviewer"], description: "角色：实现者或审查者" },
+              step: { type: "integer", minimum: 1, description: "可选：步骤序号（relay 为接力第几步从 1 连续递增；cover 为里程碑序号；pincer/race 默认 1）" },
+              runtime_type: { type: "string", description: "可选：覆盖该成员执行引擎（不传用 Bot 默认）" },
+              model: { type: "string", description: "可选：覆盖该成员执行模型" },
+              reasoning_effort: { type: "string", description: "可选：覆盖该成员思考强度" },
+              selection_reason: { type: "string", description: "可选：选择该引擎/模型的理由" },
+              task: { type: "string", description: "可选：该成员的具体任务说明（不传时由 goal 生成）" },
+            },
+          },
+        },
+        auto_orchestrate: {
+          type: "boolean",
+          default: true,
+          description: "是否由守护进程自动建 worktree、并行派活、回调后自动推进审查/返工（false 时仅建 draft 名册不自动派发）",
+        },
+        item_id: { type: "string", description: "可选：关联工作项 ID" },
+        max_review_rounds: { type: "integer", minimum: 1, maximum: 5, default: 2, description: "最大审查返工轮数（达到后进入 needs_you）" },
+        workspace_root: { type: "string", description: "项目根目录绝对路径；省略时用当前频道绑定项目/工作目录" },
+      },
+    },
+  },
+  {
+    name: "list_formations",
+    description:
+      "查询编队详情与成员状态。传 formation_id 返回该编队完整详情与成员列表；不传则返回当前群聊最近 20 个编队。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        formation_id: { type: "string", description: "可选：编队 ID（fmt_ 开头）；省略时列当前群聊的编队" },
+      },
+    },
+  },
+  {
+    name: "submit_formation_review",
+    description:
+      "提交编队审查结论。仅限该编队登记的审查者（其 Bot 或执行会话）或本群主控调用。verdict=passed 表示通过（进入待合并 merging 或推进下一里程碑）；needs_changes 表示需返工（编排器自动复用原实现会话并 round+1，超 max_review_rounds 进 needs_you）；race 模板用 verdict=winner 并传 winner_member_id 指定胜者。",
+    inputSchema: {
+      type: "object",
+      required: ["formation_id", "verdict"],
+      properties: {
+        formation_id: { type: "string", description: "编队 ID" },
+        step: { type: "integer", minimum: 1, description: "可选：步骤/里程碑序号（cover 多里程碑时指定对应审查槽位）" },
+        verdict: { type: "string", enum: ["passed", "needs_changes", "winner"], description: "审查结论：passed / needs_changes / winner" },
+        winner_member_id: { type: "string", description: "race 模板 verdict=winner 时必填：胜者实现者成员 ID（fmm_...）" },
+        notes: { type: "string", description: "审查结论摘要与返工要求" },
+      },
+    },
+  },
+  {
+    name: "cancel_formation",
+    description:
+      "取消整个编队（仅主控 Bot 可调用）：停止所有未完成的运行中成员（不删除任何 Worktree），编队置 cancelled。幂等：重复取消返回 already_terminal=true。",
+    inputSchema: {
+      type: "object",
+      required: ["formation_id"],
+      properties: {
+        formation_id: { type: "string", description: "要取消的编队 ID" },
+        reason: { type: "string", description: "可选：取消原因" },
+      },
+    },
+  },
+  {
+    name: "complete_formation",
+    description:
+      "主控在完成合并/收口后关闭编队（仅主控 Bot 可调用）：状态置 completed 并记录 merge_ref。编排器本身从不自动 git merge 或 push，合并永远由主控按 PR + CI 流程执行。",
+    inputSchema: {
+      type: "object",
+      required: ["formation_id"],
+      properties: {
+        formation_id: { type: "string", description: "编队 ID" },
+        merge_ref: { type: "string", description: "可选：合并提交 hash / PR 编号或分支引用" },
+        notes: { type: "string", description: "可选：收口备注" },
       },
     },
   },
@@ -2070,6 +2254,51 @@ function localizeToolDefinition<
   return { ...tool, description: tr.description, inputSchema: nextSchema };
 }
 
+
+function parseFormationArgs(
+  args: Record<string, unknown>,
+  t: (zh: string, en: string) => string
+): {
+  formation?: FormationTemplate;
+  formationId?: string;
+  formationRole?: "implementer" | "reviewer";
+  formationStep?: number;
+} {
+  const out: {
+    formation?: FormationTemplate;
+    formationId?: string;
+    formationRole?: "implementer" | "reviewer";
+    formationStep?: number;
+  } = {};
+  const fRaw = args.formation;
+  if (fRaw !== undefined && fRaw !== null && fRaw !== "") {
+    if (typeof fRaw !== "string" || !["relay", "pincer", "race", "cover"].includes(fRaw)) {
+      throw new Error(t(`不支持的 formation: ${String(fRaw)}（可选 relay / pincer / race / cover）`, `Unsupported formation: ${String(fRaw)} (expected relay / pincer / race / cover)`));
+    }
+    out.formation = fRaw as FormationTemplate;
+  }
+  if (args.formation_id !== undefined && args.formation_id !== null && args.formation_id !== "") {
+    if (typeof args.formation_id !== "string" || !args.formation_id.trim()) {
+      throw new Error(t("formation_id 必须是非空字符串", "formation_id must be a non-empty string"));
+    }
+    out.formationId = args.formation_id.trim();
+  }
+  if (args.formation_role !== undefined && args.formation_role !== null && args.formation_role !== "") {
+    if (args.formation_role !== "implementer" && args.formation_role !== "reviewer") {
+      throw new Error(t(`不支持的 formation_role: ${String(args.formation_role)}`, `Unsupported formation_role: ${String(args.formation_role)}`));
+    }
+    out.formationRole = args.formation_role;
+  }
+  if (args.formation_step !== undefined && args.formation_step !== null && args.formation_step !== "") {
+    const n = Number(args.formation_step);
+    if (!Number.isInteger(n) || n < 1) {
+      throw new Error(t("formation_step 必须是 ≥1 的整数", "formation_step must be an integer >= 1"));
+    }
+    out.formationStep = n;
+  }
+  return out;
+}
+
 export function getHubMcpTools(locale: HubAgentLocale = "zh-CN") {
   return locale === "en-US"
     ? HUB_MCP_TOOLS.map((t) => localizeToolDefinition(t, locale))
@@ -2312,7 +2541,9 @@ export class HubMcpHandler {
             isError: true,
             content: [{ type: "text", text: JSON.stringify(err instanceof CodedError && err.code.startsWith("hooks.")
               ? { error: formatMessage(err.code, this.resolveLocale(ctx), err.params), code: err.code }
-              : { error: message }) }],
+              : err instanceof CodedError && err.code.startsWith("collab.formation")
+                ? { error: message, code: err.code }
+                : { error: message }) }],
           },
         };
       }
@@ -2652,6 +2883,7 @@ export class HubMcpHandler {
           model,
           reasoningEffort,
           approvalPolicy,
+          ...parseFormationArgs(args, t),
         });
       }
       case "list_available_models": {
@@ -2747,6 +2979,7 @@ export class HubMcpHandler {
           waitResult: args.wait_result === true,
           notifyOnComplete: args.notify_on_complete !== false,
           timeoutSec: Math.max(15, Math.min(1800, Number(args.timeout_sec) || 600)),
+          ...parseFormationArgs(args, t),
         });
       }
       case "report_subsession_blocker": return this.bridge.reportSubsessionBlocker(ctx, String(args.summary ?? ""));
@@ -2771,6 +3004,83 @@ export class HubMcpHandler {
         const limitNum = Number(args.limit);
         return this.bridge.listActiveDispatches(ctx, {
           limit: Number.isFinite(limitNum) && limitNum >= 1 ? Math.min(200, Math.floor(limitNum)) : 50,
+        });
+      }
+      case "create_formation": {
+        const template = String(args.template || "").trim();
+        const goal = String(args.goal || "").trim();
+        if (!template || !goal) throw new Error("template and goal are required");
+        if (!["relay", "pincer", "race", "cover"].includes(template)) {
+          throw new Error(t(`不支持的 template: ${template}`, `Unsupported template: ${template}`));
+        }
+        if (!Array.isArray(args.members)) throw new Error("members must be an array");
+        const members = (args.members as Array<Record<string, unknown>>).map((m, idx) => {
+          if (!m || typeof m !== "object") throw new Error(`members[${idx}] must be an object`);
+          const botId = String(m.bot_id || "").trim();
+          const role: "implementer" | "reviewer" | "" = m.role === "reviewer" ? "reviewer" : m.role === "implementer" ? "implementer" : "";
+          if (!botId || !role) throw new Error(`members[${idx}] requires bot_id and role (implementer|reviewer)`);
+          const stepRaw = m.step;
+          const step = typeof stepRaw === "number" && Number.isInteger(stepRaw) && stepRaw >= 1 ? stepRaw : undefined;
+          return {
+            botId,
+            role,
+            ...(step !== undefined ? { step } : {}),
+            ...(typeof m.runtime_type === "string" && m.runtime_type.trim() ? { runtimeType: m.runtime_type.trim() } : {}),
+            ...(typeof m.model === "string" && m.model.trim() ? { model: m.model.trim() } : {}),
+            ...(typeof m.reasoning_effort === "string" && m.reasoning_effort.trim() ? { reasoningEffort: m.reasoning_effort.trim() } : {}),
+            ...(typeof m.selection_reason === "string" && m.selection_reason.trim() ? { selectionReason: m.selection_reason.trim() } : {}),
+            ...(typeof m.task === "string" && m.task.trim() ? { task: m.task.trim() } : {}),
+          };
+        });
+        const maxRR = typeof args.max_review_rounds === "number" && Number.isFinite(args.max_review_rounds)
+          ? Math.min(5, Math.max(1, Math.round(args.max_review_rounds)))
+          : undefined;
+        return this.bridge.createFormation(ctx, {
+          template,
+          goal,
+          members,
+          ...(typeof args.formation_id === "string" && args.formation_id.trim() ? { formationId: args.formation_id.trim() } : {}),
+          ...(typeof args.title === "string" && args.title.trim() ? { title: args.title.trim().slice(0, 80) } : {}),
+          ...(typeof args.auto_orchestrate === "boolean" ? { autoOrchestrate: args.auto_orchestrate } : {}),
+          ...(typeof args.item_id === "string" && args.item_id.trim() ? { itemId: args.item_id.trim() } : {}),
+          ...(maxRR !== undefined ? { maxReviewRounds: maxRR } : {}),
+          ...(typeof args.workspace_root === "string" && args.workspace_root.trim() ? { workspaceRoot: args.workspace_root.trim() } : {}),
+        });
+      }
+      case "list_formations":
+        return this.bridge.listFormations(ctx, {
+          formationId: typeof args.formation_id === "string" ? args.formation_id.trim() || undefined : undefined,
+        });
+      case "submit_formation_review": {
+        const formationId = String(args.formation_id || "").trim();
+        const verdictRaw = String(args.verdict || "").trim();
+        if (!formationId) throw new Error("formation_id is required");
+        if (verdictRaw !== "passed" && verdictRaw !== "needs_changes" && verdictRaw !== "winner") {
+          throw new Error(t(`不支持的 verdict: ${verdictRaw}`, `Unsupported verdict: ${verdictRaw}`));
+        }
+        return this.bridge.submitFormationReview(ctx, {
+          formationId,
+          verdict: verdictRaw,
+          ...(typeof args.step === "number" && Number.isInteger(args.step) && args.step >= 1 ? { step: args.step } : {}),
+          ...(typeof args.winner_member_id === "string" && args.winner_member_id.trim() ? { winnerMemberId: args.winner_member_id.trim() } : {}),
+          ...(typeof args.notes === "string" && args.notes.trim() ? { notes: args.notes.trim() } : {}),
+        });
+      }
+      case "cancel_formation": {
+        const formationId = String(args.formation_id || "").trim();
+        if (!formationId) throw new Error("formation_id is required");
+        return this.bridge.cancelFormation(ctx, {
+          formationId,
+          reason: typeof args.reason === "string" ? args.reason.trim() || undefined : undefined,
+        });
+      }
+      case "complete_formation": {
+        const formationId = String(args.formation_id || "").trim();
+        if (!formationId) throw new Error("formation_id is required");
+        return this.bridge.completeFormation(ctx, {
+          formationId,
+          mergeRef: typeof args.merge_ref === "string" ? args.merge_ref.trim() || undefined : undefined,
+          notes: typeof args.notes === "string" ? args.notes.trim() || undefined : undefined,
         });
       }
       case "cancel_dispatch": {

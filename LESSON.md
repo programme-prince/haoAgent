@@ -228,6 +228,7 @@
   - 因低可达性暂缓的项必须写明 `file:line`、输入为何有界与后续跟进方式；复核者不能只核对作者清单，要独立再扫一遍全仓并复核「暂缓」判断（本案例 `parseScopes` 暂缓后扩面又纳入修复）。
   - 保持语义等价：线性边界扫描 + 等价性语料对比 + 回退测试（旧实现耗时超过断言上限）。
 - Done right：PR #192 如实标注 pi-mcp/pi-shell 旧实现在 V8 下未观察到卡顿、修复价值在消除 CodeQL 静态告警；PR #196 两处回退测试真挂（旧实现 4964ms / 6045ms 超时断言），并逐项列出未改项与理由。
+- PR #206 将模型族解析接入编队名册后，CodeQL 追到已有的括号后缀正则。模型 ID 与派活标题共用单遍括号扫描，保留原有闭合规则；入口复用旧 helper 时也要核对新输入的可达性与最坏复杂度。
 - Seen 1× (2026-12-31)
 
 ---
@@ -263,6 +264,22 @@
   - 审查按验收指标验证：后台 Bot 忙碌时前台历史消息重渲染为 0、非活跃频道 WS 帧下降、工具输出按需拉取正确（打开标签不能被 delta 回裁到更早的 64KB 边界）、并发场景不丢消息。
 - Done right：PR #184/#185 交付后 Renderer 内存、WS 帧与回合写盘延迟按报告指标显著下降，且补了 `ToolOutputExternalStore`/memo 比较器/池上限等回归测试。
 - Seen 1× (2026-12-31)
+
+---
+
+
+### 6. 编排器（Orchestrator）与回合内工具回调的竞态与状态归属
+- 现象 → 根因：
+  1. 审查者子会话在回合内调用 `submit_formation_review` 成功落库（verdict/notes/handled 标记），但回合结束的 `settleByDispatch` 用最终回复正文覆盖了 `summary`/`verdict`，导致下一轮推进时把同一结论当成未处理结论再返工一次；
+  2. `submit_review` 强制校验 `ctx.channelId === formation.channelId`：项目模式下审查者实际在子会话 DM 里调用 MCP，其 `ctx.channelId` 是执行会话 ID，直接拒掉 `formationChannelMismatch`；
+  3. 用 `if (status === "reviewing")` 判断审查结论是否处理：当 `submit_formation_review` 在实现者/审查者状态迁移前或并发结算时到达，`status` 尚未切到 `reviewing`，结论被永久漏处理；`setNeedsYou` 在每次 watchdog tick 重复发通知/唤醒主控造成风暴；重启恢复把“尚未派发的 pending 槽位”当孤儿成员批量 `cancelled`。
+- 以后怎么做：
+  - 工具结论为权威：auto 模式结算钩子在成员已有 `verdict` 时只更新执行状态（绝不覆盖 `summary`/`verdict`/处理标记），未给工具结论时只解析显式 `verdict:` 标记，模糊回复进 `needs_you` 绝不默认放行；
+  - 频道归属通过 `channel.sourceGroupId` 回溯所属群聊，允许群聊成员的执行会话调用；
+  - 门推进幂等以「成员槽位状态 + 持久化处理标记（如 `[formation_handled]`）」为准而非瞬时 `formations.status`；`needs_you` 同 reason 幂等不重复发通知；重启恢复只结算 `running` 成员，`pending` 槽位交给编排器门调和补派。
+- Seen 1× (2027-01-02)
+
+- 编队独立审查补充：工作树创建需要异步等待，看门狗或重启恢复曾把未配置路径的槽位按项目目录派发；创建期用单飞隔离，恢复时先检查已持久化的工作树与分支，不完整时进入 `needs_you`。登记审查名册不等于本轮有权提交结论，必须匹配 Bot 和实际执行会话，回合内的有效结论与处理标记用结构化字段保存。预算恢复只解除预算导致的暂停，并保留已排定的返工槽位。
 
 ---
 

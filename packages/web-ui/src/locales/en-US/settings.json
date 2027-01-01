@@ -1503,8 +1503,18 @@
     "saved": "Swarm Guard settings saved",
     "saveFailed": "Failed to save",
     "formationsTitle": "Formation templates",
-    "formationsDesc": "Optional coordination constraints for multi-Bot dispatch.",
+    "formationsDesc": "Formations are not a toggle and have no on/off switch. The coordinator Bot orchestrates members with a template via chat commands or tools: auto mode handles worktrees, dispatch, and review gates; manual mode is driven step by step.",
     "heterogeneousReview": "Heterogeneous review",
-    "multiWorktree": "Multi-worktree"
+    "multiWorktree": "Multi-worktree",
+    "formationUsageTitle": "How to use formations",
+    "formationUsageDesc": "Three ways to use formations (pick one): 1. Slash command: type /formation <template> <goal> in a group chat to create a draft formation and wake the coordinator to confirm members and models (nothing runs before confirmation). 2. Auto orchestration: the coordinator calls create_formation with template, goal, and member roster at once to auto-create worktrees, dispatch in parallel, and drive review/rework; reviewers submit verdicts via submit_formation_review. 3. Manual: the coordinator dispatches one member at a time via send_to_bot / dispatch_subsession with formation (or an existing formation_id) and controls gates and merges itself.",
+    "formation": {
+      "relay": { "name": "Relay", "desc": "Sequential handoff: each step builds on the previous result.", "when": "Use when steps depend on each other in order." },
+      "pincer": { "name": "Pincer", "desc": "Pincer: parallel module implementation followed by a unified review pass.", "when": "Use for tasks split into non-overlapping modules (needs multiple worktrees + heterogeneous review)." },
+      "race": { "name": "Race", "desc": "Race: parallel isolated worktrees attempt the same goal; the reviewer picks the winner.", "when": "Use when the best approach is unclear and you want to compare candidates (needs multiple worktrees + heterogeneous review)." },
+      "cover": { "name": "Cover", "desc": "Cover: tight implement-and-review lockstep pairs per milestone.", "when": "Use for critical-path changes that must pass review at every milestone (single worktree + heterogeneous review)." }
+    },
+    "formationCommandExample": "Example: type /formation pincer add settings export with docs in a group chat; type /formation help for help",
+    "formationAutoVsManual": "Auto vs manual: auto mode advances gates, reuses sessions for rework, and pauses new dispatches when the daily budget breaker trips (running members are never killed); manual mode is fully driven by the coordinator step by step. Merging and pushing are always done by the coordinator, then closed via complete_formation. Each group allows at most one active formation at a time."
   }
 }

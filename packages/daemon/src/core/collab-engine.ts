@@ -27,6 +27,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { containsDirectory, getGitUserIdentity, listRegisteredWorktrees, removeWorktree, resolveWorktree } from "./git-workspace.js";
+import { FormationStore } from "./formation-store.js";
+import { FormationOrchestrator } from "./formation-orchestrator.js";
+import { isHeterogeneousReviewer, resolveAgentIdentity, validateFormationDispatch } from "./formation-guard.js";
+import { isTerminalFormationStatus } from "@haoagent/shared";
+import { buildFormationInstructions, computeTodaySpendUsd, evaluateBudgetBreaker, FORMATION_TEMPLATES, type FormationInstructionContext } from "./swarm-guard.js";
+import {
+  buildFormationActiveConflictText,
+  buildFormationCommandErrorText,
+  buildFormationDraftMasterPrompt,
+  buildFormationDraftNoticeText,
+  buildFormationHelpText,
+  parseFormationCommand,
+} from "./formation-command.js";
 import type { HistoryRestoreBinding } from "../agent-history/service.js";
 import { isInternalHistoryBinding, recordTransientInternalRuntime } from "../agent-history/internal.js";
 import { canonicalDirectory } from "../agent-history/paths.js";
@@ -111,6 +124,9 @@ import {
   type BotDispatchTimelineBlock,
   type ChannelRecord,
   type CloseWorkItemInput,
+  type AgentIdentity,
+  type FormationRole,
+  type FormationTemplate,
   type ContextInjectionDelivery,
   type ContextInjectionSection,
   type ContextInjectionSectionKind,
@@ -130,6 +146,7 @@ import {
   type GroupDigestMilestone,
   type GroupEpochArchive,
   type GroupMilestoneTimelineBlock,
+  type FormationTimelineBlock,
   type HookAuditEntry,
   type HookChangePreview,
   type HookScope,
@@ -759,6 +776,23 @@ function syncGroupScaffoldFile(file: string, content: string): void {
   }
 }
 
+
+interface PreparedFormationMember {
+  formationId?: string;
+  managedSlot?: boolean;
+  createInput?: Parameters<FormationStore["createFormation"]>[0];
+  template: FormationTemplate;
+  role: FormationRole;
+  step: number;
+  identity: AgentIdentity;
+  heteroBasis: Array<"runtime" | "model_family">;
+  warnings: string[];
+  workspaceRoot: string;
+  reworkMemberId?: string;
+  validateAdmission?: () => void;
+  instructionContext: (formationId: string, locale: "zh-CN" | "en-US") => FormationInstructionContext;
+}
+
 export class CollabEngine implements HubBackendBridge {
   private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController; cwd?: string; dispatchId?: string }>();
   private readonly turnConcurrencyLimiter = new TurnConcurrencyLimiter();
@@ -930,6 +964,292 @@ export class CollabEngine implements HubBackendBridge {
   private sshGateway?: SshGateway;
   private desktopControl?: DesktopControlService;
   private codeHostAgentService?: CodeHostAgentService;
+  private formationStore?: FormationStore;
+  private formationOrchestrator?: FormationOrchestrator;
+
+  setFormationOrchestrator(orchestrator: FormationOrchestrator): void {
+    this.formationOrchestrator = orchestrator;
+  }
+
+  getFormationOrchestrator(): FormationOrchestrator | undefined {
+    return this.formationOrchestrator;
+  }
+
+  private requireFormationOrchestrator(): FormationOrchestrator {
+    if (!this.formationOrchestrator) {
+      throw new CodedError("collab.formationMasterOnly", undefined, 503);
+    }
+    return this.formationOrchestrator;
+  }
+
+  /**
+   * /formation Phase 3: creates an untouched draft formation shell (no members, no worktrees)
+   * and returns a draft record, or null if the command targets a non-group or conflicts with active formation.
+   */
+  createFormationDraftFromCommand(
+    channelId: string,
+    template: FormationTemplate,
+    goal: string,
+    masterBotId: string
+  ): { ok: true; formationId: string } | { ok: false; code: string; activeId?: string } {
+    const store = this.getFormationStore();
+    const active = store.findActiveForChannel(channelId);
+    if (active) return { ok: false, code: "collab.formationActiveExists", activeId: active.id };
+    const rec = store.createFormation({
+      channelId,
+      template,
+      title: goal.slice(0, 60),
+      goal,
+      status: "draft",
+      orchestratorMode: "manual",
+      createdByBotId: masterBotId,
+      spec: { source: "slash_command", pendingMasterConfirmation: true },
+    });
+    return { ok: true, formationId: rec.id };
+  }
+
+  postFormationSystemNotice(channelId: string, traceId: string, content: string): void {
+    this.postSystemNotice(channelId, traceId, content);
+  }
+
+  buildFormationTimelineBlockSnapshot(formationId: string): FormationTimelineBlock | undefined {
+    const f = this.getFormationStore().getFormation(formationId);
+    if (!f) return undefined;
+    const members = this.getFormationStore().listMembers(f.id).map((m) => ({
+      memberId: m.id,
+      botId: m.botId,
+      role: m.role,
+      step: m.step,
+      status: m.status,
+      ...(m.runtimeType ? { runtimeType: m.runtimeType } : {}),
+      ...(m.model ? { model: m.model } : {}),
+      ...(m.worktreeBranch ? { worktreeBranch: m.worktreeBranch } : {}),
+      ...(m.verdict ? { verdict: m.verdict } : {}),
+      round: m.round,
+      ...(m.targetChannelId ? { targetChannelId: m.targetChannelId } : {}),
+      ...(m.workspaceRoot ? { workspaceRoot: m.workspaceRoot } : {}),
+      ...(m.summary ? { summary: m.summary.slice(0, 240) } : {}),
+    }));
+    return {
+      type: "formation",
+      formationId: f.id,
+      template: f.template,
+      title: f.title,
+      status: f.status,
+      members,
+      itemId: f.itemId ?? undefined,
+      goal: f.goal,
+      maxReviewRounds: f.maxReviewRounds,
+    };
+  }
+
+  async createFormation(
+    ctx: HubCallerContext,
+    params: {
+      formationId?: string;
+      template: string;
+      title?: string;
+      goal: string;
+      members: Array<{
+        botId: string;
+        role: "implementer" | "reviewer";
+        step?: number;
+        runtimeType?: string;
+        model?: string;
+        reasoningEffort?: string;
+        selectionReason?: string;
+        task?: string;
+      }>;
+      autoOrchestrate?: boolean;
+      itemId?: string;
+      maxReviewRounds?: number;
+      workspaceRoot?: string;
+    }
+  ): Promise<Record<string, unknown>> {
+    return this.requireFormationOrchestrator().createFormation(
+      { botId: ctx.botId, channelId: ctx.channelId, hopDepth: ctx.hopDepth },
+      {
+        ...(params.formationId ? { formationId: params.formationId } : {}),
+        template: params.template as FormationTemplate,
+        goal: params.goal,
+        members: params.members,
+        title: params.title,
+        autoOrchestrate: params.autoOrchestrate,
+        itemId: params.itemId,
+        maxReviewRounds: params.maxReviewRounds,
+        workspaceRoot: params.workspaceRoot,
+      }
+    ) as unknown as Promise<Record<string, unknown>>;
+  }
+
+  async listFormations(
+    ctx: HubCallerContext,
+    params: { formationId?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.requireFormationOrchestrator().listFormations(
+      { botId: ctx.botId, channelId: ctx.channelId },
+      params
+    ) as unknown as Record<string, unknown>;
+  }
+
+  async submitFormationReview(
+    ctx: HubCallerContext,
+    params: { formationId: string; step?: number; verdict: "passed" | "needs_changes" | "winner"; winnerMemberId?: string; notes?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.requireFormationOrchestrator().submitReview(
+      { botId: ctx.botId, channelId: ctx.channelId },
+      params
+    );
+  }
+
+  async cancelFormation(
+    ctx: HubCallerContext,
+    params: { formationId: string; reason?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.requireFormationOrchestrator().cancelFormation(
+      { botId: ctx.botId, channelId: ctx.channelId },
+      params
+    ) as unknown as Promise<Record<string, unknown>>;
+  }
+
+  async completeFormation(
+    ctx: HubCallerContext,
+    params: { formationId: string; mergeRef?: string; notes?: string }
+  ): Promise<Record<string, unknown>> {
+    return this.requireFormationOrchestrator().completeFormation(
+      { botId: ctx.botId, channelId: ctx.channelId },
+      params
+    ) as unknown as Promise<Record<string, unknown>>;
+  }
+
+  /** Non-blocking master wakeup for FormationOrchestrator (silentReply, hopDepth=0, no tool loop spam). */
+  wakeMasterForFormation(groupChannelId: string, masterBotId: string, prompt: string, traceId: string): void {
+    const channel = this.getChannel(groupChannelId);
+    if (!channel) return;
+    if (this.isBotBusyInChannel(groupChannelId, masterBotId)) return;
+    void this.runBotTurn({
+      botId: masterBotId,
+      channel,
+      traceId,
+      hopDepth: 0,
+      prompt,
+      parentMessageId: null,
+      sourceGateway: "api",
+      silentReply: true,
+    }).catch((err) => console.error("Formation wakeMaster failed", err));
+  }
+
+  async cancelDispatchByIdInternal(dispatchId: string): Promise<void> {
+    const row = this.db.prepare("SELECT channel_id FROM bot_dispatches WHERE id = ?").get(dispatchId) as { channel_id?: string } | undefined;
+    if (!row?.channel_id) return;
+    await this.cancelGroupDispatch(row.channel_id, dispatchId).catch(() => {});
+  }
+
+  getMessageTextForDispatch(dispatchId: string): string | undefined {
+    const row = this.db.prepare("SELECT result_summary, terminal_json FROM bot_dispatches WHERE id = ?").get(dispatchId) as
+      | { result_summary?: string; terminal_json?: string | null }
+      | undefined;
+    if (!row) return undefined;
+    if (row.result_summary) return row.result_summary;
+    if (row.terminal_json) {
+      try {
+        return (JSON.parse(row.terminal_json) as { resultSummary?: string; summary?: string }).resultSummary || undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /** Upserts the per-formation timeline card message (blocks_json formation block) and emits formation.updated + message.updated. */
+  upsertFormationCard(formation: {
+    id: string;
+    channelId: string;
+    template: FormationTemplate;
+    title: string;
+    status: FormationTimelineBlock["status"];
+    goal: string;
+    itemId: string | null;
+    maxReviewRounds: number;
+    winnerMemberId?: string;
+    mergeRef?: string;
+    blockedBy?: FormationTimelineBlock["blockedBy"];
+    members: FormationTimelineBlock["members"];
+  }): void {
+    const block: FormationTimelineBlock = {
+      type: "formation",
+      formationId: formation.id,
+      template: formation.template,
+      title: formation.title,
+      status: formation.status,
+      members: formation.members,
+      ...(formation.winnerMemberId ? { winnerMemberId: formation.winnerMemberId } : {}),
+      ...(formation.itemId ? { itemId: formation.itemId } : {}),
+      ...(formation.goal ? { goal: formation.goal } : {}),
+      ...(formation.mergeRef ? { mergeRef: formation.mergeRef } : {}),
+      ...(formation.blockedBy ? { blockedBy: formation.blockedBy } : {}),
+      maxReviewRounds: formation.maxReviewRounds,
+    };
+    const fStore = this.getFormationStore();
+    const fRecord = fStore.getFormation(formation.id);
+    const existingMsgId = fRecord?.spec.timelineMessageId as string | undefined;
+    const now = new Date().toISOString();
+    const blocksJson = JSON.stringify([block]);
+    if (existingMsgId) {
+      const existing = this.db.prepare("SELECT blocks_json FROM messages WHERE id = ? AND channel_id = ?")
+        .get(existingMsgId, formation.channelId) as { blocks_json: string } | undefined;
+      if (existing?.blocks_json === blocksJson) return;
+      const updated = this.db
+        .prepare("UPDATE messages SET blocks_json = ?, updated_at = ? WHERE id = ? AND channel_id = ? RETURNING *")
+        .get(blocksJson, now, existingMsgId, formation.channelId) as MessageRow | undefined;
+      if (updated) {
+        this.eventBus.emit(formation.channelId, `formation_${formation.id}`, {
+          type: "message.updated",
+          message: this.rowToMessage(updated),
+        });
+      } else {
+        this.upsertFormationCardInsert(formation, block);
+      }
+    } else {
+      this.upsertFormationCardInsert(formation, block);
+    }
+    this.eventBus.emit(formation.channelId, formation.id, {
+      type: "formation.updated",
+      formation: block,
+    });
+  }
+
+  private upsertFormationCardInsert(
+    formation: { id: string; channelId: string; title: string },
+    block: FormationTimelineBlock
+  ): void {
+    const summaryTitle = formation.title || (this.currentAgentLanguage() === "en-US" ? `Formation ${block.template}` : `编队 ${block.template}`);
+    const msg = this.insertMessage(
+      {
+        channelId: formation.channelId,
+        traceId: `formation_card_${formation.id}`,
+        parentMessageId: null,
+        senderType: "system",
+        senderBotId: null,
+        targetBotId: null,
+        hopDepth: 0,
+        content: summaryTitle,
+        thought: "",
+        toolCalls: [],
+        attachments: [],
+        blocks: [block],
+        status: "done",
+        sourceGateway: "api",
+      },
+      { publish: true }
+    );
+    this.getFormationStore().updateSpecJson(formation.id, { timelineMessageId: msg.id });
+  }
+
+  getFormationStore(): FormationStore {
+    if (!this.formationStore) this.formationStore = new FormationStore(this.db);
+    return this.formationStore;
+  }
 
   readonly sideChats: SideChats;
   readonly groupCompactor: GroupContextCompactor;
@@ -3597,6 +3917,66 @@ export class CollabEngine implements HubBackendBridge {
       return { userMessage, triggeredBotIds: targetBotIds, traceId };
     }
 
+    // Phase 3: /formation slash command interception (group chats only, normal non-steer/queue mode, no attachments-only).
+    if (activeChannel.type === "group" && mode === "normal") {
+      const cmd = parseFormationCommand(input.content);
+      if (cmd) {
+        const locale = this.currentAgentLanguage();
+        const userMessage = this.insertMessage(userMessageData);
+        if (activeChannel.type === "group") this.syncGroupChatLog(channelId);
+        if (cmd.kind === "help") {
+          this.postSystemNotice(channelId, `formation_help_${traceId}`, buildFormationHelpText(locale));
+          return { userMessage, triggeredBotIds: [], traceId };
+        }
+        if (cmd.kind === "error") {
+          this.postSystemNotice(channelId, `formation_cmd_err_${traceId}`, buildFormationCommandErrorText(cmd, locale));
+          return { userMessage, triggeredBotIds: [], traceId };
+        }
+        const masterBotId = activeChannel.masterBotId || this.botRegistry.getMasterBot()?.id || activeChannel.memberBotIds[0];
+        if (!masterBotId) {
+          this.postSystemNotice(channelId, `formation_cmd_nomaster_${traceId}`, buildFormationCommandErrorText({ kind: "error", reason: "missing_goal", detail: cmd.template }, locale));
+          return { userMessage, triggeredBotIds: [], traceId };
+        }
+        const draftRes = this.createFormationDraftFromCommand(channelId, cmd.template, cmd.goal, masterBotId);
+        if (!draftRes.ok) {
+          const msg = buildFormationActiveConflictText(locale, draftRes.activeId);
+          this.postSystemNotice(channelId, `formation_cmd_conflict_${traceId}`, msg);
+          return { userMessage, triggeredBotIds: [], traceId };
+        }
+        const notice = buildFormationDraftNoticeText({ locale, formationId: draftRes.formationId, template: cmd.template, goal: cmd.goal });
+        const noticeMsg = this.insertMessage({
+          channelId,
+          traceId: `formation_notice_${traceId}`,
+          parentMessageId: userMessage.id,
+          senderType: "system",
+          senderBotId: null,
+          targetBotId: null,
+          hopDepth: 0,
+          content: notice,
+          thought: "",
+          toolCalls: [],
+          attachments: [],
+          blocks: [this.buildFormationTimelineBlockSnapshot(draftRes.formationId)!],
+          status: "done",
+          sourceGateway: "api",
+        });
+        // Persist card message id into formation.spec.timelineMessageId so updates overwrite this card.
+        this.getFormationStore().updateSpecJson(draftRes.formationId, { timelineMessageId: noticeMsg.id });
+        this.syncGroupChatLog(channelId);
+        const masterPrompt = `${input.content}\n\n${buildFormationDraftMasterPrompt({ locale, formationId: draftRes.formationId, template: cmd.template, goal: cmd.goal, channelId })}`;
+        void this.runBotTurn({
+          botId: masterBotId,
+          channel: activeChannel,
+          traceId,
+          hopDepth: 0,
+          prompt: masterPrompt,
+          parentMessageId: userMessage.id,
+          sourceGateway: input.sourceGateway ?? "desktop",
+        }).catch((error) => console.error("Formation command master turn failed", error));
+        return { userMessage, triggeredBotIds: [masterBotId], traceId };
+      }
+    }
+
     const userMessage = this.insertMessage(userMessageData);
     if (this.almaExtensions.referenceService && input.content.includes("hao://")) {
       try {
@@ -4672,6 +5052,22 @@ export class CollabEngine implements HubBackendBridge {
       agentLocale: this.currentAgentLanguage(),
     });
     const effectiveModel = validatedModel.effectiveModel;
+    const formationStore = this.formationStore;
+    const formationMember = params.dispatchId ? formationStore?.findMemberByDispatch(params.dispatchId)
+      : params.subsessionTaskId ? formationStore?.findMemberBySubsessionTask(params.subsessionTaskId) : undefined;
+    const formation = formationMember && formationStore?.getFormation(formationMember.formationId);
+    if (formationStore && formationMember && formation) {
+      const identity = resolveAgentIdentity({ botId: bot.id, runtimeType, model: effectiveModel, sessionChannelId: params.channel.id });
+      if (formationMember.role === "reviewer" && FORMATION_TEMPLATES[formation.template].requiresHeterogeneousReview) {
+        const implementers = formationStore.listMembers(formation.id).filter((m) => m.role === "implementer" &&
+          (formation.template !== "cover" || m.step === formationMember.step));
+        const hetero = isHeterogeneousReviewer(identity, implementers.map((m) => resolveAgentIdentity({
+          botId: m.botId, runtimeType: m.runtimeType, model: m.model, sessionChannelId: m.targetChannelId ?? undefined,
+        })));
+        if (!hetero.ok) throw new CodedError("collab.formationHeteroRequired", { template: formation.template, reason: hetero.reason }, 400);
+      }
+      formationStore.updateMemberIdentity(formationMember.id, { runtimeType, model: identity.model ?? "", modelFamily: identity.modelFamily ?? "" });
+    }
     const sessionEffort = turnOverride
       ? turnOverride.reasoningEffort
       : params.sessionConfigPatch?.reasoningEffort === undefined
@@ -7480,6 +7876,14 @@ export class CollabEngine implements HubBackendBridge {
           .catch(() => {});
       }
     }
+    if (settled) {
+      try {
+        const settledMember = this.getFormationStore().settleByDispatch(sent.dispatchId, status, text || terminal.summary || "");
+        if (settledMember) this.formationOrchestrator?.onMemberExecutionSettled(settledMember.formationId);
+      } catch (err) {
+        console.error("Failed to sync formation member from bot dispatch settlement", err);
+      }
+    }
     if (notify && typeof settled?.channel_id === "string") this.scheduleDispatchCallbacks(settled.channel_id);
     return Boolean(settled);
   }
@@ -8458,6 +8862,173 @@ export class CollabEngine implements HubBackendBridge {
     };
   }
 
+  private async prepareFormationMember(
+    ctx: HubCallerContext,
+    channel: ChannelRecord,
+    opts: {
+      kind: "send_to_bot" | "dispatch_subsession";
+      botId: string;
+      botRuntimeType: string;
+      runtimeOverride: string;
+      modelOverride?: string;
+      hasOverride?: boolean;
+      sessionModel?: string;
+      targetChannelId?: string;
+      explicitSessionId?: string;
+      formation?: string;
+      formationId?: string;
+      formationRole?: FormationRole;
+      formationStep?: number;
+      expectedWrite: boolean;
+      workspaceRoot: string;
+      projectRoot: string;
+      itemId?: string;
+      goal?: string;
+      title?: string;
+    }
+  ): Promise<PreparedFormationMember> {
+    const formationStore = this.getFormationStore();
+    const role: FormationRole = opts.formationRole ?? "implementer";
+    const botDefaultModel = this.botRegistry.getBot(opts.botId)?.runtimeConfig?.model || undefined;
+    const resolvedModel = opts.kind === "dispatch_subsession" ? opts.sessionModel
+      : opts.modelOverride || opts.sessionModel || (opts.runtimeOverride === opts.botRuntimeType ? botDefaultModel : undefined);
+    const identity = resolveAgentIdentity({
+      botId: opts.botId,
+      runtimeType: opts.runtimeOverride || opts.botRuntimeType,
+      model: resolvedModel,
+      sessionChannelId: opts.targetChannelId,
+    });
+
+    const callerBot = this.botRegistry.getBot(ctx.botId);
+    const isGroupMaster = channel.type === "group" && channel.masterBotId === ctx.botId;
+    const isPrimaryContext =
+      opts.kind === "dispatch_subsession"
+        ? Boolean(channel.session?.primary && channel.memberBotIds[0] === ctx.botId)
+        : ctx.hopDepth === 0;
+
+    const swarmPrefs = this.settingsStore?.getSettings().swarm;
+    const budgetTripped = swarmPrefs?.budgetEnabled
+      ? evaluateBudgetBreaker(computeTodaySpendUsd(this.db), swarmPrefs.budgetLimitUsd).tripped
+      : false;
+
+    const formationSnapshot = () => {
+      const current = opts.formationId ? formationStore.getFormation(opts.formationId) : formationStore.findActiveForChannel(channel.id);
+      return current ? JSON.stringify([current.id, current.status, current.orchestratorMode, formationStore.listMembers(current.id)]) : "";
+    };
+    const snapshot = formationSnapshot();
+    const result = await validateFormationDispatch(
+      { store: formationStore, budgetTripped: () => budgetTripped },
+      {
+        ...(opts.formation ? { template: opts.formation } : {}),
+        ...(opts.formationId ? { formationId: opts.formationId } : {}),
+        role,
+        ...(opts.formationStep !== undefined ? { step: opts.formationStep } : {}),
+        expectedWrite: opts.expectedWrite,
+        workspaceRoot: opts.workspaceRoot || undefined,
+        identity,
+        channelId: channel.id,
+        remoteHostId: channel.hostId ?? undefined,
+        caller: {
+          botId: ctx.botId,
+          isMaster: Boolean(callerBot?.isMaster),
+          isGroupMaster,
+          hopDepth: ctx.hopDepth,
+        },
+        isPrimaryContext,
+        goal: opts.goal,
+        title: opts.title,
+        itemId: opts.itemId,
+        projectRoot: opts.projectRoot,
+        targetSessionId: opts.kind === "send_to_bot" ? opts.explicitSessionId ?? (opts.targetChannelId && opts.explicitSessionId ? opts.targetChannelId : undefined) : undefined,
+        targetSubsessionChannelId: opts.kind === "dispatch_subsession" ? opts.explicitSessionId : undefined,
+      }
+    );
+    if (!result.ok) {
+      throw new CodedError(result.code, result.params, result.status, this.currentAgentLanguage());
+    }
+
+    const ctxTemplate = result.template;
+    return {
+      ...(result.formationId ? { formationId: result.formationId } : {}),
+      ...(result.formationId
+        ? {}
+        : {
+            createInput: {
+              channelId: channel.id,
+              template: ctxTemplate,
+              title: opts.title?.slice(0, 80) || "",
+              goal: opts.goal?.slice(0, 2000) || "",
+              status: "active",
+              orchestratorMode: "manual",
+              createdByBotId: ctx.botId,
+              itemId: opts.itemId ?? null,
+              projectRoot: opts.projectRoot || channel.workspaceRoot || "",
+              spec: { reviewPolicy: "runtime_or_family" },
+            },
+          }),
+      template: ctxTemplate,
+      role: result.role,
+      step: result.step,
+      identity,
+      heteroBasis: result.heteroBasis,
+      warnings: result.warnings,
+      workspaceRoot: result.workspaceRoot || opts.workspaceRoot,
+      validateAdmission: () => {
+        if (formationSnapshot() !== snapshot) {
+          throw new CodedError("collab.formationActiveExists", { id: result.formationId ?? "", template: ctxTemplate }, 409, this.currentAgentLanguage());
+        }
+      },
+      ...(result.reworkMemberId ? { reworkMemberId: result.reworkMemberId } : {}),
+      instructionContext: (resolvedFormationId: string, locale: "zh-CN" | "en-US"): FormationInstructionContext => {
+        const existingMembers = formationStore.listMembers(resolvedFormationId);
+        const impls = existingMembers.filter((m) => m.role === "implementer");
+        return {
+          locale,
+          formationId: resolvedFormationId,
+          memberNumber: result.reworkMemberId
+            ? (existingMembers.find((m) => m.id === result.reworkMemberId) ? existingMembers.indexOf(existingMembers.find((m) => m.id === result.reworkMemberId)!) + 1 : existingMembers.length)
+            : existingMembers.length + 1,
+          role: result.role,
+          step: result.step,
+          workspaceRoot: opts.workspaceRoot || undefined,
+          expectedWrite: opts.expectedWrite,
+          ...(result.role === "reviewer"
+            ? {
+                implementerSummaries: impls.map((m) => ({
+                  botId: m.botId,
+                  branch: m.worktreeBranch || undefined,
+                  workspaceRoot: m.workspaceRoot || undefined,
+                  summary: m.summary || undefined,
+                })),
+              }
+            : {}),
+        };
+      },
+    };
+  }
+
+  private getFormationIdOfMember(memberId: string): string | undefined {
+    return this.getFormationStore().getMember(memberId)?.formationId;
+  }
+
+  private formationResponseFields(
+    ctx: PreparedFormationMember,
+    resolvedFormationId: string,
+    memberId: string
+  ): Record<string, unknown> {
+    const store = this.getFormationStore();
+    const formation = store.getFormation(resolvedFormationId);
+    return {
+      formation_id: resolvedFormationId,
+      formation_template: ctx.template,
+      formation_role: ctx.role,
+      formation_member_id: memberId,
+      formation_status: formation?.status ?? "active",
+      formation_warnings: ctx.warnings,
+      ...(ctx.createInput ? { formation_created: true } : {}),
+    };
+  }
+
   async sendToBot(
     ctx: HubCallerContext,
     params: {
@@ -8478,9 +9049,21 @@ export class CollabEngine implements HubBackendBridge {
       model?: string;
       reasoningEffort?: ReasoningEffort;
       approvalPolicy?: ApprovalPolicy;
+      formation?: string;
+      formationId?: string;
+      formationRole?: FormationRole;
+      formationStep?: number;
+      formationManaged?: {
+        formationId: string;
+        memberId: string;
+        role: FormationRole;
+        step: number;
+        isRework: boolean;
+      };
     }
   ): Promise<Record<string, unknown>> {
     const preChannel = this.getChannel(ctx.channelId);
+    const wantsFormation = Boolean(params.formationManaged || params.formation || params.formationId || params.formationRole || params.formationStep !== undefined);
     const useProjectSessionMode = Boolean(preChannel && preChannel.type === "group" && preChannel.projectId);
     const mirrorToChannel = params.mirrorToChannel ?? !useProjectSessionMode;
     const expectedWrite = params.expectedWrite !== false;
@@ -8534,6 +9117,12 @@ export class CollabEngine implements HubBackendBridge {
       );
     }
     if (!target?.enabled) return fail(`目标 Bot 不存在或未启用: ${params.targetBotId}`);
+    if (wantsFormation && !params.formationManaged) {
+      const formationLocale = this.currentAgentLanguage();
+      const callerIsMaster = Boolean(sender?.isMaster || (channel.type === "group" && channel.masterBotId === ctx.botId));
+      if (!callerIsMaster) throw new CodedError("collab.formationMasterOnly", undefined, 403, formationLocale);
+      if (ctx.hopDepth > 0) throw new CodedError("collab.formationNestedNotAllowed", undefined, 403, formationLocale);
+    }
 
     const explicitWorkspaceRoot = params.workspaceRoot?.trim() || undefined;
     const effectiveWorkspaceRoot = useProjectSessionMode
@@ -8749,11 +9338,102 @@ export class CollabEngine implements HubBackendBridge {
       }
     }
 
+    let formationMemberId: string | undefined;
+    let formationCtx: PreparedFormationMember | undefined;
+    try {
+      if (params.formationManaged) {
+        const managed = params.formationManaged;
+        const fmStore = this.getFormationStore();
+        const fmFormation = fmStore.getFormation(managed.formationId);
+        const slot = fmStore.getMember(managed.memberId);
+        const locale = this.currentAgentLanguage();
+        if (!fmFormation || fmFormation.channelId !== channel.id || fmFormation.orchestratorMode !== "auto" ||
+            !slot || slot.formationId !== managed.formationId || slot.botId !== target.id || slot.role !== managed.role || slot.step !== managed.step) {
+          throw new CodedError("collab.formationChannelMismatch", undefined, 400, locale);
+        }
+        if (isTerminalFormationStatus(fmFormation.status) || fmFormation.status === "needs_you" || slot.status === "cancelled") {
+          throw new CodedError("collab.formationClosed", { id: fmFormation.id, status: fmFormation.status }, 409, locale);
+        }
+        const budget = this.settingsStore?.getSettings().swarm;
+        if (budget?.budgetEnabled && evaluateBudgetBreaker(computeTodaySpendUsd(this.db), budget.budgetLimitUsd).tripped) {
+          throw new CodedError("collab.formationBudgetTripped", undefined, 409, locale);
+        }
+        const templateForBlock = fmFormation.template;
+        const identity = resolveAgentIdentity({
+          botId: target.id,
+          runtimeType: executionChannel.session?.runtimeType || effectiveRuntimeType,
+          model: effectiveOverrideModel || executionChannel.session?.model || (effectiveRuntimeType === baselineRuntime ? target.runtimeConfig.model : undefined),
+          sessionChannelId: executionChannel.id,
+        });
+        let heteroBasis: PreparedFormationMember["heteroBasis"] = [];
+        if (managed.role === "reviewer") {
+          const implementers = fmStore.listMembers(managed.formationId).filter((m) => m.role === "implementer");
+          if (implementers.some((m) => m.targetChannelId === executionChannel.id)) {
+            throw new CodedError("collab.formationSameSessionReview", undefined, 400, locale);
+          }
+          if (FORMATION_TEMPLATES[templateForBlock].requiresHeterogeneousReview) {
+            const scope = templateForBlock === "cover" ? implementers.filter((m) => m.step === managed.step) : implementers;
+            const hetero = isHeterogeneousReviewer(identity, scope.map((m) => resolveAgentIdentity({
+              botId: m.botId, runtimeType: m.runtimeType, model: m.model, sessionChannelId: m.targetChannelId ?? undefined,
+            })));
+            if (!hetero.ok) throw new CodedError("collab.formationHeteroRequired", { template: templateForBlock, reason: hetero.reason }, 400, locale);
+            heteroBasis = hetero.basis;
+          }
+        }
+        formationCtx = {
+          formationId: managed.formationId,
+          managedSlot: true,
+          template: templateForBlock,
+          role: managed.role,
+          step: managed.step,
+          identity,
+          heteroBasis,
+          warnings: [],
+          workspaceRoot: effectiveWorkspaceRoot,
+          instructionContext: (formationId, locale) => ({
+            locale,
+            formationId,
+            role: managed.role,
+            step: managed.step,
+            workspaceRoot: effectiveWorkspaceRoot || undefined,
+            expectedWrite,
+          }),
+        };
+      } else if (wantsFormation) {
+        formationCtx = await this.prepareFormationMember(ctx, channel, {
+          kind: "send_to_bot",
+          botId: target.id,
+          botRuntimeType: target.runtimeType,
+          runtimeOverride: executionChannel.session?.runtimeType || effectiveRuntimeType,
+          modelOverride: effectiveOverrideModel,
+          hasOverride: hasSessionOverride,
+          sessionModel: executionChannel.session?.model,
+          targetChannelId: executionChannel.id,
+          explicitSessionId: params.targetSessionId,
+          formation: params.formation,
+          formationId: params.formationId,
+          formationRole: params.formationRole,
+          formationStep: params.formationStep,
+          expectedWrite,
+          workspaceRoot: useProjectSessionMode ? effectiveWorkspaceRoot : (explicitWorkspaceRoot || ""),
+          projectRoot: effectiveWorkspaceRoot || channel.workspaceRoot,
+          itemId: params.itemId,
+          goal: params.message,
+          title: taskTitle || explicitTitle,
+        });
+      }
+    } catch (err) {
+      releaseWorkspaceLock();
+      cleanupCreatedSession();
+      throw err;
+    }
+
     const appender = this.getTurnBlockAppender(ctx);
     const startTime = Date.now();
     let dispatchMsg: MessageRecord | undefined;
     let originMessageId: string | null = null;
     let promptForTarget: string;
+    let formationBlock = "";
     let runPromise: Promise<BotTurnResult>;
     const admission = createDispatchAdmission();
     try {
@@ -8782,6 +9462,73 @@ export class CollabEngine implements HubBackendBridge {
             params.message,
             params.itemId ?? null
           );
+        if (formationCtx) {
+          const store = this.getFormationStore();
+          if (params.formationManaged) {
+            const m = params.formationManaged;
+            const identityForSlot = formationCtx.identity;
+            store.activateMemberExecution(m.memberId, {
+              incrementRound: m.isRework,
+              dispatchId,
+              targetChannelId: executionChannel.id,
+              runtimeType: identityForSlot.runtimeType,
+              model: identityForSlot.model ?? "",
+              modelFamily: identityForSlot.modelFamily ?? "",
+              heteroBasis: formationCtx.heteroBasis,
+              workspaceRoot: effectiveWorkspaceRoot || params.workspaceRoot || "",
+              worktreeBranch: worktreeBranch ?? null,
+            });
+            formationMemberId = m.memberId;
+            sent.formationId = m.formationId;
+            sent.formationRole = m.role;
+            sent.formationStep = m.step;
+            this.db.prepare("UPDATE bot_dispatches SET sent_json = ? WHERE id = ?").run(JSON.stringify(sent), dispatchId);
+            store.backfillDispatchFormationId(dispatchId, m.formationId);
+          } else {
+            formationCtx.validateAdmission?.();
+            const formationId = formationCtx.formationId ?? store.createFormation(formationCtx.createInput!).id;
+            formationCtx.formationId = formationId;
+            if (formationCtx.reworkMemberId) {
+              store.restartMemberRound(formationCtx.reworkMemberId, {
+                dispatchId,
+                targetChannelId: useProjectSessionMode ? executionChannel.id : null,
+                runtimeType: formationCtx.identity.runtimeType,
+                model: formationCtx.identity.model ?? "",
+                modelFamily: formationCtx.identity.modelFamily ?? "",
+                workspaceRoot: formationCtx.workspaceRoot,
+                worktreeBranch: worktreeBranch ?? null,
+                heteroBasis: formationCtx.heteroBasis,
+              });
+              formationMemberId = formationCtx.reworkMemberId;
+            } else {
+              const member = store.insertMember({
+                formationId,
+                role: formationCtx.role,
+                step: formationCtx.step,
+                botId: target.id,
+                dispatchType: "send_to_bot",
+                dispatchId,
+                targetChannelId: useProjectSessionMode ? executionChannel.id : null,
+                runtimeType: formationCtx.identity.runtimeType,
+                model: formationCtx.identity.model ?? "",
+                modelFamily: formationCtx.identity.modelFamily ?? "",
+                heteroBasis: formationCtx.heteroBasis,
+                workspaceRoot: formationCtx.workspaceRoot,
+                worktreeBranch: worktreeBranch ?? null,
+                expectedWrite,
+                status: "running",
+              });
+              formationMemberId = member.id;
+            }
+            sent.formationId = formationId;
+            sent.formationRole = formationCtx.role;
+            sent.formationStep = formationCtx.step;
+            this.db.prepare("UPDATE bot_dispatches SET sent_json = ? WHERE id = ?").run(JSON.stringify(sent), dispatchId);
+            store.backfillDispatchFormationId(dispatchId, formationId);
+            store.recomputeFormationStatus(formationId);
+          }
+          formationBlock = buildFormationInstructions(formationCtx.template, formationCtx.instructionContext(formationCtx.formationId!, this.currentAgentLanguage()));
+        }
       });
 
       const dispatchAgentLocale = this.currentAgentLanguage();
@@ -8803,7 +9550,7 @@ export class CollabEngine implements HubBackendBridge {
           worktreeBranch,
           itemId: params.itemId,
           expectedWrite,
-          message: params.message,
+          message: formationBlock ? `${params.message}\n\n${formationBlock}` : params.message,
           latestUserMessage: snapshot.latestUserMessage,
           digestMarkdown: snapshot.digestMarkdown,
           recentMessages: snapshot.recentMessages,
@@ -8831,6 +9578,7 @@ export class CollabEngine implements HubBackendBridge {
         promptForTarget = isDispatchEn
           ? `Delegated task from teammate "${sender?.name || ctx.botId}" (dispatch:${dispatchId})${itemHint}${workspaceHint}:\n\n${params.message}${replyInstruction}`
           : `来自协作伙伴「${sender?.name || ctx.botId}」的委派任务（dispatch:${dispatchId}）${itemHint}${workspaceHint}：\n\n${params.message}${replyInstruction}`;
+        if (formationBlock) promptForTarget = `${promptForTarget}\n\n${formationBlock}`;
       }
 
       const onDispatchAllowed = () => {
@@ -8930,8 +9678,32 @@ export class CollabEngine implements HubBackendBridge {
     } catch (error) {
       releaseWorkspaceLock();
       cleanupCreatedSession();
+      if (formationMemberId) {
+        try {
+          const store = this.getFormationStore();
+          store.settleMember(formationMemberId, {
+            status: "failed",
+            summary: error instanceof Error ? error.message : String(error),
+          });
+          if (formationCtx?.createInput && !formationCtx.managedSlot) {
+            const fid = store.getMember(formationMemberId)?.formationId;
+            if (fid && store.listMembers(fid).every((m) => m.status === "failed")) {
+              store.closeFormation(fid, "cancelled", { reason: "launch_failed" });
+            }
+          }
+        } catch {
+          // best-effort formation member settlement
+        }
+      }
       throw error;
     }
+
+    const formationResponseFields = (): Record<string, unknown> => {
+      const fid = formationMemberId ? this.getFormationIdOfMember(formationMemberId) : undefined;
+      return formationCtx && fid && formationMemberId
+        ? this.formationResponseFields(formationCtx, fid, formationMemberId)
+        : {};
+    };
 
     // Hold the workspace lock until the underlying turn actually settles (including
     // cancellation and waitReply timeouts), and always release it on rejection too.
@@ -9133,6 +9905,7 @@ export class CollabEngine implements HubBackendBridge {
             }),
         will_notify: params.notifyOnComplete,
         ...overrideResponseFields(),
+        ...formationResponseFields(),
       };
     }
 
@@ -9165,6 +9938,7 @@ export class CollabEngine implements HubBackendBridge {
       ...(result.message.error?.code === "hooks.dispatchBlocked" ? { code: "hooks.dispatchBlocked", error: result.finalText } : {}),
       duration_ms: durationMs,
       ...overrideResponseFields(),
+      ...formationResponseFields(),
     };
   }
 
@@ -9246,6 +10020,12 @@ export class CollabEngine implements HubBackendBridge {
       return task;
     });
     if (!row) return;
+    try {
+      const settledMember = this.getFormationStore().settleBySubsessionTask(id, state, result);
+      if (settledMember) this.formationOrchestrator?.onMemberExecutionSettled(settledMember.formationId);
+    } catch (err) {
+      console.error("Failed to sync formation member from subsession task settlement", err);
+    }
     const parentId = String(row.parent_id);
     this.publishTaskChannels(String(row.child_id), parentId);
     this.scheduleTaskDelivery(parentId);
@@ -9519,6 +10299,55 @@ export class CollabEngine implements HubBackendBridge {
     for (const row of this.db.prepare("SELECT DISTINCT parent_id FROM subsession_tasks WHERE delivery = 'pending'").all()) {
       this.scheduleTaskDelivery(String(row.parent_id));
     }
+    try {
+      this.recoverFormations();
+    } catch (err) {
+      console.error("Failed to recover formations after restart", err);
+    }
+  }
+
+  /**
+   * MVP restart recovery: reconcile non-terminal members against their persisted dispatch/subsession
+   * terminal rows. Formation-level status is recomputed without auto-closing (merge belongs to master).
+   */
+  recoverFormations(): void {
+    const store = this.getFormationStore();
+    for (const formation of store.listOpenFormations()) {
+      for (const member of store.listMembers(formation.id)) {
+        if (member.status !== "running") continue; // unstarted pending slots are reconciled by orchestrator, never cancelled
+        if (member.dispatchId) {
+          const row = this.db.prepare("SELECT terminal_json, result_summary FROM bot_dispatches WHERE id = ?").get(member.dispatchId) as { terminal_json?: string | null; result_summary?: string } | undefined;
+          if (row?.terminal_json) {
+            try {
+              const term = JSON.parse(row.terminal_json) as { status?: string; summary?: string };
+              const st = term.status === "completed" ? "completed" : term.status === "cancelled" ? "cancelled" : "failed";
+              store.settleMember(member.id, { status: st, summary: String(term.summary || row.result_summary || "") });
+            } catch {
+              store.settleMember(member.id, { status: "cancelled", summary: "服务重启，执行中断" });
+            }
+          } else if (!row) {
+            store.settleMember(member.id, { status: "cancelled", summary: "服务重启，委派记录已不存在" });
+          }
+        } else if (member.subsessionTaskId) {
+          const task = this.db.prepare("SELECT state, result FROM subsession_tasks WHERE id = ?").get(member.subsessionTaskId) as { state?: string; result?: string } | undefined;
+          if (task && task.state !== "running") {
+            store.settleBySubsessionTask(member.subsessionTaskId, String(task.state), String(task.result || ""));
+          } else if (!task) {
+            store.settleMember(member.id, { status: "cancelled", summary: "服务重启，分会话任务记录已不存在" });
+          }
+        } else {
+          store.settleMember(member.id, { status: "cancelled", summary: "服务重启，成员尚未开始执行" });
+        }
+      }
+      if (formation.orchestratorMode !== "auto") {
+        store.recomputeFormationStatus(formation.id);
+      }
+    }
+    if (this.formationOrchestrator) {
+      void this.formationOrchestrator.recoverFormations().catch((err) =>
+        console.error("FormationOrchestrator recoverFormations failed", err)
+      );
+    }
   }
 
   private async runtimePool(channel?: ChannelRecord | null, refresh = false, includeVersions = true) {
@@ -9547,8 +10376,13 @@ export class CollabEngine implements HubBackendBridge {
       waitResult: boolean;
       notifyOnComplete: boolean;
       timeoutSec: number;
+      formation?: string;
+      formationId?: string;
+      formationRole?: FormationRole;
+      formationStep?: number;
     }
   ): Promise<Record<string, unknown>> {
+    const wantsFormationSub = Boolean(params.formation || params.formationId || params.formationRole || params.formationStep !== undefined);
     const callerChannel = this.getChannel(ctx.channelId);
     if (!callerChannel?.session?.primary || callerChannel.memberBotIds[0] !== ctx.botId) {
       throw new Error(
@@ -9723,11 +10557,86 @@ export class CollabEngine implements HubBackendBridge {
       );
     }
 
+    let formationCtxSub: PreparedFormationMember | undefined;
+    if (wantsFormationSub) {
+      try {
+        formationCtxSub = await this.prepareFormationMember(ctx, callerChannel, {
+          kind: "dispatch_subsession",
+          botId: ctx.botId,
+          botRuntimeType: bot.runtimeType,
+          runtimeOverride: effectiveRuntime,
+          sessionModel: sessionConfigPatch ? sessionConfigPatch.model ?? undefined : targetChannel.session?.model,
+          targetChannelId: targetChannel.id,
+          explicitSessionId: params.sessionId,
+          formation: params.formation,
+          formationId: params.formationId,
+          formationRole: params.formationRole,
+          formationStep: params.formationStep,
+          expectedWrite: params.formationRole !== "reviewer",
+          workspaceRoot: targetChannel.workspaceRoot,
+          projectRoot: project || callerChannel.workspaceRoot || "",
+          goal: params.task,
+          title: params.title,
+        });
+        formationCtxSub.validateAdmission?.();
+      } catch (error) {
+        if (!params.sessionId) this.discardEmptyBotSession(targetChannel.id);
+        throw error;
+      }
+    }
+
     const subTraceId = makeSortableId("task");
     const taskCreatedAt = new Date().toISOString();
-    this.db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(subTraceId, callerChannel.id, targetChannel.id, params.title,
-        params.notifyOnComplete ? "pending" : "off", appender?.messageId() ?? ctx.traceId, taskCreatedAt, taskCreatedAt);
+    let formationMemberIdSub: string | undefined;
+    this.writeTimelineTransaction(() => {
+      this.db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(subTraceId, callerChannel.id, targetChannel.id, params.title,
+          params.notifyOnComplete ? "pending" : "off", appender?.messageId() ?? ctx.traceId, taskCreatedAt, taskCreatedAt);
+      if (formationCtxSub) {
+        const store = this.getFormationStore();
+        const formationId = formationCtxSub.formationId ?? store.createFormation(formationCtxSub.createInput!).id;
+        if (formationCtxSub.reworkMemberId) {
+          store.restartMemberRound(formationCtxSub.reworkMemberId, {
+            subsessionTaskId: subTraceId,
+            targetChannelId: targetChannel.id,
+            runtimeType: formationCtxSub.identity.runtimeType,
+            model: formationCtxSub.identity.model ?? "",
+            modelFamily: formationCtxSub.identity.modelFamily ?? "",
+            workspaceRoot: formationCtxSub.workspaceRoot,
+            heteroBasis: formationCtxSub.heteroBasis,
+          });
+          formationMemberIdSub = formationCtxSub.reworkMemberId;
+        } else {
+          const member = store.insertMember({
+            formationId,
+            role: formationCtxSub.role,
+            step: formationCtxSub.step,
+            botId: ctx.botId,
+            dispatchType: "dispatch_subsession",
+            subsessionTaskId: subTraceId,
+            targetChannelId: targetChannel.id,
+            runtimeType: formationCtxSub.identity.runtimeType,
+            model: formationCtxSub.identity.model ?? "",
+            modelFamily: formationCtxSub.identity.modelFamily ?? "",
+            heteroBasis: formationCtxSub.heteroBasis,
+            workspaceRoot: formationCtxSub.workspaceRoot,
+            expectedWrite: params.formationRole !== "reviewer",
+            status: "running",
+          });
+          formationMemberIdSub = member.id;
+        }
+        store.backfillSubsessionFormationId(subTraceId, formationId);
+        store.recomputeFormationStatus(formationId);
+      }
+    });
+    const resolvedSubFormationId = formationMemberIdSub ? this.getFormationIdOfMember(formationMemberIdSub) : undefined;
+    const formationBlockSub = formationCtxSub && resolvedSubFormationId
+      ? buildFormationInstructions(formationCtxSub.template, formationCtxSub.instructionContext(resolvedSubFormationId, this.currentAgentLanguage()))
+      : "";
+    const formationResponseSub = (): Record<string, unknown> => {
+      const fid = formationMemberIdSub ? this.getFormationIdOfMember(formationMemberIdSub) : undefined;
+      return formationCtxSub && fid && formationMemberIdSub ? this.formationResponseFields(formationCtxSub, fid, formationMemberIdSub) : {};
+    };
     this.setTraceTurnCount(subTraceId, 0);
     const admission = createDispatchAdmission();
     const onDispatchAllowed = () => {
@@ -9791,6 +10700,7 @@ export class CollabEngine implements HubBackendBridge {
           `工作目录：${targetChannel.workspaceRoot}。引用文件时请写相对该目录的完整路径或绝对路径，并保留行号。\n` +
           `任务要求：\n${params.task}\n\n` +
           `执行要求：围绕派发目标完成任务，在最终回复中说明结果、产出和验证情况。若已确认某个问题妨碍任务目标达成，用 report_subsession_blocker 提前报告一次，说明受影响的目标、依据和仍可推进的部分；可自行恢复的工具错误按正常流程处理。`;
+    const subWorkerPromptFinal = formationBlockSub ? `${workerPrompt}\n\n${formationBlockSub}` : workerPrompt;
 
     const startedAt = Date.now();
     const launchImmediately = !sessionConfigPatch && !this.mayCheckDispatchBefore();
@@ -9799,7 +10709,7 @@ export class CollabEngine implements HubBackendBridge {
       channel: targetChannel,
       traceId: subTraceId,
       hopDepth: 1,
-      prompt: workerPrompt,
+      prompt: subWorkerPromptFinal,
       parentMessageId: launchImmediately ? onDispatchAllowed() : null,
       onDispatchAllowed: launchImmediately ? undefined : onDispatchAllowed,
       sessionConfigPatch,
@@ -9862,6 +10772,7 @@ export class CollabEngine implements HubBackendBridge {
         ...(resolvedSelectionReason ? { selection_reason: resolvedSelectionReason } : {}),
         ...(routingNote ? { routing_note: routingNote } : {}),
         approval_policy: targetChannel.session?.approvalPolicy ?? null,
+        ...formationResponseSub(),
         will_notify: params.notifyOnComplete,
         ...(params.notifyOnComplete && { next_step: "同轮开启自动回报的分会话全部结束后会汇总回传。完成其他独立工作后请结束本轮，无需调用等待、列表或读频道工具。" }),
       };
@@ -9888,6 +10799,7 @@ export class CollabEngine implements HubBackendBridge {
       reply_text: result.finalText,
       ...(result.message.error?.code === "hooks.dispatchBlocked" ? { code: "hooks.dispatchBlocked", error: result.finalText } : {}),
       duration_ms: durationMs,
+      ...formationResponseSub(),
     };
   }
 
@@ -12172,15 +13084,15 @@ export class CollabEngine implements HubBackendBridge {
               `  - New independent task or worktree: pass \`wait_reply=false\`, \`session_mode="auto"\` (or \`"new"\`), and a concise \`title\`.\n` +
               `  - Rework, follow-up, or review fixes: pass the original \`target_session_id\` (or same \`item_id\`) to reuse the session and avoid sidebar clutter.\n` +
               `  - Parallel writes: call \`create_worktree\` first and pass \`workspace_root\`; read-only research/review: pass \`expected_write=false\`.\n` +
-              `  - Adjust member responsibilities directly via \`update_bot\` (\`role\` / \`persona\`).`
+              `  - Adjust member responsibilities directly via \`update_bot\` (\`role\` / \`persona\`).\n- Formation templates: use \`create_formation\` with template="pincer" (parallel modules + unified hetero review), "race" (winner selection), "relay" (sequential steps), or "cover" (milestone lockstep); reviewers call \`submit_formation_review\` and you close with \`complete_formation\` after merging.`
             : `\n- 统筹能力（控制面 / 执行面分离模式）: 你是本群的轻量化总控协调者，负责需求澄清、任务拆解、Worktree 隔离规划、派活、验收与汇总。**不要直接在群聊中执行重度编码、大范围文件扫描或耗时测试**，请通过 \`send_to_bot\` 委派给成员 Bot 的左侧项目主会话执行。\n` +
               `  - 新独立任务或新 Worktree：传 \`wait_reply=false\`、\`session_mode="auto"\`（或 \`"new"\`）及简洁 \`title\`。\n` +
               `  - 返工、补充要求或 Review 修复：务必传入原 \`target_session_id\`（或相同 \`item_id\`）复用会话，避免在侧边栏制造碎片会话。\n` +
               `  - 并行写入型任务：先调用 \`create_worktree\` 分配独立目录并通过 \`workspace_root\` 派发；纯只读调研/审查传 \`expected_write=false\`。\n` +
-              `  - 调整成员职责时可直接调用 \`update_bot\` 更新角色（\`role\`）和人设（\`persona\`）。`
+              `  - 调整成员职责时可直接调用 \`update_bot\` 更新角色（\`role\`）和人设（\`persona\`）。\n- 编队模板: 多模块并行实现+异构审查用 \`create_formation\`(template="pincer")，同目标择优用 "race"，步骤接力用 "relay"，核心里程碑锁步用 "cover"；审查结论用 \`submit_formation_review\` 提交，合并收口用 \`complete_formation\`。`
           : isEn
-            ? `\n- Coordination: You are this group's coordinator. Call \`update_bot\` directly to update members' \`role\` and \`persona\` (effective immediately without confirmation). For isolated edits, create a worktree via \`create_worktree\` and dispatch with \`send_to_bot(wait_reply=false, workspace_root=...)\`; results merge into a callback wakeup once the batch completes.`
-            : `\n- 统筹能力: 你是本群主控协调者。可直接调用 \`update_bot\` 调整群成员的角色（\`role\`）和人设（\`persona\`，直接生效无需确认）；需要隔离开发时，自己或让开发 Bot 调用 \`create_worktree\` 新建独立 Worktree，并用 \`send_to_bot(wait_reply=false, workspace_root=...)\` 派活，同批任务全部完成后会自动合并回调唤醒你。`
+            ? `\n- Coordination: You are this group's coordinator. Call \`update_bot\` directly to update members' \`role\` and \`persona\` (effective immediately without confirmation). For isolated edits, create a worktree via \`create_worktree\` and dispatch with \`send_to_bot(wait_reply=false, workspace_root=...)\`; results merge into a callback wakeup once the batch completes.\n- Formation templates: use \`create_formation\` with template="pincer" (parallel modules + unified hetero review), "race" (winner selection), "relay" (sequential steps), or "cover" (milestone lockstep); reviewers call \`submit_formation_review\` and you close with \`complete_formation\` after merging.`
+            : `\n- 统筹能力: 你是本群主控协调者。可直接调用 \`update_bot\` 调整群成员的角色（\`role\`）和人设（\`persona\`，直接生效无需确认）；需要隔离开发时，自己或让开发 Bot 调用 \`create_worktree\` 新建独立 Worktree，并用 \`send_to_bot(wait_reply=false, workspace_root=...)\` 派活，同批任务全部完成后会自动合并回调唤醒你。\n- 编队模板: 多模块并行实现+异构审查用 \`create_formation\`(template="pincer")，同目标择优用 "race"，步骤接力用 "relay"，核心里程碑锁步用 "cover"；审查结论用 \`submit_formation_review\` 提交，合并收口用 \`complete_formation\`。`
         : isEn
           ? `\n- Collaboration: For code changes or isolated verification, call \`create_worktree\` / \`list_worktrees\` / \`remove_worktree\` to manage isolated worktrees inside the project.`
           : `\n- 协作能力: 涉及代码改动或隔离验证时，可调用 \`create_worktree\` / \`list_worktrees\` / \`remove_worktree\` 在项目内管理独立 Worktree。`;

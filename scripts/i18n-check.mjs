@@ -60,6 +60,8 @@ const CROSS_PACKAGE_ROOTS = [
 const CROSS_PACKAGE_HAN_EXEMPT_FILES = new Map([
   ["apps/desktop/src/desktop-locale.ts", "desktop zh-CN/en-US locale dictionary"],
   ["apps/desktop/src/preload.cts", "bilingual isZh() preload IPC error strings"],
+  ["packages/daemon/src/core/formation-orchestrator.ts", "bilingual formation orchestrator prompts and system notices (en-US + zh-CN branches)"],
+  ["packages/daemon/src/core/formation-command.ts", "bilingual /formation help, error and confirmation prompt catalog (zh-CN + en-US)"],
   ["apps/desktop/src/browser/snapshot-engine.ts", "Chinese password/login page detection regexes"],
   ["apps/desktop/src/terminal-agent.ts", "GBK codepage comment/regex metadata"],
   ["packages/shared/src/constants.ts", "L4 SHARED_SYSTEM_PROMPT_BASE and legacy notice constants"],

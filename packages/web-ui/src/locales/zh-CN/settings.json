@@ -1503,8 +1503,18 @@
     "saved": "协作守护设置已保存",
     "saveFailed": "保存失败",
     "formationsTitle": "编队模板",
-    "formationsDesc": "多 Bot 协同派活可选编队约束。",
+    "formationsDesc": "编队不是开关项，没有启停开关。主控 Bot 可在群聊通过命令或工具按模板编排成员：自动模式支持建 Worktree、派活与审查门控，手动模式由主控逐步派活。",
     "heterogeneousReview": "需异构审查",
-    "multiWorktree": "多 Worktree"
+    "multiWorktree": "多 Worktree",
+    "formationUsageTitle": "怎么用编队",
+    "formationUsageDesc": "三种使用方式（任选其一）：1. 群聊命令：输入 /formation <模板> <目标> 先生成草稿编队并唤醒主控确认成员与模型（确认前不派活）；2. 自动编排：主控调用 create_formation 一次性提交模板、目标与成员名册，自动建 Worktree、并行派活、审查返工，审查结论通过 submit_formation_review 提交；3. 手动编排：主控通过 send_to_bot / dispatch_subsession 携带 formation（或已有 formation_id）逐位派活，自行控制节奏与合并。",
+    "formation": {
+      "relay": { "name": "接力", "desc": "串行接力：后一步在前一步成果上继续。", "when": "适用于步骤有明确先后依赖的任务。" },
+      "pincer": { "name": "钳形", "desc": "钳形：多个 Bot 并行实现不同模块，最后统一审查。", "when": "适用于可拆成互不重叠模块的任务（需多 Worktree + 异构审查）。" },
+      "race": { "name": "竞速", "desc": "竞速：多个 Bot 各自在独立 Worktree 尝试同一目标，审查者择优。", "when": "适用于不确定最佳实现方案、需要对比择优的任务（需多 Worktree + 异构审查）。" },
+      "cover": { "name": "掩护", "desc": "掩护：按里程碑成对「实现→异构审查」锁步推进。", "when": "适用于核心路径改动，每一步都要先过审再继续（单 Worktree + 异构审查）。" }
+    },
+    "formationCommandExample": "示例：在群聊输入 /formation pincer 实现设置页导出并补文档；输入 /formation help 查看帮助",
+    "formationAutoVsManual": "自动编排 vs 手动：自动模式由编排器推进门控、复用会话返工并在预算超限时暂停新派发（不强杀运行中成员）；手动模式全部由主控按步决定。合并与推送始终由主控执行，完成后调用 complete_formation 收口；每个群同一时间最多一个进行中的编队。"
   }
 }

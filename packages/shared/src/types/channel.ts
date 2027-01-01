@@ -12,6 +12,15 @@ import {
   type RuntimeType,
 } from "./bot.js";
 import {
+  FormationRoleSchema,
+  FormationStatusSchema,
+  FormationVerdictSchema,
+  type FormationRole,
+  type FormationStatus,
+  type FormationVerdict,
+} from "./formation.js";
+import { FormationTemplateSchema, type FormationTemplate } from "./swarm-settings.js";
+import {
   SubsessionProfileSchema,
   type SubsessionProfile,
 } from "./subsession-routing.js";
@@ -441,6 +450,41 @@ export interface BotDispatchTimelineBlock {
   durationMs?: number;
   targetMessageId?: string;
   itemId?: string;
+  /** 可选：所属编队 ID / 角色 / 步骤（携带 formation 的派发填充，用于胶囊徽标展示） */
+  formationId?: string;
+  formationRole?: FormationRole;
+  formationStep?: number;
+}
+
+export interface FormationMemberSummary {
+  memberId: string;
+  botId: string;
+  role: FormationRole;
+  step: number;
+  status: string;
+  runtimeType?: string;
+  model?: string;
+  worktreeBranch?: string;
+  verdict?: string;
+  round?: number;
+  targetChannelId?: string;
+  workspaceRoot?: string;
+  summary?: string;
+}
+
+export interface FormationTimelineBlock {
+  type: "formation";
+  formationId: string;
+  template: FormationTemplate;
+  title?: string;
+  status: FormationStatus;
+  members: FormationMemberSummary[];
+  winnerMemberId?: string;
+  itemId?: string;
+  goal?: string;
+  mergeRef?: string;
+  maxReviewRounds?: number;
+  blockedBy?: string;
 }
 
 export interface BotDispatchDetail {
@@ -743,6 +787,7 @@ export type MessageTimelineBlock =
   | SteeringTimelineBlock
   | SubsessionTimelineBlock
   | BotDispatchTimelineBlock
+  | FormationTimelineBlock
   | GroupMilestoneTimelineBlock;
 
 export interface AttachmentRecord {

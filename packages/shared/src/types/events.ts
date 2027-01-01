@@ -1,4 +1,4 @@
-import type { ChannelRecord, MessageRecord, MessageTimelineBlock, QueuedMessageRecord, RuntimeNoticeMeta, ToolCallSnapshot } from "./channel.js";
+import type { ChannelRecord, FormationTimelineBlock, MessageRecord, MessageTimelineBlock, QueuedMessageRecord, RuntimeNoticeMeta, ToolCallSnapshot } from "./channel.js";
 import type { BotConfig, InteractiveRuntimeType, ReasoningEffort, RuntimeType } from "./bot.js";
 import type { RuntimeCapabilities } from "../runtime-capabilities.js";
 import type { WorkItemComment, WorkItemRecord } from "./item.js";
@@ -293,6 +293,7 @@ export type WsServerEvent =
   | { type: "offer.created"; offer: OfferRecord }
   | { type: "offer.resolved"; offer: OfferRecord }
   | { type: "automation.updated"; automation: AutomationRecord }
+  | { type: "formation.updated"; formation: FormationTimelineBlock }
   | { type: "automation.triggered"; automationId: string; run: AutomationRunRecord }
   | { type: "notification.created"; notification: NotificationRecord }
   | { type: "notification.updated"; notification: NotificationRecord }

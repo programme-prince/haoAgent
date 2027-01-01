@@ -49,6 +49,7 @@ describe("group execution helpers", () => {
 
   it("derives concise titles and parses git shortstat", () => {
     expect(deriveSessionTitleFromPrompt("请实现 OAuth 登录回调。然后补充测试")).toBe("请实现 OAuth 登录回调");
+    expect(deriveSessionTitleFromPrompt("[meta[nested] Implement OAuth [hint]!")).toBe("Implement OAuth");
     expect(parseGitShortStat(" 3 files changed, 84 insertions(+), 12 deletions(-)")).toEqual({
       filesChanged: 3,
       additions: 84,

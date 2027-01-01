@@ -148,6 +148,7 @@ import {
 import { SessionSearch, SidebarMessageSearch } from "./components/SessionSearch.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
+import { FormationCapsule } from "./components/FormationCapsule.js";
 import { SubsessionLogoStrip } from "./components/SubsessionLogoStrip.js";
 import { orderTaskNotices } from "./task-notice-order.js";
 import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtTranslation.js";
@@ -538,9 +539,10 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
     else if (b.type === "subsession") score += 25;
     else if (b.type === "bot_dispatch") score += 25;
     else if (b.type === "group_milestone") score += 25;
+    else if (b.type === "formation") score += 25;
     else if (b.type === "steering") score += 25;
     else if (b.type === "plan" || b.type === "compaction") score += 20;
-    else score += b.text.length;
+    else if (b.type === "text" || b.type === "thought") score += b.text.length;
   }
   return score;
 }
@@ -6470,11 +6472,23 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       }
     })();
   };
+  const jumpToItem = useCallback(async (itemId: string) => {
+    try {
+      const item = await api.getItem(itemId);
+      const record = item.item;
+      if (!record?.id) return;
+      setTasksTab("items");
+      setWorkspaceView("tasks");
+      setItemTarget({ id: record.id, closed: record.status === "done" || record.status === "cancelled" });
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
   const actions = {
     openSideChat, openAttachment, stopAndRetry, openChatFile, messageAttachmentSource, openMessageImageLightbox, openToolImageLightbox,
     openToolOutput: toolOutputs.openOutput, handleReconnectNow, handleRefreshProgress, handleCopyMessage,
     handleQuoteMessage, handleForkFromMessage, handleRevertRevision, handleLocateRevision,
-    jumpToMessage, jumpToMessageById, jumpToSession, setDraft, showToastMsg,
+    jumpToMessage, jumpToMessageById, jumpToSession, jumpToItem, setDraft, showToastMsg,
   };
   const messageActions = useRef(actions);
   useLayoutEffect(() => { messageActions.current = actions; });
@@ -6653,6 +6667,26 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       );
     }
     if (m.senderType === "system") {
+      const formationBlock = m.blocks?.find(
+        (b): b is import("@haoagent/shared").FormationTimelineBlock =>
+          b.type === "formation"
+      );
+      if (formationBlock) {
+        return (
+          <div
+            data-msg-id={m.id}
+            className={`msg-row system-notice formation-card-row ${highlighted ? "msg-jump-highlight" : ""}`}
+          >
+            <FormationCapsule
+              block={formationBlock}
+              botMap={botMap}
+              defaultExpanded={true}
+              onJumpToSession={id => messageActions.current.jumpToSession(id)}
+              onJumpToItem={id => void messageActions.current.jumpToItem(id)}
+            />
+          </div>
+        );
+      }
       const milestoneBlock = m.blocks?.find(
         (b): b is import("@haoagent/shared").GroupMilestoneTimelineBlock =>
           b.type === "group_milestone"
@@ -6817,6 +6851,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 }
               }}
               onJumpToMessage={(channelId, messageId) => void messageActions.current.jumpToMessage(channelId, messageId)}
+              onJumpToItem={(itemId) => void messageActions.current.jumpToItem(itemId)}
               connectionState={wsState}
               runtimeNotice={m.runtimeNotice}
               runtimeNoticeMeta={m.runtimeNoticeMeta}

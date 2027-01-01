@@ -254,6 +254,15 @@ describe("dynamic subsession routing, freshness inference, and anti-truncation m
     });
   });
 
+  it("keeps model-family parsing linear on long unclosed bracket suffixes", () => {
+    const brackets = "[".repeat(60_000);
+    const start = performance.now();
+    const family = extractModelFamilyVersion(`gpt-6.3-astra${brackets}`);
+    expect(family?.familyKey).toBe(`gpt-<v>-astra${brackets}`);
+    expect(performance.now() - start).toBeLessThan(750);
+    expect(extractModelFamilyVersion("gpt-6.3-astra[x[7.4]tail][9.8]")?.version).toEqual([6, 3, 0]);
+  });
+
   it("does NOT force-inherit primary model by default and supports cross-Agent dynamic selection", () => {
     const res = resolveSubsessionDispatchConfig({
       runtimeType: "codex-app",

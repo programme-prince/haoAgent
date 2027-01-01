@@ -1874,6 +1874,10 @@ export const api = {
     request<{ period: string; spentUsd: number; limitUsd: number | null; tripped: boolean; ratio: number }>(
       "/api/v1/swarm/usage-summary"
     ),
+  getFormationUsage: (id: string) => request<{
+    totals: { inputTokens: number; outputTokens: number; costUsd: number; unpricedCount: number };
+    budget: { spentUsd: number; limitUsd: number | null; tripped: boolean };
+  }>(`/api/v1/swarm/formations/${encodeURIComponent(id)}/usage`),
   listNeedsYou: (channelId: string) =>
     request<import("@haoagent/shared").NeedsYouListResponse>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/needs-you`
