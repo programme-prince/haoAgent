@@ -59,13 +59,13 @@
 ## 二、协同派活、引擎与网络环境
 
 ### 1. VPN / 代理状态决定可用引擎和 Git 推送方式
-- 案例：无 VPN 时 `antigravity`（agy / Helium）及海外模型不可用；直连 GitHub 默认走 `127.0.0.1:7897` 代理端口也会连不上。
+- 案例：无 VPN 时 `antigravity`（agy / Helium）及海外模型不可用；直连 GitHub 默认走 `127.0.0.1:7897` 代理端口也会连不上。2027-01-01 夜间派 agy 被 `dispatch.before` Hook 自动拦下（`cloudcode-pa.googleapis.com:443` 直连与系统代理探测均失败），改会话级覆盖 `claude-sdk · group/wb-kimi-k3.2-flash[1m]` 后正常派发。
 - 以后怎么做：
   - 派 agy / Helium 前先测网络（`curl -s -m 5 -o /dev/null -w "%{http_code}" https://generativelanguage.googleapis.com/` 返回 `000` 无 VPN，改用无 VPN 可用模型）。
   - 无 VPN 推送用 `git -c http.https://github.com.proxy= push ...` 覆盖失效代理；`gh` 连不上尝试 `HTTPS_PROXY= HTTP_PROXY= ALL_PROXY= gh ...` 直连。
   - 写/审代码优先用 `send_to_bot` 的 `runtime_type`/`model`/`reasoning_effort` 会话级覆盖，不要临时改目标 Bot 全局默认模型再改回去。
   - `codex-auto-review` 是 Codex 自动审批专用模型，不适合需要完整工具循环的改代码+测试会话；兜底审查用 `gpt-6.2-sol`（high）。
-- Seen 1× (2026-12-28)
+- Seen 2× (2026-12-28, 2027-01-01)
 
 ### 2. 改了后端或 MCP，仅刷新页面不够，必须全仓 build + 重启桌面端
 - 案例：桌面端 daemon 以子进程常驻（`packages/daemon/dist/index.js`），MCP 工具 schema 也有缓存；未重启时 daemon 仍跑旧逻辑。旧会话 `ToolSearch` 重新加载 `send_to_bot` 仍可能返回旧描述，但后端实际已支持新参数。
@@ -141,7 +141,28 @@
   - PR/回报除「PR CI 6/6」外补充「合并后 main push run 状态/链接」。
   - 同日连续合并多个 PR 时，尽量等上一个 push run 起跑/完成再合下一个，避免 macOS runner 排队取消互相干扰。
 - Done right：PR #187/#188/#193/#197 等在合并前由审查者确认 PR CI 6/6；缺口只在合并后的 main push run 跟踪。
+- Done right：2027-01-01 合并 #200–#203 后 main push run（`53097515104`、`53103117418`、`53110017846`、`53157246097`）全部 success。
 - Seen 1× (2026-12-31)
+
+### 9. 新 worktree 里 typecheck 报无关错误：先构建被依赖包（shared 等）再看是否回归
+- 案例（2027-01-01，侧边栏折叠持久化修复 `haohao/sidebar-section-persist`）：新 worktree 内直接跑 `pnpm --filter @haoagent/web-ui typecheck`，未改动的 `src/use-tool-outputs.ts` 报十余条 `ToolOutputEntry` 字段不存在；先跑 `pnpm --filter @haoagent/shared build` 生成依赖包 `dist` 后同一命令 0 错误。worktree 共享 `node_modules`，但新建工作树自己的 `packages/*/dist` 是空的。
+- 以后怎么做：新 worktree 首次 typecheck/test/build 前先构建被依赖包（至少 `pnpm --filter @haoagent/shared build`，或直接全仓 `pnpm build`）；报错集中在未改动文件或第三方包导出类型缺失时，先确认依赖包 `dist` 是否已生成，别误判为回归去改无关代码。
+- Seen 1× (2027-01-01)
+
+### 10. 全局默认阈值（并发 / 限流 / 队列上限）不能悄悄低于既有能力
+- 案例（PR #202，commit `d494111`）：新增全局 turn 并发上限时默认值取 4，三平台 CI 的 `packages/daemon/src/daemon.test.ts`「limits parallel group replies, preserves their slots, and cancels pending Bots with the round」失败 `AssertionError: expected 4 to be 6`（run `53101173144`）；补提交 `2767ca9` 把默认下限调回 6 后 CI 6/6 恢复。
+- 以后怎么做：引入全局并发/限流/超时/队列默认值前先全仓搜既有默认值契约（常量、`daemon.test.ts` 等测试断言、文档与设置说明），默认值不得低于既有行为；改默认值后本地至少跑断言既有默认能力的相关测试文件，不能只跑新增单测。
+- Seen 1× (2027-01-01)
+
+### 11. PR 正文的审查 / CI 状态要随最终提交更新，合并前核对正文与事实一致
+- 案例（2027-01-01）：#201、#202 的独立审查结论写在 PR comment 里，但正文审查分级仍写「待 xinxin 独立审查，本 PR 暂不合并」/「待独立审查」；#203 正文仍写「CI（待本次 PR 触发后填写）」且硬验收第 1 条未勾选，三者均已合并。只读正文会误判为「未审查/未跑 CI 就合并」。
+- 以后怎么做：每次追加修复 commit、完成独立审查或 CI 变绿后，同步更新 PR 正文（审查分级勾选、审查者与审查结论、最终 commit SHA、CI 6/6 run 链接、已运行/未运行清单）；审查结论可放 comment，但正文必须指向最终状态；主控合并前复核正文与实际一致。
+- Seen 1× (2027-01-01)
+
+### 12. `gh pr create --body` 别在双引号里写反引号：用 `--body-file` + 单引号 heredoc
+- 案例（2027-01-01，PR #204 首版正文）：`gh pr create --body "..."` 双引号正文里内嵌反引号的 `revealChannelInSidebar` 被 bash 当命令替换执行，报 `revealChannelInSidebar: command not found`，PR 正文对应内容被吞；随后 `gh pr edit --body-file`（`<<'EOF'` 单引号 heredoc）重写才完整。
+- 以后怎么做：多行 PR 正文一律先 `cat > /tmp/pr.md <<'EOF' ... EOF` 再 `gh pr create/edit --body-file`；任何 `gh`/`curl` 正文参数避免双引号内出现反引号与 `$`。
+- Seen 1× (2027-01-01)
 
 ---
 
