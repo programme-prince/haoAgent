@@ -158,7 +158,17 @@ export class PtyFallbackSession implements RuntimeSession {
     prompt: string,
     _attachments?: AttachmentRecord[]
   ): AsyncIterable<RuntimeEvent> {
-    const queue = new AsyncEventQueue<RuntimeEvent>();
+    const queue = new AsyncEventQueue<RuntimeEvent>({
+      label: "pty",
+      onOverflow: () => {
+        queue.push({
+          type: "error",
+          code: "RUNTIME_QUEUE_OVERFLOW",
+          message: "Runtime event queue overflow; aborting turn to prevent memory exhaustion",
+        });
+        void this.cancelTurn().catch(() => {});
+      },
+    });
     this.activeQueue = queue;
 
     queue.push({ type: "session_ready", externalSessionId: this.externalSessionId! });

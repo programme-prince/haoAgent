@@ -168,7 +168,17 @@ class ClaudeCodeSession implements RuntimeSession {
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
-    const queue = new AsyncEventQueue<RuntimeEvent>();
+    const queue = new AsyncEventQueue<RuntimeEvent>({
+      label: "claude-sdk",
+      onOverflow: () => {
+        queue.push({
+          type: "error",
+          code: "RUNTIME_QUEUE_OVERFLOW",
+          message: "Runtime event queue overflow; aborting turn to prevent memory exhaustion",
+        });
+        void this.cancelTurn().catch(() => {});
+      },
+    });
     void this.run(prompt, queue);
     return queue;
   }

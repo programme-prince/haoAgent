@@ -41,7 +41,17 @@ class PiSession implements RuntimeSession {
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
-    const queue = new AsyncEventQueue<RuntimeEvent>();
+    const queue = new AsyncEventQueue<RuntimeEvent>({
+      label: "pi",
+      onOverflow: () => {
+        queue.push({
+          type: "error",
+          code: "RUNTIME_QUEUE_OVERFLOW",
+          message: "Runtime event queue overflow; aborting turn to prevent memory exhaustion",
+        });
+        void this.cancelTurn().catch(() => {});
+      },
+    });
     this.cancelled = false;
     void this.run(prompt, queue);
     return queue;

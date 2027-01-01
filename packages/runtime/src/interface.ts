@@ -88,27 +88,396 @@ export interface AgentRuntimeAdapter {
   readContextUsage?(options: ReadContextUsageOptions): Promise<RuntimeContextUsage | null>;
 }
 
+export const DEFAULT_RUNTIME_QUEUE_MAX_ITEMS = 4_000;
+export const DEFAULT_RUNTIME_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
+const PERF_QUEUE_WARN_INTERVAL_MS = 10_000;
+
+export interface AsyncEventQueueMetrics {
+  depth: number;
+  bytes: number;
+  maxItems: number;
+  maxBytes: number;
+  oldestEventAgeMs: number;
+  overflowCount: number;
+  coalescedCount: number;
+  droppedCount: number;
+  peakDepth: number;
+  peakBytes: number;
+  closed: boolean;
+}
+
+export interface AsyncEventQueueOptions {
+  maxItems?: number;
+  maxBytes?: number;
+  /** Optional label (e.g. adapter name) for diagnostic logs. */
+  label?: string;
+  /**
+   * Called once when the queue overflows. Runtime adapters should use this to
+   * cancel the active turn and clean up child processes so memory stops growing.
+   */
+  onOverflow?: (metrics: AsyncEventQueueMetrics) => void;
+}
+
+export interface RuntimeQueueAggregateMetrics {
+  activeQueues: number;
+  totalDepth: number;
+  totalBytes: number;
+  maxOldestEventAgeMs: number;
+  totalOverflowCount: number;
+  totalDroppedCount: number;
+  totalCoalescedCount: number;
+  defaultMaxItems: number;
+  defaultMaxBytes: number;
+}
+
+const activeAsyncQueues = new Set<AsyncEventQueue<unknown>>();
+let lifetimeQueueOverflows = 0;
+let lifetimeQueueDropped = 0;
+let lifetimeQueueCoalesced = 0;
+
+function readQueueIntEnv(name: string, fallback: number, min: number, max: number): number {
+  const raw = typeof process !== "undefined" ? process.env?.[name] : undefined;
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, parsed));
+}
+
+export function getRuntimeQueueAggregateMetrics(): RuntimeQueueAggregateMetrics {
+  let totalDepth = 0;
+  let totalBytes = 0;
+  let maxOldestEventAgeMs = 0;
+  for (const queue of activeAsyncQueues) {
+    const m = queue.getMetrics();
+    totalDepth += m.depth;
+    totalBytes += m.bytes;
+    if (m.oldestEventAgeMs > maxOldestEventAgeMs) {
+      maxOldestEventAgeMs = m.oldestEventAgeMs;
+    }
+  }
+  return {
+    activeQueues: activeAsyncQueues.size,
+    totalDepth,
+    totalBytes,
+    maxOldestEventAgeMs,
+    totalOverflowCount: lifetimeQueueOverflows,
+    totalDroppedCount: lifetimeQueueDropped,
+    totalCoalescedCount: lifetimeQueueCoalesced,
+    defaultMaxItems: readQueueIntEnv(
+      "HAOAGENT_RUNTIME_QUEUE_MAX_ITEMS",
+      DEFAULT_RUNTIME_QUEUE_MAX_ITEMS,
+      1,
+      200_000
+    ),
+    defaultMaxBytes: readQueueIntEnv(
+      "HAOAGENT_RUNTIME_QUEUE_MAX_BYTES",
+      DEFAULT_RUNTIME_QUEUE_MAX_BYTES,
+      1024,
+      256 * 1024 * 1024
+    ),
+  };
+}
+
+interface QueuedEntry<T> {
+  item: T;
+  bytes: number;
+  enqueuedAtMs: number;
+}
+
+type ReplayableKind = "text_delta" | "thought_delta" | "tool_output";
+
+function getReplayableKind(item: unknown): ReplayableKind | null {
+  if (!item || typeof item !== "object") return null;
+  const t = (item as { type?: unknown }).type;
+  if (t === "text_delta" || t === "thought_delta" || t === "tool_output") return t;
+  return null;
+}
+
+function isStructuralRuntimeEvent(item: unknown): boolean {
+  if (!item || typeof item !== "object") return false;
+  const t = (item as { type?: unknown }).type;
+  return (
+    typeof t === "string" &&
+    t !== "text_delta" &&
+    t !== "thought_delta" &&
+    t !== "tool_output"
+  );
+}
+
+function estimateQueueItemBytes(item: unknown): number {
+  if (typeof item === "string") return item.length * 2 + 16;
+  if (!item || typeof item !== "object") return 64;
+  const rec = item as Record<string, unknown>;
+  let bytes = 128;
+  for (const field of ["text", "delta", "output", "message", "finalText", "data"]) {
+    const val = rec[field];
+    if (typeof val === "string") bytes += val.length * 2;
+  }
+  return bytes;
+}
+
+function tryCoalesceTail(tailItem: unknown, incoming: unknown): number | null {
+  const tailKind = getReplayableKind(tailItem);
+  if (!tailKind || tailKind !== getReplayableKind(incoming)) return null;
+  const tail = tailItem as Record<string, unknown>;
+  const inc = incoming as Record<string, unknown>;
+  if (tailKind === "tool_output") {
+    if (tail.callId !== inc.callId) return null;
+    if (typeof tail.output === "string" && typeof inc.output === "string") {
+      tail.output += inc.output;
+      return inc.output.length * 2;
+    }
+    if (typeof tail.delta === "string" && typeof inc.delta === "string") {
+      tail.delta += inc.delta;
+      return inc.delta.length * 2;
+    }
+    return null;
+  }
+  if (typeof tail.text === "string" && typeof inc.text === "string") {
+    tail.text += inc.text;
+    return inc.text.length * 2;
+  }
+  return null;
+}
+
 /**
- * 简单异步事件队列：用于把基于回调的子进程事件桥接为 AsyncIterable<RuntimeEvent>
+ * 有界异步事件队列：用于把基于回调的子进程事件桥接为 AsyncIterable<RuntimeEvent>。
+ * 支持条目数与字节数硬上限、相邻可重放 delta 合并、优先淘汰可重放事件保护结构事件、
+ * overflow 回调中止回合以及实时队列指标。
  */
 export class AsyncEventQueue<T> implements AsyncIterable<T> {
-  private readonly buffer: T[] = [];
+  private buffer: Array<QueuedEntry<T> | undefined> = [];
+  private head = 0;
+  private bytes = 0;
   private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
   private closed = false;
+  private readonly maxItems: number;
+  private readonly maxBytes: number;
+  private readonly label?: string;
+  private readonly onOverflow?: (metrics: AsyncEventQueueMetrics) => void;
+  private overflowCount = 0;
+  private coalescedCount = 0;
+  private droppedCount = 0;
+  private peakDepth = 0;
+  private peakBytes = 0;
+  private overflowNotified = false;
+  private lastWarnAtMs = 0;
+  private registered = false;
+
+  constructor(options: AsyncEventQueueOptions = {}) {
+    this.maxItems = Math.max(
+      1,
+      options.maxItems ??
+        readQueueIntEnv(
+          "HAOAGENT_RUNTIME_QUEUE_MAX_ITEMS",
+          DEFAULT_RUNTIME_QUEUE_MAX_ITEMS,
+          1,
+          200_000
+        )
+    );
+    this.maxBytes = Math.max(
+      128,
+      options.maxBytes ??
+        readQueueIntEnv(
+          "HAOAGENT_RUNTIME_QUEUE_MAX_BYTES",
+          DEFAULT_RUNTIME_QUEUE_MAX_BYTES,
+          1024,
+          256 * 1024 * 1024
+        )
+    );
+    this.label = options.label;
+    this.onOverflow = options.onOverflow;
+  }
+
+  get depth(): number {
+    return this.buffer.length - this.head;
+  }
 
   push(item: T): void {
     if (this.closed) return;
     const waiter = this.waiters.shift();
     if (waiter) {
       waiter({ value: item, done: false });
-    } else {
-      this.buffer.push(item);
+      return;
     }
+
+    if (!this.registered) {
+      this.registered = true;
+      activeAsyncQueues.add(this as AsyncEventQueue<unknown>);
+    }
+
+    const now = Date.now();
+    const itemBytes = estimateQueueItemBytes(item);
+
+    // Coalesce adjacent replayable deltas/outputs when within byte cap to minimize depth.
+    if (this.depth > 0) {
+      const tailEntry = this.buffer[this.buffer.length - 1];
+      if (tailEntry) {
+        const addedBytes = tryCoalesceTail(tailEntry.item, item);
+        if (addedBytes !== null && this.bytes + addedBytes <= this.maxBytes) {
+          tailEntry.bytes += addedBytes;
+          this.bytes += addedBytes;
+          this.coalescedCount += 1;
+          lifetimeQueueCoalesced += 1;
+          if (this.bytes > this.peakBytes) this.peakBytes = this.bytes;
+          return;
+        }
+      }
+    }
+
+    const incomingReplayable = getReplayableKind(item) !== null;
+    const incomingStructural = isStructuralRuntimeEvent(item);
+
+    if (this.depth >= this.maxItems || this.bytes + itemBytes > this.maxBytes) {
+      if (incomingStructural) {
+        // Evict buffered replayable entries first so structural / final events survive.
+        this.evictReplayableFor(itemBytes);
+      } else if (incomingReplayable) {
+        this.recordOverflow(true);
+        return;
+      } else {
+        // Generic untyped queue (e.g. raw items): drop oldest entries to enforce hard cap.
+        while (this.depth > 0 && (this.depth >= this.maxItems || this.bytes + itemBytes > this.maxBytes)) {
+          this.dropOldestEntry();
+        }
+        this.recordOverflow(false);
+        if (this.depth >= this.maxItems || this.bytes + itemBytes > this.maxBytes) {
+          this.droppedCount += 1;
+          lifetimeQueueDropped += 1;
+          return;
+        }
+      }
+    }
+
+    this.buffer.push({ item, bytes: itemBytes, enqueuedAtMs: now });
+    this.bytes += itemBytes;
+    const depth = this.depth;
+    if (depth > this.peakDepth) this.peakDepth = depth;
+    if (this.bytes > this.peakBytes) this.peakBytes = this.bytes;
+  }
+
+  private evictReplayableFor(neededBytes: number): void {
+    let evicted = false;
+    for (let i = this.head; i < this.buffer.length; i += 1) {
+      if (this.depth < this.maxItems && this.bytes + neededBytes <= this.maxBytes) break;
+      const entry = this.buffer[i];
+      if (!entry || getReplayableKind(entry.item) === null) continue;
+      this.bytes = Math.max(0, this.bytes - entry.bytes);
+      this.buffer[i] = undefined;
+      this.droppedCount += 1;
+      lifetimeQueueDropped += 1;
+      evicted = true;
+    }
+    this.compact();
+    if (evicted) {
+      this.recordOverflow(false);
+    }
+  }
+
+  private dropOldestEntry(): void {
+    while (this.head < this.buffer.length) {
+      const entry = this.buffer[this.head];
+      this.buffer[this.head] = undefined;
+      this.head += 1;
+      if (entry) {
+        this.bytes = Math.max(0, this.bytes - entry.bytes);
+        this.droppedCount += 1;
+        lifetimeQueueDropped += 1;
+        break;
+      }
+    }
+    this.compact();
+  }
+
+  private shiftEntry(): QueuedEntry<T> | undefined {
+    while (this.head < this.buffer.length) {
+      const entry = this.buffer[this.head];
+      this.buffer[this.head] = undefined;
+      this.head += 1;
+      if (entry) {
+        this.bytes = Math.max(0, this.bytes - entry.bytes);
+        this.compact();
+        return entry;
+      }
+    }
+    this.compact();
+    return undefined;
+  }
+
+  private compact(): void {
+    if (this.head === 0) return;
+    if (this.head >= this.buffer.length) {
+      this.buffer = [];
+      this.head = 0;
+      return;
+    }
+    if (this.head >= 64 && this.head * 2 >= this.buffer.length) {
+      this.buffer = this.buffer.slice(this.head);
+      this.head = 0;
+    }
+  }
+
+  private recordOverflow(incrementDropped: boolean): void {
+    this.overflowCount += 1;
+    lifetimeQueueOverflows += 1;
+    if (incrementDropped) {
+      this.droppedCount += 1;
+      lifetimeQueueDropped += 1;
+    }
+    const now = Date.now();
+    if (now - this.lastWarnAtMs >= PERF_QUEUE_WARN_INTERVAL_MS) {
+      this.lastWarnAtMs = now;
+      console.warn("[perf][runtime-queue] queue overflow", {
+        label: this.label ?? "runtime",
+        ...this.getMetrics(),
+      });
+    }
+    if (!this.overflowNotified) {
+      this.overflowNotified = true;
+      this.onOverflow?.(this.getMetrics());
+    }
+  }
+
+  getMetrics(): AsyncEventQueueMetrics {
+    let oldestEventAgeMs = 0;
+    const now = Date.now();
+    for (let i = this.head; i < this.buffer.length; i += 1) {
+      const entry = this.buffer[i];
+      if (entry) {
+        oldestEventAgeMs = Math.max(0, now - entry.enqueuedAtMs);
+        break;
+      }
+    }
+    return {
+      depth: this.computeLiveDepth(),
+      bytes: this.bytes,
+      maxItems: this.maxItems,
+      maxBytes: this.maxBytes,
+      oldestEventAgeMs,
+      overflowCount: this.overflowCount,
+      coalescedCount: this.coalescedCount,
+      droppedCount: this.droppedCount,
+      peakDepth: this.peakDepth,
+      peakBytes: this.peakBytes,
+      closed: this.closed,
+    };
+  }
+
+  private computeLiveDepth(): number {
+    let count = 0;
+    for (let i = this.head; i < this.buffer.length; i += 1) {
+      if (this.buffer[i] !== undefined) count += 1;
+    }
+    return count;
   }
 
   end(): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.registered) {
+      this.registered = false;
+      activeAsyncQueues.delete(this as AsyncEventQueue<unknown>);
+    }
     while (this.waiters.length > 0) {
       const waiter = this.waiters.shift()!;
       waiter({ value: undefined as unknown as T, done: true });
@@ -118,8 +487,9 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
   [Symbol.asyncIterator](): AsyncIterator<T> {
     return {
       next: () => {
-        if (this.buffer.length > 0) {
-          return Promise.resolve({ value: this.buffer.shift()!, done: false });
+        const entry = this.shiftEntry();
+        if (entry !== undefined) {
+          return Promise.resolve({ value: entry.item, done: false });
         }
         if (this.closed) {
           return Promise.resolve({ value: undefined as unknown as T, done: true });
