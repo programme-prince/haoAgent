@@ -1068,9 +1068,9 @@
     },
     "linkRouting": {
       "enabledLabel": "启用应用内链路路由",
-      "enabledDesc": "点击聊天或终端中的网页链接时优先在内嵌浏览器中打开。",
-      "shiftOpenLabel": "按住 Shift 在应用内打开",
-      "shiftOpenDesc": "外部链接按住 Shift 点击时强制在内嵌浏览器中打开。",
+      "enabledDesc": "点击聊天或终端中的网页链接时默认在内嵌浏览器中打开；关闭后改用系统默认浏览器打开。",
+      "shiftExternalLabel": "按住 Shift 用外部浏览器打开",
+      "shiftExternalDesc": "按住 Shift 点击网页链接时改用系统默认浏览器打开；关闭后按住 Shift 仍在内嵌浏览器中打开。",
       "backgroundLabel": "后台打开链接",
       "backgroundDesc": "新打开的链接标签保持在后台，不打断当前阅读焦点。",
       "openModeLabel": "链接打开方式",

@@ -125,7 +125,8 @@ export interface BrowserPreferences {
   sitePermissions: BrowserSitePermissionEntry[];
   linkRouting: {
     enabled: boolean;
-    shiftOpenInApp: boolean;
+    /** When routing is enabled, holding Shift opens the link in the system browser instead of the embedded one. */
+    shiftOpensExternal: boolean;
     openInBackground: boolean;
     openMode: BrowserLinkOpenMode;
   };
@@ -170,7 +171,7 @@ export const DEFAULT_BROWSER_PREFERENCES: BrowserPreferences = {
   sitePermissions: [],
   linkRouting: {
     enabled: true,
-    shiftOpenInApp: true,
+    shiftOpensExternal: true,
     openInBackground: false,
     openMode: "split",
   },
@@ -298,7 +299,7 @@ export const BrowserPreferencesPatchSchema = z.object({
   linkRouting: z
     .object({
       enabled: z.boolean().optional(),
-      shiftOpenInApp: z.boolean().optional(),
+      shiftOpensExternal: z.boolean().optional(),
       openInBackground: z.boolean().optional(),
       openMode: z.enum(["split", "tab"]).optional(),
     })
@@ -438,8 +439,12 @@ export function normalizeBrowserPreferences(raw: unknown): BrowserPreferences {
       : [],
     linkRouting: {
       enabled: typeof lr.enabled === "boolean" ? lr.enabled : d.linkRouting.enabled,
-      shiftOpenInApp:
-        typeof lr.shiftOpenInApp === "boolean" ? lr.shiftOpenInApp : d.linkRouting.shiftOpenInApp,
+      // Legacy `shiftOpenInApp` (inverted meaning) is intentionally ignored so upgraded
+      // profiles adopt the new default: Shift opens externally.
+      shiftOpensExternal:
+        typeof lr.shiftOpensExternal === "boolean"
+          ? lr.shiftOpensExternal
+          : d.linkRouting.shiftOpensExternal,
       openInBackground:
         typeof lr.openInBackground === "boolean"
           ? lr.openInBackground
