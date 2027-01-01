@@ -1068,9 +1068,9 @@
     },
     "linkRouting": {
       "enabledLabel": "In-app link routing",
-      "enabledDesc": "Open clicked links from chat or terminal inside the embedded browser by default.",
-      "shiftOpenLabel": "Hold Shift to open in app",
-      "shiftOpenDesc": "Force external links to open inside the embedded browser when Shift is held.",
+      "enabledDesc": "Open clicked links from chat or terminal inside the embedded browser by default; turn off to use the system browser instead.",
+      "shiftExternalLabel": "Hold Shift to open externally",
+      "shiftExternalDesc": "Open clicked links in the system browser while holding Shift; turn off to keep opening in the embedded browser when Shift is held.",
       "backgroundLabel": "Open links in background",
       "backgroundDesc": "Open new link tabs without stealing focus from your current view.",
       "openModeLabel": "Link open mode",

@@ -37,53 +37,48 @@ describe("browser-link-routing", () => {
 
   it("routes primary http clicks based on linkRouting and Shift", () => {
     const base = cloneDefaultBrowserPreferences();
-    // enabled=true -> embedded
-    expect(
+    const primary = (shiftKey: boolean, linkRouting = base.linkRouting) =>
       resolveLinkClickAction({
         kind: "http",
         button: "primary",
-        shiftKey: false,
+        shiftKey,
         ctrlOrMetaKey: false,
-        linkRouting: base.linkRouting,
+        linkRouting,
         linkClick: base.linkClick,
-      })
-    ).toBe("open-embedded");
+      });
 
-    // enabled=false -> external
-    expect(
-      resolveLinkClickAction({
-        kind: "http",
-        button: "primary",
-        shiftKey: false,
-        ctrlOrMetaKey: false,
-        linkRouting: { ...base.linkRouting, enabled: false },
-        linkClick: base.linkClick,
-      })
-    ).toBe("open-external");
+    // Default: plain click -> embedded, Shift+click -> external.
+    expect(base.linkRouting.enabled).toBe(true);
+    expect(base.linkRouting.shiftOpensExternal).toBe(true);
+    expect(primary(false)).toBe("open-embedded");
+    expect(primary(true)).toBe("open-external");
 
-    // enabled=false + Shift + shiftOpenInApp=true -> forced embedded
-    expect(
-      resolveLinkClickAction({
-        kind: "http",
-        button: "primary",
-        shiftKey: true,
-        ctrlOrMetaKey: false,
-        linkRouting: { ...base.linkRouting, enabled: false, shiftOpenInApp: true },
-        linkClick: base.linkClick,
-      })
-    ).toBe("open-embedded");
+    // Shift preference turned off: Shift no longer overrides embedded.
+    expect(primary(true, { ...base.linkRouting, shiftOpensExternal: false })).toBe("open-embedded");
 
-    // enabled=false + Shift + shiftOpenInApp=false -> external
-    expect(
+    // enabled=false: every click, with or without Shift, goes externally.
+    const disabled = { ...base.linkRouting, enabled: false };
+    expect(primary(false, disabled)).toBe("open-external");
+    expect(primary(true, disabled)).toBe("open-external");
+    expect(primary(true, { ...disabled, shiftOpensExternal: false })).toBe("open-external");
+  });
+
+  it("applies the same Shift routing to middle-click open", () => {
+    const base = cloneDefaultBrowserPreferences();
+    const middle = (shiftKey: boolean, linkRouting = base.linkRouting) =>
       resolveLinkClickAction({
         kind: "http",
-        button: "primary",
-        shiftKey: true,
+        button: "middle",
+        shiftKey,
         ctrlOrMetaKey: false,
-        linkRouting: { ...base.linkRouting, enabled: false, shiftOpenInApp: false },
-        linkClick: base.linkClick,
-      })
-    ).toBe("open-external");
+        linkRouting,
+        linkClick: { ...base.linkClick, middle: "open" },
+      });
+
+    expect(middle(false)).toBe("open-embedded");
+    expect(middle(true)).toBe("open-external");
+    expect(middle(false, { ...base.linkRouting, openInBackground: true })).toBe("open-embedded");
+    expect(middle(true, { ...base.linkRouting, enabled: false })).toBe("open-external");
   });
 
   it("handles linkClick.primary menu and ctrl-files modes", () => {

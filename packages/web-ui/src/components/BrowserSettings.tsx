@@ -551,15 +551,15 @@ export function BrowserSettings(props: {
             <>
               <div className="settings-kv-row is-indented">
                 <div className="settings-kv-info">
-                  <div className="settings-kv-label">{t("browser.linkRouting.shiftOpenLabel")}</div>
-                  <div className="settings-kv-desc">{t("browser.linkRouting.shiftOpenDesc")}</div>
+                  <div className="settings-kv-label">{t("browser.linkRouting.shiftExternalLabel")}</div>
+                  <div className="settings-kv-desc">{t("browser.linkRouting.shiftExternalDesc")}</div>
                 </div>
                 <label className="settings-switch">
                   <input
                     type="checkbox"
-                    checked={prefs.linkRouting.shiftOpenInApp}
+                    checked={prefs.linkRouting.shiftOpensExternal}
                     disabled={saving}
-                    onChange={(e) => void save({ linkRouting: { shiftOpenInApp: e.target.checked } })}
+                    onChange={(e) => void save({ linkRouting: { shiftOpensExternal: e.target.checked } })}
                   />
                   <span className="settings-switch-slider" />
                 </label>

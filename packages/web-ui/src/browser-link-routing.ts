@@ -64,10 +64,14 @@ export function resolveHttpDestination(
   shiftKey: boolean,
   linkRouting: BrowserPreferences["linkRouting"]
 ): "open-embedded" | "open-external" {
-  if (shiftKey && linkRouting.shiftOpenInApp) {
-    return "open-embedded";
+  if (!linkRouting.enabled) {
+    // Routing disabled: every http(s) click goes to the system browser.
+    return "open-external";
   }
-  return linkRouting.enabled ? "open-embedded" : "open-external";
+  if (shiftKey && linkRouting.shiftOpensExternal) {
+    return "open-external";
+  }
+  return "open-embedded";
 }
 
 export function resolveLinkClickAction(input: ResolveLinkClickInput): LinkClickAction {
