@@ -659,6 +659,10 @@ export const api = {
       body: JSON.stringify({ milestoneId }),
     }),
   getSystemInfo: () => request<SystemInfoResponse>("/api/v1/system/info"),
+  getSystemPorts: (forceRefresh = false) =>
+    request<import("@haoagent/shared").ListeningPortsResponse>(
+      `/api/v1/system/ports${forceRefresh ? "?refresh=1" : ""}`
+    ),
   getBootStatus: () => request<BootStatusResponse>("/api/v1/boot/status"),
   updateSettings: (patch: UpdateAppSettingsInput) =>
     request<{ settings: AppSettings }>("/api/v1/settings", {
