@@ -1973,6 +1973,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
   // Formation orchestrator + engine port adapter (Phase 2)
   const formationEnginePort: FormationEnginePort = {
+    validateWorktreeBase: async (directory) => {
+      try {
+        await listRegisteredWorktrees(directory);
+      } catch {
+        throw new CodedError("collab.gitWorkspaceNotFound", { dir: directory }, 404);
+      }
+    },
     createWorktree: async (botId, channelId, branch, baseDirectory) => {
       const res = await collabEngine.createWorktree(
         { botId, channelId, traceId: `formation_wt_${branch}`, hopDepth: 0, issuedAt: Date.now() },
@@ -2041,6 +2048,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         maxReviewRounds: formation.maxReviewRounds,
         winnerMemberId: resolution.winnerMemberId,
         mergeRef: resolution.mergeRef,
+        ...(formation.resolution.blockedBy === "budget" ? { blockedBy: "budget" as const } : {}),
         members: members.map((m) => ({
           memberId: m.id,
           botId: m.botId,
@@ -3140,6 +3148,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return;
         }
         const rpcReq = (await readJsonBody(req)) as McpJsonRpcRequest;
+        const toolName = rpcReq.method === "tools/call" ? rpcReq.params?.name : undefined;
+        if (typeof toolName === "string" && ["create_formation", "list_formations", "submit_formation_review", "cancel_formation", "complete_formation"].includes(toolName) &&
+            (!isLoopbackRemote(req) || !isTrustedLocalOrigin(req))) {
+          sendJson(res, 403, { error: "Forbidden" });
+          return;
+        }
         const rpcRes = await hubMcpHandler.handleJsonRpc(caller, rpcReq);
         if (rpcRes === null) {
           res.writeHead(202);

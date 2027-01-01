@@ -29,8 +29,9 @@ import path from "node:path";
 import { containsDirectory, getGitUserIdentity, listRegisteredWorktrees, removeWorktree, resolveWorktree } from "./git-workspace.js";
 import { FormationStore } from "./formation-store.js";
 import { FormationOrchestrator } from "./formation-orchestrator.js";
-import { resolveAgentIdentity, validateFormationDispatch } from "./formation-guard.js";
-import { buildFormationInstructions, computeTodaySpendUsd, evaluateBudgetBreaker, type FormationInstructionContext } from "./swarm-guard.js";
+import { isHeterogeneousReviewer, resolveAgentIdentity, validateFormationDispatch } from "./formation-guard.js";
+import { isTerminalFormationStatus } from "@haoagent/shared";
+import { buildFormationInstructions, computeTodaySpendUsd, evaluateBudgetBreaker, FORMATION_TEMPLATES, type FormationInstructionContext } from "./swarm-guard.js";
 import {
   buildFormationActiveConflictText,
   buildFormationCommandErrorText,
@@ -788,6 +789,7 @@ interface PreparedFormationMember {
   warnings: string[];
   workspaceRoot: string;
   reworkMemberId?: string;
+  validateAdmission?: () => void;
   instructionContext: (formationId: string, locale: "zh-CN" | "en-US") => FormationInstructionContext;
 }
 
@@ -1065,7 +1067,7 @@ export class CollabEngine implements HubBackendBridge {
     }
   ): Promise<Record<string, unknown>> {
     return this.requireFormationOrchestrator().createFormation(
-      { botId: ctx.botId, channelId: ctx.channelId },
+      { botId: ctx.botId, channelId: ctx.channelId, hopDepth: ctx.hopDepth },
       {
         ...(params.formationId ? { formationId: params.formationId } : {}),
         template: params.template as FormationTemplate,
@@ -1171,6 +1173,7 @@ export class CollabEngine implements HubBackendBridge {
     maxReviewRounds: number;
     winnerMemberId?: string;
     mergeRef?: string;
+    blockedBy?: FormationTimelineBlock["blockedBy"];
     members: FormationTimelineBlock["members"];
   }): void {
     const block: FormationTimelineBlock = {
@@ -1184,6 +1187,7 @@ export class CollabEngine implements HubBackendBridge {
       ...(formation.itemId ? { itemId: formation.itemId } : {}),
       ...(formation.goal ? { goal: formation.goal } : {}),
       ...(formation.mergeRef ? { mergeRef: formation.mergeRef } : {}),
+      ...(formation.blockedBy ? { blockedBy: formation.blockedBy } : {}),
       maxReviewRounds: formation.maxReviewRounds,
     };
     const fStore = this.getFormationStore();
@@ -1192,9 +1196,12 @@ export class CollabEngine implements HubBackendBridge {
     const now = new Date().toISOString();
     const blocksJson = JSON.stringify([block]);
     if (existingMsgId) {
+      const existing = this.db.prepare("SELECT blocks_json FROM messages WHERE id = ? AND channel_id = ?")
+        .get(existingMsgId, formation.channelId) as { blocks_json: string } | undefined;
+      if (existing?.blocks_json === blocksJson) return;
       const updated = this.db
-        .prepare("UPDATE messages SET blocks_json = ?, updated_at = ? WHERE id = ? RETURNING *")
-        .get(blocksJson, now, existingMsgId) as MessageRow | undefined;
+        .prepare("UPDATE messages SET blocks_json = ?, updated_at = ? WHERE id = ? AND channel_id = ? RETURNING *")
+        .get(blocksJson, now, existingMsgId, formation.channelId) as MessageRow | undefined;
       if (updated) {
         this.eventBus.emit(formation.channelId, `formation_${formation.id}`, {
           type: "message.updated",
@@ -1216,7 +1223,7 @@ export class CollabEngine implements HubBackendBridge {
     formation: { id: string; channelId: string; title: string },
     block: FormationTimelineBlock
   ): void {
-    const summaryTitle = formation.title || `Formation ${block.template}`;
+    const summaryTitle = formation.title || (this.currentAgentLanguage() === "en-US" ? `Formation ${block.template}` : `编队 ${block.template}`);
     const msg = this.insertMessage(
       {
         channelId: formation.channelId,
@@ -5045,6 +5052,22 @@ export class CollabEngine implements HubBackendBridge {
       agentLocale: this.currentAgentLanguage(),
     });
     const effectiveModel = validatedModel.effectiveModel;
+    const formationStore = this.formationStore;
+    const formationMember = params.dispatchId ? formationStore?.findMemberByDispatch(params.dispatchId)
+      : params.subsessionTaskId ? formationStore?.findMemberBySubsessionTask(params.subsessionTaskId) : undefined;
+    const formation = formationMember && formationStore?.getFormation(formationMember.formationId);
+    if (formationStore && formationMember && formation) {
+      const identity = resolveAgentIdentity({ botId: bot.id, runtimeType, model: effectiveModel, sessionChannelId: params.channel.id });
+      if (formationMember.role === "reviewer" && FORMATION_TEMPLATES[formation.template].requiresHeterogeneousReview) {
+        const implementers = formationStore.listMembers(formation.id).filter((m) => m.role === "implementer" &&
+          (formation.template !== "cover" || m.step === formationMember.step));
+        const hetero = isHeterogeneousReviewer(identity, implementers.map((m) => resolveAgentIdentity({
+          botId: m.botId, runtimeType: m.runtimeType, model: m.model, sessionChannelId: m.targetChannelId ?? undefined,
+        })));
+        if (!hetero.ok) throw new CodedError("collab.formationHeteroRequired", { template: formation.template, reason: hetero.reason }, 400);
+      }
+      formationStore.updateMemberIdentity(formationMember.id, { runtimeType, model: identity.model ?? "", modelFamily: identity.modelFamily ?? "" });
+    }
     const sessionEffort = turnOverride
       ? turnOverride.reasoningEffort
       : params.sessionConfigPatch?.reasoningEffort === undefined
@@ -8867,10 +8890,8 @@ export class CollabEngine implements HubBackendBridge {
     const formationStore = this.getFormationStore();
     const role: FormationRole = opts.formationRole ?? "implementer";
     const botDefaultModel = this.botRegistry.getBot(opts.botId)?.runtimeConfig?.model || undefined;
-    const resolvedModel =
-      opts.kind === "dispatch_subsession"
-        ? opts.sessionModel || botDefaultModel
-        : opts.modelOverride || (opts.targetChannelId ? opts.sessionModel : undefined) || botDefaultModel;
+    const resolvedModel = opts.kind === "dispatch_subsession" ? opts.sessionModel
+      : opts.modelOverride || opts.sessionModel || (opts.runtimeOverride === opts.botRuntimeType ? botDefaultModel : undefined);
     const identity = resolveAgentIdentity({
       botId: opts.botId,
       runtimeType: opts.runtimeOverride || opts.botRuntimeType,
@@ -8890,6 +8911,11 @@ export class CollabEngine implements HubBackendBridge {
       ? evaluateBudgetBreaker(computeTodaySpendUsd(this.db), swarmPrefs.budgetLimitUsd).tripped
       : false;
 
+    const formationSnapshot = () => {
+      const current = opts.formationId ? formationStore.getFormation(opts.formationId) : formationStore.findActiveForChannel(channel.id);
+      return current ? JSON.stringify([current.id, current.status, current.orchestratorMode, formationStore.listMembers(current.id)]) : "";
+    };
+    const snapshot = formationSnapshot();
     const result = await validateFormationDispatch(
       { store: formationStore, budgetTripped: () => budgetTripped },
       {
@@ -8946,7 +8972,12 @@ export class CollabEngine implements HubBackendBridge {
       identity,
       heteroBasis: result.heteroBasis,
       warnings: result.warnings,
-      workspaceRoot: opts.workspaceRoot,
+      workspaceRoot: result.workspaceRoot || opts.workspaceRoot,
+      validateAdmission: () => {
+        if (formationSnapshot() !== snapshot) {
+          throw new CodedError("collab.formationActiveExists", { id: result.formationId ?? "", template: ctxTemplate }, 409, this.currentAgentLanguage());
+        }
+      },
       ...(result.reworkMemberId ? { reworkMemberId: result.reworkMemberId } : {}),
       instructionContext: (resolvedFormationId: string, locale: "zh-CN" | "en-US"): FormationInstructionContext => {
         const existingMembers = formationStore.listMembers(resolvedFormationId);
@@ -9314,15 +9345,49 @@ export class CollabEngine implements HubBackendBridge {
         const managed = params.formationManaged;
         const fmStore = this.getFormationStore();
         const fmFormation = fmStore.getFormation(managed.formationId);
-        const templateForBlock = (fmFormation?.template ?? params.formation ?? "pincer") as FormationTemplate;
+        const slot = fmStore.getMember(managed.memberId);
+        const locale = this.currentAgentLanguage();
+        if (!fmFormation || fmFormation.channelId !== channel.id || fmFormation.orchestratorMode !== "auto" ||
+            !slot || slot.formationId !== managed.formationId || slot.botId !== target.id || slot.role !== managed.role || slot.step !== managed.step) {
+          throw new CodedError("collab.formationChannelMismatch", undefined, 400, locale);
+        }
+        if (isTerminalFormationStatus(fmFormation.status) || fmFormation.status === "needs_you" || slot.status === "cancelled") {
+          throw new CodedError("collab.formationClosed", { id: fmFormation.id, status: fmFormation.status }, 409, locale);
+        }
+        const budget = this.settingsStore?.getSettings().swarm;
+        if (budget?.budgetEnabled && evaluateBudgetBreaker(computeTodaySpendUsd(this.db), budget.budgetLimitUsd).tripped) {
+          throw new CodedError("collab.formationBudgetTripped", undefined, 409, locale);
+        }
+        const templateForBlock = fmFormation.template;
+        const identity = resolveAgentIdentity({
+          botId: target.id,
+          runtimeType: executionChannel.session?.runtimeType || effectiveRuntimeType,
+          model: effectiveOverrideModel || executionChannel.session?.model || (effectiveRuntimeType === baselineRuntime ? target.runtimeConfig.model : undefined),
+          sessionChannelId: executionChannel.id,
+        });
+        let heteroBasis: PreparedFormationMember["heteroBasis"] = [];
+        if (managed.role === "reviewer") {
+          const implementers = fmStore.listMembers(managed.formationId).filter((m) => m.role === "implementer");
+          if (implementers.some((m) => m.targetChannelId === executionChannel.id)) {
+            throw new CodedError("collab.formationSameSessionReview", undefined, 400, locale);
+          }
+          if (FORMATION_TEMPLATES[templateForBlock].requiresHeterogeneousReview) {
+            const scope = templateForBlock === "cover" ? implementers.filter((m) => m.step === managed.step) : implementers;
+            const hetero = isHeterogeneousReviewer(identity, scope.map((m) => resolveAgentIdentity({
+              botId: m.botId, runtimeType: m.runtimeType, model: m.model, sessionChannelId: m.targetChannelId ?? undefined,
+            })));
+            if (!hetero.ok) throw new CodedError("collab.formationHeteroRequired", { template: templateForBlock, reason: hetero.reason }, 400, locale);
+            heteroBasis = hetero.basis;
+          }
+        }
         formationCtx = {
           formationId: managed.formationId,
           managedSlot: true,
           template: templateForBlock,
           role: managed.role,
           step: managed.step,
-          identity: resolveAgentIdentity({ botId: target.id, runtimeType: effectiveRuntimeType, model: effectiveOverrideModel, sessionChannelId: executionChannel.id }),
-          heteroBasis: [],
+          identity,
+          heteroBasis,
           warnings: [],
           workspaceRoot: effectiveWorkspaceRoot,
           instructionContext: (formationId, locale) => ({
@@ -9339,10 +9404,10 @@ export class CollabEngine implements HubBackendBridge {
           kind: "send_to_bot",
           botId: target.id,
           botRuntimeType: target.runtimeType,
-          runtimeOverride: effectiveRuntimeType,
+          runtimeOverride: executionChannel.session?.runtimeType || effectiveRuntimeType,
           modelOverride: effectiveOverrideModel,
           hasOverride: hasSessionOverride,
-          sessionModel: executionChannel.session?.model || target.runtimeConfig.model,
+          sessionModel: executionChannel.session?.model,
           targetChannelId: executionChannel.id,
           explicitSessionId: params.targetSessionId,
           formation: params.formation,
@@ -9409,6 +9474,7 @@ export class CollabEngine implements HubBackendBridge {
               runtimeType: identityForSlot.runtimeType,
               model: identityForSlot.model ?? "",
               modelFamily: identityForSlot.modelFamily ?? "",
+              heteroBasis: formationCtx.heteroBasis,
               workspaceRoot: effectiveWorkspaceRoot || params.workspaceRoot || "",
               worktreeBranch: worktreeBranch ?? null,
             });
@@ -9419,6 +9485,7 @@ export class CollabEngine implements HubBackendBridge {
             this.db.prepare("UPDATE bot_dispatches SET sent_json = ? WHERE id = ?").run(JSON.stringify(sent), dispatchId);
             store.backfillDispatchFormationId(dispatchId, m.formationId);
           } else {
+            formationCtx.validateAdmission?.();
             const formationId = formationCtx.formationId ?? store.createFormation(formationCtx.createInput!).id;
             formationCtx.formationId = formationId;
             if (formationCtx.reworkMemberId) {
@@ -9428,7 +9495,7 @@ export class CollabEngine implements HubBackendBridge {
                 runtimeType: formationCtx.identity.runtimeType,
                 model: formationCtx.identity.model ?? "",
                 modelFamily: formationCtx.identity.modelFamily ?? "",
-                workspaceRoot: effectiveWorkspaceRoot || params.workspaceRoot || "",
+                workspaceRoot: formationCtx.workspaceRoot,
                 worktreeBranch: worktreeBranch ?? null,
                 heteroBasis: formationCtx.heteroBasis,
               });
@@ -9446,7 +9513,7 @@ export class CollabEngine implements HubBackendBridge {
                 model: formationCtx.identity.model ?? "",
                 modelFamily: formationCtx.identity.modelFamily ?? "",
                 heteroBasis: formationCtx.heteroBasis,
-                workspaceRoot: effectiveWorkspaceRoot || "",
+                workspaceRoot: formationCtx.workspaceRoot,
                 worktreeBranch: worktreeBranch ?? null,
                 expectedWrite,
                 status: "running",
@@ -10490,13 +10557,15 @@ export class CollabEngine implements HubBackendBridge {
       );
     }
 
-    const formationCtxSub = wantsFormationSub
-      ? await this.prepareFormationMember(ctx, callerChannel, {
+    let formationCtxSub: PreparedFormationMember | undefined;
+    if (wantsFormationSub) {
+      try {
+        formationCtxSub = await this.prepareFormationMember(ctx, callerChannel, {
           kind: "dispatch_subsession",
           botId: ctx.botId,
           botRuntimeType: bot.runtimeType,
           runtimeOverride: effectiveRuntime,
-          sessionModel: targetChannel.session?.model,
+          sessionModel: sessionConfigPatch ? sessionConfigPatch.model ?? undefined : targetChannel.session?.model,
           targetChannelId: targetChannel.id,
           explicitSessionId: params.sessionId,
           formation: params.formation,
@@ -10504,12 +10573,17 @@ export class CollabEngine implements HubBackendBridge {
           formationRole: params.formationRole,
           formationStep: params.formationStep,
           expectedWrite: params.formationRole !== "reviewer",
-          workspaceRoot: project || callerChannel.workspaceRoot || "",
+          workspaceRoot: targetChannel.workspaceRoot,
           projectRoot: project || callerChannel.workspaceRoot || "",
           goal: params.task,
           title: params.title,
-        })
-      : undefined;
+        });
+        formationCtxSub.validateAdmission?.();
+      } catch (error) {
+        if (!params.sessionId) this.discardEmptyBotSession(targetChannel.id);
+        throw error;
+      }
+    }
 
     const subTraceId = makeSortableId("task");
     const taskCreatedAt = new Date().toISOString();
@@ -10528,7 +10602,7 @@ export class CollabEngine implements HubBackendBridge {
             runtimeType: formationCtxSub.identity.runtimeType,
             model: formationCtxSub.identity.model ?? "",
             modelFamily: formationCtxSub.identity.modelFamily ?? "",
-            workspaceRoot: project || callerChannel.workspaceRoot || "",
+            workspaceRoot: formationCtxSub.workspaceRoot,
             heteroBasis: formationCtxSub.heteroBasis,
           });
           formationMemberIdSub = formationCtxSub.reworkMemberId;
@@ -10545,7 +10619,7 @@ export class CollabEngine implements HubBackendBridge {
             model: formationCtxSub.identity.model ?? "",
             modelFamily: formationCtxSub.identity.modelFamily ?? "",
             heteroBasis: formationCtxSub.heteroBasis,
-            workspaceRoot: project || callerChannel.workspaceRoot || "",
+            workspaceRoot: formationCtxSub.workspaceRoot,
             expectedWrite: params.formationRole !== "reviewer",
             status: "running",
           });

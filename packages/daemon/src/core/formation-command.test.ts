@@ -262,8 +262,11 @@ describe("/formation handleUserMessage integration (draft shell + master wake + 
     await waitFor(() => {
       const ms = store.listMembers(open.id);
       return ms.filter((m) => m.role === "implementer").every((m) => m.status === "completed") &&
-        ms.some((m) => m.role === "reviewer");
-    }, 10000, "claimed pincer runs implementers and reviewer");
+        ms.some((m) => m.role === "reviewer" && m.dispatchId !== null);
+    }, 10000, "claimed pincer runs implementers and reviewer").catch((error: Error) => {
+      const members = store.listMembers(open.id).map(({ role, status, summary }) => ({ role, status, summary }));
+      throw new Error(`${error.message}: ${JSON.stringify(members)}`);
+    });
 
     // Timeline card stayed ONE message (upsert overwrote blocks_json)
     const afterCards = daemon.collabEngine.listMessages(group.id, 200)

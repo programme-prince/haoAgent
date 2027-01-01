@@ -1,4 +1,5 @@
 import path from "node:path";
+import { realpath } from "node:fs/promises";
 import {
   FormationTemplateSchema,
   MAX_FORMATION_IMPLEMENTERS,
@@ -109,10 +110,11 @@ export interface ResolvedWorktreeInfo {
 
 async function resolveManagedWorktreeAsync(workspaceRoot: string): Promise<ResolvedWorktreeInfo | undefined> {
   try {
-    const { worktrees } = await listRegisteredWorktrees(workspaceRoot);
-    const normTarget = normalizeWorkspacePath(workspaceRoot);
+    const canonical = await realpath(workspaceRoot);
+    const { worktrees } = await listRegisteredWorktrees(canonical);
+    const normTarget = normalizeWorkspacePath(canonical);
     const hit = worktrees.find((wt) => normalizeWorkspacePath(wt.path) === normTarget);
-    if (!hit || hit.main || hit.missing) return undefined;
+    if (!hit || hit.main || hit.missing || hit.detached) return undefined;
     return { path: path.normalize(hit.path), branch: hit.branch, main: false, isManaged: true };
   } catch {
     return undefined;
@@ -136,6 +138,7 @@ export type FormationGuardResult =
       warnings: string[];
       heteroBasis: Array<"runtime" | "model_family">;
       reworkMemberId?: string;
+      workspaceRoot?: string;
     }
   | { ok: false; code: FormationErrorCode; status: number; params?: Record<string, string | number> };
 
@@ -209,18 +212,10 @@ export async function validateFormationDispatch(
     resolveWt,
     template,
     req,
-    existingFormationId(store, req, template),
+    req.formationId,
     Boolean(req.formationId),
     warnings
   );
-}
-
-function existingFormationId(
-  _store: FormationStore,
-  req: FormationDispatchRequest,
-  _template: FormationTemplate
-): string | undefined {
-  return req.formationId;
 }
 
 async function validateAgainstFormation(
@@ -238,6 +233,11 @@ async function validateAgainstFormation(
   const members = formationId ? store.listMembers(formationId) : [];
   const implMembers = members.filter((m) => m.role === "implementer");
   const revMembers = members.filter((m) => m.role === "reviewer");
+  let canonicalWorkspace: string | undefined;
+
+  if (formationId && store.getFormation(formationId)?.orchestratorMode === "auto") {
+    return err("collab.formationActiveExists", 409, { id: formationId, template });
+  }
 
   // H12: remote-host channels do not support worktree templates
   if (req.remoteHostId && spec.usesMultipleWorktrees) {
@@ -273,7 +273,8 @@ async function validateAgainstFormation(
       return err("collab.formationWorktreeRequired", 400, { template });
     }
     const wt = await resolveWt(req.workspaceRoot);
-    if (!wt) return err("collab.formationWorktreeRequired", 400, { template });
+    if (!wt?.isManaged || wt.main) return err("collab.formationWorktreeRequired", 400, { template });
+    canonicalWorkspace = wt.path;
     const dup = members.find(
       (m) =>
         m.role === "implementer" &&
@@ -346,7 +347,7 @@ async function validateAgainstFormation(
   // H7: heterogeneous review + never reuse implementer's execution session
   let heteroBasis: Array<"runtime" | "model_family"> = [];
   if (role === "reviewer") {
-    const reusedSession = req.targetSessionId || req.targetSubsessionChannelId;
+    const reusedSession = req.identity.sessionChannelId || req.targetSessionId || req.targetSubsessionChannelId;
     if (reusedSession && implMembers.some((m) => m.targetChannelId && m.targetChannelId === reusedSession)) {
       return err("collab.formationSameSessionReview", 400);
     }
@@ -384,6 +385,7 @@ async function validateAgainstFormation(
     role,
     warnings,
     heteroBasis,
+    ...(canonicalWorkspace ? { workspaceRoot: canonicalWorkspace } : {}),
     ...(reworkMember ? { reworkMemberId: reworkMember.id } : {}),
   };
 }

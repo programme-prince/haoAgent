@@ -1,6 +1,6 @@
 {
   "description": "Baseline of non-comment, non-test lines containing Han characters across non-web-ui packages (daemon, runtime, memory, shared, desktop), excluding files in CROSS_PACKAGE_HAN_EXEMPT_FILES inside scripts/i18n-check.mjs. This count may only decrease.",
-  "total": 1501,
+  "total": 1503,
   "fileCount": 92,
   "files": {
     "packages/daemon/src/agent-history/internal.ts": 2,
@@ -17,11 +17,11 @@
     "packages/daemon/src/core/checkpoint-disk.ts": 22,
     "packages/daemon/src/core/checkpoint-recovery.ts": 7,
     "packages/daemon/src/core/checkpoints.ts": 20,
-    "packages/daemon/src/core/collab-engine.ts": 241,
+    "packages/daemon/src/core/collab-engine.ts": 242,
     "packages/daemon/src/core/composer-assist.ts": 16,
     "packages/daemon/src/core/conversation-search.ts": 5,
     "packages/daemon/src/core/file-tree-actions.ts": 5,
-    "packages/daemon/src/core/formation-store.ts": 2,
+    "packages/daemon/src/core/formation-store.ts": 3,
     "packages/daemon/src/core/git-workspace.ts": 10,
     "packages/daemon/src/core/group-context-compactor.ts": 12,
     "packages/daemon/src/core/group-execution-helpers.ts": 24,

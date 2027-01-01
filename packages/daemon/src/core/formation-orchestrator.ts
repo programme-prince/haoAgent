@@ -6,6 +6,7 @@ import {
   MAX_FORMATION_IMPLEMENTERS,
   MAX_FORMATION_MEMBERS,
   MAX_FORMATION_REVIEWERS,
+  FormationTemplateSchema,
   isTerminalFormationStatus,
   type AgentIdentity,
   type FormationDraftRecord,
@@ -16,7 +17,7 @@ import {
 import { isHeterogeneousReviewer, resolveAgentIdentity, resolveModelFamily } from "./formation-guard.js";
 import { parseReviewerVerdict } from "./formation-store.js";
 import type { FormationStore } from "./formation-store.js";
-import { buildFormationInstructions, evaluateBudgetBreaker, type FormationInstructionContext } from "./swarm-guard.js";
+import { buildFormationInstructions, evaluateBudgetBreaker, FORMATION_TEMPLATES, type FormationInstructionContext } from "./swarm-guard.js";
 
 export interface PlannedMemberSpec {
   key: string;
@@ -25,8 +26,8 @@ export interface PlannedMemberSpec {
   step: number;
   runtimeType?: string;
   model?: string;
+  reasoningEffort?: string;
   task?: string;
-  targetSessionId?: string;
 }
 
 export interface FormationRosterItem {
@@ -68,6 +69,7 @@ export interface EngineMemberResult {
  * CollabEngine in production; stubbed in unit tests.
  */
 export interface FormationEnginePort {
+  validateWorktreeBase?(directory: string): Promise<void>;
   createWorktree(botId: string, channelId: string, branch: string, baseDirectory: string): Promise<{ path: string; branch: string }>;
   sendToBotAsMaster(
     masterBotId: string,
@@ -118,8 +120,6 @@ interface PlannedSlotMeta {
   memberId: string;
   task: string;
   reasoningEffort?: string;
-  selectionReason?: string;
-  needsWorktree?: boolean;
 }
 
 function buildPlannedKey(member: FormationRosterItem, index: number): string {
@@ -144,6 +144,8 @@ export class FormationOrchestrator {
   private readonly inflight = new Set<string>();
   private readonly pendingAdvance = new Set<string>();
   private readonly wakeInFlight = new Set<string>();
+  private readonly provisioning = new Set<string>();
+  private ticking = false;
   private stopped = false;
 
   constructor(
@@ -163,7 +165,7 @@ export class FormationOrchestrator {
   // ── Public entry points ──────────────────────────────────────────────────
 
   async createFormation(
-    ctx: { botId: string; channelId: string },
+    ctx: { botId: string; channelId: string; hopDepth?: number },
     req: CreateFormationRequest
   ): Promise<{
     formation_id: string;
@@ -187,6 +189,10 @@ export class FormationOrchestrator {
     if (!callerBot?.isMaster && !isGroupMaster) {
       throw new CodedError("collab.formationMasterOnly", undefined, 403);
     }
+    if (ctx.hopDepth) throw new CodedError("collab.formationNestedNotAllowed", undefined, 403);
+    if (!FormationTemplateSchema.safeParse(req.template).success) {
+      throw new CodedError("collab.formationUnknownTemplate", { template: req.template }, 400);
+    }
 
     const autoOrchestrate = req.autoOrchestrate !== false;
     const maxReviewRounds = clampInt(req.maxReviewRounds ?? DEFAULT_FORMATION_MAX_REVIEW_ROUNDS, 1, 5);
@@ -195,6 +201,7 @@ export class FormationOrchestrator {
     // 1. Full roster validation BEFORE creating any worktree (or touching existing draft)
     const roster = this.normalizeRoster(req.template, req.members, req.goal);
     this.validateRoster({ template: req.template, roster, channel, autoOrchestrate, baseWorkspace });
+    if (autoOrchestrate && req.template !== "relay") await this.engine.validateWorktreeBase?.(baseWorkspace);
 
     // 2. Budget breaker gate for auto mode before creating worktrees
     if (autoOrchestrate) {
@@ -269,8 +276,7 @@ export class FormationOrchestrator {
 
     // 4. Pre-insert member slots (status='pending') + optionally provision worktrees.
     const plannedByKey = new Map<string, { member: FormationMemberRecord; meta: PlannedSlotMeta }>();
-    for (let i = 0; i < roster.length; i++) {
-      const spec = roster[i]!;
+    for (const spec of autoOrchestrate ? roster : []) {
       const botInfo = this.engine.getBotInfo(spec.botId)!;
       const model = spec.model || botInfo.model || "";
       const member = this.store.insertMember({
@@ -293,57 +299,29 @@ export class FormationOrchestrator {
           key: spec.key,
           memberId: member.id,
           task: spec.task || req.goal,
-          needsWorktree: false,
+          reasoningEffort: spec.reasoningEffort,
         },
       });
     }
 
-    // 5. Provision worktrees for implementers when auto mode (all-or-error BEFORE dispatching)
-    if (autoOrchestrate && req.template !== "relay" && req.template !== "cover") {
-      const impls = [...plannedByKey.values()].filter((x) => x.member.role === "implementer");
-      let seq = 0;
-      for (const slot of impls) {
-        seq += 1;
-        const shortId = formation.id.replace(/[^a-zA-Z0-9]/g, "").slice(-6).toLowerCase();
-        const branch = `formation-${shortId}-w${seq}`;
-        const tree = await this.engine.createWorktree(formation.createdByBotId, ctx.channelId, branch, baseWorkspace);
-        this.store.updateMemberIdentity(slot.member.id, {
-          workspaceRoot: tree.path,
-          worktreeBranch: tree.branch,
-        });
-      }
-    } else if (autoOrchestrate && req.template === "cover") {
-      // Single shared worktree for cover milestones (implementer writes, reviewer reads)
-      const shortId = formation.id.replace(/[^a-zA-Z0-9]/g, "").slice(-6).toLowerCase();
-      const tree = await this.engine.createWorktree(
-        formation.createdByBotId,
-        ctx.channelId,
-        `formation-${shortId}-main`,
-        baseWorkspace
-      );
-      for (const slot of plannedByKey.values()) {
-        if (slot.member.role === "implementer" || slot.member.role === "reviewer") {
-          this.store.updateMemberIdentity(slot.member.id, {
-            workspaceRoot: tree.path,
-            worktreeBranch: tree.branch,
-          });
-        }
-      }
+    // No advance may use an incomplete worktree roster while Git operations are in flight.
+    this.provisioning.add(formation.id);
+    try {
+      await this.provisionWorktrees(formation, [...plannedByKey.values()].map(({ member }) => member));
+    } catch (error) {
+      this.setNeedsYou(formation.id, "worktree_provisioning_failed", {});
+      throw error;
+    } finally {
+      this.provisioning.delete(formation.id);
     }
 
-    // Persist planned metadata into spec_json
-    this.savePlannedMeta(
-      formation.id,
-      [...plannedByKey.values()].map((x) => x.meta)
-    );
-
+    this.savePlannedMeta(formation.id, [...plannedByKey.values()].map(({ meta }) => meta));
     const updated = this.store.setFormationStatus(formation.id, autoOrchestrate ? "active" : "draft", {
       plannedCount: plannedByKey.size,
     })!;
-    this.publishFormation(updated, ctx.channelId);
-
-    if (autoOrchestrate) {
-      await this.advanceFormation(formation.id);
+    if (!isTerminalFormationStatus(updated.status)) {
+      this.publishFormation(updated, ctx.channelId);
+      if (autoOrchestrate) await this.advanceFormation(formation.id);
     }
 
     const finalFormation = this.store.getFormation(formation.id)!;
@@ -361,6 +339,32 @@ export class FormationOrchestrator {
       })),
       validation: { ok: true, warnings: [] },
     };
+  }
+
+  private async provisionWorktrees(formation: FormationDraftRecord, members: FormationMemberRecord[]): Promise<void> {
+    if (formation.orchestratorMode !== "auto" || formation.template === "relay") return;
+    const shortId = formation.id.replace(/[^a-zA-Z0-9]/g, "").slice(-6).toLowerCase();
+    if (formation.template !== "cover") {
+      const impls = members.filter((m) => m.role === "implementer");
+      let seq = 0;
+      for (const member of impls) {
+        if (this.stopped || isTerminalFormationStatus(this.store.getFormation(formation.id)!.status)) return;
+        seq += 1;
+        const branch = `formation-${shortId}-w${seq}`;
+        const tree = await this.engine.createWorktree(formation.createdByBotId, formation.channelId, branch, formation.projectRoot);
+        this.store.updateMemberIdentity(member.id, {
+          workspaceRoot: tree.path,
+          worktreeBranch: tree.branch,
+        });
+      }
+      return;
+    }
+    const tree = await this.engine.createWorktree(
+      formation.createdByBotId, formation.channelId, `formation-${shortId}-main`, formation.projectRoot,
+    );
+    for (const member of members) {
+      this.store.updateMemberIdentity(member.id, { workspaceRoot: tree.path, worktreeBranch: tree.branch });
+    }
   }
 
   listFormations(
@@ -447,66 +451,50 @@ export class FormationOrchestrator {
     }
 
     const members = this.store.listMembers(f.id);
-    const reviewers = members.filter((m) => m.role === "reviewer");
+    const reviewers = members.filter((m) => m.role === "reviewer" && (params.step === undefined || m.step === params.step));
     const isGroupMaster = this.engine.getChannelRecord(f.channelId)?.masterBotId === ctx.botId;
     const callerBot = this.engine.getBotInfo(ctx.botId);
-    // Allowed: a reviewer registered on this formation (botId matches or execution session matches) or the master.
-    const matchedReviewers = reviewers.filter(
-      (r) =>
-        (r.botId === ctx.botId && (!r.targetChannelId || r.targetChannelId === ctx.channelId || reviewers.every((x) => x.targetChannelId !== ctx.channelId))) ||
-        r.targetChannelId === ctx.channelId
-    );
-
-    if (!isGroupMaster && !callerBot?.isMaster && matchedReviewers.length === 0) {
-      throw new CodedError("collab.formationNotReviewer", undefined, 403);
+    const canResolve = (isGroupMaster || callerBot?.isMaster) && ctx.channelId === f.channelId;
+    const eligible = reviewers.filter((r) => r.status === "running" || r.status === "completed");
+    const targetReviewer = eligible.find((r) => r.botId === ctx.botId && r.targetChannelId === ctx.channelId)
+      ?? (canResolve ? eligible.find((r) => r.status === "running") ?? eligible.at(-1) : undefined);
+    if (!targetReviewer) {
+      throw canResolve
+        ? new CodedError("collab.formationReviewGateNotReady", undefined, 409)
+        : new CodedError("collab.formationNotReviewer", undefined, 403);
     }
 
     // Verdict shape validation
     if (params.verdict === "winner") {
-      if (!params.winnerMemberId) {
-        throw new CodedError("collab.formationVerdictInvalid", { reason: "winner_member_id required for winner verdict" }, 400);
-      }
-      const winner = this.store.getMember(params.winnerMemberId);
-      if (!winner || winner.formationId !== f.id || winner.role !== "implementer") {
-        throw new CodedError("collab.formationVerdictInvalid", { reason: "winner_member_id must reference an implementer of this formation" }, 400);
+      const winner = members.find((m) => m.id === params.winnerMemberId && m.role === "implementer" && m.status === "completed");
+      if (f.template !== "race" || !winner) {
+        throw new CodedError("collab.formationVerdictInvalid", { reason: "winner_member_id must identify a completed race implementer" }, 400);
       }
     }
 
-    const targetReviewer =
-      matchedReviewers.filter((r) => params.step === undefined || r.step === params.step).at(-1) ??
-      (isGroupMaster || callerBot?.isMaster
-        ? reviewers
-            .filter((r) => params.step === undefined || r.step === params.step)
-            .sort((a, b) => b.round - a.round)
-            .at(-1)
-        : undefined);
-
-    if (!targetReviewer) {
-      throw new CodedError("collab.formationNotReviewer", undefined, 403);
+    const alreadyApplied = targetReviewer.verdict === params.verdict &&
+      (params.verdict !== "winner" || f.resolution.winnerMemberId === params.winnerMemberId);
+    if (targetReviewer.verdict && !alreadyApplied && !(canResolve && f.template === "race" &&
+        f.status === "needs_you" && targetReviewer.verdict === "passed" && params.verdict === "winner")) {
+      throw new CodedError("collab.formationVerdictInvalid", { reason: "a review verdict is already recorded for this round" }, 409);
     }
-
-    // Idempotency: same verdict + notes on already-recorded reviewer returns current state without re-triggering
-    const alreadyApplied = targetReviewer.verdict === params.verdict && !targetReviewer.status.startsWith("running");
-
-    this.store.applyReviewerVerdict(
-      targetReviewer.id,
-      params.verdict === "winner" ? "winner" : params.verdict,
-      params.notes
-    );
-
-    const freshFormation = this.store.getFormation(f.id)!;
-    const freshMembers = this.store.listMembers(f.id);
-    this.publishFormation(freshFormation, f.channelId, freshMembers);
-
-    if (freshFormation.orchestratorMode === "auto" && !isTerminalFormationStatus(freshFormation.status)) {
-      if (params.verdict === "winner") {
-        await this.applyRaceWinner(freshFormation, params.winnerMemberId!, params.notes);
-      } else {
-        await this.advanceFormation(freshFormation.id, {
-          reviewerResult: { reviewerMemberId: targetReviewer.id, verdict: params.verdict, notes: params.notes },
-          forceAdvance: true,
-        });
+    if (!alreadyApplied) {
+      this.store.applyReviewerVerdict(targetReviewer.id, params.verdict, params.notes);
+      if (f.orchestratorMode === "manual") {
+        if (params.verdict === "winner") {
+          this.store.recordVerdict(f.id, "winner", { memberId: targetReviewer.id, winnerMemberId: params.winnerMemberId });
+        } else {
+          this.store.recomputeFormationStatus(f.id);
+        }
+      } else if (params.verdict === "winner") {
+        this.store.mergeResolution(f.id, { winnerMemberId: params.winnerMemberId });
       }
+      if (f.orchestratorMode === "auto" && f.status === "needs_you" && ["review_verdict_missing", "race_winner_required"].includes(String(f.resolution.reason))) {
+        this.store.setFormationStatus(f.id, "reviewing", { reason: undefined });
+      }
+      const fresh = this.store.getFormation(f.id)!;
+      this.publishFormation(fresh);
+      if (fresh.orchestratorMode === "auto") await this.advanceFormation(f.id);
     }
 
     const final = this.store.getFormation(f.id)!;
@@ -516,7 +504,7 @@ export class FormationOrchestrator {
       verdict: params.verdict,
       ...(params.winnerMemberId ? { winner_member_id: params.winnerMemberId } : {}),
       round: this.store.getMember(targetReviewer.id)?.round ?? targetReviewer.round,
-      already_applied: alreadyApplied && freshFormation.status === final.status && params.verdict !== "winner",
+      already_applied: alreadyApplied,
     };
   }
 
@@ -554,7 +542,7 @@ export class FormationOrchestrator {
       if (m.dispatchId) {
         await this.engine.cancelDispatchById(m.dispatchId).catch(() => {});
       }
-      if (m.targetChannelId) {
+      if (!m.dispatchId && m.status === "running" && m.targetChannelId) {
         await this.engine.cancelSessionTurn(m.targetChannelId).catch(() => {});
       }
       this.store.settleMember(m.id, { status: "cancelled", summary: params.reason || "编队已取消" });
@@ -597,6 +585,9 @@ export class FormationOrchestrator {
     if (isTerminalFormationStatus(f.status)) {
       throw new CodedError("collab.formationClosed", { id: f.id, status: f.status }, 409);
     }
+    if (f.status !== "merging" && !(f.status === "needs_you" && f.resolution.reason === "merge_confirmation_required")) {
+      throw new CodedError("collab.formationReviewGateNotReady", undefined, 409);
+    }
 
     const closed = this.store.closeFormation(f.id, "completed", {
       ...(params.mergeRef ? { mergeRef: params.mergeRef } : {}),
@@ -637,7 +628,16 @@ export class FormationOrchestrator {
    * - advances gates that are ready (idempotent via single-flight set)
    */
   async tick(): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || this.ticking) return;
+    this.ticking = true;
+    try {
+      await this.checkFormationTimeouts();
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async checkFormationTimeouts(): Promise<void> {
     const now = this.options.now?.() ?? Date.now();
     for (const f of this.store.listOpenFormations()) {
       if (f.orchestratorMode !== "auto") continue;
@@ -646,16 +646,17 @@ export class FormationOrchestrator {
       const revTimeoutMs = this.options.reviewerTimeoutMs ?? DEFAULT_FORMATION_TIMEOUTS.reviewerMinutes * 60_000;
 
       for (const m of members) {
-        if (m.status !== "running") continue;
+        if (this.store.getMember(m.id)?.status !== "running") continue;
         const startedMs = Date.parse(m.updatedAt);
         if (!Number.isFinite(startedMs)) continue;
         const limitMs = m.role === "reviewer" ? revTimeoutMs : implTimeoutMs;
         if (now - startedMs < limitMs) continue;
-        // Timeout member gracefully
-        if (m.dispatchId) await this.engine.cancelDispatchById(m.dispatchId).catch(() => {});
-        if (m.targetChannelId) await this.engine.cancelSessionTurn(m.targetChannelId).catch(() => {});
+        // Pause the formation before cancellation emits settlement callbacks.
+        this.setNeedsYou(f.id, "member_timeout", { memberId: m.id, blockedBy: undefined });
         this.store.settleMember(m.id, { status: "failed", summary: "member_timeout" });
-        this.setNeedsYou(f.id, "member_timeout", { memberId: m.id });
+        if (m.dispatchId) await this.engine.cancelDispatchById(m.dispatchId).catch(() => {});
+        else if (m.targetChannelId) await this.engine.cancelSessionTurn(m.targetChannelId).catch(() => {});
+        this.publishFormation(this.store.getFormation(f.id)!);
       }
 
       await this.advanceFormation(f.id).catch((err) => console.error("Formation watchdog advance failed", err));
@@ -672,16 +673,12 @@ export class FormationOrchestrator {
   async recoverFormations(): Promise<void> {
     if (this.stopped) return;
     for (const f of this.store.listOpenFormations()) {
-      // Settle leftover running members (in case engine recoverFormations skipped auto formations)
-      for (const m of this.store.listMembers(f.id)) {
-        if (m.status !== "running") continue;
-        if (m.dispatchId) {
-          const info = this.store.getMember(m.id);
-          void info;
-        }
-      }
       if (f.orchestratorMode === "auto" && !isTerminalFormationStatus(f.status)) {
-        await this.advanceFormation(f.id, { isRecovery: true }).catch((err) =>
+        if (f.status === "merging") {
+          this.setNeedsYou(f.id, "merge_confirmation_required", {});
+          continue;
+        }
+        await this.advanceFormation(f.id).catch((err) =>
           console.error("Formation recovery advance failed", err)
         );
       } else {
@@ -692,63 +689,34 @@ export class FormationOrchestrator {
 
   // ── Core progression state machine ───────────────────────────────────────
 
-  private async advanceFormation(
-    formationId: string,
-    opts?: {
-      reviewerResult?: { reviewerMemberId: string; verdict: "passed" | "needs_changes" | "winner"; notes?: string };
-      forceAdvance?: boolean;
-      isRecovery?: boolean;
-    }
-  ): Promise<void> {
+  private async advanceFormation(formationId: string): Promise<void> {
     const f = this.store.getFormation(formationId);
-    if (!f || isTerminalFormationStatus(f.status) || f.orchestratorMode !== "auto") return;
+    if (this.stopped || this.provisioning.has(formationId) || !f || isTerminalFormationStatus(f.status) || f.orchestratorMode !== "auto") return;
     if (this.inflight.has(formationId)) {
       this.pendingAdvance.add(formationId);
       return;
     }
     this.inflight.add(formationId);
     try {
-      // Budget check ONLY blocks starting NEW work; never cancels running members.
-      if (this.isBudgetTripped()) {
-        const activeRunning = this.store.listMembers(formationId).some((m) => m.status === "running");
-        // Allow non-dispatching merges/notifications only; gate new dispatches.
-        this.store.mergeResolution(formationId, { blockedBy: "budget" });
-        if (f.status !== "needs_you" || f.resolution.blockedBy !== "budget") {
-          this.setNeedsYou(formationId, "budget", {});
-        }
-        this.engine.postNotice(
-          formationId ? f.channelId : f.channelId,
-          `formation_budget_${formationId}_${this.isBudgetTripped() ? "tripped" : "ok"}`,
-          this.engine.getLocale() === "en-US"
-            ? `[Formation ${f.template}] Daily budget breaker tripped. Automatic new dispatches paused${activeRunning ? " (already running members keep running)" : ""}. Formation ${formationId} is in needs_you.`
-            : `[编队 ${f.template}] 今日预算熔断已触发，自动新派发已暂停${activeRunning ? "（正在运行的成员继续执行，不强杀）" : ""}。编队 ${formationId} 已进入 needs_you。`
-        );
-        void activeRunning;
-        return;
-      } else if (f.resolution.blockedBy === "budget") {
-        this.store.mergeResolution(formationId, { blockedBy: undefined });
-        if (f.status === "needs_you") {
-          this.store.setFormationStatus(formationId, "active");
-        }
+      if (f.status === "merging") return;
+      if (f.status === "needs_you") {
+        if (f.resolution.reason !== "budget" || this.isBudgetTripped()) return;
+        this.store.setFormationStatus(formationId, "active", { blockedBy: undefined, reason: undefined });
       }
 
       const cur = this.store.getFormation(formationId)!;
-      if (cur.status === "needs_you" && !opts?.reviewerResult) {
-        // needs_you requires explicit human/master action, review verdict, or budget recovery to resume
-        this.publishFormation(cur);
-        return;
-      }
-      if (cur.status === "merging") {
-        // Already ready for master merge: notify once per merge cycle, do not re-dispatch.
-        this.publishFormation(cur);
-        return;
-      }
-
+      const needsWorktrees = cur.template !== "relay";
       const members = this.store.listMembers(formationId);
-      const metaMap = new Map((this.getPlannedMeta(cur).map((m) => [m.memberId, m])) as Array<[string, PlannedSlotMeta]>);
-
-      if (opts?.reviewerResult) {
-        await this.handleReviewerVerdict(cur, members, metaMap, opts.reviewerResult);
+      if (cur.status === "draft" || (needsWorktrees && members.some((m) =>
+        (m.role === "implementer" || cur.template === "cover") && (!m.workspaceRoot || !m.worktreeBranch)))) {
+        this.setNeedsYou(formationId, "worktree_provisioning_incomplete", {});
+        return;
+      }
+      const metaMap = new Map(this.getPlannedMeta(cur).map((m) => [m.memberId, m]));
+      const rework = members.filter((m) => m.role === "implementer" && m.status === "rework");
+      if (rework.length > 0) {
+        const notes = String(cur.resolution.lastReviewNotes ?? "");
+        await this.dispatchImplementerBatch(cur, rework, metaMap, { isRework: true, extraMessage: notes });
         return;
       }
 
@@ -756,33 +724,13 @@ export class FormationOrchestrator {
       // (never default-pass an ambiguous review). Unmarked completions route to needs_you below.
       for (const m of members) {
         if (m.role === "reviewer" && m.status === "completed" && !m.verdict) {
-          const head = m.summary.slice(0, 3000);
-          const winnerToken = head.match(/\bwinner\s*[:=]\s*["'`]?\s*(fmm_[a-z0-9_]+|[a-z0-9_]+)/i)?.[1];
-          const hasExplicit =
-            /verdict\s*[:=]\s*["'`]?\s*(passed|needs_changes)\b/i.test(head) ||
-            /(?:审查结论|结论)\s*[:：]\s*(通过|需返工|不通过|需修改)/.test(head) ||
-            Boolean(winnerToken);
-          if (hasExplicit) {
-            const parsed = winnerToken ? "winner" : parseReviewerVerdict(m.summary);
-            if (winnerToken) {
-              const target = this.store.listMembers(formationId).find(
-                (x) => x.role === "implementer" && (x.id === winnerToken || x.id.endsWith(winnerToken) || x.botId === winnerToken)
-              );
-              if (target) this.store.mergeResolution(formationId, { winnerMemberId: target.id });
-            }
-            this.store.applyReviewerVerdict(m.id, parsed, m.summary);
+          const parsed = parseReviewerVerdict(m.summary);
+          if (parsed) {
+            this.store.applyReviewerVerdict(m.id, parsed);
           }
         }
       }
       const freshMembers = this.store.listMembers(formationId);
-      // Support explicit text winner resolved to an implementer id
-      const textWinnerId = cur.template === "race" ? (this.store.getFormation(formationId)?.resolution.winnerMemberId as string | undefined) : undefined;
-      if (textWinnerId && !this.store.listMembers(formationId).some((m) => m.role === "reviewer" && m.status === "running")) {
-        const rev = freshMembers.filter((m) => m.role === "reviewer" && m.status === "completed" && !m.summary.includes("[formation_handled]")).at(-1);
-        this.markReviewHandled(rev?.id ?? "");
-        await this.applyRaceWinner(this.store.getFormation(formationId)!, textWinnerId, rev?.summary);
-        return;
-      }
       // Reviewer(s) finished with no tool verdict and no explicit marker -> needs_you (never default-pass)
       const unverdictedReviewer = freshMembers.find(
         (m) => m.role === "reviewer" && m.status === "completed" && !m.verdict
@@ -792,16 +740,12 @@ export class FormationOrchestrator {
         return;
       }
       const unhandledReview = freshMembers.find(
-        (m) => m.role === "reviewer" && m.status === "completed" && m.verdict && !m.summary.includes("[formation_handled]")
+        (m) => m.role === "reviewer" && m.status === "completed" && m.verdict &&
+          this.reviewKey(m) !== (cur.resolution.handledReviews as Record<string, string> | undefined)?.[m.id]
       );
       if (unhandledReview) {
         const verdict = unhandledReview.verdict as "passed" | "needs_changes" | "winner";
         if (verdict === "passed" || verdict === "needs_changes" || verdict === "winner") {
-          // verdict="winner" without winnerMemberId -> needs_you
-          if (verdict === "winner") {
-            this.setNeedsYou(cur.id, "race_winner_not_selected", {});
-            return;
-          }
           await this.handleReviewerVerdict(cur, freshMembers, metaMap, {
             reviewerMemberId: unhandledReview.id,
             verdict,
@@ -826,10 +770,10 @@ export class FormationOrchestrator {
           break;
       }
 
-      const latest = this.store.getFormation(formationId);
-      if (latest) this.publishFormation(latest);
     } finally {
       this.inflight.delete(formationId);
+      const latest = this.store.getFormation(formationId);
+      if (latest) this.publishFormation(latest);
       if (this.pendingAdvance.delete(formationId)) {
         // A member settled or a verdict arrived while we were advancing — run one more pass.
         void this.advanceFormation(formationId).catch((err) =>
@@ -845,16 +789,14 @@ export class FormationOrchestrator {
     metaMap: Map<string, PlannedSlotMeta>,
     res: { reviewerMemberId: string; verdict: "passed" | "needs_changes" | "winner"; notes?: string }
   ): Promise<void> {
-    const reviewer = members.find((m) => m.id === res.reviewerMemberId);
-    if (reviewer && reviewer.summary !== res.notes) {
-      this.store.applyReviewerVerdict(reviewer.id, res.verdict, res.notes);
-    }
+    const reviewer = members.find((m) => m.id === res.reviewerMemberId)!;
 
     if (res.verdict === "winner") {
       // handled by applyRaceWinner via submitReview; if reached here without winner id -> needs_you
       const resolutionWinner = (this.store.getFormation(formation.id)?.resolution.winnerMemberId as string) || undefined;
       if (resolutionWinner) {
         await this.applyRaceWinner(formation, resolutionWinner, res.notes);
+        this.markReviewHandled(reviewer);
       } else {
         this.setNeedsYou(formation.id, "race_winner_required", {});
       }
@@ -863,31 +805,16 @@ export class FormationOrchestrator {
 
     if (res.verdict === "passed") {
       if (formation.template === "race") {
-        this.markReviewHandled(reviewer?.id ?? "");
+        this.markReviewHandled(reviewer);
         this.setNeedsYou(formation.id, "race_winner_required", { reviewNotes: res.notes ?? "" });
         return;
       }
-      const maxR = formation.maxReviewRounds;
-      if (formation.template === "cover") {
-        const nextStep = (reviewer?.step ?? 1) + 1;
-        const hasNextImpl = members.some((m) => m.role === "implementer" && m.step === nextStep);
-        if (hasNextImpl) {
-          this.store.setFormationStatus(formation.id, "active");
-                    this.markReviewHandled(reviewer!.id);
-          await this.dispatchCoverStep(formation, nextStep, members, metaMap);
-          return;
-        }
-        const nextFreeStep = this.findNextFreeCoverStep(members, reviewer?.step ?? 1);
-        if (nextFreeStep !== null) {
-          // Roster had more milestone slots; handled by dispatchCoverStep
-          this.markReviewHandled(reviewer!.id);
-          this.store.setFormationStatus(formation.id, "active");
-          await this.dispatchCoverStep(formation, nextFreeStep, members, metaMap);
-          return;
-        }
+      this.markReviewHandled(reviewer);
+      if (formation.template === "cover" || formation.template === "relay") {
+        if (formation.template === "cover") await this.advanceCover(formation, members, metaMap);
+        else await this.advanceRelay(formation, members, metaMap);
+        return;
       }
-      void maxR;
-      this.markReviewHandled(reviewer!.id);
       const mergeState = this.store.setFormationStatus(formation.id, "merging", {
         readyToMerge: true,
         reviewNotes: res.notes ?? "",
@@ -898,15 +825,13 @@ export class FormationOrchestrator {
     }
 
     // needs_changes
-    const stepFilter = formation.template === "cover" || formation.template === "relay" ? reviewer?.step : undefined;
+    const stepFilter = formation.template === "cover" || formation.template === "relay" ? reviewer.step : undefined;
     const impls = members.filter(
       (m) => m.role === "implementer" && (stepFilter === undefined || m.step === stepFilter)
     );
     const maxRound = impls.reduce((acc, m) => Math.max(acc, m.round), 0);
-    // round 0 = initial dispatch (stored round=0 initially? activateMemberExecution increments on rework; initial dispatch has round=0 -> after 1st rework round=1)
-    // Let's define round consistently: initial round = 1? Current MVP insertMember sets round=0. Rework rounds used = maxRound.
     if (maxRound >= formation.maxReviewRounds) {
-      this.markReviewHandled(reviewer!.id);
+      this.markReviewHandled(reviewer);
       this.setNeedsYou(formation.id, "max_review_rounds_exceeded", {
         maxReviewRounds: formation.maxReviewRounds,
         reviewNotes: res.notes ?? "",
@@ -914,37 +839,29 @@ export class FormationOrchestrator {
       return;
     }
 
-    this.markReviewHandled(reviewer!.id);
-    // Reset the reviewer slot to pending so it re-reviews after rework completes (round increments on dispatch).
-    if (reviewer) this.store.markMemberPending(reviewer.id);
+    this.store.markMemberPending(reviewer.id);
     this.store.setFormationStatus(formation.id, "active");
 
     // Rework failed or needs_changes implementers (all implementers for pincer/race/cover-step; all implementers at relay step)
     const targetImpls = impls.filter((m) => m.status === "completed" || m.status === "failed");
     const reworkNotes = res.notes ? `\n\n[Review feedback]\n${res.notes}` : "";
-    const mergedRes = this.store.mergeResolution(formation.id, { lastReviewNotes: res.notes ?? "" });
-    void mergedRes;
+    this.store.mergeResolution(formation.id, { lastReviewNotes: reworkNotes, winnerMemberId: undefined });
+    for (const m of targetImpls) this.store.settleMember(m.id, { status: "rework" });
     await this.dispatchImplementerBatch(formation, targetImpls, metaMap, {
       isRework: true,
       extraMessage: reworkNotes,
     });
   }
 
-  private markReviewHandled(reviewerMemberId: string): void {
-    if (reviewerMemberId) this.store.updateMemberSummaryMarker(reviewerMemberId);
+  private reviewKey(reviewer: FormationMemberRecord): string {
+    return `${reviewer.round}:${reviewer.verdict}`;
   }
 
-  private findNextFreeCoverStep(members: FormationMemberRecord[], currentStep: number): number | null {
-    const candidates = members
-      .filter((m) => m.role === "implementer" && m.step > currentStep)
-      .map((m) => m.step);
-    if (candidates.length === 0) return null;
-    const nextStep = Math.min(...candidates);
-    // Only if not already dispatched and completed? Any not-dispatched pending step
-    const pendingStepImpls = members.filter(
-      (m) => m.role === "implementer" && m.step === nextStep && m.status === "pending"
-    );
-    return pendingStepImpls.length > 0 ? nextStep : null;
+  private markReviewHandled(reviewer: FormationMemberRecord): void {
+    const current = this.store.getFormation(reviewer.formationId);
+    this.store.mergeResolution(reviewer.formationId, {
+      handledReviews: { ...current?.resolution.handledReviews as Record<string, string> | undefined, [reviewer.id]: this.reviewKey(reviewer) },
+    });
   }
 
   private async advanceRelay(
@@ -957,7 +874,7 @@ export class FormationOrchestrator {
     const currentImpl = impls.find((m) => {
       if (m.status !== "completed") return true;
       const rev = members.filter((r) => r.role === "reviewer" && r.step === m.step).at(-1);
-      return Boolean(rev && rev.status !== "pending" && rev.verdict !== "passed");
+      return Boolean(rev && (rev.status !== "completed" || rev.verdict !== "passed"));
     }) ?? impls.at(-1);
     if (!currentImpl) return;
     if (currentImpl.status === "running") return;
@@ -978,12 +895,15 @@ export class FormationOrchestrator {
         await this.dispatchReviewers(f, [stepRev], members, metaMap, stepRev.status === "failed");
         return;
       }
+      if (stepRev && stepRev.verdict !== "passed") {
+        this.setNeedsYou(f.id, "reviewer_failed", { memberId: stepRev.id });
+        return;
+      }
       const nextImpl = impls.find((m) => m.step === currentImpl.step + 1);
       if (nextImpl && (!stepRev || stepRev.verdict === "passed")) {
         await this.dispatchRelayStep(f, nextImpl.step, impls, members, metaMap, nextImpl);
       } else if (!nextImpl) {
         const m = this.store.setFormationStatus(f.id, "merging", { readyToMerge: true })!;
-        this.markReviewHandled(stepRev?.id ?? "");
         this.notifyMasterMergeReady(m);
       }
       return;
@@ -1030,7 +950,7 @@ export class FormationOrchestrator {
       this.store.setFormationStatus(f.id, "reviewing");
       return;
     }
-    if (reviewer && reviewer.status === "pending") {
+    if (reviewer && (reviewer.status === "pending" || reviewer.round < f.maxReviewRounds)) {
       this.store.setFormationStatus(f.id, "reviewing");
       await this.dispatchReviewers(f, [reviewer], members, metaMap);
       return;
@@ -1039,6 +959,8 @@ export class FormationOrchestrator {
     if (lastRev?.verdict === "passed") {
       const m = this.store.setFormationStatus(f.id, "merging", { readyToMerge: true })!;
       this.notifyMasterMergeReady(m);
+    } else if (lastRev) {
+      this.setNeedsYou(f.id, "reviewer_failed", { memberId: lastRev.id });
     }
   }
 
@@ -1074,21 +996,18 @@ export class FormationOrchestrator {
       await this.dispatchReviewers(f, [pendingRev], members, metaMap, true);
       return;
     }
-    const winnerMemberId = f.resolution.winnerMemberId as string | undefined;
-    if (winnerMemberId) {
-      await this.applyRaceWinner(f, winnerMemberId, undefined);
-      return;
-    }
     // Reviewer finished without winner verdict -> needs_you (Phase 2 race requires explicit winner via submit_formation_review)
     const lastRev = members.filter((m) => m.role === "reviewer").at(-1);
     if (lastRev?.status === "completed" && f.status !== "needs_you") {
       this.setNeedsYou(f.id, "race_winner_required", { reviewSummary: lastRev.summary.slice(0, 800) });
+    } else if (lastRev) {
+      this.setNeedsYou(f.id, "reviewer_failed", { memberId: lastRev.id });
     }
   }
 
   private async applyRaceWinner(f: FormationDraftRecord, winnerMemberId: string, notes?: string): Promise<void> {
     const members = this.store.listMembers(f.id);
-    const winner = members.find((m) => m.id === winnerMemberId && m.role === "implementer");
+    const winner = members.find((m) => m.id === winnerMemberId && m.role === "implementer" && m.status === "completed");
     if (!winner) {
       this.setNeedsYou(f.id, "race_winner_required", {});
       return;
@@ -1149,22 +1068,18 @@ export class FormationOrchestrator {
         await this.dispatchReviewers(f, [rev], members, metaMap, rev.status === "failed");
         return;
       }
-      const revPassed = rev?.verdict === "passed" || (rev?.status === "completed" && !rev.verdict);
+      const revPassed = rev?.status === "completed" && rev.verdict === "passed";
       if (!rev || !revPassed) {
         if (rev?.verdict === "needs_changes") {
           // handled by submitReview
           return;
         }
-        this.store.setFormationStatus(f.id, "reviewing");
+        this.setNeedsYou(f.id, "reviewer_failed", { step });
         return;
       }
       // Milestone step passed → continue to next milestone (loop continues)
     }
     // All steps passed
-    const lastRev = members.filter((m) => m.role === "reviewer").at(-1);
-    if (lastRev && !lastRev.summary.includes("[formation_handled]")) {
-      this.markReviewHandled(lastRev.id);
-    }
     const m = this.store.setFormationStatus(f.id, "merging", { readyToMerge: true })!;
     this.notifyMasterMergeReady(m);
   }
@@ -1177,10 +1092,10 @@ export class FormationOrchestrator {
   ): Promise<void> {
     const impls = this.store.listMembers(f.id).filter((m) => m.role === "implementer" && m.step === step);
     const pendingOrRetry = impls.filter((m) => m.status === "pending" || m.status === "failed");
-    const toDispatch = pendingOrRetry.length > 0 ? pendingOrRetry : impls;
+    if (pendingOrRetry.length === 0) return;
     this.store.setFormationStatus(f.id, "active");
-    await this.dispatchImplementerBatch(f, toDispatch, metaMap, {
-      isRework: toDispatch.some((m) => m.status !== "pending"),
+    await this.dispatchImplementerBatch(f, pendingOrRetry, metaMap, {
+      isRework: pendingOrRetry.some((m) => m.status !== "pending"),
       extraMessage: "",
     });
     void allMembers;
@@ -1210,7 +1125,6 @@ export class FormationOrchestrator {
     metaMap: Map<string, PlannedSlotMeta>,
     opts: { isRework: boolean; extraMessage: string }
   ): Promise<void> {
-    const batchTag = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     await Promise.all(
       impls.map(async (member) => {
         // Idempotency: skip slots already running
@@ -1227,9 +1141,7 @@ export class FormationOrchestrator {
 
         const meta = metaMap.get(latest.id);
         const taskText = this.buildMemberTask(f, latest, meta?.task || f.goal, opts.isRework, opts.extraMessage);
-        const locale = this.engine.getLocale();
         const instructions = buildFormationInstructions(f.template, this.instructionContextFor(f, latest));
-        void locale;
         try {
           // For cover reviewers and other slots that shouldn't share path: use member.workspaceRoot
           const workspaceRoot = latest.workspaceRoot || this.resolveFallbackWorkspace(f);
@@ -1253,13 +1165,15 @@ export class FormationOrchestrator {
             formationManagedSlot: { memberId: latest.id, isRework: opts.isRework },
           });
         } catch (err) {
+          if (isTerminalFormationStatus(this.store.getFormation(f.id)!.status)) return;
+          if (err instanceof CodedError && err.code === "collab.formationBudgetTripped") {
+            this.setNeedsYou(f.id, "budget", { blockedBy: "budget" });
+            return;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           this.store.settleMember(latest.id, { status: "failed", summary: `dispatch_failed: ${msg}` });
-          if (msg.includes("workspace") || msg.includes("工作") || msg.includes("busy") || msg.includes("目录")) {
-            this.setNeedsYou(f.id, "dispatch_conflict", { error: msg, memberId: latest.id });
-          }
+          this.setNeedsYou(f.id, "implementer_dispatch_failed", { memberId: latest.id });
         }
-        void batchTag;
       })
     );
   }
@@ -1269,7 +1183,7 @@ export class FormationOrchestrator {
     reviewers: FormationMemberRecord[],
     allMembers: FormationMemberRecord[],
     metaMap: Map<string, PlannedSlotMeta>,
-    _incrementRound = false
+    incrementRound = false
   ): Promise<void> {
     for (const rev of reviewers) {
       const latest = this.store.getMember(rev.id);
@@ -1283,7 +1197,7 @@ export class FormationOrchestrator {
       );
       const workspaceRoot = latest.workspaceRoot || this.resolveFallbackWorkspace(f);
       // H7 check before dispatching reviewer (for auto)
-      if (FORMATION_TEMPLATES_NEED_HETERO(f.template)) {
+      if (FORMATION_TEMPLATES[f.template].requiresHeterogeneousReview) {
         const hetero = isHeterogeneousReviewer(
           resolveAgentIdentity({
             botId: latest.botId,
@@ -1344,15 +1258,21 @@ export class FormationOrchestrator {
           expectedWrite: false,
           ...(latest.runtimeType ? { runtimeType: latest.runtimeType } : {}),
           ...(latest.model ? { model: latest.model } : {}),
+          ...(meta?.reasoningEffort ? { reasoningEffort: meta.reasoningEffort } : {}),
           approvalPolicy: "auto-safe",
           formationId: f.id,
           formationRole: "reviewer",
           formationStep: rev.step,
-          formationManagedSlot: { memberId: latest.id, isRework: isRerun },
+          formationManagedSlot: { memberId: latest.id, isRework: isRerun || incrementRound || latest.status === "failed" },
         });
       } catch (err) {
+        if (isTerminalFormationStatus(this.store.getFormation(f.id)!.status)) return;
+        if (err instanceof CodedError && err.code === "collab.formationBudgetTripped") {
+          this.setNeedsYou(f.id, "budget", { blockedBy: "budget" });
+          return;
+        }
         this.store.settleMember(latest.id, { status: "failed", summary: String(err) });
-        this.setNeedsYou(f.id, "reviewer_dispatch_failed", { error: String(err) });
+        this.setNeedsYou(f.id, "reviewer_dispatch_failed", { memberId: latest.id });
       }
     }
   }
@@ -1382,6 +1302,7 @@ export class FormationOrchestrator {
         step,
         runtimeType: m.runtimeType,
         model: m.model,
+        reasoningEffort: m.reasoningEffort,
         task: m.task || goal,
       };
     });
@@ -1395,14 +1316,17 @@ export class FormationOrchestrator {
     baseWorkspace: string;
   }): void {
     const { template, roster, channel, autoOrchestrate, baseWorkspace } = input;
-    const spec = FORMATION_TEMPLATE_FLAGS(template);
+    const spec = FORMATION_TEMPLATES[template];
     const impls = roster.filter((m) => m.role === "implementer");
     const revs = roster.filter((m) => m.role === "reviewer");
 
     if (roster.length > MAX_FORMATION_MEMBERS) {
       throw new CodedError("collab.formationMemberLimit", { max: MAX_FORMATION_MEMBERS }, 400);
     }
-    if (impls.length > MAX_FORMATION_IMPLEMENTERS || revs.length > MAX_FORMATION_REVIEWERS) {
+    if (impls.length > MAX_FORMATION_IMPLEMENTERS) {
+      throw new CodedError("collab.formationRoleLimit", { max: MAX_FORMATION_IMPLEMENTERS, role: "implementer" }, 400);
+    }
+    if (revs.length > MAX_FORMATION_REVIEWERS) {
       throw new CodedError("collab.formationRoleLimit", { max: MAX_FORMATION_REVIEWERS, role: "reviewer" }, 400);
     }
     if (impls.length === 0) {
@@ -1413,6 +1337,11 @@ export class FormationOrchestrator {
     }
     if (spec.requiresHeterogeneousReview && revs.length < 1) {
       throw new CodedError("collab.formationRosterInvalid", { reason: `${template} requires >= 1 reviewer` }, 400);
+    }
+    const reviewSteps = revs.map((r) => template === "pincer" || template === "race" ? 1 : r.step);
+    if (new Set(reviewSteps).size !== reviewSteps.length ||
+        (template === "relay" && revs.some((r) => !impls.some((i) => i.step === r.step)))) {
+      throw new CodedError("collab.formationRosterInvalid", { reason: "each review gate must have one reviewer and a matching implementation step" }, 400);
     }
     if (channel.hostId) {
       throw new CodedError("collab.formationRemoteUnsupported", undefined, 400);
@@ -1488,10 +1417,6 @@ export class FormationOrchestrator {
       }
     }
 
-    // H5 pre-check for worktree capability: baseWorkspace must be a git repo when multi-worktree auto mode
-    if (autoOrchestrate && spec.usesMultipleWorktrees) {
-      // createWorktree will fail early before member dispatch, and roster validation happened first.
-    }
   }
 
   private assertBudgetNotTripped(): void {
@@ -1502,7 +1427,8 @@ export class FormationOrchestrator {
 
   private resolveFormationGroupChannelId(channelId: string): string {
     const rec = this.engine.getChannelRecord(channelId);
-    return rec?.sourceGroupId || channelId;
+    const source = rec?.type === "dm" && rec.sourceGroupId ? this.engine.getChannelRecord(rec.sourceGroupId) : undefined;
+    return source?.type === "group" ? source.id : channelId;
   }
 
   private isCallerInFormationGroup(formationChannelId: string, callerChannelId: string): boolean {
@@ -1552,10 +1478,7 @@ export class FormationOrchestrator {
   private setNeedsYou(formationId: string, reason: string, extra: Record<string, unknown>): void {
     const cur = this.store.getFormation(formationId);
     if (!cur || isTerminalFormationStatus(cur.status)) return;
-    if (cur.status === "needs_you" && cur.resolution.reason === reason) {
-      this.store.mergeResolution(formationId, extra);
-      return;
-    }
+    if (cur.status === "needs_you" && cur.resolution.reason === reason) return;
     const updated = this.store.setFormationStatus(formationId, "needs_you", { reason, ...extra })!;
     const en = this.engine.getLocale() === "en-US";
     this.notifyMaster(
@@ -1613,29 +1536,8 @@ export class FormationOrchestrator {
   }
 
   private savePlannedMeta(formationId: string, meta: PlannedSlotMeta[]): void {
-    this.dbUpdateSpecMeta(formationId, meta);
-  }
-
-  private dbUpdateSpecMeta(formationId: string, meta: PlannedSlotMeta[]): void {
     this.store.updateSpecJson(formationId, { plannedMeta: meta });
   }
-}
-
-function FORMATION_TEMPLATE_FLAGS(template: FormationTemplate) {
-  switch (template) {
-    case "pincer":
-      return { requiresHeterogeneousReview: true, usesMultipleWorktrees: true };
-    case "race":
-      return { requiresHeterogeneousReview: true, usesMultipleWorktrees: true };
-    case "cover":
-      return { requiresHeterogeneousReview: true, usesMultipleWorktrees: false };
-    default:
-      return { requiresHeterogeneousReview: false, usesMultipleWorktrees: false };
-  }
-}
-
-function FORMATION_TEMPLATES_NEED_HETERO(template: FormationTemplate): boolean {
-  return FORMATION_TEMPLATE_FLAGS(template).requiresHeterogeneousReview;
 }
 
 function clampInt(n: number, min: number, max: number): number {

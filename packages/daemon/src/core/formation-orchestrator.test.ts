@@ -51,6 +51,7 @@ function makeHarness(opts: HarnessOptions = {}) {
   const cancelledDispatches: string[] = [];
   const cancelledSessions: string[] = [];
   const notices: Array<{ channelId: string; traceId: string; content: string }> = [];
+  const noticeAttempts: string[] = [];
   const wakes: Array<{ masterBotId: string; prompt: string }> = [];
   let seq = 0;
   let nowMs = Date.now();
@@ -95,6 +96,7 @@ function makeHarness(opts: HarnessOptions = {}) {
       cancelledSessions.push(channelId);
     },
     postNotice(channelId, traceId, content) {
+      noticeAttempts.push(traceId);
       if (!notices.some((n) => n.channelId === channelId && n.traceId === traceId)) {
         notices.push({ channelId, traceId, content });
       }
@@ -163,6 +165,7 @@ function makeHarness(opts: HarnessOptions = {}) {
     cancelledDispatches,
     cancelledSessions,
     notices,
+    noticeAttempts,
     wakes,
     flush,
     settleLastForMember,
@@ -558,6 +561,61 @@ describe("FormationOrchestrator race / relay / cover lifecycles", () => {
 });
 
 describe("FormationOrchestrator budget / timeout / cancel / permissions / recovery", () => {
+  it("binds a review to the registered bot and its dispatched session", async () => {
+    const h = makeHarness();
+    const { formation_id } = await h.orch.createFormation(ctx, {
+      template: "pincer",
+      goal: "review admission",
+      members: [
+        { botId: "i1", role: "implementer" },
+        { botId: "i2", role: "implementer" },
+        { botId: "r1", role: "reviewer" },
+      ],
+    });
+    const [a, b, reviewer] = h.store.listMembers(formation_id);
+    const verdict = { formationId: formation_id, verdict: "passed" } as const;
+    await expect(h.orch.submitReview(ctx, verdict)).rejects.toMatchObject({ code: "collab.formationReviewGateNotReady" });
+    await expect(h.orch.completeFormation(ctx, { formationId: formation_id })).rejects.toMatchObject({ code: "collab.formationReviewGateNotReady" });
+    await h.settleLastForMember(a!.id, "completed");
+    await h.settleLastForMember(b!.id, "completed");
+    const channelId = h.store.getMember(reviewer!.id)!.targetChannelId!;
+    await expect(h.orch.submitReview({ botId: "i1", channelId }, verdict)).rejects.toMatchObject({ code: "collab.formationNotReviewer" });
+    await expect(h.orch.submitReview({ botId: "r1", channelId: a!.targetChannelId! }, verdict)).rejects.toMatchObject({ code: "collab.formationNotReviewer" });
+    expect(h.store.getMember(reviewer!.id)!.verdict).toBe("");
+    expect(h.store.getFormation(formation_id)!.status).toBe("reviewing");
+  });
+
+  it("does not advance a relay past a pending optional review", async () => {
+    const h = makeHarness();
+    const { formation_id } = await h.orch.createFormation(ctx, {
+      template: "relay",
+      goal: "review before handoff",
+      members: [
+        { botId: "i1", role: "implementer", step: 1 },
+        { botId: "i2", role: "implementer", step: 2 },
+        { botId: "r1", role: "reviewer", step: 1 },
+      ],
+    });
+    const [first, next, reviewer] = h.store.listMembers(formation_id);
+    await h.settleLastForMember(first!.id, "completed");
+    expect(h.store.getMember(next!.id)!.status).toBe("pending");
+    expect(h.store.getMember(reviewer!.id)!.status).toBe("running");
+    await h.settleLastForMember(reviewer!.id, "completed", "verdict: passed");
+    expect(h.store.getMember(next!.id)!.status).toBe("running");
+    expect(h.store.getFormation(formation_id)!.status).toBe("active");
+  });
+
+  it("never dispatches unfinished worktree slots against the project checkout after restart", async () => {
+    const h = makeHarness();
+    const draft = h.store.createFormation({ channelId: ctx.channelId, template: "pincer", createdByBotId: ctx.botId,
+      status: "draft", projectRoot: "D:/repo", orchestratorMode: "auto" });
+    h.store.insertMember({ formationId: draft.id, botId: "i1", role: "implementer", step: 1,
+      dispatchType: "send_to_bot", runtimeType: "claude-sdk", expectedWrite: true, status: "pending" });
+    await h.orch.recoverFormations();
+    expect(h.sentCalls).toHaveLength(0);
+    expect(h.store.getFormation(draft.id)!.status).toBe("needs_you");
+  });
+
   it("budget breaker mid-run pauses NEW dispatches to needs_you without cancelling running members and auto-recovers", async () => {
     const h = makeHarness({ budgetLimitUsd: 10, spendUsd: 0 });
     const created = await h.orch.createFormation(ctx, {
@@ -580,6 +638,10 @@ describe("FormationOrchestrator budget / timeout / cancel / permissions / recove
     expect(h.store.getFormation(fid)!.resolution.blockedBy).toBe("budget");
     expect(h.sentCalls).toHaveLength(2); // reviewer NOT dispatched
     expect(h.cancelledDispatches).toHaveLength(0); // nobody killed
+    await h.orch.tick();
+    await h.orch.tick();
+    expect(h.noticeAttempts).toHaveLength(1);
+    expect(h.wakes).toHaveLength(1);
 
     // Budget recovers on next watchdog tick -> reviewer dispatched automatically
     h.setSpend(0);

@@ -102,6 +102,11 @@ it("renders FormationCapsule in real browser with working expand/jump clicks and
               block, defaultExpanded: true, onJumpToSession: (ch) => jumped.push(ch),
             })));
             await new Promise(r => setTimeout(r, 30));
+            const loadUsage = [...card.querySelectorAll("button")].find(b => b.textContent === "Load usage");
+            loadUsage.click();
+            for (let attempts = 0; attempts < 40 && !card.textContent.includes("1,200 tokens"); attempts++) {
+              await new Promise(r => setTimeout(r, 25));
+            }
             const enText = card.textContent;
             // Long unbroken branch strings must wrap or be contained inside card width (no blowout beyond container+1)
             const cardRect = card.getBoundingClientRect();
@@ -113,6 +118,7 @@ it("renders FormationCapsule in real browser with working expand/jump clicks and
               collapsedMembers, expandedMembers, jumped,
               hasEnTitle: enText.includes("Formation · Race"),
               hasEnWinner: enText.includes("Winner: bot_beta"),
+              hasUsage: enText.includes("1,200 tokens") && enText.includes("$0.0123") && enText.includes("Workspace budget today: $5.00 of $10.00"),
               hasEnNotSelected: enText.includes("Not selected"),
               hasEnOpenSession: enText.includes("View member session") || enText.includes("member session") || [...card.querySelectorAll("button")].some(b => b.classList.contains("primary")),
               cardWidth: cardRect.width,
@@ -132,13 +138,20 @@ it("renders FormationCapsule in real browser with working expand/jump clicks and
   const bundle = output.output.find(c => c.type === "chunk");
   if (!bundle) throw new Error("Missing bundle chunk");
   const styles = await Promise.all(["tokens.css", "styles.css"].map(f => readFile(join(root, "src", f), "utf8")));
-  const html = '<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css><div id=app style="width:320px;padding:8px"></div><script type=module src=/app.js></script>';
+  const html = '<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css><div id=app style="width:320px;padding:8px"></div><script>window.__HAOAGENT_API__ = location.origin;</script><script type=module src=/app.js></script>';
 
   let reportResult!: (v: string) => void;
   const reported = new Promise<string>(resolve => { reportResult = resolve; });
   const server = createServer((req, res) => {
     if (req.url === "/app.js") { res.setHeader("Content-Type", "text/javascript"); res.end(bundle.code); }
     else if (req.url === "/style.css") { res.setHeader("Content-Type", "text/css"); res.end(styles.join("\n")); }
+    else if (req.url === "/api/v1/swarm/formations/fmt_browser1/usage") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({
+        totals: { inputTokens: 900, outputTokens: 300, costUsd: 0.0123, unpricedCount: 0 },
+        budget: { spentUsd: 5, limitUsd: 10, tripped: false },
+      }));
+    }
     else if (req.method === "POST" && req.url === "/fixture-result") {
       let body = "";
       req.setEncoding("utf8");
@@ -173,6 +186,7 @@ it("renders FormationCapsule in real browser with working expand/jump clicks and
       jumped: ["ch_dm_beta_123", "ch_dm_beta_123"].slice(0, 1),
       hasEnTitle: true,
       hasEnWinner: true,
+      hasUsage: true,
       hasEnNotSelected: true,
       overflowing: null,
     });

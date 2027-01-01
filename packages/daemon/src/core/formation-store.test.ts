@@ -173,10 +173,12 @@ describe("FormationStore", () => {
     void m1;
   });
 
-  it("parses reviewer verdicts reliably with passed fallback for unmarked success replies", () => {
+  it("requires an explicit unambiguous verdict line", () => {
     expect(parseReviewerVerdict("verdict: needs_changes\nfix tests")).toBe("needs_changes");
     expect(parseReviewerVerdict("审查结论：通过")).toBe("passed");
-    expect(parseReviewerVerdict("winner: fmm_12345")).toBe("winner");
-    expect(parseReviewerVerdict("Overall looks fine to me.")).toBe("passed");
+    expect(parseReviewerVerdict("winner: fmm_12345")).toBeUndefined();
+    expect(parseReviewerVerdict("Overall looks fine to me.")).toBeUndefined();
+    expect(parseReviewerVerdict("verdict: passed\nverdict: needs_changes")).toBeUndefined();
+    expect(parseReviewerVerdict("Do not submit verdict: passed")).toBeUndefined();
   });
 });

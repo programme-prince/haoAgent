@@ -6,6 +6,7 @@ import type {
   FormationTimelineBlock,
 } from "@haoagent/shared";
 import { IconChevronDown, IconChevronRight } from "../icons.js";
+import { api } from "../api.js";
 import { BotAvatar } from "./BotAvatar.js";
 
 type StatusTone = "running" | "waiting" | "ok" | "err" | "muted";
@@ -52,10 +53,25 @@ export interface FormationCapsuleProps {
 }
 
 export function FormationCapsule(props: FormationCapsuleProps) {
-  const { t } = useTranslation("activity");
+  const { t, i18n } = useTranslation("activity");
   const { block, botMap, onJumpToSession, onJumpToItem } = props;
   const [expanded, setExpanded] = useState(Boolean(props.defaultExpanded));
   const [openDetails, setOpenDetails] = useState<Set<string>>(() => new Set());
+  const [usage, setUsage] = useState<{ id: string; result: Awaited<ReturnType<typeof api.getFormationUsage>> | "loading" | "error" }>();
+  const usageResult = usage?.id === block.formationId ? usage.result : undefined;
+  const loadUsage = async () => {
+    const id = block.formationId;
+    setUsage({ id, result: "loading" });
+    try {
+      const result = await api.getFormationUsage(id);
+      setUsage((current) => current?.id === id ? { id, result } : current);
+    } catch {
+      setUsage((current) => current?.id === id ? { id, result: "error" } : current);
+    }
+  };
+  const formatCost = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage, {
+    style: "currency", currency: "USD", maximumFractionDigits: 4,
+  }).format(value);
   const tone = resolveFormationTone(block.status);
   const templateLabel = t(`formation.template.${block.template}` as never);
   const statusLabel = t(`formation.status.${block.status}` as never);
@@ -145,6 +161,28 @@ export function FormationCapsule(props: FormationCapsuleProps) {
             <div className="dispatch-capsule-section">
               <div className="dispatch-capsule-section-label">{t("formation.mergeRefLabel")}</div>
               <div className="dispatch-capsule-result mono formation-capsule-wrap">{block.mergeRef}</div>
+            </div>
+          )}
+          {block.members.some((member) => member.targetChannelId) && (
+            <div className="dispatch-capsule-section">
+              <button type="button" className="dispatch-capsule-btn" disabled={usageResult === "loading"} onClick={() => void loadUsage()}>
+                {t(usageResult === "loading" ? "formation.usageLoading" : "formation.usageLoad")}
+              </button>
+              <div className="dispatch-capsule-meta formation-capsule-wrap" role="status">
+                {usageResult === "error" && t("formation.usageError")}
+                {usageResult && typeof usageResult === "object" && (
+                  <>
+                    <div>{t("formation.usageTotals", {
+                      tokens: new Intl.NumberFormat(i18n.resolvedLanguage).format(usageResult.totals.inputTokens + usageResult.totals.outputTokens),
+                      cost: formatCost(usageResult.totals.costUsd),
+                    })}</div>
+                    {usageResult.totals.unpricedCount > 0 && <div>{t("formation.usageUnpriced")}</div>}
+                    {usageResult.budget.limitUsd !== null && <div>{t("formation.usageBudget", {
+                      spent: formatCost(usageResult.budget.spentUsd), limit: formatCost(usageResult.budget.limitUsd),
+                    })}</div>}
+                  </>
+                )}
+              </div>
             </div>
           )}
 

@@ -630,8 +630,9 @@ export class FormationStore {
       if (revs.some(isActiveMember)) next = "reviewing";
       else if (lastStep?.status === "completed" && revs.some((r) => r.step === lastStep.step && r.status === "completed" && r.verdict === "needs_changes")) {
         next = lastStep.round >= formation.maxReviewRounds ? "needs_you" : "active";
-      } else if (lastStep?.status === "completed" && revs.filter((r) => r.step === lastStep.step).at(-1)?.verdict !== "needs_changes") {
-        next = "merging";
+      } else if (lastStep?.status === "completed") {
+        const reviewer = latestReviewerByStep(lastStep.step);
+        next = !reviewer || reviewer.verdict === "passed" ? "merging" : "needs_you";
       } else if (lastStep && failedOrCancelled(lastStep)) {
         next = "needs_you";
       } else {
@@ -643,10 +644,11 @@ export class FormationStore {
       } else if (lastReviewer?.verdict === "needs_changes") {
         const maxRound = Math.max(0, ...impls.map((m) => m.round));
         next = maxRound >= formation.maxReviewRounds ? "needs_you" : "active";
-      } else if (lastReviewer?.verdict === "winner") {
+      } else if (formation.template === "race" && lastReviewer?.verdict === "winner" && formation.resolution.winnerMemberId) {
         next = "merging";
       } else if (impls.length > 0 && impls.every((m) => m.status === "completed")) {
-        next = revs.some((r) => r.status === "completed") ? "merging" : "active";
+        next = formation.template === "pincer" && lastReviewer?.status === "completed" && lastReviewer.verdict === "passed"
+          ? "merging" : lastReviewer ? "needs_you" : "active";
       } else if (impls.some(failedOrCancelled) && impls.every((m) => !isActiveMember(m))) {
         next = "needs_you";
       } else {
@@ -663,10 +665,10 @@ export class FormationStore {
       else if (stepRev?.verdict === "needs_changes") {
         const implRound = Math.max(0, ...stepImpls.map((m) => m.round));
         next = implRound >= formation.maxReviewRounds ? "needs_you" : "active";
-      } else if (stepRev?.status === "completed" && (stepRev.verdict === "passed" || stepRev.verdict === "")) {
+      } else if (stepRev?.status === "completed" && stepRev.verdict === "passed") {
         next = hasHigherMilestone(members, maxStep) || impls.some((m) => m.step > maxStep) ? "active" : "merging";
       } else if (stepImpls.some((m) => m.status === "completed")) {
-        next = "reviewing";
+        next = stepRev ? "needs_you" : "reviewing";
       } else {
         next = "active";
       }
@@ -781,15 +783,6 @@ export class FormationStore {
       .run(nextRound, new Date().toISOString(), memberId);
   }
 
-  /** Appends internal handled marker once, leaving user-visible review summary intact for orchestrator consumers. */
-  updateMemberSummaryMarker(memberId: string): void {
-    const m = this.getMember(memberId);
-    if (!m) return;
-    if (m.summary.includes("\n[formation_handled]")) return;
-    const next = m.summary ? `${m.summary}\n[formation_handled]` : "[formation_handled]";
-    this.db.prepare("UPDATE formation_members SET summary = ?, updated_at = ? WHERE id = ?").run(next, new Date().toISOString(), memberId);
-  }
-
   updateSpecJson(formationId: string, patch: Record<string, unknown>): void {
     const f = this.getFormation(formationId);
     if (!f) return;
@@ -885,20 +878,14 @@ export function mapDispatchTerminalStatus(dispatchStatus: string): FormationMemb
 }
 
 /**
- * MVP review verdict extraction from reviewer reply text. Explicit markers win;
- * a completed review with no explicit rejection marker is treated as passed (master still merges manually).
+ * Accept explicit verdict lines. Missing or conflicting lines require a tool verdict.
  */
-export function parseReviewerVerdict(text: string): FormationVerdict {
-  if (!text) return "passed";
-  const head = text.slice(0, 3000);
-  const winner = head.match(/\bwinner\s*[:=]\s*["'`]?\s*(fmm_[a-z0-9_]+|[0-9]+)/i);
-  if (winner) return "winner";
-  const explicit = head.match(/verdict\s*[:=]\s*["'`]?\s*(passed|needs_changes|winner)\b/i);
-  if (explicit) return explicit[1]!.toLowerCase() as FormationVerdict;
-  const zhMatch = head.match(/(?:审查结论|结论)\s*[:：]\s*(通过|需返工|不通过|需修改)/);
-  if (zhMatch) return zhMatch[1] === "通过" ? "passed" : "needs_changes";
-  const enLine = head.match(/^\s*passed\b/mi);
-  if (enLine && !/^\s*needs_changes\b/im.test(head)) return "passed";
-  if (/^\s*needs_changes\b/im.test(head)) return "needs_changes";
-  return "passed";
+export function parseReviewerVerdict(text: string): "passed" | "needs_changes" | undefined {
+  const verdicts = new Set<"passed" | "needs_changes">();
+  for (const line of text.slice(0, 3000).split(/\r?\n/)) {
+    const marker = /^(?:verdict\s*[:=]|审查结论\s*[:：]|结论\s*[:：])\s*([\w\p{Script=Han}]+)$/iu.exec(line.trim())?.[1]?.toLowerCase();
+    if (marker === "passed" || marker === "通过") verdicts.add("passed");
+    if (marker === "needs_changes" || marker === "不通过" || marker === "需返工" || marker === "需修改") verdicts.add("needs_changes");
+  }
+  if (verdicts.size === 1) return verdicts.values().next().value;
 }

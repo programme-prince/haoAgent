@@ -451,8 +451,9 @@ describe("Formation Phase 2 integration (orchestrator + 5 MCP tools + real dispa
       status: "pending", expectedWrite: false,
     });
     void rev;
-    // Non-terminal recovery call on merging formation keeps merging without re-dispatching
+    // Recovery requests confirmation of the external merge without re-dispatching.
     await daemon.collabEngine.getFormationOrchestrator()!.recoverFormations();
+    expect(store.getFormation(fid)).toMatchObject({ status: "needs_you", resolution: { reason: "merge_confirmation_required" } });
     const after = store.listMembers(fid);
     expect(after.filter((m) => m.role === "implementer" && m.status === "completed")).toHaveLength(2);
   }, 40_000);
