@@ -90,22 +90,89 @@ export function isLoopbackRemoteAddress(remoteAddress: string | undefined): bool
 }
 
 /**
+ * Linear-time URL sanitizer: redacts embedded credentials (`user:pass@`) and
+ * query strings (`?...`) without polynomial regex backtracking (CodeQL ReDoS).
+ */
+function sanitizeUrlsInText(text: string): string {
+  const tokens = text.split(" ");
+  let changed = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    const lower = token.toLowerCase();
+    const schemeIdx = lower.indexOf("http://") !== -1 ? lower.indexOf("http://") : lower.indexOf("https://");
+    if (schemeIdx === -1) continue;
+    const prefix = token.slice(0, schemeIdx);
+    const candidate = token.slice(schemeIdx);
+    const qIdx = candidate.indexOf("?");
+    const hashIdx = candidate.indexOf("#");
+    const schemeEnd = candidate.indexOf("://") + 3;
+    const firstSlash = candidate.indexOf("/", schemeEnd);
+    const authorityEnd =
+      firstSlash !== -1
+        ? firstSlash
+        : qIdx !== -1
+          ? qIdx
+          : hashIdx !== -1
+            ? hashIdx
+            : candidate.length;
+    const authority = candidate.slice(schemeEnd, authorityEnd);
+    const atIdx = authority.lastIndexOf("@");
+    const safeAuthority = atIdx !== -1 ? `[redacted]@${authority.slice(atIdx + 1)}` : authority;
+    const restStart = authorityEnd;
+    let rest = candidate.slice(restStart);
+    const relQ = rest.indexOf("?");
+    if (relQ !== -1) {
+      const relHash = rest.indexOf("#", relQ);
+      rest = relHash !== -1 ? `${rest.slice(0, relQ)}?[redacted]${rest.slice(relHash)}` : `${rest.slice(0, relQ)}?[redacted]`;
+    }
+    const rebuilt = `${prefix}${candidate.slice(0, schemeEnd)}${safeAuthority}${rest}`;
+    if (rebuilt !== token) {
+      tokens[i] = rebuilt;
+      changed = true;
+    }
+  }
+  return changed ? tokens.join(" ") : text;
+}
+
+/**
+ * Redact local filesystem paths (Windows drive/UNC paths and Unix user-home paths)
+ * in linear time so error messages never leak machine directory layout.
+ */
+function redactLocalPathsInText(text: string): string {
+  return text
+    .replace(/(?:\\\\\?\\)?[A-Za-z]:\\[^\s"'`<>|;,)(\]]+/g, "[path]")
+    .replace(/\/(?:Users|home|root|private\/var|var\/folders)\/[^\s"'`<>|;,)(\]]+/g, "[path]");
+}
+
+/**
  * Sanitize error text before surfacing in HTTP responses: strip stack frames,
- * bearer tokens, URL query strings, and control characters (CODE_STANDARDS §5).
+ * full execFile command lines, bearer/basic/authorization tokens, URL credentials
+ * & query strings, local paths, and control characters (CODE_STANDARDS §5).
  */
 export function sanitizeMetricsError(err: unknown): string {
+  if (err && typeof err === "object") {
+    const execErr = err as NodeJS.ErrnoException & { killed?: boolean; signal?: string; cmd?: string };
+    if (execErr.code === "ETIMEDOUT" || (execErr.killed && execErr.signal === "SIGTERM")) {
+      return "Command timed out";
+    }
+  }
   let raw = err instanceof Error ? err.message : typeof err === "string" ? err : "Metrics collection failed";
   const lines = raw
     .split(/\r?\n/)
     .filter((line) => !/^\s*at\s/.test(line))
     .join(" ");
-  raw = lines
+  raw = lines.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  // Node execFile prefixes errors with "Command failed: <binary> <full args...>" —
+  // never echo the full command line or binary path back to HTTP callers.
+  if (raw.startsWith("Command failed:")) {
+    raw = "Command execution failed";
+  }
+  raw = sanitizeUrlsInText(raw)
+    .replace(/Authorization:\s*\S+(?:\s+\S+)?/gi, "Authorization: [redacted]")
     .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
-    .replace(/(?:token|password|secret|apikey|api_key|authorization)=[^\s&;]+/gi, "[redacted]")
-    .replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, "$1?[redacted]")
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/Basic\s+\S+/gi, "Basic [redacted]")
+    .replace(/(?:token|password|secret|apikey|api_key|authorization)=[^\s&;]+/gi, "[redacted]");
+  raw = redactLocalPathsInText(raw).replace(/\s+/g, " ").trim();
   return raw.slice(0, 300) || "Metrics collection failed";
 }
 
@@ -441,6 +508,7 @@ async function collectWindowsSample(): Promise<RawSystemMetricsSample> {
   const cpuSample = sampleHostCpu();
 
   const errors: string[] = [];
+  let cimOsInfo: { freeBytes: number; totalBytes?: number } | null = null;
   try {
     const out = await runWindowsPowerShell(
       "$os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory,TotalVisibleMemorySize -ErrorAction Stop | Select-Object FreePhysicalMemory,TotalVisibleMemorySize; " +
@@ -449,22 +517,26 @@ async function collectWindowsSample(): Promise<RawSystemMetricsSample> {
       DEFAULT_COMMAND_TIMEOUT_MS
     );
     const { osInfo, processes } = parseWindowsCombinedCimJson(out);
-    const totalMemoryBytes = osInfo?.totalBytes && osInfo.totalBytes > 0 ? Math.max(totalMemOs, osInfo.totalBytes) : totalMemOs;
-    const availableMemoryBytes = osInfo ? Math.min(totalMemoryBytes, osInfo.freeBytes) : Math.min(totalMemoryBytes, freeMemOs);
-    const availableMemorySource: AvailableMemorySource = osInfo ? "win32_os" : "freemem";
-    return {
-      totalMemoryBytes,
-      availableMemoryBytes,
-      availableMemorySource,
-      cpuSample,
-      loadAverage1m: null,
-      processes,
-    };
+    cimOsInfo = osInfo;
+    if (processes.size > 0) {
+      const totalMemoryBytes = osInfo?.totalBytes && osInfo.totalBytes > 0 ? Math.max(totalMemOs, osInfo.totalBytes) : totalMemOs;
+      const availableMemoryBytes = osInfo ? Math.min(totalMemoryBytes, osInfo.freeBytes) : Math.min(totalMemoryBytes, freeMemOs);
+      const availableMemorySource: AvailableMemorySource = osInfo ? "win32_os" : "freemem";
+      return {
+        totalMemoryBytes,
+        availableMemoryBytes,
+        availableMemorySource,
+        cpuSample,
+        loadAverage1m: null,
+        processes,
+      };
+    }
+    errors.push("CIM: empty process list");
   } catch (err) {
     errors.push(`CIM: ${sanitizeMetricsError(err)}`);
   }
 
-  // Fallback: tasklist CSV for memory + os.freemem() for host memory
+  // Fallback: tasklist CSV for memory + os.freemem() (or CIM OS info if available) for host memory
   let processes = new Map<number, ProcessResourceInfo>();
   try {
     const csvOut = await runCmd("tasklist", ["/FO", "CSV", "/NH"], DEFAULT_COMMAND_TIMEOUT_MS);
@@ -473,10 +545,17 @@ async function collectWindowsSample(): Promise<RawSystemMetricsSample> {
     errors.push(`tasklist: ${sanitizeMetricsError(err)}`);
   }
 
+  const totalMemoryBytes =
+    cimOsInfo?.totalBytes && cimOsInfo.totalBytes > 0 ? Math.max(totalMemOs, cimOsInfo.totalBytes) : totalMemOs;
+  const availableMemoryBytes = cimOsInfo
+    ? Math.min(totalMemoryBytes, cimOsInfo.freeBytes)
+    : Math.min(totalMemoryBytes, freeMemOs);
+  const availableMemorySource: AvailableMemorySource = cimOsInfo ? "win32_os" : "freemem";
+
   return {
-    totalMemoryBytes: totalMemOs,
-    availableMemoryBytes: Math.min(totalMemOs, freeMemOs),
-    availableMemorySource: "freemem",
+    totalMemoryBytes,
+    availableMemoryBytes,
+    availableMemorySource,
     cpuSample,
     loadAverage1m: null,
     processes,
@@ -740,6 +819,43 @@ function collectDescendants(
   return out;
 }
 
+const PROBE_BINARY_NAMES = new Set([
+  "git",
+  "git.exe",
+  "powershell",
+  "powershell.exe",
+  "pwsh",
+  "pwsh.exe",
+  "tasklist",
+  "tasklist.exe",
+  "netstat",
+  "netstat.exe",
+  "ps",
+  "vm_stat",
+  "lsof",
+  "ss",
+]);
+
+function expandRuntimeHints(runtimeType: string | undefined): string[] {
+  if (!runtimeType) return [];
+  const lower = runtimeType.trim().toLowerCase();
+  if (!lower) return [];
+  const hints = new Set<string>([lower]);
+  if (lower === "codex-app" || lower.startsWith("codex")) hints.add("codex");
+  if (lower === "claude-sdk" || lower.startsWith("claude")) hints.add("claude");
+  if (lower === "antigravity") hints.add("agy");
+  if (lower.includes("-")) {
+    const prefix = lower.split("-")[0];
+    if (prefix.length >= 2) hints.add(prefix);
+  }
+  return Array.from(hints);
+}
+
+function isProbeProcess(proc: ProcessResourceInfo): boolean {
+  const baseName = path.basename(proc.name || "").toLowerCase();
+  return PROBE_BINARY_NAMES.has(baseName);
+}
+
 export interface BuildSystemMetricsParams {
   raw: RawSystemMetricsSample;
   previousCpuSample: HostCpuSample | null;
@@ -786,28 +902,8 @@ export function buildSystemMetricsSnapshot(params: BuildSystemMetricsParams): Sy
   const childrenMap = buildChildrenMap(processes);
   const claimedPids = new Set<number>();
 
-  // 1. Browsers (embedded webview webContents reported by Electron desktop).
-  const browsers: SystemMetricsBrowserEntry[] = [];
-  if (desktopMetrics) {
-    for (const b of desktopMetrics.browsers) {
-      let mem = typeof b.memoryBytes === "number" && Number.isFinite(b.memoryBytes) ? b.memoryBytes : null;
-      if (b.pid && b.pid > 0) {
-        if (mem === null) {
-          const proc = processes.get(b.pid);
-          if (proc && typeof proc.memoryBytes === "number") mem = proc.memoryBytes;
-        }
-        claimedPids.add(b.pid);
-      }
-      browsers.push({
-        label: b.label,
-        ...(b.webContentsId !== undefined ? { webContentsId: b.webContentsId } : {}),
-        ...(b.pid !== undefined ? { pid: b.pid } : {}),
-        memoryBytes: mem,
-      });
-    }
-  }
-
-  // 2. haoAgent own processes (Electron main + renderers + utility + daemon).
+  // 1. haoAgent own processes (Electron main + renderers + utility + daemon) first
+  // so shared PIDs are never double-counted into browsers or other buckets.
   const safeDaemonMem = Number.isFinite(daemonMemoryBytes) && daemonMemoryBytes > 0 ? Math.round(daemonMemoryBytes) : 0;
   if (daemonPid > 0) claimedPids.add(daemonPid);
 
@@ -854,6 +950,43 @@ export function buildSystemMetricsSnapshot(params: BuildSystemMetricsParams): Sy
     totalMemoryBytes: haoagentTotalBytes,
     desktopMetricsAvailable,
   };
+
+  // 2. Browsers (embedded webview webContents reported by Electron desktop).
+  // When multiple unmeasured webviews share the same unclaimed OS process, split
+  // process memory evenly across them to avoid double-counting.
+  const browsers: SystemMetricsBrowserEntry[] = [];
+  if (desktopMetrics) {
+    const unmeasuredCountByPid = new Map<number, number>();
+    for (const b of desktopMetrics.browsers) {
+      const hasMem = typeof b.memoryBytes === "number" && Number.isFinite(b.memoryBytes);
+      if (!hasMem && b.pid && b.pid > 0 && !claimedPids.has(b.pid)) {
+        unmeasuredCountByPid.set(b.pid, (unmeasuredCountByPid.get(b.pid) ?? 0) + 1);
+      }
+    }
+    const browserPidsToClaim = new Set<number>();
+    for (const b of desktopMetrics.browsers) {
+      let mem = typeof b.memoryBytes === "number" && Number.isFinite(b.memoryBytes) ? b.memoryBytes : null;
+      if (b.pid && b.pid > 0) {
+        if (mem === null && !claimedPids.has(b.pid)) {
+          const proc = processes.get(b.pid);
+          if (proc && typeof proc.memoryBytes === "number") {
+            const shareCount = unmeasuredCountByPid.get(b.pid) ?? 1;
+            mem = Math.round(proc.memoryBytes / Math.max(1, shareCount));
+          }
+        }
+        browserPidsToClaim.add(b.pid);
+      }
+      browsers.push({
+        label: b.label,
+        ...(b.webContentsId !== undefined ? { webContentsId: b.webContentsId } : {}),
+        ...(b.pid !== undefined ? { pid: b.pid } : {}),
+        memoryBytes: mem,
+      });
+    }
+    for (const pid of browserPidsToClaim) {
+      claimedPids.add(pid);
+    }
+  }
 
   // 3. Running local terminals reported by desktop terminal bridge.
   const terminals: SystemMetricsTerminalEntry[] = [];
@@ -903,25 +1036,33 @@ export function buildSystemMetricsSnapshot(params: BuildSystemMetricsParams): Sy
     let rootPid = agent.pid;
 
     if ((!rootPid || rootPid <= 0 || !processes.has(rootPid)) && daemonDescendants.length > 0) {
-      const runtimeHint = agent.runtimeType?.toLowerCase();
+      const runtimeHints = expandRuntimeHints(agent.runtimeType);
+      let fallbackCandidatePid: number | undefined;
       for (const candidatePid of daemonDescendants) {
         if (claimedPids.has(candidatePid)) continue;
         const proc = processes.get(candidatePid);
-        if (!proc) continue;
+        if (!proc || isProbeProcess(proc)) continue;
         const cmdMatch =
           agent.cwd && proc.commandLine
             ? textContainsWorkspacePath(proc.commandLine, agent.cwd, platform)
             : false;
         const cwdMatch =
           agent.cwd && proc.cwd ? pathHasPrefix(proc.cwd, agent.cwd, platform) : false;
-        const runtimeMatch =
-          runtimeHint &&
-          ((proc.name && proc.name.toLowerCase().includes(runtimeHint)) ||
-            (proc.commandLine && proc.commandLine.toLowerCase().includes(runtimeHint)));
-        if (cmdMatch || cwdMatch || (runtimeMatch && activeAgents.length === 1)) {
+        const procNameLower = (proc.name || "").toLowerCase();
+        const procCmdLower = (proc.commandLine || "").toLowerCase();
+        const runtimeMatch = runtimeHints.some(
+          (hint) => procNameLower.includes(hint) || procCmdLower.includes(hint)
+        );
+        if ((cmdMatch || cwdMatch) && (runtimeHints.length === 0 || runtimeMatch)) {
           rootPid = candidatePid;
           break;
         }
+        if (!fallbackCandidatePid && (cmdMatch || cwdMatch || (runtimeMatch && activeAgents.length === 1))) {
+          fallbackCandidatePid = candidatePid;
+        }
+      }
+      if ((!rootPid || rootPid <= 0) && fallbackCandidatePid !== undefined) {
+        rootPid = fallbackCandidatePid;
       }
     }
 
@@ -1000,6 +1141,7 @@ export class DesktopMetricsBridge {
     string,
     { resolve: (val: DesktopMetricsPayload | null) => void; timer: ReturnType<typeof setTimeout> }
   >();
+  private inFlightRequest: Promise<DesktopMetricsPayload | null> | null = null;
   private seq = 0;
 
   constructor(options?: {
@@ -1025,17 +1167,26 @@ export class DesktopMetricsBridge {
     } catch {
       return Promise.resolve(null);
     }
+    if (this.inFlightRequest) {
+      return this.inFlightRequest;
+    }
 
     const requestId = `dm_${Date.now()}_${++this.seq}`;
-    return new Promise<DesktopMetricsPayload | null>((resolve) => {
+    const promise = new Promise<DesktopMetricsPayload | null>((resolve) => {
+      const finish = (value: DesktopMetricsPayload | null) => {
+        if (this.inFlightRequest === promise) {
+          this.inFlightRequest = null;
+        }
+        resolve(value);
+      };
       const timer = setTimeout(() => {
         if (this.pending.delete(requestId)) {
-          resolve(null);
+          finish(null);
         }
       }, this.timeoutMs);
       timer.unref?.();
 
-      this.pending.set(requestId, { resolve, timer });
+      this.pending.set(requestId, { resolve: finish, timer });
       try {
         this.sendFn({ type: "desktop_metrics_request", requestId });
       } catch {
@@ -1043,10 +1194,12 @@ export class DesktopMetricsBridge {
         if (entry) {
           clearTimeout(entry.timer);
           this.pending.delete(requestId);
-          resolve(null);
+          finish(null);
         }
       }
     });
+    this.inFlightRequest = promise;
+    return promise;
   }
 
   receiveResponse(msg: unknown): boolean {
@@ -1157,7 +1310,15 @@ export class SystemMetricsCollector {
         const totalMemoryBytes = Math.max(0, os.totalmem());
         const availableMemoryBytes = Math.max(0, Math.min(totalMemoryBytes, os.freemem()));
         const usedMemoryBytes = Math.max(0, totalMemoryBytes - availableMemoryBytes);
-        const daemonMem = Math.max(0, Math.round(this.readDaemonMemoryBytes()));
+        const rawDaemonMem = (() => {
+          try {
+            const v = this.readDaemonMemoryBytes();
+            return Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+          } catch {
+            return 0;
+          }
+        })();
+        const daemonMem = rawDaemonMem;
         const snapshot: SystemMetricsSnapshot = {
           sampledAt: new Date(finishedAtMs).toISOString(),
           host: {

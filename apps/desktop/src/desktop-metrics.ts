@@ -49,28 +49,61 @@ function metricMemoryBytes(metric: ElectronProcessMetricLike): number {
   return 0;
 }
 
+function trySanitizeUrlString(candidate: string, id: number): string | null {
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed === "about:blank") return null;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("data:") || lower.startsWith("blob:") || lower.startsWith("javascript:")) {
+    return `Browser #${id}`;
+  }
+  const hasHostPathQuery =
+    !trimmed.includes(" ") &&
+    trimmed.includes("/") &&
+    trimmed.includes("?") &&
+    trimmed.indexOf("/") < trimmed.indexOf("?");
+  const withScheme =
+    lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("file://")
+      ? trimmed
+      : hasHostPathQuery
+        ? `http://${trimmed}`
+        : null;
+  if (!withScheme) return null;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.host || `Browser #${id}`;
+    }
+    if (parsed.protocol === "file:") {
+      return "Local preview";
+    }
+    return `Browser #${id}`;
+  } catch {
+    return `Browser #${id}`;
+  }
+}
+
 /**
  * Format a safe, sanitized display label for a browser preview webContents.
- * Never exposes query strings, fragments, or embedded credentials.
+ * Never exposes query strings, fragments, local paths, or embedded credentials —
+ * including when Chromium uses the raw URL as the page title.
  */
 export function sanitizeWebContentsLabel(title: string, rawUrl: string, id: number): string {
   const cleanTitle = (title || "").replace(/[\u0000-\u001f\u007f]/g, " ").trim();
   if (cleanTitle && cleanTitle !== "about:blank") {
+    const urlLabel = trySanitizeUrlString(cleanTitle, id);
+    if (urlLabel !== null) return urlLabel;
+    // Guard against titles matching rawUrl without scheme (e.g. "example.com/cb?token=secret").
+    const trimmedUrl = (rawUrl || "").trim();
+    if (trimmedUrl && (cleanTitle === trimmedUrl || trimmedUrl.endsWith(cleanTitle))) {
+      const fromRaw = trySanitizeUrlString(trimmedUrl, id);
+      if (fromRaw !== null) return fromRaw;
+    }
     return cleanTitle.slice(0, 80);
   }
   const trimmedUrl = (rawUrl || "").trim();
   if (trimmedUrl && trimmedUrl !== "about:blank") {
-    try {
-      const parsed = new URL(trimmedUrl);
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        return parsed.host || `Browser #${id}`;
-      }
-      if (parsed.protocol === "file:") {
-        return "Local preview";
-      }
-    } catch {
-      // Ignore malformed URLs.
-    }
+    const urlLabel = trySanitizeUrlString(trimmedUrl, id);
+    if (urlLabel !== null) return urlLabel;
   }
   return `Browser #${id}`;
 }
@@ -175,13 +208,16 @@ export async function collectDesktopMetrics(
   }
 
   // Include any live webviews whose process wasn't in getAppMetrics() (memoryBytes = null, honest).
+  // If a webview shares a PID with an app renderer already accounted for in `renderers`,
+  // omit `pid` so downstream attribution does not double-count the renderer process memory.
   for (const [pid, list] of webviewsByPid.entries()) {
     if (handledBrowserPids.has(pid)) continue;
+    const sharedWithRenderer = appRendererPids.has(pid);
     for (const wv of list) {
       browsers.push({
         label: sanitizeWebContentsLabel(wv.getTitle(), wv.getURL(), wv.id),
         webContentsId: wv.id,
-        pid,
+        ...(sharedWithRenderer ? {} : { pid }),
         memoryBytes: null,
       });
     }

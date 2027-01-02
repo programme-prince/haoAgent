@@ -2,11 +2,30 @@ import { describe, expect, it } from "vitest";
 import { collectDesktopMetrics, sanitizeWebContentsLabel } from "./desktop-metrics.js";
 
 describe("desktop-metrics", () => {
-  it("sanitizes browser preview labels without leaking URL queries or credentials", () => {
+  it("sanitizes browser preview labels without leaking URL queries, paths, or credentials even when title is a URL", () => {
     expect(sanitizeWebContentsLabel("My App Docs", "https://example.com/docs?token=secret", 1)).toBe("My App Docs");
     expect(sanitizeWebContentsLabel("", "https://user:pass@localhost:5173/app?api_key=abc#hash", 2)).toBe("localhost:5173");
     expect(sanitizeWebContentsLabel("about:blank", "about:blank", 3)).toBe("Browser #3");
     expect(sanitizeWebContentsLabel("", "file:///D:/secret/index.html", 4)).toBe("Local preview");
+    // Chromium uses the raw URL as title when a page has no <title> element
+    expect(
+      sanitizeWebContentsLabel(
+        "https://user:pass@example.com/callback?token=secret123#frag",
+        "https://user:pass@example.com/callback?token=secret123#frag",
+        5
+      )
+    ).toBe("example.com");
+    expect(
+      sanitizeWebContentsLabel(
+        "127.0.0.1:3000/dashboard?api_key=leak",
+        "http://127.0.0.1:3000/dashboard?api_key=leak",
+        6
+      )
+    ).toBe("127.0.0.1:3000");
+    expect(sanitizeWebContentsLabel("file:///C:/Users/alice/secret.html", "file:///C:/Users/alice/secret.html", 7)).toBe(
+      "Local preview"
+    );
+    expect(sanitizeWebContentsLabel("data:text/html,<script>secret</script>", "", 8)).toBe("Browser #8");
   });
 
   it("classifies Electron main, app renderers, webview browsers, utility processes, and terminals", async () => {
@@ -61,6 +80,36 @@ describe("desktop-metrics", () => {
     expect(payload.utilityMemoryBytes).toBe((60_000 + 20_000) * 1024);
     expect(payload.utilityPids).toEqual([1003, 1004]);
     expect(payload.terminals).toHaveLength(1);
+  });
+
+  it("omits pid on unmeasured webview sharing an app renderer PID to avoid double-counting", async () => {
+    const payload = await collectDesktopMetrics({
+      getAppMetrics: () => [
+        { pid: 2001, type: "Tab", name: "Main Window", memory: { workingSetSize: 200_000 } },
+      ],
+      getAllWebContents: () => [
+        {
+          id: 1,
+          isDestroyed: () => false,
+          getType: () => "window",
+          getOSProcessId: () => 2001,
+          getTitle: () => "haoAgent",
+          getURL: () => "file:///index.html",
+        },
+        {
+          id: 2,
+          isDestroyed: () => false,
+          getType: () => "webview",
+          getOSProcessId: () => 2001,
+          getTitle: () => "https://preview.local/cb?token=secret",
+          getURL: () => "https://preview.local/cb?token=secret",
+        },
+      ],
+    });
+    expect(payload.renderers).toHaveLength(1);
+    expect(payload.browsers).toEqual([
+      { label: "preview.local", webContentsId: 2, memoryBytes: null },
+    ]);
   });
 
   it("handles failing Electron APIs gracefully without throwing", async () => {

@@ -131,16 +131,44 @@ describe("system-metrics parsers and platform fallbacks", () => {
     });
   });
 
-  it("sanitizes errors to strip stack traces, bearer tokens, and URL query strings", () => {
+  it("sanitizes errors to strip stack traces, execFile command lines, local paths, tokens, and URL secrets in linear time", () => {
     const err = new Error(
-      "Request failed for https://host.local/api?token=secret123 Bearer abc.def.ghi\n    at collect (/app/secret/path.ts:42:10)"
+      "Request failed for https://alice:pw123@host.local/api?token=secret123#frag Bearer abc.def.ghi Basic dXNlcjpwYXNz Authorization: secret_hdr C:\\Users\\alice\\secrets\\key.pem /Users/alice/.ssh/id_rsa\n    at collect (/app/secret/path.ts:42:10)"
     );
     const cleaned = sanitizeMetricsError(err);
     expect(cleaned).not.toContain("secret123");
+    expect(cleaned).not.toContain("pw123");
     expect(cleaned).not.toContain("abc.def.ghi");
+    expect(cleaned).not.toContain("dXNlcjpwYXNz");
+    expect(cleaned).not.toContain("secret_hdr");
+    expect(cleaned).not.toContain("C:\\Users\\alice");
+    expect(cleaned).not.toContain("/Users/alice");
     expect(cleaned).not.toContain("at collect");
     expect(cleaned).toContain("Bearer [redacted]");
-    expect(cleaned).toContain("https://host.local/api?[redacted]");
+    expect(cleaned).toContain("Basic [redacted]");
+    expect(cleaned).toContain("Authorization: [redacted]");
+    expect(cleaned).toContain("https://[redacted]@host.local/api?[redacted]#frag");
+
+    // Node execFile errors include the full binary path and command line — must be stripped
+    const execErr = new Error(
+      "Command failed: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -Command Get-CimInstance"
+    );
+    const cleanedExec = sanitizeMetricsError(execErr);
+    expect(cleanedExec).toBe("Command execution failed");
+    expect(cleanedExec).not.toContain("powershell.exe");
+    expect(cleanedExec).not.toContain("Get-CimInstance");
+
+    // Killed/timed-out subprocess maps cleanly
+    const timeoutErr = Object.assign(new Error("Command failed: ps -e"), { killed: true, signal: "SIGTERM" });
+    expect(sanitizeMetricsError(timeoutErr)).toBe("Command timed out");
+
+    // Linear-time guard against polynomial ReDoS on repeated http:// without '?'
+    const hostile = "http://a".repeat(8000);
+    const start = performance.now();
+    const res = sanitizeMetricsError(hostile);
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(200);
+    expect(res.length).toBeLessThanOrEqual(300);
   });
 
   it("returns unsupported_platform on unknown OS platforms", async () => {
@@ -304,6 +332,85 @@ describe("buildSystemMetricsSnapshot attribution and breakdown", () => {
       otherBytes: 4_000_000_000 - 810_000_000,
     });
   });
+
+  it("avoids double-counting shared renderer/browser PIDs, splits shared unmeasured browser PIDs, and ignores probe subprocesses during agent attribution", () => {
+    const processes = new Map<number, ProcessResourceInfo>([
+      [101, { pid: 101, name: "electron.exe", memoryBytes: 200_000_000 }],
+      [300, { pid: 300, name: "electron.exe", memoryBytes: 100_000_000 }],
+      // Probe subprocess under daemon with workspace path in args — must NOT be attributed as agent
+      [
+        510,
+        {
+          pid: 510,
+          parentPid: 500,
+          name: "git.exe",
+          commandLine: "git.exe -C D:\\repo\\haoAgent worktree list --porcelain",
+          memoryBytes: 15_000_000,
+          cpuPercent: 4.0,
+        },
+      ],
+      // Real codex process under daemon for runtimeType "codex-app"
+      [
+        520,
+        {
+          pid: 520,
+          parentPid: 500,
+          name: "codex.exe",
+          commandLine: "codex.exe --cwd D:\\repo\\haoAgent",
+          memoryBytes: 180_000_000,
+          cpuPercent: 9.5,
+        },
+      ],
+    ]);
+
+    const snap = buildSystemMetricsSnapshot({
+      raw: {
+        totalMemoryBytes: 8_000_000_000,
+        availableMemoryBytes: 4_000_000_000,
+        availableMemorySource: "win32_os",
+        cpuSample: { totalMs: 1000, idleMs: 500, coreCount: 4 },
+        loadAverage1m: null,
+        processes,
+      },
+      previousCpuSample: null,
+      desktopMetrics: {
+        mainPid: 100,
+        mainMemoryBytes: 100_000_000,
+        renderers: [{ pid: 101, memoryBytes: 200_000_000 }],
+        browsers: [
+          // Shares PID with app renderer 101 -> must stay null (not double-counted)
+          { label: "shared-renderer", webContentsId: 1, pid: 101, memoryBytes: null },
+          // Two unmeasured webviews sharing unclaimed PID 300 -> split 100MB / 2 = 50MB each
+          { label: "preview-a", webContentsId: 2, pid: 300, memoryBytes: null },
+          { label: "preview-b", webContentsId: 3, pid: 300, memoryBytes: null },
+        ],
+        terminals: [],
+      },
+      activeAgents: [
+        {
+          sessionId: "ch_1:bot_1",
+          label: "xinxin",
+          runtimeType: "codex-app",
+          cwd: "D:\\repo\\haoAgent",
+        },
+      ],
+      workspaces: [{ id: "project:main", path: "D:\\repo\\haoAgent", name: "haoAgent", kind: "project" }],
+      daemonPid: 500,
+      daemonMemoryBytes: 60_000_000,
+      platform: "win32",
+      sampledAt: "2027-01-02T00:00:02.000Z",
+    });
+
+    expect(snap.browsers[0].memoryBytes).toBeNull();
+    expect(snap.browsers[1].memoryBytes).toBe(50_000_000);
+    expect(snap.browsers[2].memoryBytes).toBe(50_000_000);
+    expect(snap.breakdown.browsersBytes).toBe(100_000_000);
+    expect(snap.agents[0]).toMatchObject({
+      pid: 520,
+      memoryBytes: 180_000_000,
+      cpuPercent: 9.5,
+    });
+  });
 });
 
 describe("SystemMetricsCollector caching, delta CPU, and partial errors", () => {
@@ -414,7 +521,11 @@ describe("DesktopMetricsBridge", () => {
     expect(res?.renderers).toHaveLength(1);
 
     const pendingLost = bridge.request();
+    const pendingCoalesced = bridge.request();
+    // Single-flight coalescing: only 1 additional IPC message sent for concurrent callers
+    expect(sent).toHaveLength(2);
     bridge.lost();
     expect(await pendingLost).toBeNull();
+    expect(await pendingCoalesced).toBeNull();
   });
 });

@@ -707,12 +707,13 @@ export function registerTerminalBridge(
     get daemonPid() { return daemonClient?.pid ?? 0; },
     async listRunningSessions(): Promise<DesktopMetricsTerminalSummary[]> {
       if (daemonClient) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const list = await Promise.race([
             daemonClient.listSessions(),
             new Promise<null>((resolve) => {
-              const t = setTimeout(() => resolve(null), 1000);
-              t.unref?.();
+              timer = setTimeout(() => resolve(null), 1000);
+              timer.unref?.();
             }),
           ]);
           if (Array.isArray(list)) {
@@ -729,11 +730,14 @@ export function registerTerminalBridge(
           }
         } catch {
           return [];
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
         }
         return [];
       }
       const fallback: DesktopMetricsTerminalSummary[] = [];
       for (const [id, child] of hosts.entries()) {
+        if (child.killed || child.exitCode !== null) continue;
         fallback.push({
           sessionId: id,
           ...(child.pid ? { pid: child.pid } : {}),

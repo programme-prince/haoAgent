@@ -68,7 +68,9 @@ export function computeMemoryUsagePercent(usedBytes: number, totalBytes: number)
 
 export function computeBreakdownSegments(snapshot: SystemMetricsSnapshot): BreakdownSegment[] {
   const { breakdown, host } = snapshot;
-  const capacity = host.totalMemoryBytes > 0 ? host.totalMemoryBytes : breakdown.trackedBytes + breakdown.otherBytes;
+  const totalBreakdown = breakdown.trackedBytes + breakdown.otherBytes;
+  const capacity =
+    host.totalMemoryBytes > 0 ? Math.max(host.totalMemoryBytes, totalBreakdown) : totalBreakdown;
   const toPct = (bytes: number) =>
     capacity > 0 && bytes > 0 ? Math.max(0, Math.min(100, (bytes / capacity) * 100)) : 0;
 
@@ -323,9 +325,11 @@ export const ResourcePopoverContent: React.FC<ResourcePopoverContentProps> = ({
 
       <div className="resource-tablist" role="tablist" aria-label={t("popoverTitle")}>
         <button
+          id="resource-tab-resources"
           type="button"
           role="tab"
           aria-selected={activeTab === "resources"}
+          aria-controls="resource-tabpanel-resources"
           className={`resource-tab${activeTab === "resources" ? " is-active" : ""}`}
           onClick={() => onSelectTab?.("resources")}
         >
@@ -333,10 +337,15 @@ export const ResourcePopoverContent: React.FC<ResourcePopoverContentProps> = ({
         </button>
       </div>
 
-      <div className="resource-popover-body" role="tabpanel">
+      <div
+        id="resource-tabpanel-resources"
+        className="resource-popover-body"
+        role="tabpanel"
+        aria-labelledby="resource-tab-resources"
+      >
         {errorMessage && (
           <div
-            className={`resource-banner ${hasHostData && !isUnsupported ? "warning" : "error"}`}
+            className={`resource-banner ${!fetchError && hasHostData && !isUnsupported ? "warning" : "error"}`}
             role="alert"
             data-error-code={data?.errorCode ?? (fetchError ? "fetch_error" : "")}
           >
@@ -606,7 +615,7 @@ export const ResourceStatusBar: React.FC<ResourceStatusBarProps> = ({
     [fetchMetrics]
   );
 
-  // Open-only polling: fetch on open and poll while open; immediately stop when closed.
+  // Open-only polling: fetch on open and poll while open; immediately stop when closed or unmounted.
   useEffect(() => {
     if (!open) {
       // Invalidate any in-flight request started before closing.
@@ -621,6 +630,7 @@ export const ResourceStatusBar: React.FC<ResourceStatusBarProps> = ({
     }, pollIntervalMs);
     return () => {
       window.clearInterval(timer);
+      requestSeqRef.current += 1;
     };
   }, [open, pollIntervalMs, load]);
 
@@ -635,11 +645,13 @@ export const ResourceStatusBar: React.FC<ResourceStatusBarProps> = ({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (
-        event.target instanceof Element &&
-        event.target.closest("[aria-modal=\"true\"], dialog[open]")
+        (event.target instanceof Element &&
+          event.target.closest("[aria-modal=\"true\"], dialog[open]")) ||
+        document.querySelector("[aria-modal=\"true\"], dialog[open]")
       ) {
         return;
       }
+      event.preventDefault();
       setOpen(false);
       triggerRef.current?.focus();
     };
@@ -655,15 +667,16 @@ export const ResourceStatusBar: React.FC<ResourceStatusBarProps> = ({
   }, [open]);
 
   const hasError = Boolean(fetchError || data?.error);
+  const isUnsupported = data?.errorCode === "unsupported_platform";
   const memPct =
-    data && data.host.totalMemoryBytes > 0
+    data && !isUnsupported && data.host.totalMemoryBytes > 0
       ? computeMemoryUsagePercent(data.host.usedMemoryBytes, data.host.totalMemoryBytes)
       : null;
-  const cpuText = data ? formatCpuPercent(data.host.cpuPercent, locale) : null;
+  const cpuText = data && !isUnsupported ? formatCpuPercent(data.host.cpuPercent, locale) : null;
   const memText = memPct !== null ? formatCpuPercent(memPct, locale) : null;
 
   const badgeText =
-    data && data.errorCode !== "unsupported_platform" && memText !== null
+    data && !isUnsupported && memText !== null
       ? data.host.cpuPercent !== null && cpuText !== null
         ? `${cpuText} · ${memText}`
         : memText

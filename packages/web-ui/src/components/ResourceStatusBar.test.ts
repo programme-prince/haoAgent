@@ -102,6 +102,22 @@ describe("ResourceStatusBar helpers", () => {
       ["haoAgent", 2],
       ["haohao-resource-panel-b1", 1],
     ]);
+
+    // When trackedBytes exceeds host.totalMemoryBytes due to RSS overlap, percentages still stay <= 100%.
+    const overlapped = computeBreakdownSegments({
+      ...SAMPLE_SNAPSHOT,
+      host: { ...SAMPLE_SNAPSHOT.host, totalMemoryBytes: 500 },
+      breakdown: {
+        haoagentBytes: 400,
+        agentsBytes: 300,
+        terminalsBytes: 100,
+        browsersBytes: 100,
+        otherBytes: 0,
+        trackedBytes: 900,
+      },
+    });
+    const overlappedSum = overlapped.reduce((acc, s) => acc + s.percent, 0);
+    expect(overlappedSum).toBeCloseTo(100, 1);
   });
 });
 

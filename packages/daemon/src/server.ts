@@ -1380,7 +1380,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   let previewPort = 0;
   const getPreviewOrigin = () => `http://${host}:${previewPort}`;
   const isLoopbackRemote = (r: http.IncomingMessage): boolean =>
-    ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(r.socket.remoteAddress ?? "");
+    isLoopbackRemoteAddress(r.socket.remoteAddress);
   const isTrustedLocalOrigin = (r: http.IncomingMessage): boolean => {
     const origin = r.headers.origin;
     if (!origin || origin === "null" || origin === "file://") return true;
@@ -3256,7 +3256,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
 
       if (pathname === "/api/v1/system/metrics" && req.method === "GET") {
-        if (!isLoopbackRemoteAddress(req.socket.remoteAddress) || !isAllowedGitOrigin(req.headers.origin)) {
+        if (!isLoopbackRemote(req) || !isAllowedGitOrigin(req.headers.origin)) {
           sendJson(res, 403, { error: "Forbidden" });
           return;
         }
