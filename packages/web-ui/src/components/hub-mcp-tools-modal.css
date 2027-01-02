@@ -109,6 +109,12 @@
   color: var(--color-primary);
 }
 
+.hub-mcp-tools-clear-btn:focus-visible,
+.hub-mcp-tools-pills .mcp-cat-pill:focus-visible {
+  outline: 2px solid var(--color-accent-ring);
+  outline-offset: 1px;
+}
+
 .hub-mcp-tools-pills {
   margin: 0;
   gap: var(--space-sm);

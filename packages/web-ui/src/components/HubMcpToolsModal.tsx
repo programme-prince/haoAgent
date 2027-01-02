@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { useTranslation } from "react-i18next";
 import {
   HUB_MCP_TOOL_CATEGORY_ORDER,
+  type HubMcpBuiltinCategory,
   type HubMcpToolCategory,
   type HubMcpToolInfo,
   type HubMcpToolsResponse,
@@ -24,6 +25,20 @@ export interface HubMcpToolsModalProps {
 
 type CategoryFilter = "all" | HubMcpToolCategory;
 
+const BUILTIN_CATEGORY_SET = new Set<string>(HUB_MCP_TOOL_CATEGORY_ORDER);
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function normalizeBuiltinCategory(category: string): HubMcpBuiltinCategory {
+  return BUILTIN_CATEGORY_SET.has(category) ? (category as HubMcpBuiltinCategory) : "other";
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.hasAttribute("hidden") && el.getClientRects().length > 0
+  );
+}
+
 function normalizeUiLocale(language: string | undefined): "zh-CN" | "en-US" {
   return language === "en-US" || language?.startsWith("en") ? "en-US" : "zh-CN";
 }
@@ -32,7 +47,7 @@ function matchesSearch(tool: HubMcpToolInfo, normQuery: string): boolean {
   if (!normQuery) return true;
   if (tool.name.toLowerCase().includes(normQuery)) return true;
   if (tool.title && tool.title.toLowerCase().includes(normQuery)) return true;
-  return tool.description.toLowerCase().includes(normQuery);
+  return (tool.description ?? "").toLowerCase().includes(normQuery);
 }
 
 function formatDefaultValue(value: string | number | boolean | null): string {
@@ -76,14 +91,46 @@ export function HubMcpToolsModal({ onClose, loadTools }: HubMcpToolsModalProps) 
     };
   }, []);
 
-  // Close on Escape without letting global listeners act on the same keypress.
+  // Close on Escape without letting global listeners act on the same keypress,
+  // and trap Tab/Shift+Tab focus inside the modal dialog.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      onCloseRef.current();
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = getFocusableElements(dialog);
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialog.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (
+        !(active instanceof HTMLElement) ||
+        !dialog.contains(active) ||
+        active === dialog
+      ) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus({ preventScroll: true });
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus({ preventScroll: true });
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+      }
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
@@ -139,9 +186,10 @@ export function HubMcpToolsModal({ onClose, loadTools }: HubMcpToolsModalProps) 
   const remoteTools = data?.remoteWorkspaceTools ?? [];
 
   const availableCategories = useMemo(() => {
-    const counts = new Map<HubMcpToolCategory, number>();
+    const counts = new Map<HubMcpBuiltinCategory, number>();
     for (const tool of builtinTools) {
-      counts.set(tool.category, (counts.get(tool.category) ?? 0) + 1);
+      const cat = normalizeBuiltinCategory(tool.category);
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
     }
     const items: Array<{ id: HubMcpToolCategory; count: number }> = [];
     for (const cat of HUB_MCP_TOOL_CATEGORY_ORDER) {
@@ -156,13 +204,14 @@ export function HubMcpToolsModal({ onClose, loadTools }: HubMcpToolsModalProps) 
 
   const filteredBuiltinGroups = useMemo(() => {
     if (categoryFilter === "remoteWorkspace") return [];
-    const byCat = new Map<HubMcpToolCategory, HubMcpToolInfo[]>();
+    const byCat = new Map<HubMcpBuiltinCategory, HubMcpToolInfo[]>();
     for (const tool of builtinTools) {
-      if (categoryFilter !== "all" && tool.category !== categoryFilter) continue;
+      const cat = normalizeBuiltinCategory(tool.category);
+      if (categoryFilter !== "all" && cat !== categoryFilter) continue;
       if (!matchesSearch(tool, normQuery)) continue;
-      const list = byCat.get(tool.category);
+      const list = byCat.get(cat);
       if (list) list.push(tool);
-      else byCat.set(tool.category, [tool]);
+      else byCat.set(cat, [tool]);
     }
     return HUB_MCP_TOOL_CATEGORY_ORDER
       .filter((cat) => byCat.has(cat))
@@ -278,6 +327,7 @@ export function HubMcpToolsModal({ onClose, loadTools }: HubMcpToolsModalProps) 
     >
       <div
         ref={dialogRef}
+        tabIndex={-1}
         className="modal mcp-catalog-modal hub-mcp-tools-modal"
         role="dialog"
         aria-modal="true"

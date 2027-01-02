@@ -13,31 +13,56 @@ import type { AlmaRouteHandler } from "./types.js";
 interface RawToolDefinition {
   name: string;
   title?: string;
-  description: string;
+  description?: string;
   inputSchema?: Record<string, unknown>;
+}
+
+export interface HubMcpRouteDeps {
+  getBuiltinTools: (locale: "zh-CN" | "en-US") => readonly RawToolDefinition[];
+  getRemoteWorkspaceTools: (locale: "zh-CN" | "en-US") => readonly RawToolDefinition[];
 }
 
 const CATEGORY_RANK = new Map<string, number>(
   HUB_MCP_TOOL_CATEGORY_ORDER.map((category, index) => [category, index])
 );
 
-function formatSchemaType(schema: Record<string, unknown>): string {
+const MAX_SCHEMA_TYPE_DEPTH = 4;
+
+function formatSchemaType(schema: Record<string, unknown>, depth = 0): string {
   const rawType = schema.type;
   if (Array.isArray(rawType)) {
-    const parts = rawType.filter((t): t is string => typeof t === "string");
+    const parts = rawType.filter((t): t is string => typeof t === "string" && t.length > 0);
     if (parts.length > 0) return parts.join(" | ");
   }
   if (rawType === "array") {
     const items = schema.items;
-    if (items && typeof items === "object" && !Array.isArray(items)) {
-      const itemType = (items as Record<string, unknown>).type;
-      if (typeof itemType === "string" && itemType) {
+    if (depth < MAX_SCHEMA_TYPE_DEPTH && items && typeof items === "object" && !Array.isArray(items)) {
+      const itemType = formatSchemaType(items as Record<string, unknown>, depth + 1);
+      if (itemType && itemType !== "any") {
         return `array<${itemType}>`;
       }
     }
     return "array";
   }
   if (typeof rawType === "string" && rawType) return rawType;
+  if (depth < MAX_SCHEMA_TYPE_DEPTH) {
+    const unionMembers = Array.isArray(schema.oneOf)
+      ? schema.oneOf
+      : Array.isArray(schema.anyOf)
+        ? schema.anyOf
+        : null;
+    if (unionMembers && unionMembers.length > 0) {
+      const types: string[] = [];
+      for (const member of unionMembers) {
+        if (!member || typeof member !== "object" || Array.isArray(member)) continue;
+        const memberType = formatSchemaType(member as Record<string, unknown>, depth + 1);
+        if (memberType && !types.includes(memberType)) {
+          types.push(memberType);
+        }
+      }
+      if (types.length > 0) return types.join(" | ");
+    }
+  }
   if (Array.isArray(schema.enum) && schema.enum.length > 0) return "enum";
   return "any";
 }
@@ -65,14 +90,22 @@ function summarizeToolParams(inputSchema: Record<string, unknown> | undefined): 
       summary.description = def.description.trim();
     }
     if (Array.isArray(def.enum) && def.enum.length > 0) {
-      summary.enumValues = def.enum
-        .filter((v) => v !== null && v !== undefined)
+      const enumValues = def.enum
+        .filter(
+          (v): v is string | number | boolean =>
+            typeof v === "string" ||
+            (typeof v === "number" && Number.isFinite(v)) ||
+            typeof v === "boolean"
+        )
         .map((v) => String(v));
+      if (enumValues.length > 0) {
+        summary.enumValues = enumValues;
+      }
     }
     if (
       def.default === null ||
       typeof def.default === "string" ||
-      typeof def.default === "number" ||
+      (typeof def.default === "number" && Number.isFinite(def.default)) ||
       typeof def.default === "boolean"
     ) {
       summary.defaultValue = def.default;
@@ -87,10 +120,13 @@ function summarizeToolParams(inputSchema: Record<string, unknown> | undefined): 
 }
 
 function toToolInfo(tool: RawToolDefinition, scope: HubMcpToolScope): HubMcpToolInfo {
+  const rawCategory = classifyHubMcpToolCategory(tool.name, scope);
+  const category =
+    scope === "builtin" && !CATEGORY_RANK.has(rawCategory) ? "other" : rawCategory;
   const info: HubMcpToolInfo = {
     name: tool.name,
-    description: tool.description,
-    category: classifyHubMcpToolCategory(tool.name, scope),
+    description: typeof tool.description === "string" ? tool.description : "",
+    category,
     scope,
     params: summarizeToolParams(tool.inputSchema),
   };
@@ -116,33 +152,45 @@ function resolveCatalogLocale(
   return fallback();
 }
 
-export const handleHubMcpRoute: AlmaRouteHandler = async (ctx, req, res, url, pathname) => {
-  if (pathname !== "/api/v1/hub-mcp/tools") return false;
-  if (!ctx.localRequest(req) || !ctx.isTrustedLocalOrigin(req)) {
-    ctx.sendJson(res, 403, { error: "Forbidden" });
-    return true;
+export function createHubMcpRouteHandler(
+  deps: HubMcpRouteDeps = {
+    getBuiltinTools: (locale) => getHubMcpTools(locale) as readonly RawToolDefinition[],
+    getRemoteWorkspaceTools: (locale) =>
+      getHubRemoteWorkspaceTools(locale) as readonly RawToolDefinition[],
   }
-  if (req.method !== "GET") {
-    ctx.sendJson(res, 405, { error: "Method Not Allowed" });
+): AlmaRouteHandler {
+  return async (ctx, req, res, url, pathname) => {
+    if (pathname !== "/api/v1/hub-mcp/tools") return false;
+    if (!ctx.localRequest(req) || !ctx.isTrustedLocalOrigin(req)) {
+      ctx.sendJson(res, 403, { error: "Forbidden" });
+      return true;
+    }
+    if (req.method !== "GET") {
+      ctx.sendJson(res, 405, { error: "Method Not Allowed" });
+      return true;
+    }
+
+    const locale = resolveCatalogLocale(url, () => ctx.resolveLocale(req));
+    const tools = deps
+      .getBuiltinTools(locale)
+      .map((tool) => toToolInfo(tool, "builtin"))
+      .sort(compareBuiltinTools);
+    const remoteWorkspaceTools = deps
+      .getRemoteWorkspaceTools(locale)
+      .map((tool) => toToolInfo(tool, "remote-workspace"))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const payload: HubMcpToolsResponse = {
+      locale,
+      builtinCount: tools.length,
+      remoteWorkspaceCount: remoteWorkspaceTools.length,
+      totalCount: tools.length + remoteWorkspaceTools.length,
+      tools,
+      remoteWorkspaceTools,
+    };
+    ctx.sendJson(res, 200, payload);
     return true;
-  }
-
-  const locale = resolveCatalogLocale(url, () => ctx.resolveLocale(req));
-  const tools = (getHubMcpTools(locale) as readonly RawToolDefinition[])
-    .map((tool) => toToolInfo(tool, "builtin"))
-    .sort(compareBuiltinTools);
-  const remoteWorkspaceTools = (getHubRemoteWorkspaceTools(locale) as readonly RawToolDefinition[])
-    .map((tool) => toToolInfo(tool, "remote-workspace"))
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  const payload: HubMcpToolsResponse = {
-    locale,
-    builtinCount: tools.length,
-    remoteWorkspaceCount: remoteWorkspaceTools.length,
-    totalCount: tools.length + remoteWorkspaceTools.length,
-    tools,
-    remoteWorkspaceTools,
   };
-  ctx.sendJson(res, 200, payload);
-  return true;
-};
+}
+
+export const handleHubMcpRoute: AlmaRouteHandler = createHubMcpRouteHandler();

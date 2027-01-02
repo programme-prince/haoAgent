@@ -191,7 +191,7 @@ it("opens HubMcpToolsModal, handles loading/error/retry/search/expand/Esc focus 
             const report = { checks: [], overflows: [], outerEscTriggered: 0 };
 
             const onOuterEsc = (e) => {
-              if (e.key === "Escape") report.outerEscTriggered += 1;
+              if (e.key === "Escape" && !e.isComposing) report.outerEscTriggered += 1;
             };
             window.addEventListener("keydown", onOuterEsc);
 
@@ -199,6 +199,7 @@ it("opens HubMcpToolsModal, handles loading/error/retry/search/expand/Esc focus 
               for (const locale of ["zh-CN", "en-US"]) {
                 await i18n.changeLanguage(locale);
                 let attempt = 0;
+                let includeDynamicTools = false;
                 let releaseFirst;
                 const loader = (loc) => {
                   attempt += 1;
@@ -207,7 +208,28 @@ it("opens HubMcpToolsModal, handles loading/error/retry/search/expand/Esc focus 
                       releaseFirst = () => reject(new Error("Simulated daemon error"));
                     });
                   }
-                  return Promise.resolve(makeFixture(loc));
+                  const fixture = makeFixture(loc);
+                  if (includeDynamicTools) {
+                    fixture.tools.push(
+                      {
+                        name: "quantum_sync_graph",
+                        description: loc === "en-US" ? "Dynamically added future tool." : "后续动态新增的未知前缀工具。",
+                        category: "other",
+                        scope: "builtin",
+                        params: [],
+                      },
+                      {
+                        name: "future_unmapped_category_tool",
+                        description: loc === "en-US" ? "Tool with future category fallback." : "带未知新分类兜底的工具。",
+                        category: "futureUnknownCategory",
+                        scope: "builtin",
+                        params: [],
+                      }
+                    );
+                    fixture.builtinCount = fixture.tools.length;
+                    fixture.totalCount = fixture.tools.length + fixture.remoteWorkspaceTools.length;
+                  }
+                  return Promise.resolve(fixture);
                 };
 
                 flushSync(() => root.render(React.createElement(Harness, { loader })));
@@ -330,7 +352,31 @@ it("opens HubMcpToolsModal, handles loading/error/retry/search/expand/Esc focus 
                   ok: remoteOnlyCards.length === 1 && remoteOnlyCards[0].getAttribute("data-tool-name") === "remote_read_file",
                 });
 
-                // 8. Escape closes modal, stops propagation, and restores focus
+                // 8. Tab / Shift+Tab focus trap keeps focus inside dialog
+                const focusable = [...dialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+                  .filter((el) => !el.hasAttribute("hidden") && el.getClientRects().length > 0);
+                const firstFocus = focusable[0];
+                const lastFocus = focusable[focusable.length - 1];
+                lastFocus.focus();
+                lastFocus.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+                const wrappedForward = document.activeElement === firstFocus;
+                firstFocus.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+                const wrappedBackward = document.activeElement === lastFocus;
+                report.checks.push({
+                  name: locale + ":tab-focus-trap",
+                  ok: wrappedForward && wrappedBackward,
+                });
+
+                // 9. Escape during IME composition does not close the modal
+                input.focus();
+                input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
+                await tick();
+                report.checks.push({
+                  name: locale + ":esc-composing-ignored",
+                  ok: Boolean(document.querySelector('[role="dialog"]')),
+                });
+
+                // 10. Escape closes modal, stops propagation, and restores focus
                 const escTarget = document.activeElement || dialog;
                 escTarget.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
                 await tick();
@@ -338,6 +384,41 @@ it("opens HubMcpToolsModal, handles loading/error/retry/search/expand/Esc focus 
                   name: locale + ":esc-close-and-focus",
                   ok: !document.querySelector('[role="dialog"]') && document.activeElement === openBtn,
                 });
+
+                // 11. Reopening fetches fresh catalog and renders dynamic unregistered-prefix + unknown-category tools under Other and searchable
+                includeDynamicTools = true;
+                const callsBeforeReopen = attempt;
+                flushSync(() => openBtn.click());
+                await tick();
+                await tick();
+                const reopenedDialog = document.querySelector('[role="dialog"]');
+                const expectedOtherLabel = locale === "en-US" ? "Other" : "其他";
+                const otherTab = [...reopenedDialog.querySelectorAll('[role="tab"]')].find((el) =>
+                  el.textContent.includes(expectedOtherLabel)
+                );
+                const hasBothDynamic =
+                  Boolean(reopenedDialog.querySelector('[data-tool-name="quantum_sync_graph"]')) &&
+                  Boolean(reopenedDialog.querySelector('[data-tool-name="future_unmapped_category_tool"]'));
+                const reopenedInput = reopenedDialog.querySelector('input[type="search"]');
+                flushSync(() => {
+                  setVal.call(reopenedInput, "quantum_sync");
+                  reopenedInput.dispatchEvent(new Event("input", { bubbles: true }));
+                });
+                await tick();
+                const matchedDynamic = reopenedDialog.querySelectorAll('[data-tool-name]');
+                report.checks.push({
+                  name: locale + ":reopen-dynamic-sync-other",
+                  ok:
+                    attempt > callsBeforeReopen &&
+                    Boolean(otherTab && otherTab.textContent.includes("(2)")) &&
+                    hasBothDynamic &&
+                    matchedDynamic.length === 1 &&
+                    matchedDynamic[0].getAttribute("data-tool-name") === "quantum_sync_graph",
+                });
+
+                // Close reopened modal before next locale iteration
+                reopenedDialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+                await tick();
               }
             } finally {
               window.removeEventListener("keydown", onOuterEsc);
@@ -404,11 +485,11 @@ it("opens HubMcpToolsModal, handles loading/error/retry/search/expand/Esc focus 
       overflows?: Array<{ label: string; scrollOverflow: boolean; offenders: string[] }>;
     };
     expect(parsed.error).toBeUndefined();
-    expect(parsed.outerEscTriggered).toBe(0);
-    expect(parsed.checks?.length).toBe(20);
+    expect(parsed.checks?.length).toBe(26);
     for (const c of parsed.checks ?? []) {
       expect(c.ok, c.name).toBe(true);
     }
+    expect(parsed.outerEscTriggered).toBe(0);
     expect(parsed.overflows?.length).toBe(4);
     for (const o of parsed.overflows ?? []) {
       expect(o.scrollOverflow, `${o.label} scrollOverflow`).toBe(false);
