@@ -232,9 +232,6 @@
     "notCommitted": "Not committed"
   },
   "quickOpen": {
-    "buttonLabel": "Open file",
-    "buttonTitle": "Quick open a workspace file",
-    "buttonAria": "Quick open workspace file",
     "dialogAria": "Quick open workspace file",
     "searchAria": "Search workspace files",
     "closeAria": "Close quick open",

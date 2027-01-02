@@ -68,6 +68,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   { id: "browser.zoomReset", scope: "browser", defaultChord: "Mod+0", allowInInput: true },
   { id: "files.rename", scope: "file-tree", defaultChord: "F2", allowInInput: false },
   { id: "files.delete", scope: "file-tree", defaultChord: "Delete", allowInInput: false },
+  // Quick Open is global because it opens independently of file-tree focus.
   { id: "files.quickOpen", scope: "global", defaultChord: "Mod+P", allowInInput: true },
   // Mod+Shift+F is taken by app.globalSearch; Mod+Shift+E focuses the workspace File/Text search.
   { id: "files.searchInWorkspace", scope: "global", defaultChord: "Mod+Shift+E", allowInInput: true },

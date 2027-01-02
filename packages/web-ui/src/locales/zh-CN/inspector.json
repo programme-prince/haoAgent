@@ -232,9 +232,6 @@
     "notCommitted": "未提交更改"
   },
   "quickOpen": {
-    "buttonLabel": "打开文件",
-    "buttonTitle": "快速打开工作区文件",
-    "buttonAria": "快速打开工作区文件",
     "dialogAria": "快速打开工作区文件",
     "searchAria": "搜索工作区文件",
     "closeAria": "关闭快速打开",

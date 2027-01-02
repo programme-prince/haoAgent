@@ -52,6 +52,9 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
     return context.skip(reason);
   }
   const root = fileURLToPath(new URL("../../", import.meta.url));
+  const appSource = await readFile(join(root, "src/App.tsx"), "utf8");
+  expect(appSource).not.toContain("quick-open-trigger");
+  expect(appSource).not.toContain("quickOpen.buttonLabel");
   const entry = "virtual:quick-open-fixture";
   const output = await build({
     root,
@@ -72,6 +75,8 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
             import i18n from "i18next";
             import { createRoot } from "react-dom/client";
             import { QuickOpen, useQuickOpen } from "./src/components/QuickOpen.tsx";
+            import { ShortcutsSettings } from "./src/components/ShortcutsSettings.tsx";
+            import { cloneDefaultKeyboardShortcuts } from "@haoagent/shared";
 
             window.__mode = "ok";
             window.__setMode = (mode) => { window.__mode = mode; };
@@ -100,11 +105,34 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
               id: "ch_1", type: "dm", name: "Test Session", masterBotId: null, memberBotIds: [],
               workspaceRoot: "/tmp/ws", maxHops: 1,
             };
+            function SettingsHarness() {
+              const [preferences, setPreferences] = React.useState(cloneDefaultKeyboardShortcuts());
+              return React.createElement(ShortcutsSettings, {
+                preferences,
+                onSave: async (patch) => {
+                  if (patch.resetAll) {
+                    setPreferences(cloneDefaultKeyboardShortcuts());
+                    return;
+                  }
+                  setPreferences((previous) => ({
+                    bindings: { ...previous.bindings, ...(patch.bindings ?? {}) },
+                  }));
+                },
+                onToast: () => {},
+              });
+            }
             function Harness() {
-              const qo = useQuickOpen();
+              const [shortcutPrefs, setShortcutPrefs] = React.useState(cloneDefaultKeyboardShortcuts());
+              const qo = useQuickOpen(shortcutPrefs);
+              window.__setQuickOpenBinding = (binding) => {
+                setShortcutPrefs({ bindings: { "files.quickOpen": binding } });
+              };
               return React.createElement(
                 "div",
                 null,
+                React.createElement("footer", { className: "statusbar" },
+                  React.createElement("div", { className: "status-group" })),
+                React.createElement("div", { id: "shortcuts-settings" }, React.createElement(SettingsHarness)),
                 React.createElement("button", { id: "open", type: "button", onClick: qo.show }, "open"),
                 qo.open
                   ? React.createElement(QuickOpen, {
@@ -227,6 +255,10 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
       await call("Input.dispatchKeyEvent", { type: "keyDown", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 2 });
       await call("Input.dispatchKeyEvent", { type: "keyUp", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 2 });
     };
+    const pressAltP = async () => {
+      await call("Input.dispatchKeyEvent", { type: "keyDown", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 1 });
+      await call("Input.dispatchKeyEvent", { type: "keyUp", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 1 });
+    };
     const pressKey = async (key: string, code: string, keyCode: number) => {
       await call("Input.dispatchKeyEvent", {
         type: "keyDown", key, code, windowsVirtualKeyCode: keyCode,
@@ -246,6 +278,22 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
     await call("Runtime.enable");
 
     expect(await waitFor(`Boolean(document.querySelector("#open"))`)).toBe(true);
+
+    // The status bar keeps its other controls without the removed Quick Open button.
+    const statusbar = await evaluate(`({
+      trigger: Boolean(document.querySelector(".statusbar .quick-open-trigger")),
+      legacyLabel: Array.from(document.querySelectorAll(".statusbar *")).some((el) => (el.textContent ?? "").includes("打开文件 Ctrl+P")),
+    })`);
+    expect(statusbar).toEqual({ trigger: false, legacyLabel: false });
+
+    // The global shortcut is discoverable by searching the real ShortcutsSettings component.
+    await evaluate(`(() => {
+      const input = document.querySelector("#shortcuts-settings .settings-search-input-wrap input");
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, "打开文件");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    expect(await waitFor(`Array.from(document.querySelectorAll("#shortcuts-settings .shortcut-row")).some((el) => (el.textContent ?? "").includes("打开文件（快速打开）"))`)).toBe(true);
 
     // 1. Ctrl+P opens Quick Open, focuses the input and lists files with the recent file ranked first.
     await pressCtrlP();
@@ -341,6 +389,22 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
     await pressKey("Escape", "Escape", 27);
     expect(await waitFor(`!document.querySelector(".quick-open")`)).toBe(true);
     await evaluate(`window.__setMode("ok")`);
+
+    // Rebinding and explicit unbinding update the window listener without remounting the harness.
+    await evaluate(`window.__setQuickOpenBinding("Alt+P")`);
+    await delay(50);
+    await pressCtrlP();
+    await delay(100);
+    expect(await evaluate(`Boolean(document.querySelector(".quick-open"))`)).toBe(false);
+    await pressAltP();
+    expect(await waitFor(`Boolean(document.querySelector(".quick-open"))`)).toBe(true);
+    await pressKey("Escape", "Escape", 27);
+    expect(await waitFor(`!document.querySelector(".quick-open")`)).toBe(true);
+    await evaluate(`window.__setQuickOpenBinding(null)`);
+    await delay(50);
+    await pressAltP();
+    await delay(100);
+    expect(await evaluate(`Boolean(document.querySelector(".quick-open"))`)).toBe(false);
 
     const fetchCount = await evaluate(`window.__fetchCount`);
     expect(Number(fetchCount)).toBeGreaterThanOrEqual(5);
