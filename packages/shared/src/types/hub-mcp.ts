@@ -89,6 +89,9 @@ const EXACT_CATEGORY_MAP: Record<string, HubMcpBuiltinCategory> = {
   // Workspace, terminals & desktop
   resolve_reference: "workspace",
   control_desktop: "workspace",
+  open_file: "workspace",
+  file_diff: "workspace",
+  open_changed_files: "workspace",
 };
 
 export function classifyHubMcpToolCategory(
