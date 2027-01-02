@@ -73,6 +73,10 @@ const STOP_TASK_DRAIN_MS = 3_000;
 const POST_IDLE_DRAIN_GRACE_MS = 1_500;
 /** Minimum interval between throttled progress-only updates for the same task. */
 const TASK_PROGRESS_THROTTLE_MS = 5_000;
+/** Minimum interval between throttled subagent text/thinking preview updates per parent Agent call. */
+const SUBAGENT_TEXT_THROTTLE_MS = 1_500;
+/** Maximum buffered characters kept per subagent preview tail. */
+const SUBAGENT_PREVIEW_BUFFER_CAP = 500;
 const MCP_STARTUP_WAIT_ENV_KEY = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS";
 /**
  * Default first-turn MCP startup readiness budget for local Claude sessions with
@@ -312,6 +316,7 @@ class ClaudeCodeSession implements RuntimeSession {
     const planTracker = new TodoPlanTracker();
     const trackedTasks = new Map<string, TrackedBackgroundTask>();
     const pendingBackgroundTasks = new Set<string>();
+    const subagentTextPreviews = new Map<string, { buffer: string; lastEmitAt: number }>();
     const maxWaitMs = clampTimeoutMs(
       this.options.runtimeConfig.backgroundTaskMaxWaitMs,
       DEFAULT_BACKGROUND_TASK_MAX_WAIT_MS
@@ -813,6 +818,7 @@ class ClaudeCodeSession implements RuntimeSession {
         permissionPrompts: "host",
         canUseTool: pushApproval,
         includePartialMessages: true,
+        ...(!this.options.reviewOnly ? { forwardSubagentText: true } : {}),
         ...(this.options.disallowedTools?.length ? { disallowedTools: this.options.disallowedTools } : {}),
         mcpServers,
         ...(this.options.reviewOnly && {
@@ -1028,6 +1034,7 @@ class ClaudeCodeSession implements RuntimeSession {
           toolCalls,
           planTracker,
           thoughtState,
+          subagentTextPreviews,
           (text) => {
             let emitted = text;
             if (needStreamTextSeparator && text.trim().length > 0) {
@@ -1216,6 +1223,7 @@ class ClaudeCodeSession implements RuntimeSession {
     toolCallsById: Map<string, ToolCallSnapshot>,
     planTracker: TodoPlanTracker,
     thoughtState: { hasEmitted: boolean; needSeparator: boolean },
+    subagentTextPreviews: Map<string, { buffer: string; lastEmitAt: number }>,
     appendText: (delta: string) => string,
     setFinalFallback: (full: string) => void
   ): void {
@@ -1234,7 +1242,40 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "stream_event") {
       const ev = (msg.event as Record<string, unknown>) ?? {};
-      if (msg.parent_tool_use_id != null) return;
+      const parentId = typeof msg.parent_tool_use_id === "string" && msg.parent_tool_use_id ? msg.parent_tool_use_id : null;
+      if (parentId !== null) {
+        const delta = (ev.delta as Record<string, unknown>) ?? {};
+        const chunk =
+          ev.type === "content_block_delta" && delta.type === "text_delta" && typeof delta.text === "string"
+            ? delta.text
+            : ev.type === "content_block_delta" && delta.type === "thinking_delta" && typeof delta.thinking === "string"
+              ? delta.thinking
+              : "";
+        if (chunk) {
+          const prevState = subagentTextPreviews.get(parentId) ?? { buffer: "", lastEmitAt: 0 };
+          const combined = (prevState.buffer + chunk).slice(-SUBAGENT_PREVIEW_BUFFER_CAP);
+          const now = Date.now();
+          prevState.buffer = combined;
+          if (!prevState.lastEmitAt || now - prevState.lastEmitAt >= SUBAGENT_TEXT_THROTTLE_MS) {
+            prevState.lastEmitAt = now;
+            const parentTool = toolCallsById.get(parentId);
+            if (parentTool && parentTool.status === "running") {
+              const snippet = truncateToolPreview(combined.trim());
+              if (snippet && snippet !== parentTool.backgroundSummary) {
+                const updated: ToolCallSnapshot = {
+                  ...parentTool,
+                  backgroundSummary: snippet,
+                };
+                toolCallsById.set(parentId, updated);
+                queue.push({ type: "tool_call", toolCall: updated });
+              }
+            }
+            queue.push({ type: "runtime_activity" });
+          }
+          subagentTextPreviews.set(parentId, prevState);
+        }
+        return;
+      }
       if (ev.type === "message_start") {
         queue.push({ type: "runtime_activity", phase: "thinking" });
         return;
@@ -1269,6 +1310,7 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "assistant") {
       const message = (msg.message as { content?: Array<Record<string, unknown>> }) ?? {};
+      const parentId = typeof msg.parent_tool_use_id === "string" && msg.parent_tool_use_id ? msg.parent_tool_use_id : undefined;
       for (const block of message.content ?? []) {
         if (block.type === "tool_use") {
           const callId = String(block.id || crypto.randomBytes(4).toString("hex"));
@@ -1277,14 +1319,26 @@ class ClaudeCodeSession implements RuntimeSession {
             toolName: String(block.name || "tool"),
             args: (block.input as Record<string, unknown>) ?? {},
             status: "running",
+            ...(parentId ? { parentCallId: parentId } : {}),
           };
           toolCallsById.set(callId, toolCall);
           queue.push({ type: "tool_call", toolCall });
-          if (msg.parent_tool_use_id == null) {
+          if (parentId == null) {
             planTracker.onToolUse(callId, toolCall.toolName, toolCall.args);
           }
-        } else if (msg.parent_tool_use_id == null && block.type === "text" && typeof block.text === "string") {
+        } else if (parentId == null && block.type === "text" && typeof block.text === "string") {
           setFinalFallback(block.text);
+        } else if (parentId && block.type === "text" && typeof block.text === "string") {
+          const snippet = truncateToolPreview(block.text.trim());
+          const parentTool = toolCallsById.get(parentId);
+          if (snippet && parentTool && parentTool.status === "running" && snippet !== parentTool.backgroundSummary) {
+            const updated: ToolCallSnapshot = {
+              ...parentTool,
+              backgroundSummary: snippet,
+            };
+            toolCallsById.set(parentId, updated);
+            queue.push({ type: "tool_call", toolCall: updated });
+          }
         }
       }
       return;
@@ -1292,6 +1346,7 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "user") {
       const message = (msg.message as { content?: Array<Record<string, unknown>> }) ?? {};
+      const parentId = typeof msg.parent_tool_use_id === "string" && msg.parent_tool_use_id ? msg.parent_tool_use_id : undefined;
       const singleResult = message.content?.filter(part => part.type === "tool_result").length === 1;
       for (const block of message.content ?? []) {
         if (block.type === "tool_result") {
@@ -1303,6 +1358,7 @@ class ClaudeCodeSession implements RuntimeSession {
           const filePatch = !isErr && (prev?.toolName === "Write" || prev?.toolName === "Edit") && singleResult
             ? readClaudeFilePatch(msg.tool_use_result) : undefined;
           const stillRunningBg = !isErr && Boolean(prev?.backgroundTaskId) && prev?.backgroundState === "running";
+          const effectiveParentId = prev?.parentCallId ?? parentId;
           const updated: ToolCallSnapshot = {
             ...prev,
             callId,
@@ -1310,6 +1366,7 @@ class ClaudeCodeSession implements RuntimeSession {
             args: prev?.args ?? {},
             status: isErr ? "error" : stillRunningBg ? "running" : "completed",
             resultPreview: preview || prev?.resultPreview,
+            ...(effectiveParentId ? { parentCallId: effectiveParentId } : {}),
             ...(filePatch && { filePatch }),
           };
           toolCallsById.set(callId, updated);

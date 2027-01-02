@@ -442,6 +442,8 @@ const STRUCTURED_ERROR_CODES = new Set([
   "CODEX_THREAD_BUSY",
   "CODEX_REQUEST_FAILED",
   "OPENCODE_QUOTA_ERROR",
+  "CLAUDE_BG_TASK_TIMEOUT",
+  "CLAUDE_BG_TASK_INTERRUPTED",
   "collab.remoteAttachmentUnavailable",
   "collab.remoteAttachmentUploadFailed",
 ]);
@@ -465,6 +467,27 @@ function describeMessageError(
       return formatMessage("notice.codexRequestFailed", locale);
     case "OPENCODE_QUOTA_ERROR":
       return formatMessage("notice.openCodeQuota", locale);
+    case "CLAUDE_BG_TASK_INTERRUPTED":
+      return formatMessage("notice.bgTaskInterrupted", locale, {
+        count: Number(error.params?.count ?? 1),
+      });
+    case "CLAUDE_BG_TASK_TIMEOUT": {
+      const reason = error.params?.reason === "max_wait" ? "max_wait" : "idle";
+      const seconds = Number(error.params?.seconds ?? 0);
+      const minutes = Number(error.params?.minutes ?? 1);
+      if (seconds > 0 && seconds < 60) {
+        return formatMessage(
+          reason === "max_wait" ? "notice.bgTaskTimeoutMaxWaitSeconds" : "notice.bgTaskTimeoutIdleSeconds",
+          locale,
+          { seconds }
+        );
+      }
+      return formatMessage(
+        reason === "max_wait" ? "notice.bgTaskTimeoutMaxWait" : "notice.bgTaskTimeoutIdle",
+        locale,
+        { minutes }
+      );
+    }
     default:
       return error.detail || error.code;
   }
@@ -5352,13 +5375,16 @@ export class CollabEngine implements HubBackendBridge {
       return latest.toolName;
     };
 
+    const activeBackgroundTasks = new Map<string, Extract<RuntimeEvent, { type: "task_update" }>["task"]>();
+
     const setRuntimeNotice = (notice?: string, meta?: RuntimeNoticeMeta) => {
       const nextMeta = notice ? meta : undefined;
       if (
         notice === runtimeNotice &&
         nextMeta?.kind === runtimeNoticeMeta?.kind &&
         nextMeta?.sinceAt === runtimeNoticeMeta?.sinceAt &&
-        nextMeta?.toolName === runtimeNoticeMeta?.toolName
+        nextMeta?.toolName === runtimeNoticeMeta?.toolName &&
+        nextMeta?.backgroundTaskCount === runtimeNoticeMeta?.backgroundTaskCount
       ) {
         return;
       }
@@ -5396,6 +5422,13 @@ export class CollabEngine implements HubBackendBridge {
       if (ev.code === "CODEX_THREAD_BUSY" || ev.code === "OPENCODE_QUOTA_ERROR") {
         return { code: ev.code, ...(ev.params ? { params: ev.params } : {}) };
       }
+      if (ev.code === "CLAUDE_BG_TASK_TIMEOUT" || ev.code === "CLAUDE_BG_TASK_INTERRUPTED") {
+        return {
+          code: ev.code,
+          ...(ev.params ? { params: ev.params } : {}),
+          ...(ev.message ? { detail: ev.message } : {}),
+        };
+      }
       if (ev.code === "CODEX_TURN_ERROR" && ev.message.trim() === "Codex 请求失败") {
         return { code: "CODEX_REQUEST_FAILED" };
       }
@@ -5412,12 +5445,19 @@ export class CollabEngine implements HubBackendBridge {
         runtimeNoticeMeta?.kind === phase && runtimeNoticeMeta.sinceAt
           ? runtimeNoticeMeta.sinceAt
           : new Date().toISOString();
+      const bgCount = phase === "background_wait" ? activeBackgroundTasks.size : 0;
       const message =
         customMessage ||
         (phase === "background_wait"
-          ? formatMessage("notice.backgroundWait", "zh-CN")
+          ? bgCount > 0
+            ? formatMessage("notice.backgroundWaitCount", "zh-CN", { count: bgCount })
+            : formatMessage("notice.backgroundWait", "zh-CN")
           : (phase === "compacting" ? "压缩上下文" : "等待下一步响应"));
-      setRuntimeNotice(message, { kind: phase, sinceAt });
+      setRuntimeNotice(message, {
+        kind: phase,
+        sinceAt,
+        ...(phase === "background_wait" && bgCount > 0 ? { backgroundTaskCount: bgCount } : {}),
+      });
     };
 
     const scheduleStallWatchdog = () => {
@@ -5428,8 +5468,12 @@ export class CollabEngine implements HubBackendBridge {
         stallTimer = null;
         if (turnApprovalSignal.aborted || waitingApprovals > 0) return;
         const currentKind = runtimeNoticeMeta?.kind;
-        // Preserve explicit upstream retry/error notices rather than overwriting them.
-        if (runtimeNotice && !activeStallNotice && currentKind !== "thinking" && currentKind !== "compacting") return;
+        // Preserve explicit upstream retry/error notices and active background waits rather than overwriting them.
+        if (
+          currentKind === "background_wait" ||
+          activeBackgroundTasks.size > 0 ||
+          (runtimeNotice && !activeStallNotice && currentKind !== "thinking" && currentKind !== "compacting")
+        ) return;
         const sinceAt = new Date(lastActivityAtMs).toISOString();
         const runningTool = getRunningToolLabel();
         activeStallNotice = true;
@@ -6348,6 +6392,7 @@ export class CollabEngine implements HubBackendBridge {
             if (
               event.type === "tool_call" ||
               event.type === "tool_output" ||
+              event.type === "task_update" ||
               event.type === "approval_request" ||
               (event.type === "runtime_activity" && !event.phase) ||
               event.type === "pty_data"
@@ -6439,6 +6484,69 @@ export class CollabEngine implements HubBackendBridge {
           );
           continue;
         }
+        if (ev.type === "task_update") {
+          const { task } = ev;
+          if (task.state === "started" || task.state === "progress") {
+            activeBackgroundTasks.set(task.taskId, task);
+          } else {
+            activeBackgroundTasks.delete(task.taskId);
+          }
+          const linkedTool =
+            (task.toolUseId ? toolCallsMap.get(task.toolUseId) : undefined) ??
+            Array.from(toolCallsMap.values()).find((tc) => tc.backgroundTaskId === task.taskId);
+          if (linkedTool) {
+            const bgState: ToolCallSnapshot["backgroundState"] =
+              task.state === "completed"
+                ? "completed"
+                : task.state === "failed"
+                  ? "failed"
+                  : task.state === "stopped"
+                    ? "stopped"
+                    : "running";
+            const nextStatus: ToolCallSnapshot["status"] =
+              task.state === "completed"
+                ? "completed"
+                : task.state === "failed" || task.state === "stopped"
+                  ? "error"
+                  : "running";
+            const mergedTool: ToolCallSnapshot = {
+              ...linkedTool,
+              status: nextStatus,
+              backgroundTaskId: task.taskId,
+              backgroundState: bgState,
+              ...(task.error ? { backgroundError: task.error } : {}),
+              ...(task.summary || task.lastToolName ? { backgroundSummary: task.summary || task.lastToolName } : {}),
+              ...(task.usage ? { backgroundUsage: task.usage } : {}),
+              ...(typeof task.durationMs === "number" ? { durationMs: task.durationMs } : {}),
+            };
+            if (task.state === "completed") delete mergedTool.backgroundError;
+            toolCallsMap.set(mergedTool.callId, mergedTool);
+            syncLiveSnapshot("force");
+            this.eventBus.emit(params.channel.id, params.traceId, {
+              type: "message.tool",
+              messageId: botMessage.id,
+              botId: bot.id,
+              toolCall: mergedTool,
+            });
+          }
+          const activeCount = typeof ev.activeCount === "number" ? ev.activeCount : activeBackgroundTasks.size;
+          if (runtimeNoticeMeta?.kind === "background_wait") {
+            if (activeCount > 0) {
+              setRuntimeNotice(
+                formatMessage("notice.backgroundWaitCount", "zh-CN", { count: activeCount }),
+                {
+                  kind: "background_wait",
+                  sinceAt: runtimeNoticeMeta.sinceAt ?? new Date().toISOString(),
+                  backgroundTaskCount: activeCount,
+                }
+              );
+            } else {
+              setLiveActivityPhase("thinking");
+            }
+          }
+          scheduleStallWatchdog();
+          continue;
+        }
         if (ev.type === "runtime_activity") {
           if (ev.phase) {
             setLiveActivityPhase(ev.phase, ev.message);
@@ -6464,7 +6572,13 @@ export class CollabEngine implements HubBackendBridge {
             setRuntimeNotice();
           }
           scheduleStallWatchdog();
-        } else {
+        } else if (
+          !(
+            (ev.type === "tool_call" || ev.type === "plan_update") &&
+            runtimeNoticeMeta?.kind === "background_wait" &&
+            activeBackgroundTasks.size > 0
+          )
+        ) {
           activeStallNotice = false;
           setRuntimeNotice();
         }
@@ -6670,6 +6784,15 @@ export class CollabEngine implements HubBackendBridge {
             exitCode: ev.toolCall.exitCode !== undefined ? ev.toolCall.exitCode : prev?.exitCode,
             durationMs: ev.toolCall.durationMs !== undefined ? ev.toolCall.durationMs : prev?.durationMs,
             thoughtOffset: prev?.thoughtOffset ?? ev.toolCall.thoughtOffset ?? thought.length,
+            backgroundTaskId: ev.toolCall.backgroundTaskId ?? prev?.backgroundTaskId,
+            backgroundState: ev.toolCall.backgroundState ?? prev?.backgroundState,
+            backgroundError:
+              ev.toolCall.backgroundState === "completed"
+                ? undefined
+                : ev.toolCall.backgroundError ?? prev?.backgroundError,
+            backgroundSummary: ev.toolCall.backgroundSummary ?? prev?.backgroundSummary,
+            backgroundUsage: ev.toolCall.backgroundUsage ?? prev?.backgroundUsage,
+            parentCallId: ev.toolCall.parentCallId ?? prev?.parentCallId,
           };
           if (merged.status === "completed" || merged.status === "error") {
             this.toolOutputStore.flushCall(botMessage.id, merged.callId);
@@ -6726,8 +6849,12 @@ export class CollabEngine implements HubBackendBridge {
             toolCall: merged,
           });
           if ((merged.status === "completed" || merged.status === "error") && waitingApprovals === 0 && !getRunningToolLabel()) {
-            setLiveActivityPhase("thinking", "等待下一步响应");
-            markNextStepStart();
+            if (activeBackgroundTasks.size > 0) {
+              setLiveActivityPhase("background_wait");
+            } else {
+              setLiveActivityPhase("thinking", "等待下一步响应");
+              markNextStepStart();
+            }
           }
           scheduleStallWatchdog();
         } else if (ev.type === "approval_request") {

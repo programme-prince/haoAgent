@@ -592,4 +592,104 @@ describe("ClaudeSdkAdapter background task lifecycle (Batch 1)", () => {
     expect(events.some((e) => e.type === "error")).toBe(false);
     expect(events.at(-1)).toMatchObject({ type: "turn_complete", stopReason: "cancelled" });
   });
+
+  it("scenario 10 (Batch 2): sets forwardSubagentText, attaches parentCallId to nested subagent tools, and throttles subagent text into parent summary without leaking to main reply", async () => {
+    const { session } = await createFakeSession({
+      messages: [
+        {
+          type: "assistant",
+          message: {
+            content: [
+              {
+                type: "tool_use",
+                id: "tu_parent",
+                name: "Agent",
+                input: { description: "Inspect runtime", subagent_type: "Explore", run_in_background: true },
+              },
+            ],
+          },
+        },
+        {
+          type: "system",
+          subtype: "task_started",
+          task_id: "t_nested",
+          tool_use_id: "tu_parent",
+          description: "Inspect runtime",
+          subagent_type: "Explore",
+          is_backgrounded: true,
+        },
+        { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_parent", content: "launched" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Main turn done.", stop_reason: "end_turn" },
+        // Subagent streams text (must NOT become main text_delta or finalText)
+        {
+          type: "stream_event",
+          parent_tool_use_id: "tu_parent",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "Scanning claude-sdk.ts..." } },
+        },
+        // Subagent calls Read tool internally
+        {
+          type: "assistant",
+          parent_tool_use_id: "tu_parent",
+          message: {
+            content: [
+              { type: "tool_use", id: "tu_child_read", name: "Read", input: { file_path: "packages/runtime/src/adapters/claude-sdk.ts" } },
+            ],
+          },
+        },
+        {
+          type: "user",
+          parent_tool_use_id: "tu_parent",
+          message: {
+            content: [{ type: "tool_result", tool_use_id: "tu_child_read", content: "file content" }],
+          },
+        },
+        {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "t_nested",
+          tool_use_id: "tu_parent",
+          status: "completed",
+          output_file: "/tmp/nested",
+          summary: "Inspected claude-sdk.ts",
+        },
+        { type: "assistant", message: { content: [{ type: "text", text: "Final summary ready." }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Final summary ready.", stop_reason: "end_turn" },
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("check")) events.push(ev);
+
+    // forwardSubagentText must be enabled for interactive sessions
+    const callArgs = vi.mocked(query).mock.calls.at(-1)?.[0];
+    expect(callArgs?.options).toMatchObject({ forwardSubagentText: true });
+
+    // Subagent streamed text must NOT leak into main text_delta or finalText
+    const mainDeltas = events
+      .filter((e): e is Extract<RuntimeEvent, { type: "text_delta" }> => e.type === "text_delta")
+      .map((e) => e.text)
+      .join("");
+    expect(mainDeltas).not.toContain("Scanning claude-sdk.ts");
+    expect(events.at(-1)).toMatchObject({
+      type: "turn_complete",
+      stopReason: "end_turn",
+      finalText: "Main turn done.\n\nFinal summary ready.",
+    });
+
+    // Parent tool received the throttled subagent text preview while running
+    const parentUpdates = events
+      .filter((e): e is Extract<RuntimeEvent, { type: "tool_call" }> => e.type === "tool_call")
+      .map((e) => e.toolCall)
+      .filter((tc) => tc.callId === "tu_parent");
+    expect(parentUpdates.some((tc) => tc.backgroundSummary?.includes("Scanning claude-sdk.ts"))).toBe(true);
+
+    // Nested child tool carries parentCallId across both start and completion
+    const childUpdates = events
+      .filter((e): e is Extract<RuntimeEvent, { type: "tool_call" }> => e.type === "tool_call")
+      .map((e) => e.toolCall)
+      .filter((tc) => tc.callId === "tu_child_read");
+    expect(childUpdates).toHaveLength(2);
+    expect(childUpdates[0]).toMatchObject({ callId: "tu_child_read", parentCallId: "tu_parent", status: "running" });
+    expect(childUpdates[1]).toMatchObject({ callId: "tu_child_read", parentCallId: "tu_parent", status: "completed" });
+  });
 });

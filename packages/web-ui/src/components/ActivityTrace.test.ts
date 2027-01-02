@@ -628,4 +628,93 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(emptyDoneHtml).toContain("已注入本轮上下文");
     expect(emptyDoneHtml).toContain("未生成回复");
   });
+
+  it("renders background Agent row with nested steps, red error reason on failure, and background_wait notice with stop warning", () => {
+    const failedAgentHtml = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      runtimeNotice: "正在等待 2 个后台子代理完成",
+      runtimeNoticeMeta: {
+        kind: "background_wait",
+        sinceAt: new Date(Date.now() - 12_000).toISOString(),
+        backgroundTaskCount: 2,
+      },
+      onStopTurn: () => {},
+      toolCalls: [
+        {
+          callId: "tu_bg_ok",
+          toolName: "Agent",
+          args: { description: "Analyze daemon", subagent_type: "Explore", run_in_background: true },
+          status: "running",
+          backgroundTaskId: "t_1",
+          backgroundState: "running",
+          backgroundSummary: "Reading collab-engine.ts",
+        },
+        {
+          callId: "tu_bg_fail",
+          toolName: "Agent",
+          args: { description: "Run audit", subagent_type: "Explore", run_in_background: true, prompt: "Audit config" },
+          status: "error",
+          backgroundTaskId: "t_2",
+          backgroundState: "failed",
+          backgroundError: "Permission denied on config.json",
+          backgroundUsage: { totalTokens: 1200, toolUses: 2, durationMs: 3400 },
+        },
+        {
+          callId: "tu_child_1",
+          toolName: "Read",
+          args: { file_path: "config.json" },
+          status: "error",
+          parentCallId: "tu_bg_fail",
+          durationMs: 420,
+        },
+      ],
+    });
+
+    // Nested child tool call is grouped under parent Agent, NOT double-counted in top-level summary
+    expect(failedAgentHtml).toContain("调用 2 次工具");
+    expect(failedAgentHtml).toContain("后台子代理");
+    expect(failedAgentHtml).toContain("Reading collab-engine.ts");
+    // Failed background subagent auto-expands with explicit red status & reason + nested step
+    expect(failedAgentHtml).toContain("trace-subagent-status is-error");
+    expect(failedAgentHtml).toContain("执行失败");
+    expect(failedAgentHtml).toContain("trace-subagent-error");
+    expect(failedAgentHtml).toContain("Permission denied on config.json");
+    expect(failedAgentHtml).toContain("config.json");
+    // background_wait notice renders neutral banner + Stop warning mentioning N background subagents
+    expect(failedAgentHtml).toContain("msg-conn-notice neutral");
+    expect(failedAgentHtml).toContain("正在等待 2 个后台子代理完成");
+    expect(failedAgentHtml).toContain("停止（同时终止 2 个后台子代理）");
+
+    // Completed turn with a failed subagent still keeps overall neutral/ok outcome (User Decision #4)
+    const doneWithFailedSubagentHtml = renderTimeline({
+      status: "done",
+      content: "已完成汇报，其中一个子代理因权限不足失败。",
+      thought: "",
+      toolCalls: [
+        {
+          callId: "tu_bg_fail",
+          toolName: "Agent",
+          args: { description: "Run audit", run_in_background: true },
+          status: "error",
+          backgroundTaskId: "t_2",
+          backgroundState: "failed",
+          backgroundError: "Permission denied on config.json",
+        },
+      ],
+    });
+    expect(doneWithFailedSubagentHtml).toContain('class="activity-status-dot ok"');
+    expect(doneWithFailedSubagentHtml).toContain("已完成汇报");
+
+    // Interrupted turn shows structured CLAUDE_BG_TASK_INTERRUPTED message
+    const interruptedHtml = renderTimeline({
+      status: "error",
+      content: "",
+      thought: "",
+      toolCalls: [],
+      error: { code: "CLAUDE_BG_TASK_INTERRUPTED", params: { count: 2 } },
+    });
+    expect(interruptedHtml).toContain("有 2 个后台子代理尚未完成，Claude Code 进程已提前退出");
+  });
 });

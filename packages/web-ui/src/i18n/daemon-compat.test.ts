@@ -117,6 +117,21 @@ describe("daemon compat localization", () => {
     expect(
       localizeRuntimeNotice("OpenCode 正在重试（第 2 次，约 5 秒后）：上游限流或网络异常")
     ).toBe("OpenCode is retrying (attempt 2, in about 5s): upstream rate limit or network error");
+    expect(
+      localizeRuntimeNotice("正在等待 2 个后台子代理完成", { kind: "background_wait", backgroundTaskCount: 2 })
+    ).toBe("Waiting for 2 background subagents");
+    expect(
+      localizeRuntimeNotice("正在等待 1 个后台子代理完成", { kind: "background_wait", backgroundTaskCount: 1 })
+    ).toBe("Waiting for 1 background subagent");
+    expect(
+      formatMessageError({ code: "CLAUDE_BG_TASK_INTERRUPTED", params: { count: 2 } })
+    ).toBe("Claude Code exited early while 2 background subagents were still running");
+    expect(
+      formatMessageError({ code: "CLAUDE_BG_TASK_TIMEOUT", params: { reason: "idle", minutes: 10, seconds: 600 } })
+    ).toBe("Background subagent made no progress for 10 minute(s) and was stopped");
+    expect(
+      formatMessageError({ code: "CLAUDE_BG_TASK_TIMEOUT", params: { reason: "max_wait", minutes: 60, seconds: 3600 } })
+    ).toBe("Background subagent exceeded the 60-minute maximum wait and was stopped");
   });
 
   it("localizes legacy daemon remote and git error messages", async () => {

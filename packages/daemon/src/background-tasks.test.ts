@@ -1,0 +1,234 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { startDaemonServer, type DaemonInstance } from "./server.js";
+
+describe("CollabEngine background task observability & stall exemption (Batch 2)", () => {
+  let tmpDir: string;
+  let daemon: DaemonInstance | undefined;
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    if (daemon) {
+      await daemon.close();
+      daemon = undefined;
+    }
+    if (tmpDir) {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("consumes task_update, preserves parentCallId, and exempts background_wait from 90s stall escalation", async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-bg-tasks-"));
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath: path.join(tmpDir, "haoagent.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+
+    const bot = daemon.botRegistry.createBot({
+      id: "bgbot",
+      name: "bgbot",
+      avatar: "",
+      role: "",
+      persona: "",
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      extraMcpServers: [],
+      isMaster: false,
+      approvalPolicy: "ask-all",
+    });
+    const engine = daemon.collabEngine;
+    const channel = engine.createChannel({ type: "dm", name: "bg-wait", memberBotIds: [bot.id] });
+    const noticeSnapshots: Array<{ notice?: string; kind?: string; count?: number }> = [];
+
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "test-bg-wait",
+      async *sendTurn() {
+        yield {
+          type: "tool_call",
+          toolCall: {
+            callId: "tu_agent",
+            toolName: "Agent",
+            args: { description: "Explore codebase", run_in_background: true },
+            status: "running",
+          },
+        };
+        yield {
+          type: "task_update",
+          activeCount: 1,
+          task: {
+            taskId: "bg_1",
+            toolUseId: "tu_agent",
+            state: "started",
+            description: "Explore codebase",
+            subagentType: "Explore",
+          },
+        };
+        yield {
+          type: "runtime_activity",
+          phase: "background_wait",
+          message: "正在等待 1 个后台子代理完成",
+        };
+        const m1 = engine.listMessages(channel.id)[0];
+        noticeSnapshots.push({
+          notice: m1?.runtimeNotice,
+          kind: m1?.runtimeNoticeMeta?.kind,
+          count: m1?.runtimeNoticeMeta?.backgroundTaskCount,
+        });
+
+        // Nested subagent tool call arrives during background_wait without clearing background_wait notice
+        yield {
+          type: "tool_call",
+          toolCall: {
+            callId: "tu_child_read",
+            toolName: "Read",
+            args: { file_path: "README.md" },
+            status: "running",
+            parentCallId: "tu_agent",
+          },
+        };
+        yield {
+          type: "tool_call",
+          toolCall: {
+            callId: "tu_child_read",
+            toolName: "Read",
+            args: { file_path: "README.md" },
+            status: "completed",
+            parentCallId: "tu_agent",
+          },
+        };
+
+        // Advance well past the 90s stall watchdog threshold: must NOT overwrite background_wait with stall_model/stall_tool
+        await vi.advanceTimersByTimeAsync(120_000);
+        const m2 = engine.listMessages(channel.id)[0];
+        noticeSnapshots.push({
+          notice: m2?.runtimeNotice,
+          kind: m2?.runtimeNoticeMeta?.kind,
+          count: m2?.runtimeNoticeMeta?.backgroundTaskCount,
+        });
+
+        yield {
+          type: "task_update",
+          activeCount: 0,
+          task: {
+            taskId: "bg_1",
+            toolUseId: "tu_agent",
+            state: "completed",
+            description: "Explore codebase",
+            summary: "All findings ready",
+            usage: { totalTokens: 880, toolUses: 3, durationMs: 2500 },
+          },
+        };
+        yield { type: "text_delta", text: "后台调研已完成。" };
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "后台调研已完成。" };
+      },
+      async close() {},
+      async cancelTurn() {},
+      async resolveApproval() {},
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await engine.runBotTurn({
+      botId: bot.id,
+      channel,
+      prompt: "run bg research",
+      traceId: "bg_wait_test",
+      parentMessageId: null,
+      hopDepth: 0,
+    });
+
+    expect(noticeSnapshots[0]).toEqual({
+      notice: "正在等待 1 个后台子代理完成",
+      kind: "background_wait",
+      count: 1,
+    });
+    // Still background_wait after 120s (exempt from 90s stall watchdog)
+    expect(noticeSnapshots[1]).toEqual({
+      notice: "正在等待 1 个后台子代理完成",
+      kind: "background_wait",
+      count: 1,
+    });
+
+    const finalMsg = engine.listMessages(channel.id)[0];
+    expect(finalMsg).toMatchObject({ status: "done", content: "后台调研已完成。" });
+    const agentCall = finalMsg?.toolCalls.find((tc) => tc.callId === "tu_agent");
+    const childCall = finalMsg?.toolCalls.find((tc) => tc.callId === "tu_child_read");
+    expect(agentCall).toMatchObject({
+      status: "completed",
+      backgroundTaskId: "bg_1",
+      backgroundState: "completed",
+      backgroundSummary: "All findings ready",
+      backgroundUsage: { totalTokens: 880, toolUses: 3, durationMs: 2500 },
+    });
+    expect(childCall).toMatchObject({
+      status: "completed",
+      parentCallId: "tu_agent",
+    });
+  });
+
+  it("persists structured CLAUDE_BG_TASK_INTERRUPTED error when background tasks terminate unexpectedly", async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-bg-err-"));
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath: path.join(tmpDir, "haoagent.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+
+    const bot = daemon.botRegistry.createBot({
+      id: "bgerr",
+      name: "bgerr",
+      avatar: "",
+      role: "",
+      persona: "",
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      extraMcpServers: [],
+      isMaster: false,
+      approvalPolicy: "ask-all",
+    });
+    const engine = daemon.collabEngine;
+    const channel = engine.createChannel({ type: "dm", name: "bg-err", memberBotIds: [bot.id] });
+
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "test-bg-err",
+      async *sendTurn() {
+        yield {
+          type: "error",
+          code: "CLAUDE_BG_TASK_INTERRUPTED",
+          message: "有 2 个后台子代理尚未完成，Claude Code 进程已提前退出",
+          params: { count: 2 },
+        };
+        yield { type: "turn_complete", stopReason: "error", finalText: "" };
+      },
+      async close() {},
+      async cancelTurn() {},
+      async resolveApproval() {},
+    });
+
+    await engine.runBotTurn({
+      botId: bot.id,
+      channel,
+      prompt: "run bg",
+      traceId: "bg_err_test",
+      parentMessageId: null,
+      hopDepth: 0,
+    });
+
+    const finalMsg = engine.listMessages(channel.id)[0];
+    expect(finalMsg?.status).toBe("error");
+    expect(finalMsg?.error).toMatchObject({
+      code: "CLAUDE_BG_TASK_INTERRUPTED",
+      params: { count: 2 },
+    });
+  });
+});

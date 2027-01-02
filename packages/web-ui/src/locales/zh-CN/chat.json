@@ -442,6 +442,7 @@
     "statusReconnecting": "连接断开，重连中...",
     "statusDisconnected": "连接中断",
     "statusCompacting": "压缩上下文中",
+    "statusBackgroundWait": "等待后台子代理",
     "statusThinking": "等待响应",
     "statusStallTool": "长耗时工具运行中",
     "statusStallModel": "等待响应较久",

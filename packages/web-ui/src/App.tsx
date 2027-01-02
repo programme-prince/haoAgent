@@ -6806,7 +6806,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                     (m.runtimeNotice &&
                       m.runtimeNoticeMeta?.kind !== "stall_tool" &&
                       m.runtimeNoticeMeta?.kind !== "thinking" &&
-                      m.runtimeNoticeMeta?.kind !== "compacting")
+                      m.runtimeNoticeMeta?.kind !== "compacting" &&
+                      m.runtimeNoticeMeta?.kind !== "background_wait")
                       ? "pill-warn"
                       : wsState?.phase === "disconnected"
                         ? "pill-err"
@@ -6819,6 +6820,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                       ? tc("message.statusDisconnected")
                     : m.runtimeNoticeMeta?.kind === "compacting"
                       ? tc("message.statusCompacting")
+                    : m.runtimeNoticeMeta?.kind === "background_wait"
+                      ? tc("message.statusBackgroundWait")
                     : m.runtimeNoticeMeta?.kind === "thinking"
                       ? tc("message.statusThinking")
                     : m.runtimeNoticeMeta?.kind === "stall_tool"
