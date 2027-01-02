@@ -143,12 +143,14 @@ describe("attachFindWidgetAriaGuard", () => {
 
     // Fallback blur when focusTheEditor=false
     order.length = 0;
+    controller._widget._isVisible = true;
     mockDoc.activeElement = textarea;
     controller._widget._hide(false);
     expect(order).toEqual(["blur", "origHide:aria-hidden=true"]);
 
     // Fallback blur even if editor.focus() fails to move focus out of the widget
     order.length = 0;
+    controller._widget._isVisible = true;
     mockDoc.activeElement = textarea;
     editor.focus.mockImplementationOnce(() => {
       order.push("editor.focus-noop");
@@ -156,7 +158,64 @@ describe("attachFindWidgetAriaGuard", () => {
     controller._widget._hide(true);
     expect(order).toEqual(["editor.focus-noop", "blur", "origHide:aria-hidden=true"]);
 
+    // No-op when widget is already hidden (_isVisible=false)
+    order.length = 0;
+    controller._widget._isVisible = false;
+    mockDoc.activeElement = textarea;
+    controller._widget._hide(true);
+    expect(order).toEqual(["origHide:aria-hidden=true"]);
+
     dispose();
+  });
+
+  it("is idempotent on duplicate attach and isolates multiple editor instances", () => {
+    const makeEditor = () => {
+      const dom = createFakeElement("true");
+      const origReveal = vi.fn(function (this: { _isVisible: boolean }) {
+        this._isVisible = true;
+      });
+      const origHide = vi.fn(function (this: { _isVisible: boolean; _domNode: HTMLElement }) {
+        this._isVisible = false;
+        this._domNode.setAttribute("aria-hidden", "true");
+      });
+      const controller = {
+        _widget: {
+          _domNode: dom.el,
+          _isVisible: false,
+          _reveal: origReveal,
+          _hide: origHide,
+        },
+        getState: () => ({
+          isRevealed: false,
+          onFindReplaceStateChange: () => ({ dispose: vi.fn() }),
+        }),
+      };
+      const editor = {
+        getContribution: vi.fn(() => controller),
+        focus: vi.fn(),
+      };
+      return { editor, controller, dom, origReveal, origHide };
+    };
+
+    const a = makeEditor();
+    const b = makeEditor();
+    const disposeA = attachFindWidgetAriaGuard(a.editor as never);
+    const disposeADup = attachFindWidgetAriaGuard(a.editor as never);
+    const disposeB = attachFindWidgetAriaGuard(b.editor as never);
+
+    disposeADup();
+    // Duplicate attach's no-op disposer must not unwrap the active guard.
+    expect(a.controller._widget._reveal).not.toBe(a.origReveal);
+
+    disposeA();
+    expect(a.controller._widget._reveal).toBe(a.origReveal);
+    expect(b.controller._widget._reveal).not.toBe(b.origReveal);
+
+    b.controller._widget._reveal();
+    expect(b.dom.getAriaHidden()).toBe("false");
+
+    disposeB();
+    expect(b.controller._widget._reveal).toBe(b.origReveal);
   });
 
   it("safely no-ops when findController is absent", () => {

@@ -18,6 +18,8 @@ export function ThemeAccentSettings() {
   const [hexDraft, setHexDraft] = useState<string | null>(null);
   const [hexInvalid, setHexInvalid] = useState(false);
   const colorInputRef = useRef<HTMLInputElement | null>(null);
+  const prefsColorRef = useRef(prefs.color);
+  prefsColorRef.current = prefs.color;
   const pendingPickerColorRef = useRef<string | null>(null);
   const pickerRafRef = useRef<number | null>(null);
 
@@ -40,6 +42,9 @@ export function ThemeAccentSettings() {
     }
     pickerRafRef.current = null;
     pendingPickerColorRef.current = null;
+    if (colorInputRef.current && colorInputRef.current.value !== prefsColorRef.current) {
+      colorInputRef.current.value = prefsColorRef.current;
+    }
   }, []);
 
   const flushPendingPicker = useCallback(() => {

@@ -78,12 +78,17 @@ export function attachFindWidgetAriaGuard(
       widget._hide = function (this: FindWidgetLike, focusTheEditor?: boolean) {
         const domNode = this._domNode;
         const active = typeof document !== "undefined" ? document.activeElement : null;
-        if (domNode && typeof HTMLElement !== "undefined" && active instanceof HTMLElement && domNode.contains(active)) {
+        if (this._isVisible && domNode && active && domNode.contains(active)) {
           if (focusTheEditor) {
             editor.focus();
           }
-          if (domNode.contains(document.activeElement)) {
-            active.blur();
+          const stillActive = document.activeElement;
+          if (
+            stillActive &&
+            domNode.contains(stillActive) &&
+            typeof (stillActive as HTMLElement).blur === "function"
+          ) {
+            (stillActive as HTMLElement).blur();
           }
         }
         return hideFn.call(this, focusTheEditor);

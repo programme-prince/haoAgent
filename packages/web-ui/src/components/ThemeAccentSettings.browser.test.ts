@@ -147,6 +147,47 @@ it("handles rapid native color picker drags in real Chromium without triggering 
               await waitFrames(2);
               const afterEscape = hexInput.value;
 
+              // Cancelled rAF picker drag when prefs.color does not change must restore native picker DOM value
+              setter.call(colorInput, "#998877");
+              colorInput.dispatchEvent(new Event("input", { bubbles: true }));
+              // Immediately type incomplete hex before rAF fires -> cancels pending picker
+              setter.call(hexInput, "#12");
+              hexInput.dispatchEvent(new Event("input", { bubbles: true }));
+              await waitFrames(2);
+              const afterCancelSync = {
+                picker: colorInput.value,
+                stored: JSON.parse(localStorage.getItem("haoagent:themeAccent") || "null"),
+              };
+
+              // Verify preset button click and reset button click
+              const presetBtns = Array.from(container.querySelectorAll(".theme-accent-swatch-btn"));
+              presetBtns[1].click(); // cobalt (#2563eb)
+              await waitFrames(2);
+              const afterPreset = {
+                picker: colorInput.value,
+                hex: hexInput.value,
+                stored: JSON.parse(localStorage.getItem("haoagent:themeAccent") || "null"),
+              };
+
+              // External storage event updates both picker and hex input
+              localStorage.setItem("haoagent:themeAccent", JSON.stringify({ preset: "custom", color: "#445566" }));
+              window.dispatchEvent(new StorageEvent("storage", { key: "haoagent:themeAccent" }));
+              await waitFrames(2);
+              const afterExternalStorage = {
+                picker: colorInput.value,
+                hex: hexInput.value,
+              };
+
+              // Reset restores default terracotta
+              const resetBtn = container.querySelector(".settings-card button.btn.sm");
+              resetBtn.click();
+              await waitFrames(2);
+              const afterReset = {
+                picker: colorInput.value,
+                hex: hexInput.value,
+                stored: localStorage.getItem("haoagent:themeAccent"),
+              };
+
               // Trigger unmount mid-frame after a picker input to confirm flush
               setter.call(colorInput, "#334455");
               colorInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -161,6 +202,10 @@ it("handles rapid native color picker drags in real Chromium without triggering 
                 afterMicro,
                 afterHexSnap,
                 afterEscape,
+                afterCancelSync,
+                afterPreset,
+                afterExternalStorage,
+                afterReset,
                 afterUnmountFlush,
                 errors: window.__errors,
               };
@@ -284,6 +329,10 @@ it("handles rapid native color picker drags in real Chromium without triggering 
       afterMicro: { picker: string; hex: string; stored: { color: string } | null; errors: number };
       afterHexSnap: { preset: string; color: string } | null;
       afterEscape: string;
+      afterCancelSync: { picker: string; stored: { preset: string; color: string } | null };
+      afterPreset: { picker: string; hex: string; stored: { preset: string; color: string } | null };
+      afterExternalStorage: { picker: string; hex: string };
+      afterReset: { picker: string; hex: string; stored: string | null };
       afterUnmountFlush: { preset: string; color: string } | null;
       errors: string[];
     };
@@ -301,6 +350,24 @@ it("handles rapid native color picker drags in real Chromium without triggering 
 
     expect(result.afterHexSnap).toEqual({ preset: "emerald", color: "#059669" });
     expect(result.afterEscape).toBe("#059669");
+    expect(result.afterCancelSync).toEqual({
+      picker: "#059669",
+      stored: { preset: "emerald", color: "#059669" },
+    });
+    expect(result.afterPreset).toEqual({
+      picker: "#2563eb",
+      hex: "#2563eb",
+      stored: { preset: "cobalt", color: "#2563eb" },
+    });
+    expect(result.afterExternalStorage).toEqual({
+      picker: "#445566",
+      hex: "#445566",
+    });
+    expect(result.afterReset).toEqual({
+      picker: "#d97757",
+      hex: "#d97757",
+      stored: null,
+    });
     expect(result.afterUnmountFlush).toEqual({ preset: "custom", color: "#334455" });
   } finally {
     await closeBrowser(browser, exited, profile);

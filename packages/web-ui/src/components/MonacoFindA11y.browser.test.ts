@@ -78,6 +78,7 @@ it("never focuses Monaco find-widget textarea while aria-hidden is true and rest
 
             window.__monaco = ensureMonacoConfigured();
             const root = createRoot(document.querySelector("#app"));
+            window.__unmountEditor = () => root.unmount();
             root.render(
               React.createElement(
                 "div",
@@ -280,6 +281,43 @@ it("never focuses Monaco find-widget textarea while aria-hidden is true and rest
     });
     await delay(150);
 
+    // Fourth: open Find & Replace (Ctrl+H equivalent) and close via Escape
+    await call("Runtime.evaluate", {
+      expression: `window.__monaco.editor.getEditors()[0].getAction("editor.action.startFindReplaceAction").run()`,
+      awaitPromise: true,
+    });
+    await delay(150);
+    const replaceState = await call("Runtime.evaluate", {
+      expression: `({
+        activeTag: document.activeElement?.tagName,
+        activeClass: document.activeElement?.className,
+        ariaHidden: document.querySelector(".find-widget")?.getAttribute("aria-hidden"),
+        replaceVisible: document.querySelector(".find-widget")?.classList.contains("replaceToggled"),
+      })`,
+      returnByValue: true,
+    });
+    await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await delay(150);
+
+    // Fifth: rapid open -> close -> open within the same tick (before setTimeout(0))
+    await call("Runtime.evaluate", {
+      expression: `(() => {
+        const ed = window.__monaco.editor.getEditors()[0];
+        void ed.getAction("actions.find").run();
+        ed.trigger("test", "closeFindWidget", null);
+        return ed.getAction("actions.find").run();
+      })()`,
+      awaitPromise: true,
+    });
+    await delay(150);
+
+    // Unmount editor while find widget is open to verify clean disposal
+    await call("Runtime.evaluate", {
+      expression: `window.__unmountEditor()`,
+    });
+    await delay(100);
+
     const violationsRes = await call("Runtime.evaluate", {
       expression: "window.__ariaViolations",
       returnByValue: true,
@@ -290,6 +328,12 @@ it("never focuses Monaco find-widget textarea while aria-hidden is true and rest
       activeTag: "TEXTAREA",
       activeClass: "input",
       ariaHidden: "false",
+    });
+    expect((replaceState.result as { result?: { value?: Record<string, unknown> } }).result?.value).toEqual({
+      activeTag: "TEXTAREA",
+      activeClass: "input",
+      ariaHidden: "false",
+      replaceVisible: true,
     });
     expect((violationsRes.result as { result?: { value?: string[] } }).result?.value).toEqual([]);
     expect(ariaWarnings).toEqual([]);
