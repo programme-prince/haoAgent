@@ -1578,6 +1578,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         setWorkspaceView("chat");
         setShowInspector(true);
         setInspectorTab("files");
+        setInspectorSubviewRequest(null);
         setFileSearchFocusSignal((v) => v + 1);
         return;
       }

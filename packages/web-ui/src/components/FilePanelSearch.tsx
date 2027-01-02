@@ -357,6 +357,11 @@ export function FilePanelSearch(props: FilePanelSearchProps) {
             )}
             {!filesState.loading && !filesState.error && filesState.paths && (
               <>
+                {filesState.truncated && (
+                  <div className="ins-search-hint ins-search-more" role="status">
+                    {t("quickOpen.truncatedHint", { count: filesState.paths.length })}
+                  </div>
+                )}
                 {fileMatches.visible.length === 0 && <div className="ins-search-empty">{t("fileSearch.noFileMatches")}</div>}
                 {fileMatches.visible.map((path) => (
                   <button

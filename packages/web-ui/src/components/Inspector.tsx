@@ -486,12 +486,14 @@ export function Inspector(props: {
   useEffect(() => {
     const signal = props.focusFileSearchSignal ?? 0;
     if (!signal || signal === lastFocusSearchSignalRef.current) return;
-    if (!searchSupported && !isGroup && props.activeChannel) {
-      setFileScope("project");
+    if (!searchSupported) {
+      // Bot scope has no workspace search box (DM -> project, group -> workspace tree).
+      setFileScope(isGroup ? "group" : "project");
       return;
     }
     lastFocusSearchSignalRef.current = signal;
-    if (!searchSupported) return;
+    // Leave a nested subview (settings/memory/automations) so the files search box is mounted.
+    setSubview(null);
     const frame = requestAnimationFrame(() => {
       fileSearchInputRef.current?.focus();
       fileSearchInputRef.current?.select();

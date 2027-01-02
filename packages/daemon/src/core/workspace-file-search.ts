@@ -140,9 +140,27 @@ function normalizeGlobPattern(raw: string): string {
   return value;
 }
 
+/** Mirrors the glob syntax ripgrep rejects up front so both engines reject the same bad patterns. */
+function hasBalancedGlobSyntax(pattern: string): boolean {
+  let braceDepth = 0;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "[") {
+      const end = pattern.indexOf("]", i + 1);
+      if (end < 0) return false;
+      i = end;
+    } else if (ch === "{") {
+      braceDepth += 1;
+    } else if (ch === "}") {
+      if (braceDepth > 0) braceDepth -= 1;
+    }
+  }
+  return braceDepth === 0;
+}
+
 function compileGlob(pattern: string): CompiledGlob | null {
   const raw = normalizeGlobPattern(pattern);
-  if (!raw) return null;
+  if (!raw || !hasBalancedGlobSyntax(raw)) return null;
   const regexes: RegExp[] = [];
   for (const expanded of expandBraces(raw)) {
     try {
@@ -186,6 +204,9 @@ function normalizeGlobList(value: string | string[] | undefined): string[] {
     if (!trimmed) continue;
     if (trimmed.length > MAX_GLOB_LENGTH) {
       throw new WorkspaceSearchError("invalid_query", "glob pattern is too long");
+    }
+    if (/[\x00-\x1f\x7f]/.test(trimmed) || !compileGlob(trimmed)) {
+      throw new WorkspaceSearchError("invalid_query", "invalid glob pattern");
     }
     out.push(trimmed);
     if (out.length > MAX_GLOB_PATTERNS) {
@@ -480,6 +501,14 @@ async function runRipgrep(
   signal: AbortSignal | undefined,
   spawnFn: typeof spawn,
 ): Promise<EngineSearchOutcome> {
+  if (signal?.aborted) {
+    throw new WorkspaceSearchError("cancelled", "search cancelled");
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    // Budget already exhausted (e.g. a slow scope resolution): do not spawn ripgrep at all.
+    return { files: [], totalMatches: 0, truncated: true, timedOut: true };
+  }
   const args = [...(command.prefixArgs ?? []), ...buildRipgrepArgs(opts, opts.scopeRel)];
   const child = spawnFn(command.command, args, {
     cwd: opts.rootAbs,
@@ -510,18 +539,12 @@ async function runRipgrep(
   const onAbort = () => stopChild();
   signal?.addEventListener("abort", onAbort, { once: true });
 
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const remaining = deadline - Date.now();
-  if (remaining > 0) {
-    timer = setTimeout(() => {
-      if (stopped) return;
-      timedOut = true;
-      truncated = true;
-      stopChild();
-    }, remaining);
-  } else {
+  const timer = setTimeout(() => {
+    if (stopped) return;
     timedOut = true;
-  }
+    truncated = true;
+    stopChild();
+  }, remaining);
 
   const spawnError = new Promise<never>((_, reject) => {
     child.once("error", (error: NodeJS.ErrnoException) => {
@@ -532,16 +555,15 @@ async function runRipgrep(
       }
     });
   });
+  spawnError.catch(() => {});
 
   try {
-    if (timedOut) {
-      stopChild();
-    } else if (child.stdout) {
+    if (child.stdout) {
       const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
       const consume = new Promise<void>((resolve) => {
         rl.on("line", (line) => {
           sawOutput = true;
-          stdoutBytes += line.length + 1;
+          stdoutBytes += Buffer.byteLength(line, "utf8") + 1;
           if (stopped) return;
           if (stdoutBytes > MAX_STDOUT_BYTES) {
             truncated = true;
@@ -624,15 +646,18 @@ async function runRipgrep(
     throw new WorkspaceSearchError("cancelled", "search cancelled");
   }
   // Search was stopped early by our own limits: rg may report non-zero exit after SIGTERM.
-  if (!stopped && !timedOut && exitCode === 2) {
+  if (!stopped && !timedOut && exitCode !== null && exitCode !== 0 && exitCode !== 1 && exitSignal === null) {
+    // An older ripgrep that does not know one of our flags is treated as unavailable so the
+    // built-in scanner can take over instead of failing every search.
+    if (/unrecognized flag|unknown flag|unexpected argument/i.test(stderr)) {
+      throw new RipgrepUnavailableError("ripgrep does not support required flags");
+    }
+    if (/error parsing glob/i.test(stderr)) {
+      throw new WorkspaceSearchError("invalid_query", "invalid glob pattern");
+    }
     if (/regex parse error|error parsing regex|unclosed (?:group|character class)|repetition operator missing/i.test(stderr)) {
       throw new WorkspaceSearchError("invalid_regex", "Invalid regular expression");
     }
-    if (totalMatches === 0) {
-      throw new WorkspaceSearchError("failed", "ripgrep failed");
-    }
-    truncated = true;
-  } else if (!stopped && !timedOut && exitCode !== 0 && exitCode !== 1 && exitSignal === null) {
     if (totalMatches === 0) {
       throw new WorkspaceSearchError("failed", "ripgrep failed");
     }

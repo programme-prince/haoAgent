@@ -190,6 +190,17 @@ describe("searchWorkspaceFiles (built-in fallback)", () => {
       searchWorkspaceFiles(fsImpl, root, { query: "hello", include: Array.from({ length: 40 }, () => "*.ts") }, NO_RG),
       "invalid_query",
     );
+    // Malformed globs are rejected up front instead of silently matching nothing or crashing spawn.
+    for (const badGlob of ["foo[", "foo{", "[z-a]", "a\0b"]) {
+      await expectSearchError(
+        searchWorkspaceFiles(fsImpl, root, { query: "hello", include: [badGlob] }, NO_RG),
+        "invalid_query",
+      );
+      await expectSearchError(
+        searchWorkspaceFiles(fsImpl, root, { query: "hello", exclude: [badGlob] }, NO_RG),
+        "invalid_query",
+      );
+    }
     for (const scopePath of ["..", "../", "../other", "/etc", "C:\\Windows", "src/../src", "src\\a.ts", "src/a.ts", "missing"]) {
       await expectSearchError(
         searchWorkspaceFiles(fsImpl, root, { query: "hello", scopePath }, NO_RG),
@@ -342,6 +353,11 @@ describe("searchWorkspaceFiles (ripgrep engine)", () => {
     expect(parseRipgrepJsonLine(JSON.stringify({ type: "begin", data: {} }))).toBeNull();
     expect(parseRipgrepJsonLine("not json")).toBeNull();
     expect(parseRipgrepJsonLine(rgbMatch("../escape.ts", 1, "hi"))).toBeNull();
+    // Real ripgrep on Windows emits backslash-separated JSON paths even with --path-separator.
+    expect(parseRipgrepJsonLine(rgbMatch(".\\src\\a.ts", 2, "hello\r\n", 0, 5))).toEqual({
+      path: "src/a.ts",
+      match: { line: 2, column: 1, length: 5, text: "hello" },
+    });
   });
 
   it("passes safe argument arrays and groups matches returned by ripgrep", async () => {
@@ -481,6 +497,71 @@ process.exit(2);
     expect(result.degradeReason).toBe("ripgrep_missing");
     expect(result.files.map((f) => f.path)).toEqual(["src/a.ts"]);
     expect(result.totalMatches).toBe(2);
+  });
+
+  it("treats an older ripgrep that rejects our flags as unavailable and falls back to Node", async () => {
+    const root = workspace();
+    const oldRg = fakeRg(
+      root,
+      `
+const [logPath] = process.argv.slice(2);
+require("node:fs").writeFileSync(logPath, "[]");
+process.stderr.write("rg: unrecognized flag --no-config\\n");
+process.exit(2);
+`,
+    );
+    const result = await searchWorkspaceFiles(
+      createLocalWorkspaceFs(),
+      root,
+      { query: "hello" },
+      { ripgrep: { command: oldRg.command, prefixArgs: oldRg.prefixArgs } },
+    );
+    expect(result.engine).toBe("fallback");
+    expect(result.degradeReason).toBe("ripgrep_missing");
+    expect(result.totalMatches).toBe(2);
+  });
+
+  it("maps ripgrep glob parse errors to invalid_query and does not spawn for an aborted signal", async () => {
+    const root = workspace();
+    const badGlob = fakeRg(
+      root,
+      `
+const [logPath] = process.argv.slice(2);
+require("node:fs").writeFileSync(logPath, "[]");
+process.stderr.write("rg: error parsing glob 'foo[': unclosed character class; missing ']'\\n");
+process.exit(2);
+`,
+    );
+    await expectSearchError(
+      searchWorkspaceFiles(
+        createLocalWorkspaceFs(),
+        root,
+        { query: "hello", include: "*.ts" },
+        { ripgrep: { command: badGlob.command, prefixArgs: badGlob.prefixArgs } },
+      ),
+      "invalid_query",
+    );
+
+    const marker = path.join(root, "spawned.txt");
+    const spawnProbe = fakeRg(
+      root,
+      `
+require("node:fs").writeFileSync(${JSON.stringify(marker)}, "spawned");
+process.exit(1);
+`,
+    );
+    const controller = new AbortController();
+    controller.abort();
+    await expectSearchError(
+      searchWorkspaceFiles(
+        createLocalWorkspaceFs(),
+        root,
+        { query: "hello", signal: controller.signal },
+        { ripgrep: { command: spawnProbe.command, prefixArgs: spawnProbe.prefixArgs } },
+      ),
+      "cancelled",
+    );
+    expect(fs.existsSync(marker)).toBe(false);
   });
 
   it("kills hung ripgrep on timeout and on abort", async () => {
