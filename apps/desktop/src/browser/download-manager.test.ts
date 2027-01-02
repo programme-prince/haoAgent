@@ -10,9 +10,11 @@ import {
   configureDownloadManagerPaths,
   denyDownload,
   evaluateDownloadDanger,
+  getGuestDownloadStateCounts,
   listDownloads,
   markGuestAgentActive,
   registerGuestChannelForDownloads,
+  releaseGuestDownloadState,
   sanitizeDownloadFilename,
   setDownloadDangerGuardListener,
   type DownloadItemLike,
@@ -121,6 +123,70 @@ describe("download-manager", () => {
       expect(clearCompletedDownloads()).toBeGreaterThanOrEqual(2);
     } finally {
       setDownloadDangerGuardListener(null);
+      fs.rmSync(tmpApp, { recursive: true, force: true });
+      fs.rmSync(tmpDl, { recursive: true, force: true });
+    }
+  });
+
+  it("releases and bounds per-guest download tracking maps", () => {
+    const base = getGuestDownloadStateCounts();
+    registerGuestChannelForDownloads(9001, "ch_1");
+    markGuestAgentActive(9001);
+    expect(getGuestDownloadStateCounts().channels).toBe(base.channels + 1);
+    expect(getGuestDownloadStateCounts().agentOps).toBe(base.agentOps + 1);
+    releaseGuestDownloadState(9001);
+    expect(getGuestDownloadStateCounts()).toEqual(base);
+
+    for (let i = 1; i <= 300; i += 1) {
+      registerGuestChannelForDownloads(10_000 + i, `ch_${i}`);
+      markGuestAgentActive(10_000 + i);
+    }
+    const counts = getGuestDownloadStateCounts();
+    expect(counts.channels).toBe(256);
+    expect(counts.agentOps).toBe(256);
+
+    for (let i = 1; i <= 300; i += 1) {
+      releaseGuestDownloadState(10_000 + i);
+    }
+    expect(getGuestDownloadStateCounts()).toEqual({ channels: 0, agentOps: 0 });
+
+    // Invalid guest IDs are ignored.
+    registerGuestChannelForDownloads(0, "ch_zero");
+    registerGuestChannelForDownloads(-5, "ch_neg");
+    registerGuestChannelForDownloads(Number.NaN, "ch_nan");
+    markGuestAgentActive(Number.POSITIVE_INFINITY);
+    expect(getGuestDownloadStateCounts()).toEqual({ channels: 0, agentOps: 0 });
+  });
+
+  it("releasing guest tracking state does not delete an active download", () => {
+    const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-dl-rel-app-"));
+    const tmpDl = fs.mkdtempSync(path.join(os.tmpdir(), "hao-dl-rel-usr-"));
+    configureDownloadManagerPaths({ appDataDir: tmpApp, userDownloadsDir: tmpDl });
+    let willDownloadHandler: ((ev: unknown, item: DownloadItemLike, wc?: { id?: number }) => void) | undefined;
+    const ses = {
+      on: (_ev: "will-download", fn: (ev: unknown, item: DownloadItemLike, wc?: { id?: number }) => void) => {
+        willDownloadHandler = fn;
+      },
+    };
+    attachDownloadManager(ses, "persist:haoagent-browser-rel");
+    registerGuestChannelForDownloads(777, "ch_active_dl");
+    markGuestAgentActive(777);
+
+    try {
+      const fake = createFakeDownloadItem({ getFilename: () => "big-archive.tar.gz" });
+      willDownloadHandler!({}, fake.item, { id: 777 });
+
+      // Guest tab closes while the download is still progressing.
+      releaseGuestDownloadState(777);
+      expect(getGuestDownloadStateCounts()).toEqual({ channels: 0, agentOps: 0 });
+
+      const active = listDownloads().find((d) => d.guestId === 777 && d.filename === "big-archive.tar.gz");
+      expect(active).toBeDefined();
+      expect(active?.state).toBe("progressing");
+
+      fake.emit("done", {}, "completed");
+      expect(clearCompletedDownloads()).toBeGreaterThanOrEqual(1);
+    } finally {
       fs.rmSync(tmpApp, { recursive: true, force: true });
       fs.rmSync(tmpDl, { recursive: true, force: true });
     }

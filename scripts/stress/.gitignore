@@ -1,0 +1,2 @@
+# Stress run artifacts (reports, CSV samples, daemon logs) — never commit.
+out/

@@ -424,5 +424,9 @@
       "retry": "Retry connection",
       "retrying": "Retrying…"
     }
+  },
+  "memoryGuard": {
+    "highWarning": "High UI memory usage (~{{usedMb}} MB). Consider closing idle tabs or refreshing the window.",
+    "criticalWarning": "UI memory is near its limit (~{{usedMb}} MB). Save your edits and refresh the window to free memory."
   }
 }

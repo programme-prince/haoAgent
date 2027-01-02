@@ -131,10 +131,21 @@ interface ManagedDownloadEntry {
 let activePrefs: BrowserDownloadPreferences = { ...DEFAULT_BROWSER_DOWNLOAD_PREFERENCES };
 let defaultUserDownloadsDir = "";
 let defaultAppDataDir = "";
+const MAX_TRACKED_GUEST_DOWNLOAD_STATE = 256;
 const configuredDownloadSessions = new WeakSet<object>();
 const entriesById = new Map<string, ManagedDownloadEntry>();
 const guestChannelMap = new Map<number, string>();
 const guestAgentOpAtMap = new Map<number, number>();
+
+function setBoundedGuestEntry<V>(map: Map<number, V>, key: number, value: V): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_TRACKED_GUEST_DOWNLOAD_STATE) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 let downloadUpdateListener: ((record: BrowserDownloadRecord) => void) | null = null;
 let dangerGuardListener: ((record: BrowserDownloadRecord) => void) | null = null;
 let showSaveDialogHook: ((opts: { defaultPath: string; filename: string }) => Promise<string | null>) | null = null;
@@ -182,15 +193,26 @@ export function setDownloadDangerGuardListener(listener: ((record: BrowserDownlo
 }
 
 export function registerGuestChannelForDownloads(guestId: number, channelId: string): void {
-  if (guestId > 0 && channelId) {
-    guestChannelMap.set(guestId, channelId);
+  if (Number.isInteger(guestId) && guestId > 0 && channelId) {
+    setBoundedGuestEntry(guestChannelMap, guestId, channelId);
   }
 }
 
 export function markGuestAgentActive(guestId: number): void {
-  if (guestId > 0) {
-    guestAgentOpAtMap.set(guestId, Date.now());
+  if (Number.isInteger(guestId) && guestId > 0) {
+    setBoundedGuestEntry(guestAgentOpAtMap, guestId, Date.now());
   }
+}
+
+export function releaseGuestDownloadState(guestId: number): void {
+  if (Number.isInteger(guestId) && guestId > 0) {
+    guestChannelMap.delete(guestId);
+    guestAgentOpAtMap.delete(guestId);
+  }
+}
+
+export function getGuestDownloadStateCounts(): { channels: number; agentOps: number } {
+  return { channels: guestChannelMap.size, agentOps: guestAgentOpAtMap.size };
 }
 
 export function isGuestAgentActive(guestId?: number, now = Date.now()): boolean {
@@ -392,6 +414,7 @@ export function attachDownloadManager(ses: DownloadSessionLike, partition: strin
         record.error = String(state);
       }
       emitUpdate(record);
+      pruneRecords();
     });
   });
 }

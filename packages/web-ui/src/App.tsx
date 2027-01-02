@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "./i18n/format.js";
 import { BoundedStreamChunkBuffer, type BufferedStreamChunk } from "./stream-chunks.js";
+import { evaluateRendererMemory, readChromiumMemory, startRendererMemoryMonitor } from "./memory-guard.js";
 import {
   CORE_HYDRATION_DEADLINE_MS,
   CORE_OPTIONAL_REQUEST_TIMEOUT_MS,
@@ -3373,6 +3374,16 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       streamBuffer: pendingStreamChunks.getMetrics(),
       dispatchProgressCount: dispatchProgressRef.current.size,
       finishedChannelsCount: finishedChannelTimestampsRef.current.size,
+      rendererMemory: evaluateRendererMemory(readChromiumMemory()),
+    });
+    const stopMemoryMonitor = startRendererMemoryMonitor({
+      onPressure: (snap) => {
+        const key =
+          snap.level === "critical"
+            ? "common:memoryGuard.criticalWarning"
+            : "common:memoryGuard.highWarning";
+        showToastMsg(i18n.t(key, { usedMb: snap.usedMb }));
+      },
     });
 
     const flushStreamChunks = () => {
@@ -3821,6 +3832,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     wsHandleRef.current = disconnect;
     return () => {
       appUnmountedRef.current = true;
+      stopMemoryMonitor();
       window.removeEventListener("online", onBrowserOnline);
       delete (window as unknown as { __HAOAGENT_PERF_METRICS__?: unknown }).__HAOAGENT_PERF_METRICS__;
       coreRefreshCoordinatorRef.current?.abort();
