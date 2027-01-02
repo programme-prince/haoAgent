@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import i18n from "i18next";
 import { afterEach, describe, expect, it } from "vitest";
-import type { SystemMetricsSnapshot } from "@haoagent/shared";
+import type { SystemMetricsSnapshot, TerminalDaemonSessionInfo } from "@haoagent/shared";
 import {
   ResourcePopoverContent,
   ResourceStatusBar,
@@ -11,6 +11,7 @@ import {
   formatCpuPercent,
   groupWorkspaceResources,
 } from "./ResourceStatusBar.js";
+import { buildPtyRowModels } from "./ResourcePtyPanel.js";
 
 const SAMPLE_SNAPSHOT: SystemMetricsSnapshot = {
   sampledAt: "2027-01-02T00:00:00.000Z",
@@ -230,5 +231,96 @@ describe("ResourceStatusBar & ResourcePopoverContent rendering", () => {
     expect(unsupportedHtml).toContain("role=\"alert\"");
     expect(unsupportedHtml).toContain("data-resource-state=\"unsupported\"");
     expect(unsupportedHtml).toContain("当前操作系统平台暂不支持系统资源采集");
+  });
+
+  it("renders PTY tab states, orphan badge, and PromptCard confirmation markup", () => {
+    const samplePtys: TerminalDaemonSessionInfo[] = [
+      {
+        id: "11111111-1111-1111-1111-111111111111",
+        cwd: "D:/repo",
+        shell: "powershell",
+        cols: 80,
+        rows: 24,
+        pid: 4001,
+        status: "running",
+        bufferTruncated: false,
+        updatedAt: Date.now(),
+        attachedClientCount: 0,
+        boundTabCount: 0,
+        agentOwnership: "absent",
+        isOrphan: true,
+      },
+      {
+        id: "22222222-2222-2222-2222-222222222222",
+        cwd: "D:/repo",
+        shell: "shell",
+        cols: 80,
+        rows: 24,
+        pid: 4002,
+        status: "running",
+        bufferTruncated: false,
+        updatedAt: Date.now(),
+        attachedClientCount: 1,
+        boundTabCount: 1,
+        agentOwnership: "present",
+        agentLaunch: { agent: "codex", mode: "new" },
+        isOrphan: false,
+      },
+    ];
+    const models = buildPtyRowModels(samplePtys, {
+      [samplePtys[0].id]: { tabOpen: false, attached: false },
+      [samplePtys[1].id]: { tabOpen: true, attached: true },
+    });
+    expect(models.map((m) => [m.session.id, m.isOrphan, m.isBusy])).toEqual([
+      [samplePtys[0].id, true, false],
+      [samplePtys[1].id, false, true],
+    ]);
+
+    const ptyHtml = renderToStaticMarkup(
+      React.createElement(ResourcePopoverContent, {
+        data: SAMPLE_SNAPSHOT,
+        loading: false,
+        fetchError: null,
+        activeTab: "ptys",
+        ptyState: {
+          available: true,
+          persistent: true,
+          sessions: samplePtys,
+          bindings: {
+            [samplePtys[0].id]: { tabOpen: false, attached: false },
+            [samplePtys[1].id]: { tabOpen: true, attached: true },
+          },
+          loading: false,
+          fetchError: null,
+        },
+        ptyPendingConfirm: { kind: "end_all", armedBusy: true, busyCountAtOpen: 1 },
+        onRefresh: () => {},
+        onClose: () => {},
+      })
+    );
+    expect(ptyHtml).toContain("data-pty-orphan-banner=\"true\"");
+    expect(ptyHtml).toContain("data-pty-orphan-badge=\"true\"");
+    expect(ptyHtml).toContain("class=\"user-question-form\"");
+    expect(ptyHtml).toContain("data-pty-work-started=\"true\"");
+
+    const unavailableHtml = renderToStaticMarkup(
+      React.createElement(ResourcePopoverContent, {
+        data: SAMPLE_SNAPSHOT,
+        loading: false,
+        fetchError: null,
+        activeTab: "ptys",
+        ptyState: {
+          available: false,
+          persistent: false,
+          sessions: [],
+          bindings: null,
+          loading: false,
+          fetchError: null,
+        },
+        onRefresh: () => {},
+        onClose: () => {},
+      })
+    );
+    expect(unavailableHtml).toContain("data-pty-state=\"unavailable\"");
   });
 });

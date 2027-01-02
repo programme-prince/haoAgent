@@ -126,6 +126,7 @@ describe("afterPack terminal unpacked verification", () => {
       "package.json",
       "dist/terminal-host.js",
       "dist/terminal-daemon.js",
+      "dist/terminal-pty-safety.js",
       "dist/terminal-redaction.js",
       "dist/desktop-locale.js",
       "node_modules/node-pty/**/*",

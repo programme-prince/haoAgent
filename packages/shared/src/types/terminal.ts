@@ -174,6 +174,46 @@ export interface TerminalBotOperationResult {
 
 export type TerminalRecoveryKind = "live" | "reattached" | "readonly_history";
 
+export type TerminalAgentOwnership = "absent" | "present" | "unknown";
+
+export interface TerminalBindingState {
+  tabOpen: boolean;
+  attached: boolean;
+}
+
+export type TerminalKillOutcome = "killed" | "refused" | "already_exited" | "unverifiable";
+
+export type TerminalKillRefusedReason =
+  | "claimed"
+  | "attached"
+  | "running_work"
+  | "replaced"
+  | "unsupported";
+
+export interface TerminalKillRequest {
+  ids: string[];
+  requireIdle?: boolean;
+  force?: boolean;
+  expectedStartedAt?: Record<string, number>;
+}
+
+export interface TerminalKillItemResult {
+  id: string;
+  outcome: TerminalKillOutcome;
+  reason?: TerminalKillRefusedReason;
+  pid?: number;
+  error?: string;
+}
+
+export interface TerminalKillBatchResult {
+  ok: boolean;
+  results: TerminalKillItemResult[];
+  killedCount: number;
+  alreadyExitedCount: number;
+  refusedCount: number;
+  unverifiableCount: number;
+}
+
 export interface TerminalDaemonSessionInfo {
   id: string;
   cwd: string;
@@ -188,6 +228,53 @@ export interface TerminalDaemonSessionInfo {
   updatedAt: number;
   exitedAt?: number;
   agentLaunch?: TerminalAgentLaunch;
+  /** Session start timestamp (ms) used as an incarnation guard against PID/ID reuse. */
+  startedAt?: number;
+  /** Number of active IPC sockets attached to this PTY in the terminal daemon. */
+  attachedClientCount?: number;
+  /** Number of open UI tabs currently bound to this PTY session. */
+  boundTabCount?: number;
+  /** Evidence of whether an interactive agent currently owns this PTY. */
+  agentOwnership?: TerminalAgentOwnership;
+  /** Derived orphan flag: running, unbound to any tab/client, and not claimed by an agent. */
+  isOrphan?: boolean;
+}
+
+export function isOrphanPtySession(
+  session: Pick<
+    TerminalDaemonSessionInfo,
+    "status" | "boundTabCount" | "attachedClientCount" | "agentOwnership"
+  >,
+  binding?: TerminalBindingState
+): boolean {
+  if (session.status !== "running") return false;
+  const boundTabCount = binding ? (binding.tabOpen ? 1 : 0) : (session.boundTabCount ?? 0);
+  if (boundTabCount > 0) return false;
+  const attached = binding ? binding.attached : (session.attachedClientCount ?? 0) > 0;
+  if (attached) return false;
+  if (session.agentOwnership === "present") return false;
+  return true;
+}
+
+export function summarizeKillResults(results: TerminalKillItemResult[]): TerminalKillBatchResult {
+  let killedCount = 0;
+  let alreadyExitedCount = 0;
+  let refusedCount = 0;
+  let unverifiableCount = 0;
+  for (const item of results) {
+    if (item.outcome === "killed") killedCount += 1;
+    else if (item.outcome === "already_exited") alreadyExitedCount += 1;
+    else if (item.outcome === "refused") refusedCount += 1;
+    else unverifiableCount += 1;
+  }
+  return {
+    ok: refusedCount === 0 && unverifiableCount === 0,
+    results,
+    killedCount,
+    alreadyExitedCount,
+    refusedCount,
+    unverifiableCount,
+  };
 }
 
 export interface TerminalAttachResult {
@@ -237,6 +324,9 @@ export interface DesktopTerminal {
   }): Promise<void>;
   stopSession?(id: string): Promise<void>;
   stopAllSessions?(): Promise<void>;
+  getBindings?(): Promise<Record<string, TerminalBindingState>>;
+  killSessions?(request: TerminalKillRequest): Promise<TerminalKillBatchResult>;
+  reportOpenTabs?(ids: string[]): void;
   restartDaemon?(): Promise<{ ok: boolean; pid?: number }>;
   relaunchAsAdmin?(): Promise<{ ok: boolean; error?: string }>;
   start(options: TerminalStart): Promise<void>;

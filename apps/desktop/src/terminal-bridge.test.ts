@@ -193,4 +193,138 @@ describe("desktop terminal", () => {
     expect(threw).toEqual({ ok: false, error: "spawn EACCES" });
     expect(threwOrder).toEqual(["release", "launch", "reacquire"]);
   });
+
+  it("reports bindings, enriches orphan status, and routes killSessions with refusal protection", async () => {
+    const entry = "file:///app/index.html";
+    const frame = { url: entry };
+    const handlers = new Map<string, (event: object, ...args: unknown[]) => unknown>();
+    const ipc = Object.assign(new EventEmitter(), {
+      handle: (channel: string, fn: (event: object, ...args: unknown[]) => unknown) => {
+        handlers.set(channel, fn);
+      },
+    });
+    const contents = Object.assign(new EventEmitter(), { mainFrame: frame, ipc });
+    const win = Object.assign(new EventEmitter(), { webContents: contents });
+    const openId = randomUUID();
+    const orphanId = randomUUID();
+    const claimedId = randomUUID();
+    registerTerminalBridge(win as unknown as BrowserWindow, entry, undefined, {
+      persistence: { stateDir: process.cwd() },
+    });
+    const event = { sender: contents, senderFrame: frame };
+
+    ipc.emit("haoagent:terminal-report-open-tabs", event, [openId, "invalid-id"]);
+    const listSpy = vi.spyOn(TerminalDaemonClient.prototype, "listSessions").mockResolvedValue([
+      {
+        id: openId,
+        cwd: process.cwd(),
+        shell: "shell",
+        cols: 80,
+        rows: 24,
+        pid: 1001,
+        status: "running",
+        bufferTruncated: false,
+        updatedAt: Date.now(),
+        attachedClientCount: 1,
+      },
+      {
+        id: orphanId,
+        cwd: process.cwd(),
+        shell: "shell",
+        cols: 80,
+        rows: 24,
+        pid: 1002,
+        status: "running",
+        bufferTruncated: false,
+        updatedAt: Date.now(),
+        attachedClientCount: 0,
+      },
+      {
+        id: claimedId,
+        cwd: process.cwd(),
+        shell: "shell",
+        cols: 80,
+        rows: 24,
+        pid: 1003,
+        status: "running",
+        bufferTruncated: false,
+        updatedAt: Date.now(),
+        attachedClientCount: 0,
+        agentLaunch: { agent: "codex", mode: "new" },
+      },
+    ]);
+    const killSpy = vi.spyOn(TerminalDaemonClient.prototype, "killSessions").mockResolvedValue({
+      ok: false,
+      results: [
+        { id: openId, outcome: "refused", reason: "attached" },
+        { id: orphanId, outcome: "killed", pid: 1002 },
+        { id: claimedId, outcome: "refused", reason: "claimed" },
+      ],
+      killedCount: 1,
+      alreadyExitedCount: 0,
+      refusedCount: 2,
+      unverifiableCount: 0,
+    });
+
+    try {
+      const listRes = (await handlers.get("haoagent:terminal-list")!(event)) as {
+        persistent: boolean;
+        sessions: Array<{ id: string; isOrphan?: boolean; boundTabCount?: number; agentOwnership?: string }>;
+      };
+      expect(listRes.persistent).toBe(true);
+      expect(listRes.sessions.find((s) => s.id === openId)).toMatchObject({
+        boundTabCount: 1,
+        isOrphan: false,
+        agentOwnership: "absent",
+      });
+      expect(listRes.sessions.find((s) => s.id === orphanId)).toMatchObject({
+        boundTabCount: 0,
+        isOrphan: true,
+        agentOwnership: "absent",
+      });
+      expect(listRes.sessions.find((s) => s.id === claimedId)).toMatchObject({
+        boundTabCount: 0,
+        isOrphan: false,
+        agentOwnership: "present",
+      });
+
+      const bindings = (await handlers.get("haoagent:terminal-bindings")!(event)) as Record<
+        string,
+        { tabOpen: boolean; attached: boolean }
+      >;
+      expect(bindings[openId]).toEqual({ tabOpen: true, attached: true });
+      expect(bindings[orphanId]).toEqual({ tabOpen: false, attached: false });
+
+      // Untrusted sender must be denied with ok: false.
+      expect(await handlers.get("haoagent:terminal-bindings")!({ sender: {}, senderFrame: frame })).toEqual({});
+      expect(await handlers.get("haoagent:terminal-kill")!({ sender: {}, senderFrame: frame }, { ids: [orphanId] })).toMatchObject({
+        ok: false,
+        results: [],
+      });
+
+      const killRes = (await handlers.get("haoagent:terminal-kill")!(event, {
+        ids: [openId, orphanId, claimedId],
+        requireIdle: true,
+      })) as { killedCount: number; refusedCount: number };
+      expect(killSpy).toHaveBeenCalledOnce();
+      const sentArg = killSpy.mock.calls[0][0];
+      expect(sentArg.attachedIds).toEqual([openId]);
+      expect(sentArg.claimedIds).toEqual([claimedId]);
+      expect(killRes.killedCount).toBe(1);
+      expect(killRes.refusedCount).toBe(2);
+
+      // Errors thrown by daemonClient.killSessions must be sanitized before crossing IPC.
+      killSpy.mockRejectedValueOnce(new Error("Bearer super_secret_token_value_123\nboom"));
+      const failedKill = (await handlers.get("haoagent:terminal-kill")!(event, {
+        ids: [orphanId],
+        requireIdle: true,
+      })) as { ok: boolean; results: Array<{ outcome: string; error?: string }> };
+      expect(failedKill.ok).toBe(false);
+      expect(failedKill.results[0].outcome).toBe("unverifiable");
+      expect(failedKill.results[0].error).toBe("Bearer [REDACTED] boom");
+    } finally {
+      listSpy.mockRestore();
+      killSpy.mockRestore();
+    }
+  });
 });

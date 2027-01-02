@@ -6,12 +6,17 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, type IPty } from "node-pty";
 import { applyTerminalRuntimeEnv } from "@haoagent/shared/local-executable";
-import type {
-  TerminalAction,
-  TerminalAttachResult,
-  TerminalDaemonSessionInfo,
-  TerminalEvent,
-  TerminalStart,
+import {
+  isOrphanPtySession,
+  summarizeKillResults,
+  type TerminalAction,
+  type TerminalAgentOwnership,
+  type TerminalAttachResult,
+  type TerminalDaemonSessionInfo,
+  type TerminalEvent,
+  type TerminalKillBatchResult,
+  type TerminalKillItemResult,
+  type TerminalStart,
 } from "@haoagent/shared";
 import {
   BoundedTerminalBuffer,
@@ -19,6 +24,12 @@ import {
   isSnapshotExpired,
   redactSensitiveTerminalOutput,
 } from "./terminal-redaction.js";
+import {
+  evaluatePtyKill,
+  sanitizePtyError,
+  terminatePtyProcessTree,
+  validateKillRequest,
+} from "./terminal-pty-safety.js";
 
 export type DaemonStartPayload = TerminalStart & {
   spawnFile?: string;
@@ -41,6 +52,16 @@ export type DaemonClientRequest =
   | { reqId: string; type: "detach"; id?: string }
   | { reqId: string; type: "action"; id: string; action: TerminalAction }
   | { reqId: string; type: "clear_buffer"; id?: string }
+  | {
+      reqId: string;
+      type: "kill_sessions";
+      ids: string[];
+      requireIdle?: boolean;
+      force?: boolean;
+      expectedStartedAt?: Record<string, number>;
+      claimedIds?: string[];
+      attachedIds?: string[];
+    }
   | { reqId: string; type: "shutdown_all" };
 
 export type DaemonServerMessage =
@@ -182,8 +203,15 @@ function sendMsg(socket: net.Socket, msg: DaemonServerMessage): void {
   }
 }
 
+function deriveAgentOwnership(s: ManagedSession): TerminalAgentOwnership {
+  if (s.status !== "running") return "absent";
+  return s.agentLaunch ? "present" : "absent";
+}
+
 function toSessionInfo(s: ManagedSession): TerminalDaemonSessionInfo {
-  return {
+  const attachedClientCount = s.attachedSockets.size;
+  const agentOwnership = deriveAgentOwnership(s);
+  const info: TerminalDaemonSessionInfo = {
     id: s.id,
     cwd: s.cwd,
     shell: s.shell,
@@ -197,7 +225,139 @@ function toSessionInfo(s: ManagedSession): TerminalDaemonSessionInfo {
     updatedAt: s.updatedAt,
     exitedAt: s.exitedAt,
     agentLaunch: s.agentLaunch,
+    startedAt: s.createdAt,
+    attachedClientCount,
+    agentOwnership,
   };
+  info.isOrphan = isOrphanPtySession(info);
+  return info;
+}
+
+function getRegisteredPtyPids(): Set<number> {
+  const pids = new Set<number>();
+  for (const s of sessions.values()) {
+    if (s.status === "running" && typeof s.pid === "number" && Number.isInteger(s.pid) && s.pid > 0) {
+      pids.add(s.pid);
+    }
+  }
+  return pids;
+}
+
+async function killSessionsBatch(req: {
+  ids: string[];
+  requireIdle?: boolean;
+  force?: boolean;
+  expectedStartedAt?: Record<string, number>;
+  claimedIds?: string[];
+  attachedIds?: string[];
+}): Promise<TerminalKillBatchResult> {
+  const validated = validateKillRequest(req);
+  if (!validated) {
+    throw new Error(dtCurrent("terminal.daemonOpFailed"));
+  }
+  const claimedSet = new Set(Array.isArray(req.claimedIds) ? req.claimedIds : []);
+  const attachedSet = new Set(Array.isArray(req.attachedIds) ? req.attachedIds : []);
+  const results: TerminalKillItemResult[] = [];
+  let stateChanged = false;
+
+  for (const id of validated.ids) {
+    const s = sessions.get(id);
+    if (!s || s.closedByUser) {
+      results.push({ id, outcome: "already_exited" });
+      continue;
+    }
+    const agentOwnership: TerminalAgentOwnership =
+      s.status === "running" && (claimedSet.has(id) || s.agentLaunch) ? "present" : "absent";
+    const attachedClientCount = Math.max(s.attachedSockets.size, attachedSet.has(id) ? 1 : 0);
+    const decision = evaluatePtyKill(
+      {
+        id: s.id,
+        status: s.status,
+        pid: s.pid,
+        attachedClientCount,
+        agentOwnership,
+        startedAt: s.createdAt,
+      },
+      {
+        requireIdle: validated.requireIdle,
+        force: validated.force,
+        expectedStartedAt: validated.expectedStartedAt?.[id],
+      }
+    );
+    if (!decision.allow) {
+      results.push({
+        id,
+        outcome: decision.outcome,
+        ...(decision.reason ? { reason: decision.reason } : {}),
+        ...(s.pid !== undefined ? { pid: s.pid } : {}),
+      });
+      continue;
+    }
+
+    const targetPid = s.pid;
+    if (s.status !== "running" || !s.pty) {
+      s.closedByUser = true;
+      if (sessions.get(id) === s) sessions.delete(id);
+      stateChanged = true;
+      results.push({ id, outcome: "already_exited", ...(targetPid !== undefined ? { pid: targetPid } : {}) });
+      continue;
+    }
+
+    // Recompute live registered PIDs immediately before terminating this session.
+    const registeredPids = getRegisteredPtyPids();
+    s.closedByUser = true;
+    s.stopping = true;
+    const ptyRef = s.pty;
+    const termRes = await terminatePtyProcessTree(targetPid, registeredPids, {
+      ptyKill: () => {
+        ptyRef.resume();
+        ptyRef.kill();
+      },
+    });
+    const sameInstance = sessions.get(id) === s;
+    if (termRes.ok) {
+      try {
+        ptyRef.resume();
+        ptyRef.kill();
+      } catch {
+        // PTY may already have exited via process tree termination.
+      }
+      s.status = "exited";
+      s.exitCode = s.exitCode ?? -1;
+      s.exitedAt = s.exitedAt ?? Date.now();
+      s.updatedAt = s.exitedAt;
+      s.pty = undefined;
+      for (const viewer of s.attachedSockets) {
+        sendMsg(viewer, { type: "event", id: s.id, event: { type: "exit", code: s.exitCode } });
+      }
+      s.attachedSockets.clear();
+      if (sameInstance) sessions.delete(id);
+      stateChanged = true;
+      results.push({
+        id,
+        outcome: termRes.outcome,
+        ...(targetPid !== undefined ? { pid: targetPid } : {}),
+      });
+    } else {
+      if (sameInstance && s.status === "running") {
+        s.closedByUser = false;
+        s.stopping = false;
+      }
+      results.push({
+        id,
+        outcome: termRes.outcome,
+        ...(termRes.reason ? { reason: termRes.reason } : {}),
+        ...(targetPid !== undefined ? { pid: targetPid } : {}),
+        ...(termRes.error ? { error: termRes.error } : {}),
+      });
+    }
+  }
+
+  if (stateChanged) {
+    persistExitedSnapshots();
+    scheduleIdleCheck();
+  }
+  return summarizeKillResults(results);
 }
 
 function countRunning(): number {
@@ -536,6 +696,19 @@ const server = net.createServer((socket) => {
           }
           persistExitedSnapshots();
           sendMsg(socket, { type: "response", reqId: req.reqId, ok: true });
+        } else if (req.type === "kill_sessions") {
+          void killSessionsBatch(req)
+            .then((result) => {
+              sendMsg(socket, { type: "response", reqId: req.reqId, ok: true, data: result });
+            })
+            .catch((err) => {
+              sendMsg(socket, {
+                type: "response",
+                reqId: req.reqId,
+                ok: false,
+                error: sanitizePtyError(err),
+              });
+            });
         } else if (req.type === "shutdown_all") {
           sendMsg(socket, { type: "response", reqId: req.reqId, ok: true });
           void shutdownDaemon();
