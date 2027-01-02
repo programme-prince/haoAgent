@@ -16,6 +16,7 @@ import enUSMisc from "../locales/en-US/misc.json";
 import enUSModals from "../locales/en-US/modals.json";
 import enUSOnboarding from "../locales/en-US/onboarding.json";
 import enUSProjects from "../locales/en-US/projects.json";
+import enUSResourceManager from "../locales/en-US/resourceManager.json";
 import enUSSettings from "../locales/en-US/settings.json";
 import enUSTerminal from "../locales/en-US/terminal.json";
 import zhCNAccounts from "../locales/zh-CN/accounts.json";
@@ -34,6 +35,7 @@ import zhCNMisc from "../locales/zh-CN/misc.json";
 import zhCNModals from "../locales/zh-CN/modals.json";
 import zhCNOnboarding from "../locales/zh-CN/onboarding.json";
 import zhCNProjects from "../locales/zh-CN/projects.json";
+import zhCNResourceManager from "../locales/zh-CN/resourceManager.json";
 import zhCNSettings from "../locales/zh-CN/settings.json";
 import zhCNTerminal from "../locales/zh-CN/terminal.json";
 import {
@@ -67,6 +69,7 @@ const resources = {
     editor: zhCNEditor,
     misc: zhCNMisc,
     onboarding: zhCNOnboarding,
+    resourceManager: zhCNResourceManager,
   },
   "en-US": {
     common: enUSCommon,
@@ -87,6 +90,7 @@ const resources = {
     editor: enUSEditor,
     misc: enUSMisc,
     onboarding: enUSOnboarding,
+    resourceManager: enUSResourceManager,
   },
 } as const;
 
@@ -109,6 +113,7 @@ export const I18N_NAMESPACES = [
   "editor",
   "misc",
   "onboarding",
+  "resourceManager",
 ] as const;
 
 let initialized = false;

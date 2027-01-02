@@ -1,0 +1,68 @@
+{
+  "triggerAria": "Local system resources",
+  "triggerAriaLoaded": "Local resources: CPU {{cpu}}, Memory {{memory}}",
+  "triggerTitle": "Local Resource Manager\nClick to inspect CPU, memory breakdown, and sessions",
+  "triggerTitleLoaded": "Local resources: CPU {{cpu}} · Memory {{memory}}\nClick for details",
+  "triggerTitleError": "Failed to inspect local resources — click for details",
+  "triggerShort": "Resources",
+  "popoverAria": "Local Resource Manager",
+  "popoverTitle": "Resource Manager",
+  "localOnlyBadge": "Local only",
+  "localOnlyHint": "v1 inspects the local machine only; remote hosts are not supported yet.",
+  "refresh": "Refresh resources",
+  "close": "Close",
+  "tabs": {
+    "resources": "Resources"
+  },
+  "states": {
+    "loading": "Sampling local system metrics…",
+    "emptySessions": "No active workspace agents or terminal sessions",
+    "errorPrefix": "Failed to collect metrics",
+    "errorPartial": "Some process metrics are unavailable: {{detail}}",
+    "errorUnsupported": "System resource metrics are not supported on this platform"
+  },
+  "host": {
+    "sectionTitle": "Host Overview",
+    "cpuLabel": "CPU",
+    "cpuSampling": "Sampling…",
+    "cpuCores_one": "{{count}} core",
+    "cpuCores_other": "{{count}} cores",
+    "loadAvg": "Load {{value}}",
+    "memoryLabel": "Memory",
+    "memoryOf": "{{used}} / {{total}}",
+    "memorySource": {
+      "freemem": "Source: OS free memory",
+      "vm_stat": "Source: vm_stat",
+      "win32_os": "Source: Win32 OS",
+      "proc_meminfo": "Source: /proc/meminfo",
+      "unknown": "Source: unknown"
+    }
+  },
+  "breakdown": {
+    "sectionTitle": "Memory Breakdown",
+    "trackedOfCapacity": "Tracked {{tracked}} / {{capacity}} capacity",
+    "headlessNote": "Running in headless daemon mode; Electron renderer memory is unavailable.",
+    "haoagent": "haoAgent",
+    "agents": "Agents",
+    "terminals": "Terminals",
+    "browsers": "Browsers",
+    "other": "Other"
+  },
+  "list": {
+    "sectionTitle": "Workspaces & Sessions",
+    "colName": "Name",
+    "colCpu": "CPU",
+    "colMemory": "Memory",
+    "ungroupedWorkspace": "Unassigned workspace",
+    "browsersGroup": "Embedded Browser Previews",
+    "kindAgent": "Agent",
+    "kindTerminal": "Terminal",
+    "kindBrowser": "Browser",
+    "unmeasured": "Unmeasured",
+    "unmeasuredTerminals_one": "{{count}} terminal unmeasured",
+    "unmeasuredTerminals_other": "{{count}} terminals unmeasured",
+    "unmeasuredAgents_one": "{{count}} agent session unmeasured",
+    "unmeasuredAgents_other": "{{count}} agent sessions unmeasured",
+    "pidTitle": "PID {{pid}}"
+  }
+}

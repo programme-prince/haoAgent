@@ -15,6 +15,7 @@ import enUSMenu from "./locales/en-US/menu.json";
 import enUSMisc from "./locales/en-US/misc.json";
 import enUSModals from "./locales/en-US/modals.json";
 import enUSProjects from "./locales/en-US/projects.json";
+import enUSResourceManager from "./locales/en-US/resourceManager.json";
 import enUSSettings from "./locales/en-US/settings.json";
 import enUSTerminal from "./locales/en-US/terminal.json";
 import zhCNAccounts from "./locales/zh-CN/accounts.json";
@@ -32,6 +33,7 @@ import zhCNMenu from "./locales/zh-CN/menu.json";
 import zhCNMisc from "./locales/zh-CN/misc.json";
 import zhCNModals from "./locales/zh-CN/modals.json";
 import zhCNProjects from "./locales/zh-CN/projects.json";
+import zhCNResourceManager from "./locales/zh-CN/resourceManager.json";
 import zhCNSettings from "./locales/zh-CN/settings.json";
 import zhCNTerminal from "./locales/zh-CN/terminal.json";
 
@@ -58,6 +60,7 @@ if (!i18n.isInitialized) {
         projects: zhCNProjects,
         editor: zhCNEditor,
         misc: zhCNMisc,
+        resourceManager: zhCNResourceManager,
       },
       "en-US": {
         common: enUSCommon,
@@ -77,6 +80,7 @@ if (!i18n.isInitialized) {
         projects: enUSProjects,
         editor: enUSEditor,
         misc: enUSMisc,
+        resourceManager: enUSResourceManager,
       },
     },
     lng: "zh-CN",
@@ -100,6 +104,7 @@ if (!i18n.isInitialized) {
       "projects",
       "editor",
       "misc",
+      "resourceManager",
     ],
     interpolation: { escapeValue: false },
     returnNull: false,

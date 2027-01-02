@@ -773,6 +773,10 @@ export const api = {
     request<import("@haoagent/shared").ListeningPortsResponse>(
       `/api/v1/system/ports${forceRefresh ? "?refresh=1" : ""}`
     ),
+  getSystemMetrics: (forceRefresh = false) =>
+    request<import("@haoagent/shared").SystemMetricsSnapshot>(
+      `/api/v1/system/metrics${forceRefresh ? "?refresh=1" : ""}`
+    ),
   getBootStatus: () => request<BootStatusResponse>("/api/v1/boot/status"),
   updateSettings: (patch: UpdateAppSettingsInput) =>
     request<{ settings: AppSettings }>("/api/v1/settings", {

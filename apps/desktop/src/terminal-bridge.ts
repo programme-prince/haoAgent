@@ -8,6 +8,7 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import type {
+  DesktopMetricsTerminalSummary,
   SshDesktopAccess,
   TerminalAction,
   TerminalAgentId,
@@ -704,6 +705,47 @@ export function registerTerminalBridge(
       return false;
     },
     get daemonPid() { return daemonClient?.pid ?? 0; },
+    async listRunningSessions(): Promise<DesktopMetricsTerminalSummary[]> {
+      if (daemonClient) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const list = await Promise.race([
+            daemonClient.listSessions(),
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), 1000);
+              timer.unref?.();
+            }),
+          ]);
+          if (Array.isArray(list)) {
+            return list
+              .filter((s) => s.status === "running")
+              .map((s) => ({
+                sessionId: s.id,
+                ...(s.pid !== undefined ? { pid: s.pid } : {}),
+                cwd: s.cwd,
+                shell: s.shell,
+                label: s.agentLaunch ? `${s.agentLaunch.agent} (${s.shell})` : s.shell,
+                status: s.status,
+              }));
+          }
+        } catch {
+          return [];
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+        return [];
+      }
+      const fallback: DesktopMetricsTerminalSummary[] = [];
+      for (const [id, child] of hosts.entries()) {
+        if (child.killed || child.exitCode !== null) continue;
+        fallback.push({
+          sessionId: id,
+          ...(child.pid ? { pid: child.pid } : {}),
+          status: "running",
+        });
+      }
+      return fallback;
+    },
     detachAndKeepAlive() {
       closing = true;
       stopRemote();
