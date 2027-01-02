@@ -573,12 +573,35 @@ const HUB_TOOL_META: Record<string, { verbKey: string; keys: string[]; cat: Tool
   list_automations: { verbKey: "activity:trace.toolSteps.hub.list_automations", keys: [], cat: "read" },
 };
 
+function isClaudeAgentTool(tc: ToolCallSnapshot): boolean {
+  const shortName = (tc.toolName || "").trim().replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "").toLowerCase();
+  return shortName === "agent" || Boolean(tc.backgroundTaskId || tc.backgroundState);
+}
+
 function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   const rawName = (tc.toolName || "tool").trim();
   const shortName = rawName.replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "");
   const lower = shortName.toLowerCase();
   const args = tc.args ?? {};
   const itemType = typeof args.type === "string" ? args.type.toLowerCase() : "";
+  if (isClaudeAgentTool(tc)) {
+    const isBg = Boolean(tc.backgroundTaskId || tc.backgroundState || args.run_in_background === true);
+    const desc = pickStr(args, ["description", "prompt"]);
+    const subagentType = pickStr(args, ["subagent_type", "subagentType"]);
+    const baseTarget = desc || subagentType || "";
+    const errorHint = tc.backgroundError ? ` · ${tc.backgroundError}` : "";
+    const summaryHint =
+      !errorHint && tc.backgroundSummary && tc.backgroundSummary !== desc
+        ? ` · ${tc.backgroundSummary}`
+        : "";
+    const combined = `${baseTarget}${errorHint || summaryHint}`;
+    return {
+      verb: i18n.t(isBg ? "activity:trace.toolSteps.backgroundAgent" : "activity:trace.toolSteps.subagent"),
+      target: combined.length > 96 ? `${combined.slice(0, 96)}…` : combined,
+      fullTarget: combined || undefined,
+      category: "collab",
+    };
+  }
   if (lower === "wait_subsessions" && tc.status === "completed") {
     const result = tc.resultPreview || JSON.stringify(args.result ?? "");
     if (result.includes(SUBSESSION_STILL_RUNNING_MARKER)) {
@@ -1072,6 +1095,167 @@ function SubagentProgressPanel({
   );
 }
 
+function ClaudeAgentDetailCard({
+  tc,
+  title,
+  effectiveStatus,
+  childSteps,
+  childStepsByParent,
+}: {
+  tc: ToolCallSnapshot;
+  title: string;
+  effectiveStatus: ToolCallSnapshot["status"];
+  childSteps: ResolvedToolStep[];
+  childStepsByParent: Map<string, ResolvedToolStep[]>;
+}) {
+  const { t } = useTranslation("activity");
+  const args = tc.args ?? {};
+  const subagentType = pickStr(args, ["subagent_type", "subagentType"]);
+  const prompt = pickStr(args, ["prompt"]);
+  const isBackground = Boolean(tc.backgroundTaskId || tc.backgroundState || args.run_in_background === true);
+  const bgState = tc.backgroundState;
+  const statusClass =
+    bgState === "failed" || bgState === "stopped" || effectiveStatus === "error"
+      ? "error"
+      : bgState === "completed" || effectiveStatus === "completed"
+        ? "completed"
+        : bgState === "running" || effectiveStatus === "running"
+          ? "running"
+          : "unknown";
+  const statusLabel =
+    bgState === "failed"
+      ? t("trace.subagentDetail.statusFailed")
+      : bgState === "stopped"
+        ? t("trace.subagentDetail.statusStopped")
+        : effectiveStatus === "error"
+          ? t("trace.subagentDetail.statusError")
+          : bgState === "completed" || effectiveStatus === "completed"
+            ? t("trace.subagentDetail.statusCompleted")
+            : bgState === "running" || effectiveStatus === "running"
+              ? t("trace.subagentDetail.statusRunning")
+              : t("trace.subagentDetail.statusUnknown");
+  const errorText = tc.backgroundError || (effectiveStatus === "error" ? tc.resultPreview : undefined);
+  const usage = tc.backgroundUsage;
+  const durationMs = tc.durationMs ?? usage?.durationMs;
+  const copyText = errorText || tc.resultPreview || prompt || title;
+
+  const flattenedSteps: Array<{ step: ResolvedToolStep; depth: number }> = [];
+  const visited = new Set<string>([tc.callId]);
+  const collectNested = (list: ResolvedToolStep[], depth: number) => {
+    for (const child of list) {
+      if (visited.has(child.tc.callId)) continue;
+      visited.add(child.tc.callId);
+      flattenedSteps.push({ step: child, depth });
+      const grandchildren = childStepsByParent.get(child.tc.callId);
+      if (grandchildren && grandchildren.length > 0) {
+        collectNested(grandchildren, Math.min(depth + 1, 6));
+      }
+    }
+  };
+  collectNested(childSteps, 0);
+
+  return (
+    <div className="trace-detail-card trace-subagent-card">
+      <div className="trace-card-head">
+        <span className={`trace-card-dot ${effectiveStatus}`} aria-hidden="true" />
+        <span className="trace-card-title" title={title}>
+          {title}
+        </span>
+        <CopyActionButton text={copyText} />
+      </div>
+      <div className="trace-card-body">
+        <div className="trace-detail-section">
+          <div className="trace-subagent-meta">
+            <span className={`trace-subagent-status is-${statusClass}`}>{statusLabel}</span>
+            {isBackground && (
+              <span className="trace-subagent-chip">{t("trace.subagentDetail.backgroundBadge")}</span>
+            )}
+            {subagentType && <span className="trace-subagent-chip mono">{subagentType}</span>}
+            {usage && usage.toolUses > 0 && (
+              <span className="trace-subagent-chip">
+                {t("trace.subagentDetail.usageTools", { count: usage.toolUses })}
+              </span>
+            )}
+            {usage && usage.totalTokens > 0 && (
+              <span className="trace-subagent-chip mono">
+                {t("trace.subagentDetail.usageTokens", { count: usage.totalTokens })}
+              </span>
+            )}
+            {typeof durationMs === "number" && durationMs > 0 && (
+              <span className="trace-subagent-chip mono">
+                {durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)}s` : `${durationMs}ms`}
+              </span>
+            )}
+          </div>
+        </div>
+        {errorText && (
+          <div className="trace-detail-section">
+            <div className="trace-detail-label">{t("trace.subagentDetail.errorLabel")}</div>
+            <div className="trace-subagent-error" role="alert">
+              {errorText}
+            </div>
+          </div>
+        )}
+        {tc.backgroundSummary && tc.backgroundSummary !== errorText && (
+          <div className="trace-detail-section">
+            <div className="trace-detail-label">{t("trace.subagentDetail.summaryLabel")}</div>
+            <div className="trace-subagent-summary-line">{tc.backgroundSummary}</div>
+          </div>
+        )}
+        {flattenedSteps.length > 0 ? (
+          <div className="trace-detail-section">
+            <div className="trace-detail-label">
+              {t("trace.subagentDetail.stepsLabel", { count: flattenedSteps.length })}
+            </div>
+            <div className="trace-subagent-steps">
+              {flattenedSteps.map(({ step: child, depth }) => (
+                <div
+                  key={child.tc.callId}
+                  className="trace-subagent-step"
+                  style={depth > 0 ? { paddingLeft: depth * 14 } : undefined}
+                >
+                  <span className={`trace-card-dot ${child.effectiveStatus}`} aria-hidden="true" />
+                  <span className="trace-subagent-step-name mono">
+                    {child.info.verb || child.tc.toolName}
+                  </span>
+                  {child.info.target && (
+                    <span className="trace-subagent-step-summary" title={child.info.fullTarget || child.info.target}>
+                      {child.info.target}
+                    </span>
+                  )}
+                  {typeof child.tc.durationMs === "number" && child.tc.durationMs > 0 && (
+                    <span className="trace-subagent-step-dur mono">
+                      {child.tc.durationMs >= 1000
+                        ? `${(child.tc.durationMs / 1000).toFixed(1)}s`
+                        : `${child.tc.durationMs}ms`}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : isBackground ? (
+          <div className="trace-detail-section">
+            <div className="trace-subagent-empty">{t("trace.subagentDetail.nestedStepsEmpty")}</div>
+          </div>
+        ) : null}
+        {prompt && (
+          <div className="trace-detail-section">
+            <div className="trace-detail-label">{t("trace.subagentDetail.promptLabel")}</div>
+            <pre className="trace-detail-pre trace-subagent-prompt">{prompt}</pre>
+          </div>
+        )}
+        {tc.resultPreview && tc.resultPreview !== errorText && (
+          <div className="trace-detail-section">
+            <div className="trace-detail-label">{t("trace.command.outputPreview")}</div>
+            <pre className="trace-detail-pre">{tc.resultPreview}</pre>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function SubagentDetailCard({
   tc,
   title,
@@ -1467,8 +1651,8 @@ export function MessageTimeline(props: {
     root: props.workspace ?? "", paths: props.toolCalls.flatMap(toolFilePaths), open: props.onOpenFile, index: props.fileIndex,
   }), [props.workspace, props.toolCalls, props.onOpenFile, props.fileIndex]);
 
-  const steps = useMemo<ResolvedToolStep[]>(() => {
-    return props.toolCalls
+  const { steps, childStepsByParent } = useMemo(() => {
+    const allSteps: ResolvedToolStep[] = props.toolCalls
       .filter((tc) => {
         if (tc.status === "error") return true;
         const shortName = (tc.toolName || "").trim().replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "");
@@ -1488,6 +1672,20 @@ export function MessageTimeline(props: {
           effectiveStatus,
         };
       });
+    const knownIds = new Set(allSteps.map((s) => s.tc.callId));
+    const byParent = new Map<string, ResolvedToolStep[]>();
+    const topLevel: ResolvedToolStep[] = [];
+    for (const step of allSteps) {
+      const pid = step.tc.parentCallId;
+      if (pid && pid !== step.tc.callId && knownIds.has(pid)) {
+        const list = byParent.get(pid);
+        if (list) list.push(step);
+        else byParent.set(pid, [step]);
+      } else {
+        topLevel.push(step);
+      }
+    }
+    return { steps: topLevel, childStepsByParent: byParent };
   }, [props.toolCalls, isStreaming, props.status]);
 
   const items = useMemo<TimelineItem[]>(() => {
@@ -1650,8 +1848,8 @@ export function MessageTimeline(props: {
     setGroupOpenOverrides((prev) => ({ ...prev, [key]: !currentOpen }));
   };
 
-  const toggleCallDetail = (callId: string) => {
-    setExpandedCallIds((prev) => ({ ...prev, [callId]: !prev[callId] }));
+  const toggleCallDetail = (callId: string, currentOpen: boolean) => {
+    setExpandedCallIds((prev) => ({ ...prev, [callId]: !currentOpen }));
   };
 
   const toggleThoughtItem = (key: string, currentOpen: boolean) => {
@@ -1751,6 +1949,8 @@ export function MessageTimeline(props: {
     const kind = props.runtimeNoticeMeta?.kind;
     if (kind === "thinking" || kind === "compacting") return null;
     const isToolStall = kind === "stall_tool";
+    const isBackgroundWait = kind === "background_wait";
+    const bgCount = props.runtimeNoticeMeta?.backgroundTaskCount;
     const elapsedSec =
       noticeSinceMs !== null ? Math.max(0, Math.floor((noticeNowMs - noticeSinceMs) / 1000)) : null;
     const elapsedLabel =
@@ -1759,15 +1959,22 @@ export function MessageTimeline(props: {
           ? `${Math.floor(elapsedSec / 60)}m ${String(elapsedSec % 60).padStart(2, "0")}s`
           : `${elapsedSec}s`
         : "";
-    const showStop = Boolean(props.onStopTurn) && (isToolStall || kind === "stall_model" || kind === "upstream_retry");
+    const showStop =
+      Boolean(props.onStopTurn) &&
+      (isToolStall || isBackgroundWait || kind === "stall_model" || kind === "upstream_retry");
     const showRetry = Boolean(props.onStopAndRetry) && (kind === "stall_model" || kind === "upstream_retry");
+    const stopLabel = isBackgroundWait
+      ? typeof bgCount === "number" && bgCount > 0
+        ? t("trace.connection.stopWithBackground", { count: bgCount })
+        : t("trace.connection.stopWithBackgroundGeneric")
+      : t("trace.connection.stop");
     return (
-      <div className={`msg-conn-notice ${isToolStall ? "neutral" : "warn"}`} role="status">
+      <div className={`msg-conn-notice ${isToolStall || isBackgroundWait ? "neutral" : "warn"}`} role="status">
         <span className="msg-conn-notice-body">
           {localizeRuntimeNotice(props.runtimeNotice, props.runtimeNoticeMeta)}
           {elapsedLabel && (
             <span className="msg-conn-elapsed">
-              {isToolStall
+              {isToolStall || isBackgroundWait
                 ? t("trace.connection.elapsedRunning", { elapsed: elapsedLabel })
                 : t("trace.connection.elapsedSilent", { elapsed: elapsedLabel })}
             </span>
@@ -1777,7 +1984,7 @@ export function MessageTimeline(props: {
           <span className="msg-conn-inline-actions">
             {showStop && (
               <button type="button" className="btn xs" onClick={props.onStopTurn}>
-                {t("trace.connection.stop")}
+                {stopLabel}
               </button>
             )}
             {showRetry && (
@@ -1880,7 +2087,11 @@ export function MessageTimeline(props: {
           change={change} files={files} status={effectiveStatus} />)}
       </React.Fragment>;
     }
-    const isStepOpen = Boolean(expandedCallIds[tc.callId]);
+    const childSteps = childStepsByParent.get(tc.callId) ?? [];
+    const isClaudeAgent = isClaudeAgentTool(tc) || childSteps.length > 0;
+    const isStepOpen =
+      expandedCallIds[tc.callId] ??
+      (isClaudeAgent && (effectiveStatus === "error" || Boolean(tc.backgroundError)));
     const hasArgs = tc.args && Object.keys(tc.args).length > 0;
     const isCommand = info.category === "cmd";
     const outputEntry = isCommand ? props.getToolOutput?.(props.messageId, tc.callId) : undefined;
@@ -1892,7 +2103,14 @@ export function MessageTimeline(props: {
         ? getCachedInlineOutputPreview(outputEntry)
         : null;
     const hasCommand = isCommand && Boolean(info.displayCommand || info.fullTarget);
-    const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasCommand || hasOutput;
+    const hasDetails =
+      isClaudeAgent ||
+      hasArgs ||
+      Boolean(tc.resultPreview) ||
+      Boolean(tc.backgroundError) ||
+      Boolean(tc.backgroundSummary) ||
+      hasCommand ||
+      hasOutput;
     const commandText = info.displayCommand || info.fullTarget || "";
     const supportsLive = Boolean(tc.supportsLiveOutput || outputEntry?.live);
     const canOpenViewer =
@@ -1921,7 +2139,7 @@ export function MessageTimeline(props: {
             status={effectiveStatus}
             title={info.fullTarget || tc.toolName}
             open={isStepOpen}
-            onToggle={hasDetails ? () => toggleCallDetail(tc.callId) : undefined}
+            onToggle={hasDetails ? () => toggleCallDetail(tc.callId, isStepOpen) : undefined}
           />
           {canOpenViewer && (
             <button
@@ -1996,6 +2214,14 @@ export function MessageTimeline(props: {
               title={info.fullTarget || tc.toolName}
               effectiveStatus={effectiveStatus}
               parentStreaming={isStreaming}
+            />
+          ) : isClaudeAgent ? (
+            <ClaudeAgentDetailCard
+              tc={tc}
+              title={info.fullTarget || tc.toolName}
+              effectiveStatus={effectiveStatus}
+              childSteps={childSteps}
+              childStepsByParent={childStepsByParent}
             />
           ) : isCommand ? (
             <div className="trace-detail-card trace-detail-cmd">

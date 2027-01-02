@@ -118,9 +118,14 @@ export function localizeAuthDetail(raw: string | null | undefined): string | nul
 
 export function localizeRuntimeNotice(
   notice: string | null | undefined,
-  _meta?: RuntimeNoticeMeta
+  meta?: RuntimeNoticeMeta
 ): string {
   if (!notice) return "";
+  if (meta?.kind === "background_wait") {
+    if (typeof meta.backgroundTaskCount === "number" && meta.backgroundTaskCount > 0) {
+      return tr("activity:daemonNotices.backgroundWaitCount", { count: meta.backgroundTaskCount });
+    }
+  }
   // Only translate known legacy daemon strings. Unknown notices (e.g. antigravity
   // update_focus progress text) are free-form and must be shown verbatim instead of
   // being replaced by a generic phase label.
@@ -265,6 +270,26 @@ export function formatMessageError(error: MessageErrorInfo | null | undefined): 
       hookId: String(error.params.hookId ?? ""),
       reason: String(error.params.reason ?? ""),
     });
+  }
+  if (code === "CLAUDE_BG_TASK_INTERRUPTED") {
+    return tr("errors:notice.bgTaskInterrupted", {
+      count: Number(error.params?.count ?? 1),
+    });
+  }
+  if (code === "CLAUDE_BG_TASK_TIMEOUT") {
+    const reason = error.params?.reason === "max_wait" ? "max_wait" : "idle";
+    const seconds = Number(error.params?.seconds ?? 0);
+    const minutes = Number(error.params?.minutes ?? 1);
+    if (seconds > 0 && seconds < 60) {
+      return tr(
+        reason === "max_wait" ? "errors:notice.bgTaskTimeoutMaxWaitSeconds" : "errors:notice.bgTaskTimeoutIdleSeconds",
+        { seconds }
+      );
+    }
+    return tr(
+      reason === "max_wait" ? "errors:notice.bgTaskTimeoutMaxWait" : "errors:notice.bgTaskTimeoutIdle",
+      { minutes }
+    );
   }
   if (code === "EMPTY_REPLY") {
     const params = error.params ?? {};

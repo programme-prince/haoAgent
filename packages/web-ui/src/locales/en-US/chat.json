@@ -442,6 +442,7 @@
     "statusReconnecting": "Disconnected, reconnecting...",
     "statusDisconnected": "Disconnected",
     "statusCompacting": "Compacting context",
+    "statusBackgroundWait": "Waiting on background subagents",
     "statusThinking": "Waiting for response",
     "statusStallTool": "Long-running tool active",
     "statusStallModel": "Taking longer than usual",

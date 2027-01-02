@@ -85,6 +85,14 @@
   - `runtimeType/model` 覆盖只能选「引擎 + 模型」，不能保证选中同引擎的另一个 OAuth 账号；同账号多订阅需要靠网关 group/独立 endpoint 暴露为不同 route。
 - Seen 1× (2026-12-31)
 
+### 5. 工具/引擎的异步任务生命周期必须跟踪到终态，`result` 不等于会话完结
+- 现象 → 根因（`claude-sdk` 后台子代理提前中断，2027-01-02）：Claude Code 在流式输入模式下对 `run_in_background: true` 的子代理/命令会先输出主轮 `result`，再于后台任务完成时通过 `task_notification` 唤醒后续汇报轮。旧版 `packages/runtime/src/adapters/claude-sdk.ts` 收到首个非 noop `result` 后立刻 `inputQueue.end()` + `activeQuery.close()` 杀掉进程，导致子代理孤儿化、无产出、且上报 `turn_complete(end_turn)` 静默成功（与「一.4 后台任务结束 ≠ 任务完成」属同一根因族）。
+- 以后怎么做：
+  - 接入任何支持后台子任务/异步回调的 CLI 或 SDK 时，必须核实协议里的任务生命周期消息（如 Claude SDK 的 `task_started` / `task_progress` / `task_updated` / `task_notification` / `background_tasks_changed`、`queued_turn_count`），在仍有未终态后台任务时保持输入流与进程存活，仅在全部任务终态（或显式超时/取消）后统一收摊并上报单次 `turn_complete`；
+  - 进程提前退出或超时兜底（单任务最长等待 / 连续无心跳上限）绝不静默上报 `end_turn`，必须标红未完成任务并显式发出结构化错误事件；
+  - 关闭会话前先尝试 `stopTask` 优雅清理并设上限等待，避免直接 SIGKILL；同时为旧版 CLI 提供能力探测与自动降级兜底。
+- Seen 1× (2027-01-02)
+
 ---
 
 ## 三、Git、测试与 CI 的环境陷阱

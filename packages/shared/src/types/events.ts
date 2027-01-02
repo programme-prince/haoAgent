@@ -49,7 +49,39 @@ export interface ApprovalRecord {
   decidedAt: string;
 }
 
-export type RuntimeActivityPhase = "thinking" | "compacting";
+export type RuntimeActivityPhase = "thinking" | "compacting" | "background_wait";
+
+export type BackgroundTaskState =
+  | "started"
+  | "progress"
+  | "completed"
+  | "failed"
+  | "stopped";
+
+export interface BackgroundTaskUsage {
+  totalTokens: number;
+  toolUses: number;
+  durationMs: number;
+}
+
+export interface BackgroundTaskSnapshot {
+  taskId: string;
+  runId?: string;
+  toolUseId?: string;
+  state: BackgroundTaskState;
+  description: string;
+  taskType?: string;
+  subagentType?: string;
+  parentTaskId?: string;
+  spawnDepth?: number;
+  lastToolName?: string;
+  summary?: string;
+  error?: string;
+  reason?: string;
+  outputFile?: string;
+  durationMs?: number;
+  usage?: BackgroundTaskUsage;
+}
 
 export type ToolOutputStatus = "running" | "completed" | "error" | "cancelled";
 
@@ -104,6 +136,7 @@ export type RuntimeEvent =
     }
   | { type: "runtime_notice"; message: string; meta?: RuntimeNoticeMeta }
   | { type: "runtime_activity"; phase?: RuntimeActivityPhase; message?: string }
+  | { type: "task_update"; task: BackgroundTaskSnapshot; activeCount?: number }
   | { type: "session_ready"; externalSessionId: string }
   | { type: "text_delta"; text: string }
   | { type: "thought_delta"; text: string }
@@ -184,6 +217,7 @@ export type RuntimeAuthStatus =
 
 export interface RuntimeHealthInfo {
   automaticApproval?: { available: boolean; reason?: string };
+  backgroundTasksSupport?: { available: boolean; reason?: string; version?: string };
   type: RuntimeType;
   available: boolean;
   displayName?: string;

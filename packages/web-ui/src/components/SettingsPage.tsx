@@ -374,6 +374,8 @@ export function SettingsPage(props: {
   };
   const getApprovalLabel = (policy: ApprovalPolicy): string => ts(`helpers.approval.${policy}`);
   const developerMode = props.systemInfo?.settings.developerMode ?? false;
+  const disableClaudeBackgroundTasks = props.systemInfo?.settings.disableClaudeBackgroundTasks ?? false;
+  const claudeRuntime = props.runtimes.find((r) => r.type === "claude-sdk");
   const globalDefaultApprovalPolicy: ApprovalPolicy =
     props.systemInfo?.settings.defaultApprovalPolicy ?? "ask-all";
   const [savingGlobalApproval, setSavingGlobalApproval] = useState(false);
@@ -828,6 +830,21 @@ export function SettingsPage(props: {
         !developerMode
           ? ts("runtimes.devMode.toastEnabled")
           : ts("runtimes.devMode.toastDisabled")
+      );
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleDisableClaudeBackgroundTasks = async () => {
+    const next = !disableClaudeBackgroundTasks;
+    try {
+      await api.updateSettings({ disableClaudeBackgroundTasks: next });
+      await props.onRefresh();
+      props.onToast(
+        next
+          ? ts("runtimes.claudeBgTasks.toastDisabled")
+          : ts("runtimes.claudeBgTasks.toastEnabled")
       );
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
@@ -1876,6 +1893,48 @@ export function SettingsPage(props: {
                   </div>
                 </>
               )}
+
+              {/* Claude Code background subagents stability toggle */}
+              <div className="settings-card subtle" style={{ marginTop: 22 }}>
+                <div className="settings-card-head">
+                  <div>
+                    <div className="settings-card-title-row">
+                      <span className="settings-card-title">
+                        {ts("runtimes.claudeBgTasks.title")}
+                      </span>
+                      <span className={`status-pill ${disableClaudeBackgroundTasks ? "ok" : "muted"}`}>
+                        {disableClaudeBackgroundTasks
+                          ? ts("runtimes.claudeBgTasks.disabled")
+                          : ts("runtimes.claudeBgTasks.defaultOn")}
+                      </span>
+                      {claudeRuntime?.backgroundTasksSupport?.available === false && (
+                        <span className="status-pill warn">
+                          {ts("runtimes.claudeBgTasks.legacyFallbackBadge")}
+                        </span>
+                      )}
+                    </div>
+                    <p className="settings-card-desc">
+                      {ts("runtimes.claudeBgTasks.description")}
+                    </p>
+                    {claudeRuntime?.backgroundTasksSupport?.available === false && (
+                      <p className="settings-card-desc">
+                        {ts("runtimes.claudeBgTasks.legacyFallbackHint", {
+                          version: claudeRuntime.backgroundTasksSupport.version || claudeRuntime.version || "",
+                        })}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch-btn ${disableClaudeBackgroundTasks ? "on" : ""}`}
+                    onClick={() => void handleToggleDisableClaudeBackgroundTasks()}
+                    aria-label={ts("runtimes.claudeBgTasks.toggleAria")}
+                    aria-pressed={disableClaudeBackgroundTasks}
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+              </div>
 
               {/* Developer debug mode */}
               <div className="settings-card subtle" style={{ marginTop: 22 }}>

@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { query, type Options, type PermissionResult, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { promisify } from "node:util";
 import {
+  formatMessage,
   hasQuestionAnswers,
   normalizeReasoningEffort,
   readUserQuestions,
@@ -22,6 +23,9 @@ import {
   stripProviderSuffix,
 } from "../routing-gateway.js";
 import type {
+  BackgroundTaskSnapshot,
+  BackgroundTaskState,
+  BackgroundTaskUsage,
   ReasoningEffort,
   RuntimeEvent,
   RuntimeHealthInfo,
@@ -57,6 +61,28 @@ const EMPTY_RESULT_GRACE_MS = 15_000;
  * bounded so an already-absorbed steer does not stall turn completion.
  */
 const POST_STEER_RESULT_GRACE_MS = 4_000;
+/** Default max cumulative wait for a single background task (60 minutes). */
+const DEFAULT_BACKGROUND_TASK_MAX_WAIT_MS = 60 * 60 * 1000;
+/** Default max silence without any progress/heartbeat while awaiting background tasks (10 minutes). */
+const DEFAULT_BACKGROUND_TASK_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+/** Upper clamp for background wait timers so setTimeout never overflows 32-bit signed ms. */
+const MAX_BACKGROUND_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+/** How long to wait for task_notification(stopped) after calling stopTask() on timeout. */
+const STOP_TASK_DRAIN_MS = 3_000;
+/** How long close() waits for stopTask() notifications before forcefully terminating the CLI process. */
+const CLOSE_STOP_TASK_TIMEOUT_MS = 3_000;
+/** Env variable respected by Claude Code CLI to disable background subagents and background shell tasks. */
+const DISABLE_BACKGROUND_TASKS_ENV_KEY = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
+/** Maximum number of probed CLI binary versions cached for legacy degradation checks. */
+const MAX_PROBED_VERSION_CACHE = 32;
+/** Short grace after session_state_changed("idle") with 0 pending background tasks. */
+const POST_IDLE_DRAIN_GRACE_MS = 1_500;
+/** Minimum interval between throttled progress-only updates for the same task. */
+const TASK_PROGRESS_THROTTLE_MS = 5_000;
+/** Minimum interval between throttled subagent text/thinking preview updates per parent Agent call. */
+const SUBAGENT_TEXT_THROTTLE_MS = 1_500;
+/** Maximum buffered characters kept per subagent preview tail. */
+const SUBAGENT_PREVIEW_BUFFER_CAP = 500;
 const MCP_STARTUP_WAIT_ENV_KEY = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS";
 /**
  * Default first-turn MCP startup readiness budget for local Claude sessions with
@@ -85,13 +111,96 @@ function isNoopResult(message: Record<string, unknown>): boolean {
   return !Array.isArray(denials) || denials.length === 0;
 }
 
+interface TrackedBackgroundTask {
+  taskId: string;
+  runId?: string;
+  toolUseId?: string;
+  description: string;
+  taskType?: string;
+  subagentType?: string;
+  parentTaskId?: string;
+  spawnDepth?: number;
+  isBackgrounded: boolean;
+  ambient: boolean;
+  state: BackgroundTaskState;
+  startedAt: number;
+  lastProgressEmitAt: number;
+  lastToolName?: string;
+  summary?: string;
+  error?: string;
+  errorIsSynthetic?: boolean;
+  reason?: string;
+  outputFile?: string;
+  durationMs?: number;
+  usage?: BackgroundTaskUsage;
+}
+
+function isTerminalTaskState(state: BackgroundTaskState): boolean {
+  return state === "completed" || state === "failed" || state === "stopped";
+}
+
+function isStaleRunId(prev: string | undefined, next: string | undefined): boolean {
+  return Boolean(prev && next && next < prev);
+}
+
+function parseBackgroundTaskUsage(raw: unknown): BackgroundTaskUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const totalTokens = typeof obj.total_tokens === "number" && Number.isFinite(obj.total_tokens) ? obj.total_tokens : 0;
+  const toolUses = typeof obj.tool_uses === "number" && Number.isFinite(obj.tool_uses) ? obj.tool_uses : 0;
+  const durationMs = typeof obj.duration_ms === "number" && Number.isFinite(obj.duration_ms) ? obj.duration_ms : 0;
+  return { totalTokens, toolUses, durationMs };
+}
+
+function toBackgroundTaskSnapshot(entry: TrackedBackgroundTask): BackgroundTaskSnapshot {
+  return {
+    taskId: entry.taskId,
+    ...(entry.runId ? { runId: entry.runId } : {}),
+    ...(entry.toolUseId ? { toolUseId: entry.toolUseId } : {}),
+    state: entry.state,
+    description: entry.description,
+    ...(entry.taskType ? { taskType: entry.taskType } : {}),
+    ...(entry.subagentType ? { subagentType: entry.subagentType } : {}),
+    ...(entry.parentTaskId ? { parentTaskId: entry.parentTaskId } : {}),
+    ...(typeof entry.spawnDepth === "number" ? { spawnDepth: entry.spawnDepth } : {}),
+    ...(entry.lastToolName ? { lastToolName: entry.lastToolName } : {}),
+    ...(entry.summary ? { summary: entry.summary } : {}),
+    ...(entry.error ? { error: entry.error } : {}),
+    ...(entry.reason ? { reason: entry.reason } : {}),
+    ...(entry.outputFile ? { outputFile: entry.outputFile } : {}),
+    ...(typeof entry.durationMs === "number" ? { durationMs: entry.durationMs } : {}),
+    ...(entry.usage ? { usage: entry.usage } : {}),
+  };
+}
+
+function clampTimeoutMs(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return fallback;
+  return Math.max(1, Math.min(Math.floor(value), MAX_BACKGROUND_TIMEOUT_MS));
+}
+
+function formatBackgroundTimeout(kind: "max_wait" | "idle", ms: number): {
+  minutes: number;
+  seconds: number;
+  message: string;
+} {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  const seconds = Math.max(1, Math.ceil(ms / 1000));
+  if (ms >= 60_000) {
+    const key = kind === "max_wait" ? "notice.bgTaskTimeoutMaxWait" : "notice.bgTaskTimeoutIdle";
+    return { minutes, seconds, message: formatMessage(key, "zh-CN", { minutes }) };
+  }
+  const key = kind === "max_wait" ? "notice.bgTaskTimeoutMaxWaitSeconds" : "notice.bgTaskTimeoutIdleSeconds";
+  return { minutes, seconds, message: formatMessage(key, "zh-CN", { seconds }) };
+}
+
 /** Reads the next streamed message, or gives up after `timeoutMs` (0 = wait forever). */
 async function nextWithin<T>(iterator: AsyncIterator<T>, timeoutMs: number): Promise<IteratorResult<T> | "timeout"> {
   const pending = iterator.next();
   if (!timeoutMs) return pending;
+  const clamped = Math.max(1, Math.min(Math.floor(timeoutMs), MAX_BACKGROUND_TIMEOUT_MS));
   let timer: NodeJS.Timeout | undefined;
   const expired = new Promise<"timeout">((resolve) => {
-    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+    timer = setTimeout(() => resolve("timeout"), clamped);
     timer.unref?.();
   });
   try {
@@ -152,6 +261,67 @@ async function probeClaudeAutomatic(
   return { available: true };
 }
 
+/** Bounds a single stopTask() call so a hung CLI never deadlocks timeout handling or session close(). */
+async function callStopTaskWithTimeout(
+  activeQuery: Query | undefined,
+  taskId: string,
+  timeoutMs: number
+): Promise<boolean> {
+  if (!activeQuery || typeof activeQuery.stopTask !== "function") return false;
+  const clamped = Math.max(1, Math.min(Math.floor(timeoutMs), MAX_BACKGROUND_TIMEOUT_MS));
+  let timer: NodeJS.Timeout | undefined;
+  let callPromise: Promise<unknown>;
+  try {
+    callPromise = Promise.resolve(activeQuery.stopTask(taskId));
+  } catch {
+    return false;
+  }
+  try {
+    return await Promise.race([
+      callPromise.then(
+        () => true,
+        () => false
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), clamped);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Returns false only when a Claude Code CLI version is explicitly identified as < 2.0.0
+ * (which predates the `task_started` / `task_notification` / `background_tasks_changed` protocol).
+ * Unknown or unparseable version strings default to true so modern/custom builds are never degraded falsely.
+ */
+export function supportsClaudeBackgroundTaskProtocol(version?: string): boolean {
+  if (!version) return true;
+  const match = /(?:^|[^\d.])(\d+)\.(\d+)\.(\d+)\b/.exec(version);
+  if (!match) return true;
+  const major = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(major)) return true;
+  return major >= 2;
+}
+
+export function probeClaudeBackgroundTaskSupport(
+  version?: string
+): NonNullable<RuntimeHealthInfo["backgroundTasksSupport"]> {
+  if (!supportsClaudeBackgroundTaskProtocol(version)) {
+    return {
+      available: false,
+      reason: formatMessage("notice.claudeLegacyBgUnsupported", "zh-CN"),
+      ...(version ? { version } : {}),
+    };
+  }
+  return {
+    available: true,
+    ...(version ? { version } : {}),
+  };
+}
+
 /** Uses the Agent SDK control stream for actual native permission requests. */
 class ClaudeCodeSession implements RuntimeSession {
   readonly id = `claude_${crypto.randomBytes(6).toString("hex")}`;
@@ -160,11 +330,23 @@ class ClaudeCodeSession implements RuntimeSession {
   private inputQueue?: AsyncEventQueue<SDKUserMessage>;
   private steeredSinceLastResult = false;
   private turnEnded = false;
+  private readonly activePendingTaskIds = new Set<string>();
+  private pendingEmptyWaiters: Array<() => void> = [];
   private readonly controller = new AbortController();
   private readonly pendingApprovals = new Map<string, (allow: boolean, reason?: string, answers?: Record<string, string>) => void>();
 
-  constructor(private readonly options: StartSessionOptions, private readonly binary: string) {
+  constructor(
+    private readonly options: StartSessionOptions,
+    private readonly binary: string,
+    private readonly legacyBgUnsupported = false
+  ) {
     this.externalSessionId = options.resumeExternalSessionId;
+  }
+
+  private notifyPendingEmpty(): void {
+    if (this.activePendingTaskIds.size > 0 && !this.turnEnded) return;
+    const waiters = this.pendingEmptyWaiters.splice(0, this.pendingEmptyWaiters.length);
+    for (const wake of waiters) wake();
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
@@ -196,9 +378,15 @@ class ClaudeCodeSession implements RuntimeSession {
         mcpServers[server.name] = { command: server.command, args: server.args, env: server.env };
       }
     }
-    let finalText = "";
-    let finalFallback = "";
+    const committedTurnTexts: string[] = [];
+    let turnStreamedText = "";
+    let turnFallback = "";
+    let hasEmittedStreamText = false;
+    let needStreamTextSeparator = false;
+    let lastStreamedEndedWithNewline = false;
     let resultSeen = false;
+    let lastResultRaw: Record<string, unknown> | undefined;
+    let usageFinished = false;
     let nativeStopReason: string | undefined;
     let nativeTurns: number | undefined;
     const thoughtState = { hasEmitted: false, needSeparator: false };
@@ -206,6 +394,459 @@ class ClaudeCodeSession implements RuntimeSession {
     const resumed = !!this.externalSessionId;
     const toolCalls = new Map<string, ToolCallSnapshot>();
     const planTracker = new TodoPlanTracker();
+    const trackedTasks = new Map<string, TrackedBackgroundTask>();
+    this.activePendingTaskIds.clear();
+    const pendingBackgroundTasks = this.activePendingTaskIds;
+    const subagentTextPreviews = new Map<string, { buffer: string; lastEmitAt: number }>();
+    const maxWaitMs = clampTimeoutMs(
+      this.options.runtimeConfig.backgroundTaskMaxWaitMs,
+      DEFAULT_BACKGROUND_TASK_MAX_WAIT_MS
+    );
+    const idleTimeoutMs = clampTimeoutMs(
+      this.options.runtimeConfig.backgroundTaskIdleTimeoutMs,
+      DEFAULT_BACKGROUND_TASK_IDLE_TIMEOUT_MS
+    );
+
+    const commitTurnText = () => {
+      if (turnStreamedText.trim()) {
+        committedTurnTexts.push(turnStreamedText);
+        if (hasEmittedStreamText) needStreamTextSeparator = true;
+      } else if (turnFallback.trim()) {
+        committedTurnTexts.push(turnFallback);
+      }
+      turnStreamedText = "";
+      turnFallback = "";
+    };
+
+    const assembleFinalText = (): string => {
+      commitTurnText();
+      return committedTurnTexts.reduce((acc, part) => {
+        if (!acc) return part;
+        if (acc.endsWith("\n") || part.startsWith("\n")) return acc + part;
+        return `${acc}\n\n${part}`;
+      }, "");
+    };
+
+    const findToolCallForTask = (taskId: string, toolUseId?: string): ToolCallSnapshot | undefined => {
+      if (toolUseId) {
+        const direct = toolCalls.get(toolUseId);
+        if (direct) return direct;
+      }
+      for (const tc of toolCalls.values()) {
+        if (tc.backgroundTaskId === taskId) return tc;
+      }
+      return undefined;
+    };
+
+    const syncToolCallForTask = (
+      entry: TrackedBackgroundTask,
+      opts?: { forceRunning?: boolean; terminalPreview?: string }
+    ): void => {
+      const prev = findToolCallForTask(entry.taskId, entry.toolUseId);
+      if (!prev) return;
+      const bgState: ToolCallSnapshot["backgroundState"] =
+        entry.state === "completed"
+          ? "completed"
+          : entry.state === "failed"
+            ? "failed"
+            : entry.state === "stopped"
+              ? "stopped"
+              : "running";
+      const nextStatus: ToolCallSnapshot["status"] =
+        entry.state === "completed"
+          ? "completed"
+          : entry.state === "failed" || entry.state === "stopped"
+            ? "error"
+            : opts?.forceRunning
+              ? "running"
+              : prev.status;
+      const nextSummary = entry.summary || entry.lastToolName || prev.backgroundSummary;
+      const nextPreview =
+        opts?.terminalPreview !== undefined
+          ? opts.terminalPreview || prev.resultPreview
+          : prev.resultPreview;
+      const updated: ToolCallSnapshot = {
+        ...prev,
+        status: nextStatus,
+        backgroundTaskId: entry.taskId,
+        backgroundState: bgState,
+        ...(entry.error ? { backgroundError: entry.error } : {}),
+        ...(nextSummary ? { backgroundSummary: nextSummary } : {}),
+        ...(entry.usage ? { backgroundUsage: entry.usage } : {}),
+        ...(typeof entry.durationMs === "number" ? { durationMs: entry.durationMs } : {}),
+        ...(nextPreview ? { resultPreview: nextPreview } : {}),
+      };
+      if (entry.state === "completed") {
+        delete updated.backgroundError;
+      }
+      toolCalls.set(prev.callId, updated);
+      queue.push({ type: "tool_call", toolCall: updated });
+    };
+
+    const emitBackgroundWaitActivity = () => {
+      const countActive = pendingBackgroundTasks.size;
+      if (countActive > 0) {
+        queue.push({
+          type: "runtime_activity",
+          phase: "background_wait",
+          message: formatMessage("notice.backgroundWaitCount", "zh-CN", { count: countActive }),
+        });
+      }
+    };
+
+    let awaitingBackground = false;
+    let awaitingNotificationTurn = false;
+    let awaitingIdleDrain = false;
+    let pendingQueuedTurns = 0;
+    let lastBgActivityAt = Date.now();
+    let bgFailure:
+      | { code: string; message: string; params?: Record<string, string | number | boolean> }
+      | undefined;
+    let baseline: ReturnType<typeof parseClaudeBaseline>;
+
+    const handleBackgroundSystemMessage = (
+      raw: Record<string, unknown>,
+      opts?: { suppressNotificationTurnTaskIds?: ReadonlySet<string> }
+    ): { handled: boolean; isActivity: boolean } => {
+      if (raw.type !== "system") return { handled: false, isActivity: false };
+      const subtype = String(raw.subtype || "");
+      const now = Date.now();
+
+      if (subtype === "task_started") {
+        const taskId = typeof raw.task_id === "string" ? raw.task_id : "";
+        if (!taskId) return { handled: true, isActivity: false };
+        const runId = typeof raw.run_id === "string" ? raw.run_id : undefined;
+        const prev = trackedTasks.get(taskId);
+        if (isStaleRunId(prev?.runId, runId)) return { handled: true, isActivity: false };
+        const toolUseId = typeof raw.tool_use_id === "string" ? raw.tool_use_id : prev?.toolUseId;
+        const taskType = typeof raw.task_type === "string" ? raw.task_type : prev?.taskType;
+        const linkedTool = toolUseId ? toolCalls.get(toolUseId) : undefined;
+        const ambient = Boolean(raw.ambient || raw.skip_transcript);
+        const isBackgrounded =
+          raw.is_backgrounded === true ||
+          (raw.is_backgrounded !== false &&
+            (linkedTool?.args?.run_in_background === true ||
+              taskType === "mcp_task" ||
+              taskType === "local_workflow"));
+        const entry: TrackedBackgroundTask = {
+          taskId,
+          runId,
+          toolUseId,
+          description:
+            typeof raw.description === "string" && raw.description.trim()
+              ? raw.description.trim()
+              : prev?.description ?? "",
+          taskType,
+          subagentType: typeof raw.subagent_type === "string" ? raw.subagent_type : prev?.subagentType,
+          parentTaskId: typeof raw.parent_task_id === "string" ? raw.parent_task_id : prev?.parentTaskId,
+          spawnDepth: typeof raw.spawn_depth === "number" ? raw.spawn_depth : prev?.spawnDepth,
+          isBackgrounded,
+          ambient,
+          state: "started",
+          startedAt: prev && prev.runId === runId ? prev.startedAt : now,
+          lastProgressEmitAt: 0,
+        };
+        trackedTasks.set(taskId, entry);
+        if (isBackgrounded && !ambient) {
+          pendingBackgroundTasks.add(taskId);
+          syncToolCallForTask(entry, { forceRunning: true });
+          queue.push({
+            type: "task_update",
+            task: toBackgroundTaskSnapshot(entry),
+            activeCount: pendingBackgroundTasks.size,
+          });
+          if (awaitingBackground) emitBackgroundWaitActivity();
+        }
+        return { handled: true, isActivity: !ambient };
+      }
+
+      if (subtype === "task_progress") {
+        const taskId = typeof raw.task_id === "string" ? raw.task_id : "";
+        if (!taskId) return { handled: true, isActivity: false };
+        const runId = typeof raw.run_id === "string" ? raw.run_id : undefined;
+        const prev = trackedTasks.get(taskId);
+        if (isStaleRunId(prev?.runId, runId)) return { handled: true, isActivity: false };
+        if (prev && isTerminalTaskState(prev.state) && (!runId || runId === prev.runId)) {
+          return { handled: true, isActivity: false };
+        }
+        const usage = parseBackgroundTaskUsage(raw.usage);
+        const summary = typeof raw.summary === "string" && raw.summary.trim() ? raw.summary.trim() : undefined;
+        const lastToolName =
+          typeof raw.last_tool_name === "string" && raw.last_tool_name.trim()
+            ? raw.last_tool_name.trim()
+            : undefined;
+        const prevSummary = prev?.summary;
+        const prevToolName = prev?.lastToolName;
+        const prevToolUses = prev?.usage?.toolUses;
+        const entry: TrackedBackgroundTask = prev ?? {
+          taskId,
+          runId,
+          toolUseId: typeof raw.tool_use_id === "string" ? raw.tool_use_id : undefined,
+          description: typeof raw.description === "string" ? raw.description : "",
+          subagentType: typeof raw.subagent_type === "string" ? raw.subagent_type : undefined,
+          isBackgrounded: pendingBackgroundTasks.has(taskId),
+          ambient: false,
+          state: "progress",
+          startedAt: now,
+          lastProgressEmitAt: 0,
+        };
+        if (runId) entry.runId = runId;
+        if (typeof raw.tool_use_id === "string" && !entry.toolUseId) entry.toolUseId = raw.tool_use_id;
+        if (typeof raw.description === "string" && raw.description.trim()) entry.description = raw.description.trim();
+        if (typeof raw.subagent_type === "string") entry.subagentType = raw.subagent_type;
+        if (!isTerminalTaskState(entry.state)) entry.state = "progress";
+        if (usage) {
+          entry.usage = usage;
+          entry.durationMs = usage.durationMs;
+        }
+        if (lastToolName) entry.lastToolName = lastToolName;
+        if (summary) entry.summary = summary;
+        trackedTasks.set(taskId, entry);
+
+        if (!entry.ambient) {
+          const meaningfulChange =
+            (summary && summary !== prevSummary) ||
+            (lastToolName && lastToolName !== prevToolName) ||
+            (usage && usage.toolUses !== prevToolUses);
+          if (!entry.lastProgressEmitAt || meaningfulChange || now - entry.lastProgressEmitAt >= TASK_PROGRESS_THROTTLE_MS) {
+            entry.lastProgressEmitAt = now;
+            if (entry.isBackgrounded) {
+              syncToolCallForTask(entry, { forceRunning: !isTerminalTaskState(entry.state) });
+            }
+            queue.push({
+              type: "task_update",
+              task: toBackgroundTaskSnapshot(entry),
+              activeCount: pendingBackgroundTasks.size,
+            });
+          }
+          if (awaitingBackground && pendingBackgroundTasks.size > 0) {
+            emitBackgroundWaitActivity();
+          } else {
+            queue.push({ type: "runtime_activity" });
+          }
+        }
+        return { handled: true, isActivity: !entry.ambient };
+      }
+
+      if (subtype === "task_updated") {
+        const taskId = typeof raw.task_id === "string" ? raw.task_id : "";
+        if (!taskId) return { handled: true, isActivity: false };
+        const runId = typeof raw.run_id === "string" ? raw.run_id : undefined;
+        const prev = trackedTasks.get(taskId);
+        if (isStaleRunId(prev?.runId, runId)) return { handled: true, isActivity: false };
+        const patch = (raw.patch && typeof raw.patch === "object" ? raw.patch : {}) as Record<string, unknown>;
+        const entry: TrackedBackgroundTask = prev ?? {
+          taskId,
+          runId,
+          description: typeof patch.description === "string" ? patch.description : "",
+          isBackgrounded: patch.is_backgrounded === true,
+          ambient: false,
+          state: "started",
+          startedAt: now,
+          lastProgressEmitAt: 0,
+        };
+        if (runId) entry.runId = runId;
+        if (typeof patch.description === "string" && patch.description.trim()) {
+          entry.description = patch.description.trim();
+        }
+        if (typeof patch.error === "string" && patch.error.trim()) {
+          entry.error = patch.error.trim();
+          entry.errorIsSynthetic = false;
+        }
+        const wasBackgrounded = entry.isBackgrounded;
+        if (patch.is_backgrounded === true) {
+          entry.isBackgrounded = true;
+        }
+        trackedTasks.set(taskId, entry);
+        if (!wasBackgrounded && entry.isBackgrounded && !entry.ambient && !isTerminalTaskState(entry.state)) {
+          pendingBackgroundTasks.add(taskId);
+          syncToolCallForTask(entry, { forceRunning: true });
+          queue.push({
+            type: "task_update",
+            task: toBackgroundTaskSnapshot(entry),
+            activeCount: pendingBackgroundTasks.size,
+          });
+          if (awaitingBackground) emitBackgroundWaitActivity();
+        }
+        return { handled: true, isActivity: !entry.ambient };
+      }
+
+      if (subtype === "task_notification") {
+        const taskId = typeof raw.task_id === "string" ? raw.task_id : "";
+        if (!taskId) return { handled: true, isActivity: false };
+        const runId = typeof raw.run_id === "string" ? raw.run_id : undefined;
+        const prev = trackedTasks.get(taskId);
+        if (isStaleRunId(prev?.runId, runId)) return { handled: true, isActivity: false };
+        const statusRaw = String(raw.status || "completed");
+        const status: "completed" | "failed" | "stopped" =
+          statusRaw === "failed" ? "failed" : statusRaw === "stopped" ? "stopped" : "completed";
+        const isDuplicateTerminal = Boolean(
+          prev &&
+            isTerminalTaskState(prev.state) &&
+            !prev.errorIsSynthetic &&
+            (!runId || runId === prev.runId) &&
+            prev.state === status
+        );
+        if (isDuplicateTerminal) {
+          return { handled: true, isActivity: false };
+        }
+        const ambient = Boolean(raw.ambient || raw.skip_transcript || prev?.ambient);
+        const toolUseId = typeof raw.tool_use_id === "string" ? raw.tool_use_id : prev?.toolUseId;
+        const reason = typeof raw.reason === "string" ? raw.reason : undefined;
+        const summary = typeof raw.summary === "string" && raw.summary.trim() ? raw.summary.trim() : prev?.summary;
+        const outputFile = typeof raw.output_file === "string" && raw.output_file.trim() ? raw.output_file : prev?.outputFile;
+        const usage = parseBackgroundTaskUsage(raw.usage) ?? prev?.usage;
+        const durationMs =
+          typeof raw.duration_ms === "number" && Number.isFinite(raw.duration_ms)
+            ? raw.duration_ms
+            : usage?.durationMs ?? prev?.durationMs;
+        const realPrevError = prev?.error && !prev.errorIsSynthetic ? prev.error : undefined;
+        const errorText =
+          status === "completed"
+            ? undefined
+            : realPrevError ||
+              summary ||
+              reason ||
+              formatMessage(status === "failed" ? "notice.bgTaskFailed" : "notice.bgTaskStopped", "zh-CN");
+        const entry: TrackedBackgroundTask = {
+          ...(prev ?? {
+            taskId,
+            description: summary || "",
+            isBackgrounded: true,
+            ambient,
+            startedAt: now,
+            lastProgressEmitAt: now,
+          }),
+          taskId,
+          runId: runId ?? prev?.runId,
+          toolUseId,
+          taskType: typeof raw.task_type === "string" ? raw.task_type : prev?.taskType,
+          ambient,
+          state: status,
+          summary,
+          reason,
+          outputFile,
+          usage,
+          durationMs,
+          error: errorText,
+          errorIsSynthetic: false,
+        };
+        trackedTasks.set(taskId, entry);
+        pendingBackgroundTasks.delete(taskId);
+        if (pendingBackgroundTasks.size === 0) this.notifyPendingEmpty();
+
+        const terminalPreview = summary ? truncateToolPreview(summary) : errorText ? truncateToolPreview(errorText) : undefined;
+        syncToolCallForTask(entry, { terminalPreview });
+        if (!ambient) {
+          queue.push({
+            type: "task_update",
+            task: toBackgroundTaskSnapshot(entry),
+            activeCount: pendingBackgroundTasks.size,
+          });
+        }
+        const noTurnExpected =
+          Boolean(opts?.suppressNotificationTurnTaskIds?.has(taskId)) ||
+          reason === "unfinished_at_resume" ||
+          reason === "worker_restart";
+        if (!ambient && !noTurnExpected && awaitingBackground) {
+          awaitingNotificationTurn = true;
+        }
+        if (awaitingBackground) {
+          if (pendingBackgroundTasks.size > 0) {
+            emitBackgroundWaitActivity();
+          } else if (awaitingNotificationTurn) {
+            queue.push({ type: "runtime_activity", phase: "thinking" });
+          }
+        }
+        return { handled: true, isActivity: !ambient };
+      }
+
+      if (subtype === "background_tasks_changed") {
+        const tasksList = Array.isArray(raw.tasks) ? (raw.tasks as Array<Record<string, unknown>>) : [];
+        const liveIds = new Set<string>();
+        for (const item of tasksList) {
+          const taskId = typeof item.task_id === "string" ? item.task_id : "";
+          if (!taskId || item.ambient) continue;
+          const runId = typeof item.run_id === "string" ? item.run_id : undefined;
+          const prev = trackedTasks.get(taskId);
+          if (isStaleRunId(prev?.runId, runId)) continue;
+          if (prev && isTerminalTaskState(prev.state) && (!runId || runId === prev.runId)) continue;
+          liveIds.add(taskId);
+          const wasPending = pendingBackgroundTasks.has(taskId);
+          let entry: TrackedBackgroundTask;
+          if (!prev) {
+            entry = {
+              taskId,
+              runId,
+              description: typeof item.description === "string" ? item.description : "",
+              taskType: typeof item.task_type === "string" ? item.task_type : undefined,
+              subagentType: typeof item.subagent_type === "string" ? item.subagent_type : undefined,
+              parentTaskId: typeof item.parent_task_id === "string" ? item.parent_task_id : undefined,
+              isBackgrounded: true,
+              ambient: false,
+              state: "started",
+              startedAt: now,
+              lastProgressEmitAt: 0,
+            };
+            trackedTasks.set(taskId, entry);
+          } else {
+            entry = prev;
+            entry.isBackgrounded = true;
+            entry.ambient = false;
+            if (runId) entry.runId = runId;
+          }
+          pendingBackgroundTasks.add(taskId);
+          if (!wasPending) {
+            syncToolCallForTask(entry, { forceRunning: true });
+            queue.push({
+              type: "task_update",
+              task: toBackgroundTaskSnapshot(entry),
+              activeCount: pendingBackgroundTasks.size,
+            });
+          }
+        }
+        for (const existingId of [...pendingBackgroundTasks]) {
+          if (!liveIds.has(existingId)) {
+            pendingBackgroundTasks.delete(existingId);
+            const entry = trackedTasks.get(existingId);
+            if (entry && !isTerminalTaskState(entry.state)) {
+              entry.state = "stopped";
+              if (!entry.error) {
+                entry.error = formatMessage("notice.bgTaskExitedEarly", "zh-CN");
+                entry.errorIsSynthetic = true;
+              }
+              syncToolCallForTask(entry, { terminalPreview: entry.error });
+              queue.push({
+                type: "task_update",
+                task: toBackgroundTaskSnapshot(entry),
+                activeCount: pendingBackgroundTasks.size,
+              });
+            }
+          }
+        }
+        if (pendingBackgroundTasks.size === 0) this.notifyPendingEmpty();
+        if (awaitingBackground && pendingBackgroundTasks.size > 0) {
+          emitBackgroundWaitActivity();
+        }
+        return { handled: true, isActivity: true };
+      }
+
+      if (subtype === "session_state_changed") {
+        if (
+          raw.state === "idle" &&
+          awaitingBackground &&
+          pendingBackgroundTasks.size === 0 &&
+          pendingQueuedTurns === 0 &&
+          !awaitingNotificationTurn &&
+          !this.steeredSinceLastResult
+        ) {
+          awaitingIdleDrain = true;
+        }
+        return { handled: true, isActivity: raw.state !== "idle" };
+      }
+
+      return { handled: false, isActivity: false };
+    };
     const pushApproval = (toolName: string, input: Record<string, unknown>, context: { signal: AbortSignal; decisionReason?: string }) =>
       new Promise<PermissionResult>((resolve) => {
         const isQuestion = toolName === "AskUserQuestion";
@@ -259,11 +900,26 @@ class ClaudeCodeSession implements RuntimeSession {
       );
       const shortMcpStartupWait = !this.options.reviewOnly && !this.options.hostId
         && !isRemoteTransport && hasStdioMcp && !hasEnvKey(mergedEnv, MCP_STARTUP_WAIT_ENV_KEY);
+      const disableBgTasks =
+        !this.options.reviewOnly &&
+        Boolean(this.options.runtimeConfig.disableBackgroundTasks || this.legacyBgUnsupported);
+      const effectiveEnv: Record<string, string | undefined> = {
+        ...mergedEnv,
+        ...(shortMcpStartupWait ? { [MCP_STARTUP_WAIT_ENV_KEY]: DEFAULT_MCP_STARTUP_WAIT_MS } : {}),
+        ...(disableBgTasks && !hasEnvKey(mergedEnv, DISABLE_BACKGROUND_TASKS_ENV_KEY)
+          ? { [DISABLE_BACKGROUND_TASKS_ENV_KEY]: "1" }
+          : {}),
+      };
+      const baseSystemPrompt = this.options.systemPrompt;
+      const effectiveSystemPrompt =
+        disableBgTasks && !baseSystemPrompt.includes("run_in_background")
+          ? baseSystemPrompt
+            ? `${baseSystemPrompt}\n\n${formatMessage("notice.claudeDisableBgPrompt", "zh-CN")}`
+            : formatMessage("notice.claudeDisableBgPrompt", "zh-CN")
+          : baseSystemPrompt;
       const options: Options = {
         cwd: this.options.cwd,
-        env: shortMcpStartupWait
-          ? { ...mergedEnv, [MCP_STARTUP_WAIT_ENV_KEY]: DEFAULT_MCP_STARTUP_WAIT_MS }
-          : mergedEnv,
+        env: effectiveEnv,
         pathToClaudeCodeExecutable: this.binary,
         ...(this.options.transport
           ? {
@@ -279,7 +935,7 @@ class ClaudeCodeSession implements RuntimeSession {
           : {}),
         abortController: this.controller,
         ...(this.externalSessionId ? { resume: this.externalSessionId } : {}),
-        systemPrompt: { type: "preset", preset: "claude_code", append: this.options.systemPrompt },
+        systemPrompt: { type: "preset", preset: "claude_code", append: effectiveSystemPrompt },
         model: configuredModel,
         ...(thinkingOff
           ? { thinking: { type: "disabled" as const } }
@@ -291,6 +947,7 @@ class ClaudeCodeSession implements RuntimeSession {
         permissionPrompts: "host",
         canUseTool: pushApproval,
         includePartialMessages: true,
+        ...(!this.options.reviewOnly ? { forwardSubagentText: true } : {}),
         ...(this.options.disallowedTools?.length ? { disallowedTools: this.options.disallowedTools } : {}),
         mcpServers,
         ...(this.options.reviewOnly && {
@@ -306,7 +963,7 @@ class ClaudeCodeSession implements RuntimeSession {
           canUseTool: async () => ({ behavior: "deny" as const, message: "只读问答不允许调用工具" }),
         }),
       };
-      const baseline = !this.externalSessionId ? undefined
+      baseline = !this.externalSessionId ? undefined
         : isRemoteTransport
           ? parseClaudeBaseline(this.externalSessionId,
               await this.options.readClaudeCostState?.(this.externalSessionId).catch(() => undefined) ?? "")
@@ -327,30 +984,149 @@ class ClaudeCodeSession implements RuntimeSession {
         this.activeQuery = query({ prompt: inputQueue, options });
       }
       const iterator = this.activeQuery[Symbol.asyncIterator]();
+
+      const stopPendingTasksAndDrain = async (
+        targetIds: string[],
+        stopReasonMessage: string
+      ): Promise<void> => {
+        if (targetIds.length === 0) return;
+        const targetIdSet = new Set(targetIds);
+        const perStopTimeoutMs = Math.min(STOP_TASK_DRAIN_MS, Math.max(150, idleTimeoutMs));
+        await Promise.all(
+          targetIds.map((taskId) => callStopTaskWithTimeout(this.activeQuery, taskId, perStopTimeoutMs))
+        );
+        const drainDeadline = Date.now() + perStopTimeoutMs;
+        while (targetIds.some((id) => pendingBackgroundTasks.has(id))) {
+          const remaining = drainDeadline - Date.now();
+          if (remaining <= 0) break;
+          const step = await nextWithin(iterator, remaining);
+          if (step === "timeout" || step.done) break;
+          const drainRaw = step.value as unknown as Record<string, unknown>;
+          handleBackgroundSystemMessage(drainRaw, { suppressNotificationTurnTaskIds: targetIdSet });
+        }
+        for (const taskId of targetIds) {
+          if (!pendingBackgroundTasks.has(taskId)) continue;
+          pendingBackgroundTasks.delete(taskId);
+          const entry = trackedTasks.get(taskId);
+          if (entry && !isTerminalTaskState(entry.state)) {
+            entry.state = "stopped";
+            entry.error = stopReasonMessage;
+            entry.errorIsSynthetic = false;
+            syncToolCallForTask(entry, { terminalPreview: stopReasonMessage });
+            queue.push({
+              type: "task_update",
+              task: toBackgroundTaskSnapshot(entry),
+              activeCount: pendingBackgroundTasks.size,
+            });
+          }
+        }
+      };
+
       let noopResults = 0;
       let awaitingAfterNoop = false;
       let awaitingAfterSteerResult = false;
       for (;;) {
-        // Only the read right after a skipped no-op result or a post-steer result
-        // gets a deadline. Later reads wait as long as they like so slow tools never truncate.
-        const timeoutMs = awaitingAfterNoop
-          ? EMPTY_RESULT_GRACE_MS
-          : awaitingAfterSteerResult
-            ? POST_STEER_RESULT_GRACE_MS
-            : 0;
+        const now = Date.now();
+        // Check per-task max wait cap even when heartbeats keep resetting the idle timer.
+        if (awaitingBackground && pendingBackgroundTasks.size > 0) {
+          const expiredIds: string[] = [];
+          for (const taskId of pendingBackgroundTasks) {
+            const entry = trackedTasks.get(taskId);
+            if (entry && now - entry.startedAt >= maxWaitMs) {
+              expiredIds.push(taskId);
+            }
+          }
+          if (expiredIds.length > 0) {
+            const { minutes, seconds, message: timeoutMsg } = formatBackgroundTimeout("max_wait", maxWaitMs);
+            queue.push({ type: "runtime_notice", message: timeoutMsg });
+            await stopPendingTasksAndDrain(expiredIds, timeoutMsg);
+            bgFailure = {
+              code: "CLAUDE_BG_TASK_TIMEOUT",
+              message: timeoutMsg,
+              params: { reason: "max_wait", minutes, seconds, count: expiredIds.length },
+            };
+            if (pendingBackgroundTasks.size === 0) {
+              this.inputQueue?.end();
+              this.inputQueue = undefined;
+              break;
+            }
+          }
+        }
+
+        // Only wait with a deadline after a skipped noop result, a post-steer result,
+        // an idle-drain signal, or while awaiting background tasks / queued follow-up turns.
+        let timeoutMs = 0;
+        let waitingKind: "none" | "noop" | "steer" | "idle_drain" | "bg" = "none";
+        if (awaitingAfterNoop) {
+          timeoutMs = EMPTY_RESULT_GRACE_MS;
+          waitingKind = "noop";
+        } else if (awaitingAfterSteerResult) {
+          timeoutMs = POST_STEER_RESULT_GRACE_MS;
+          waitingKind = "steer";
+        } else if (awaitingIdleDrain) {
+          timeoutMs = Math.min(POST_IDLE_DRAIN_GRACE_MS, idleTimeoutMs);
+          waitingKind = "idle_drain";
+        } else if (awaitingBackground || pendingQueuedTurns > 0 || awaitingNotificationTurn) {
+          const idleRemaining = Math.max(1, lastBgActivityAt + idleTimeoutMs - now);
+          let maxWaitRemaining = Number.POSITIVE_INFINITY;
+          for (const taskId of pendingBackgroundTasks) {
+            const entry = trackedTasks.get(taskId);
+            if (entry) {
+              maxWaitRemaining = Math.min(maxWaitRemaining, Math.max(1, entry.startedAt + maxWaitMs - now));
+            }
+          }
+          timeoutMs = Math.min(idleRemaining, maxWaitRemaining);
+          waitingKind = "bg";
+        }
+
         const step = await nextWithin(iterator, timeoutMs);
         if (step === "timeout") {
-          if (awaitingAfterSteerResult) {
+          if (waitingKind === "steer" || waitingKind === "idle_drain") {
             this.inputQueue?.end();
             this.inputQueue = undefined;
+            break;
+          }
+          if (waitingKind === "bg") {
+            const expiredNow = Date.now();
+            const maxWaitExpiredIds: string[] = [];
+            for (const taskId of pendingBackgroundTasks) {
+              const entry = trackedTasks.get(taskId);
+              if (entry && expiredNow - entry.startedAt >= maxWaitMs) {
+                maxWaitExpiredIds.push(taskId);
+              }
+            }
+            const isMaxWait = maxWaitExpiredIds.length > 0;
+            const targetIds = isMaxWait ? maxWaitExpiredIds : [...pendingBackgroundTasks];
+            const durationMs = isMaxWait ? maxWaitMs : idleTimeoutMs;
+            const { minutes, seconds, message: timeoutMsg } = formatBackgroundTimeout(
+              isMaxWait ? "max_wait" : "idle",
+              durationMs
+            );
+            queue.push({ type: "runtime_notice", message: timeoutMsg });
+            await stopPendingTasksAndDrain(targetIds, timeoutMsg);
+            bgFailure = {
+              code: "CLAUDE_BG_TASK_TIMEOUT",
+              message: timeoutMsg,
+              params: {
+                reason: isMaxWait ? "max_wait" : "idle",
+                minutes,
+                seconds,
+                count: Math.max(1, targetIds.length),
+              },
+            };
+            this.inputQueue?.end();
+            this.inputQueue = undefined;
+            break;
           }
           break;
         }
         if (step.done) break;
-        awaitingAfterNoop = false;
-        awaitingAfterSteerResult = false;
         const message = step.value;
         if (message.type === "system" && message.subtype === "api_retry") {
+          awaitingAfterNoop = false;
+          awaitingAfterSteerResult = false;
+          awaitingIdleDrain = false;
+          lastBgActivityAt = Date.now();
           const cause = message.error_status ? `HTTP ${message.error_status}` :
             message.error === "unknown" ? "未返回具体错误信息" : message.error;
           const delay = Math.ceil(message.retry_delay_ms / 1000);
@@ -359,6 +1135,10 @@ class ClaudeCodeSession implements RuntimeSession {
           continue;
         }
         if (message.type === "tool_progress") {
+          awaitingAfterNoop = false;
+          awaitingAfterSteerResult = false;
+          awaitingIdleDrain = false;
+          lastBgActivityAt = Date.now();
           queue.push({ type: "runtime_activity" });
           continue;
         }
@@ -375,6 +1155,22 @@ class ClaudeCodeSession implements RuntimeSession {
           }
         }
         const raw = message as unknown as Record<string, unknown>;
+        const bgResult = handleBackgroundSystemMessage(raw);
+        if (bgResult.handled) {
+          if (bgResult.isActivity) {
+            awaitingAfterNoop = false;
+            awaitingAfterSteerResult = false;
+            if (raw.subtype !== "session_state_changed") {
+              awaitingIdleDrain = false;
+            }
+            lastBgActivityAt = Date.now();
+          }
+          continue;
+        }
+        awaitingAfterNoop = false;
+        awaitingAfterSteerResult = false;
+        awaitingIdleDrain = false;
+        lastBgActivityAt = Date.now();
         const live = turnUsage.observe(raw);
         if (live) queue.push(live);
         this.handleStreamJson(
@@ -383,27 +1179,60 @@ class ClaudeCodeSession implements RuntimeSession {
           toolCalls,
           planTracker,
           thoughtState,
-          (text) => { finalText += text; },
+          subagentTextPreviews,
+          (text) => {
+            let emitted = text;
+            if (needStreamTextSeparator && text.trim().length > 0) {
+              if (!text.startsWith("\n") && !lastStreamedEndedWithNewline) {
+                emitted = `\n\n${text}`;
+              }
+              needStreamTextSeparator = false;
+            }
+            turnStreamedText += emitted;
+            if (emitted.trim().length > 0) hasEmittedStreamText = true;
+            lastStreamedEndedWithNewline = emitted.endsWith("\n");
+            return emitted;
+          },
           // The placeholder is not an answer; never surface it as the turn's text.
-          (text) => { if (text && text.trim() !== NO_RESPONSE_TEXT) finalFallback = text; }
+          (text) => { if (text && text.trim() !== NO_RESPONSE_TEXT) turnFallback = text; }
         );
         if (message.type === "result") {
           // A queued background-task notice can end as a zero-turn result while
           // the user's own prompt is still being answered. Skipping it keeps the
           // real reply (and its tool calls) instead of reporting an empty turn.
-          if (isNoopResult(message as unknown as Record<string, unknown>)) {
+          if (isNoopResult(raw)) {
             noopResults++;
-            awaitingAfterNoop = true;
+            if (pendingBackgroundTasks.size === 0 && !awaitingBackground) {
+              awaitingAfterNoop = true;
+            }
             continue;
           }
-          for (const event of turnUsage.finish(raw, resumed, baseline)) queue.push(event);
+          lastResultRaw = raw;
+          commitTurnText();
           resultSeen = true;
           nativeStopReason = message.stop_reason ?? message.subtype;
-          nativeTurns = message.num_turns;
+          nativeTurns = (nativeTurns ?? 0) + (typeof message.num_turns === "number" ? message.num_turns : 0);
           const errors = "errors" in message ? message.errors.join("; ") : "result" in message ? message.result : "";
-          if (message.is_error) throw new Error(errors || finalFallback || "Claude Code 执行失败");
+          if (message.is_error) throw new Error(errors || assembleFinalText() || "Claude Code 执行失败");
           if (mode === "auto" && message.permission_denials?.some((denial) => denial.auto_mode_unchecked)) {
             throw new Error("Claude Code 自动审查未能给出判定，相关操作已由代理拦截");
+          }
+          const queuedTurnCount =
+            typeof raw.queued_turn_count === "number" && raw.queued_turn_count > 0
+              ? raw.queued_turn_count
+              : 0;
+          pendingQueuedTurns = queuedTurnCount;
+          awaitingNotificationTurn = false;
+          if (pendingBackgroundTasks.size > 0) {
+            awaitingBackground = true;
+            lastBgActivityAt = Date.now();
+            emitBackgroundWaitActivity();
+            continue;
+          }
+          if (pendingQueuedTurns > 0) {
+            awaitingBackground = true;
+            lastBgActivityAt = Date.now();
+            continue;
           }
           if (this.steeredSinceLastResult) {
             this.steeredSinceLastResult = false;
@@ -415,11 +1244,62 @@ class ClaudeCodeSession implements RuntimeSession {
           break;
         }
       }
-      // Only queued system items answered themselves. Report a clean empty turn
-      // so the host can retry, instead of a hard "no result" failure.
-      if (!resultSeen && this.controller.signal.aborted) {
+      // If the CLI stream ended while background tasks were still pending, never report
+      // a silent normal completion: mark those tasks interrupted and surface an explicit error.
+      if (!this.controller.signal.aborted && !bgFailure && pendingBackgroundTasks.size > 0) {
+        const unfinishedIds = [...pendingBackgroundTasks];
+        const interruptReason = formatMessage("notice.bgTaskInterruptedDetail", "zh-CN");
+        for (const taskId of unfinishedIds) {
+          pendingBackgroundTasks.delete(taskId);
+          const entry = trackedTasks.get(taskId);
+          if (entry && !isTerminalTaskState(entry.state)) {
+            entry.state = "stopped";
+            entry.error = interruptReason;
+            syncToolCallForTask(entry, { terminalPreview: interruptReason });
+            queue.push({
+              type: "task_update",
+              task: toBackgroundTaskSnapshot(entry),
+              activeCount: pendingBackgroundTasks.size,
+            });
+          }
+        }
+        bgFailure = {
+          code: "CLAUDE_BG_TASK_INTERRUPTED",
+          message: formatMessage("notice.bgTaskInterrupted", "zh-CN", { count: unfinishedIds.length }),
+          params: { count: unfinishedIds.length },
+        };
+      }
+      const assembledFinalText = assembleFinalText();
+      // Finalize cumulative usage once at wrap-up.
+      if (resultSeen && !usageFinished) {
+        usageFinished = true;
+        for (const event of turnUsage.finish(lastResultRaw ?? {}, resumed, baseline)) queue.push(event);
+      } else if (!resultSeen && this.controller.signal.aborted && !usageFinished) {
+        usageFinished = true;
         for (const event of turnUsage.finish({}, resumed)) queue.push(event);
       }
+      if (bgFailure && !this.controller.signal.aborted) {
+        if (!usageFinished) {
+          usageFinished = true;
+          for (const event of turnUsage.finish({}, resumed)) queue.push(event);
+        }
+        queue.push({
+          type: "error",
+          code: bgFailure.code,
+          message: bgFailure.message,
+          ...(bgFailure.params ? { params: bgFailure.params } : {}),
+        });
+        queue.push({
+          type: "turn_complete",
+          stopReason: "error",
+          finalText: assembledFinalText,
+          nativeStopReason,
+          nativeTurns,
+        });
+        return;
+      }
+      // Only queued system items answered themselves. Report a clean empty turn
+      // so the host can retry, instead of a hard "no result" failure.
       if (!resultSeen && !this.controller.signal.aborted) {
         if (!noopResults) throw new Error("Claude Code 未返回执行结果");
         queue.push({ type: "turn_complete", stopReason: "end_turn", nativeStopReason: "success",
@@ -427,17 +1307,22 @@ class ClaudeCodeSession implements RuntimeSession {
         return;
       }
       queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "end_turn",
-        finalText: finalText.trim() ? finalText : finalFallback, nativeStopReason, nativeTurns });
+        finalText: assembledFinalText, nativeStopReason, nativeTurns });
     } catch (error) {
-      if (!resultSeen) {
-        for (const event of turnUsage.finish({}, resumed)) queue.push(event);
+      if (!usageFinished) {
+        usageFinished = true;
+        for (const event of turnUsage.finish(lastResultRaw ?? {}, resumed, resultSeen ? baseline : undefined)) {
+          queue.push(event);
+        }
       }
       if (!this.controller.signal.aborted) queue.push({ type: "error", code: "CLAUDE_TURN_ERROR",
         message: error instanceof Error ? error.message : String(error) });
       queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "error",
-        finalText: finalText || finalFallback });
+        finalText: assembleFinalText() });
     } finally {
       this.turnEnded = true;
+      this.activePendingTaskIds.clear();
+      this.notifyPendingEmpty();
       this.inputQueue?.end();
       this.inputQueue = undefined;
       for (const settle of this.pendingApprovals.values()) settle(false);
@@ -476,6 +1361,37 @@ class ClaudeCodeSession implements RuntimeSession {
   }
 
   async close(): Promise<void> {
+    if (
+      this.activeQuery &&
+      typeof this.activeQuery.stopTask === "function" &&
+      this.activePendingTaskIds.size > 0 &&
+      !this.turnEnded &&
+      !this.controller.signal.aborted
+    ) {
+      const pendingIds = [...this.activePendingTaskIds];
+      const deadline = Date.now() + CLOSE_STOP_TASK_TIMEOUT_MS;
+      const results = await Promise.all(
+        pendingIds.map((id) => callStopTaskWithTimeout(this.activeQuery, id, CLOSE_STOP_TASK_TIMEOUT_MS))
+      );
+      const anySucceeded = results.some(Boolean);
+      const remainingMs = deadline - Date.now();
+      if (anySucceeded && remainingMs > 0 && this.activePendingTaskIds.size > 0 && !this.turnEnded) {
+        await new Promise<void>((resolve) => {
+          if (this.activePendingTaskIds.size === 0 || this.turnEnded) {
+            resolve();
+            return;
+          }
+          let timer: NodeJS.Timeout | undefined;
+          const done = () => {
+            if (timer) clearTimeout(timer);
+            resolve();
+          };
+          this.pendingEmptyWaiters.push(done);
+          timer = setTimeout(done, remainingMs);
+          timer.unref?.();
+        });
+      }
+    }
     await this.cancelTurn();
   }
 
@@ -485,7 +1401,8 @@ class ClaudeCodeSession implements RuntimeSession {
     toolCallsById: Map<string, ToolCallSnapshot>,
     planTracker: TodoPlanTracker,
     thoughtState: { hasEmitted: boolean; needSeparator: boolean },
-    appendText: (delta: string) => void,
+    subagentTextPreviews: Map<string, { buffer: string; lastEmitAt: number }>,
+    appendText: (delta: string) => string,
     setFinalFallback: (full: string) => void
   ): void {
     const type = String(msg.type || "");
@@ -503,7 +1420,40 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "stream_event") {
       const ev = (msg.event as Record<string, unknown>) ?? {};
-      if (msg.parent_tool_use_id != null) return;
+      const parentId = typeof msg.parent_tool_use_id === "string" && msg.parent_tool_use_id ? msg.parent_tool_use_id : null;
+      if (parentId !== null) {
+        const delta = (ev.delta as Record<string, unknown>) ?? {};
+        const chunk =
+          ev.type === "content_block_delta" && delta.type === "text_delta" && typeof delta.text === "string"
+            ? delta.text
+            : ev.type === "content_block_delta" && delta.type === "thinking_delta" && typeof delta.thinking === "string"
+              ? delta.thinking
+              : "";
+        if (chunk) {
+          const prevState = subagentTextPreviews.get(parentId) ?? { buffer: "", lastEmitAt: 0 };
+          const combined = (prevState.buffer + chunk).slice(-SUBAGENT_PREVIEW_BUFFER_CAP);
+          const now = Date.now();
+          prevState.buffer = combined;
+          if (!prevState.lastEmitAt || now - prevState.lastEmitAt >= SUBAGENT_TEXT_THROTTLE_MS) {
+            prevState.lastEmitAt = now;
+            const parentTool = toolCallsById.get(parentId);
+            if (parentTool && parentTool.status === "running") {
+              const snippet = truncateToolPreview(combined.trim());
+              if (snippet && snippet !== parentTool.backgroundSummary) {
+                const updated: ToolCallSnapshot = {
+                  ...parentTool,
+                  backgroundSummary: snippet,
+                };
+                toolCallsById.set(parentId, updated);
+                queue.push({ type: "tool_call", toolCall: updated });
+              }
+            }
+            queue.push({ type: "runtime_activity" });
+          }
+          subagentTextPreviews.set(parentId, prevState);
+        }
+        return;
+      }
       if (ev.type === "message_start") {
         queue.push({ type: "runtime_activity", phase: "thinking" });
         return;
@@ -519,8 +1469,8 @@ class ClaudeCodeSession implements RuntimeSession {
       if (ev.type === "message_delta") return;
       const delta = (ev.delta as Record<string, unknown>) ?? {};
       if (ev.type === "content_block_delta" && delta.type === "text_delta" && typeof delta.text === "string") {
-        appendText(delta.text);
-        queue.push({ type: "text_delta", text: delta.text });
+        const emitted = appendText(delta.text);
+        queue.push({ type: "text_delta", text: emitted });
       } else if (
         ev.type === "content_block_delta" &&
         delta.type === "thinking_delta" &&
@@ -538,6 +1488,7 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "assistant") {
       const message = (msg.message as { content?: Array<Record<string, unknown>> }) ?? {};
+      const parentId = typeof msg.parent_tool_use_id === "string" && msg.parent_tool_use_id ? msg.parent_tool_use_id : undefined;
       for (const block of message.content ?? []) {
         if (block.type === "tool_use") {
           const callId = String(block.id || crypto.randomBytes(4).toString("hex"));
@@ -546,14 +1497,26 @@ class ClaudeCodeSession implements RuntimeSession {
             toolName: String(block.name || "tool"),
             args: (block.input as Record<string, unknown>) ?? {},
             status: "running",
+            ...(parentId ? { parentCallId: parentId } : {}),
           };
           toolCallsById.set(callId, toolCall);
           queue.push({ type: "tool_call", toolCall });
-          if (msg.parent_tool_use_id == null) {
+          if (parentId == null) {
             planTracker.onToolUse(callId, toolCall.toolName, toolCall.args);
           }
-        } else if (msg.parent_tool_use_id == null && block.type === "text" && typeof block.text === "string") {
+        } else if (parentId == null && block.type === "text" && typeof block.text === "string") {
           setFinalFallback(block.text);
+        } else if (parentId && block.type === "text" && typeof block.text === "string") {
+          const snippet = truncateToolPreview(block.text.trim());
+          const parentTool = toolCallsById.get(parentId);
+          if (snippet && parentTool && parentTool.status === "running" && snippet !== parentTool.backgroundSummary) {
+            const updated: ToolCallSnapshot = {
+              ...parentTool,
+              backgroundSummary: snippet,
+            };
+            toolCallsById.set(parentId, updated);
+            queue.push({ type: "tool_call", toolCall: updated });
+          }
         }
       }
       return;
@@ -561,6 +1524,7 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "user") {
       const message = (msg.message as { content?: Array<Record<string, unknown>> }) ?? {};
+      const parentId = typeof msg.parent_tool_use_id === "string" && msg.parent_tool_use_id ? msg.parent_tool_use_id : undefined;
       const singleResult = message.content?.filter(part => part.type === "tool_result").length === 1;
       for (const block of message.content ?? []) {
         if (block.type === "tool_result") {
@@ -571,12 +1535,16 @@ class ClaudeCodeSession implements RuntimeSession {
           const preview = extractToolResultPreview(block.content);
           const filePatch = !isErr && (prev?.toolName === "Write" || prev?.toolName === "Edit") && singleResult
             ? readClaudeFilePatch(msg.tool_use_result) : undefined;
+          const stillRunningBg = !isErr && Boolean(prev?.backgroundTaskId) && prev?.backgroundState === "running";
+          const effectiveParentId = prev?.parentCallId ?? parentId;
           const updated: ToolCallSnapshot = {
+            ...prev,
             callId,
             toolName: prev?.toolName ?? "tool",
             args: prev?.args ?? {},
-            status: isErr ? "error" : "completed",
+            status: isErr ? "error" : stillRunningBg ? "running" : "completed",
             resultPreview: preview || prev?.resultPreview,
+            ...(effectiveParentId ? { parentCallId: effectiveParentId } : {}),
             ...(filePatch && { filePatch }),
           };
           toolCallsById.set(callId, updated);
@@ -947,6 +1915,16 @@ export function readClaudeReviewSettings(settingsPath?: string): {
 export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
   readonly type = "claude-sdk" as const;
   readonly capabilities = RUNTIME_METADATA["claude-sdk"].capabilities;
+  private readonly probedVersions = new Map<string, string>();
+
+  private rememberProbedVersion(binaryPath: string, version?: string): void {
+    if (!binaryPath || !version) return;
+    if (this.probedVersions.size >= MAX_PROBED_VERSION_CACHE && !this.probedVersions.has(binaryPath)) {
+      const oldest = this.probedVersions.keys().next().value;
+      if (oldest) this.probedVersions.delete(oldest);
+    }
+    this.probedVersions.set(binaryPath, version);
+  }
 
   async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "claude";
@@ -970,6 +1948,9 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
         firstLineOnly: false,
       });
       const effectiveBinary = probedPath || executable;
+      this.rememberProbedVersion(effectiveBinary, version);
+      this.rememberProbedVersion(executable, version);
+      const backgroundTasksSupport = probeClaudeBackgroundTaskSupport(version);
       const [automaticApproval, auth, models] = await Promise.all([
         probeClaudeAutomatic(effectiveBinary, env),
         probeClaudeAuthStatus(effectiveBinary, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
@@ -982,6 +1963,7 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
         binaryPath: effectiveBinary,
         models,
         automaticApproval,
+        backgroundTasksSupport,
         ...auth,
       };
     } catch (error) {
@@ -1030,7 +2012,9 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
       const support = await probeClaudeAutomatic(binary, options.runtimeConfig.env);
       if (!support.available) throw new Error(support.reason);
     }
-    return new ClaudeCodeSession(options, binary);
+    const cachedVersion = this.probedVersions.get(binary);
+    const legacyBgUnsupported = Boolean(cachedVersion && !supportsClaudeBackgroundTaskProtocol(cachedVersion));
+    return new ClaudeCodeSession(options, binary, legacyBgUnsupported);
   }
 
   async readContextUsage(options: ReadContextUsageOptions) {

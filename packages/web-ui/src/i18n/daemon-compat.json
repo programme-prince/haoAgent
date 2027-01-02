@@ -90,6 +90,32 @@
     { "match": "等待继续响应", "key": "activity:daemonNotices.waitingResume" },
     { "match": "已收到插话，等待下一步响应", "key": "activity:daemonNotices.waitingAfterInterjection" },
     { "match": "压缩上下文", "key": "activity:daemonNotices.compacting" },
+    { "match": "等待后台子代理完成", "key": "activity:daemonNotices.backgroundWait" },
+    {
+      "pattern": "^正在等待 (\\d+) 个后台子代理完成$",
+      "key": "activity:daemonNotices.backgroundWaitCount",
+      "captures": ["count"]
+    },
+    {
+      "pattern": "^后台子代理运行超过 (\\d+) 分钟上限，已终止$",
+      "key": "activity:daemonNotices.bgTaskTimeoutMaxWait",
+      "captures": ["minutes"]
+    },
+    {
+      "pattern": "^后台子代理连续 (\\d+) 分钟无进展，已终止$",
+      "key": "activity:daemonNotices.bgTaskTimeoutIdle",
+      "captures": ["minutes"]
+    },
+    {
+      "pattern": "^后台子代理运行超过 (\\d+) 秒上限，已终止$",
+      "key": "activity:daemonNotices.bgTaskTimeoutMaxWaitSeconds",
+      "captures": ["seconds"]
+    },
+    {
+      "pattern": "^后台子代理连续 (\\d+) 秒无进展，已终止$",
+      "key": "activity:daemonNotices.bgTaskTimeoutIdleSeconds",
+      "captures": ["seconds"]
+    },
     {
       "pattern": "^工具「(.+)」已持续运行超过 90 秒，暂无新步骤推进（如正在执行全量测试或构建请耐心等待；不会自动中断原生请求，可按需手动停止）。$",
       "key": "activity:daemonNotices.stallTool",

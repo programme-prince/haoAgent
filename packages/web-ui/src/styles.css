@@ -4615,6 +4615,25 @@ body,
   background: var(--color-surface);
 }
 
+.trace-subagent-error {
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-error);
+  background: var(--color-error-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.trace-subagent-summary-line {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .trace-subagent-progress {
   margin-top: 4px;
   padding-top: 8px;
