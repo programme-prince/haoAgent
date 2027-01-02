@@ -248,7 +248,7 @@ it("never focuses Monaco find-widget textarea while aria-hidden is true and rest
     const openState1 = await call("Runtime.evaluate", {
       expression: `({
         activeTag: document.activeElement?.tagName,
-        activeClass: document.activeElement?.className,
+        activeHasInputClass: document.activeElement?.classList?.contains("input") ?? false,
         ariaHidden: document.querySelector(".find-widget")?.getAttribute("aria-hidden"),
       })`,
       returnByValue: true,
@@ -290,7 +290,7 @@ it("never focuses Monaco find-widget textarea while aria-hidden is true and rest
     const replaceState = await call("Runtime.evaluate", {
       expression: `({
         activeTag: document.activeElement?.tagName,
-        activeClass: document.activeElement?.className,
+        activeHasInputClass: document.activeElement?.classList?.contains("input") ?? false,
         ariaHidden: document.querySelector(".find-widget")?.getAttribute("aria-hidden"),
         replaceVisible: document.querySelector(".find-widget")?.classList.contains("replaceToggled"),
       })`,
@@ -324,14 +324,16 @@ it("never focuses Monaco find-widget textarea while aria-hidden is true and rest
     });
     ws.close();
 
-    expect((openState1.result as { result?: { value?: { activeTag: string; ariaHidden: string } } }).result?.value).toEqual({
+    // Monaco toggles the `empty` modifier on its find textarea whenever the value is empty,
+    // so assert the stable `input` class rather than an exact className snapshot.
+    expect((openState1.result as { result?: { value?: Record<string, unknown> } }).result?.value).toEqual({
       activeTag: "TEXTAREA",
-      activeClass: "input",
+      activeHasInputClass: true,
       ariaHidden: "false",
     });
     expect((replaceState.result as { result?: { value?: Record<string, unknown> } }).result?.value).toEqual({
       activeTag: "TEXTAREA",
-      activeClass: "input",
+      activeHasInputClass: true,
       ariaHidden: "false",
       replaceVisible: true,
     });

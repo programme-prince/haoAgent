@@ -19,7 +19,7 @@ const Model3DViewer = lazy(() => import("./Model3DViewer.js"));
 const MAX_PREVIEW_LINES_CHARS = 250_000;
 
 export interface OpenFileTab {
-  jump?: { line: number };
+  jump?: { line: number; column?: number };
   tabId: string;
   scope?: "bot" | "channel" | "workspace" | "group-attachment" | "git-changes";
   botId: string;
@@ -36,6 +36,22 @@ export interface OpenFileTab {
     focusPath?: string;
     focusNonce?: number;
   };
+}
+
+export function resolveInitialFileViewMode(input: {
+  htmlPreview: boolean;
+  jump: boolean;
+  readonly: boolean;
+  detached: boolean;
+  markdown: boolean;
+  model3d: boolean;
+}): "browser" | "preview" | "formatted" | "edit" {
+  if (input.htmlPreview && !input.jump) return "browser";
+  if (input.readonly || input.detached) {
+    if (input.jump && !input.model3d) return "edit";
+    return input.markdown ? "preview" : "edit";
+  }
+  return input.markdown ? "formatted" : "edit";
 }
 
 export const FileEditorPane = memo(function FileEditorPane(props: {
@@ -144,17 +160,14 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
         setModelUrl("");
         setModelFileSize(undefined);
       }
-      setViewMode(
-        htmlPreview && !props.tab.jump
-          ? "browser"
-          : res.readonly || (remote && detached)
-            ? props.tab.jump && !model3d
-              ? "edit"
-              : "preview"
-            : isMarkdown
-              ? "formatted"
-              : "edit"
-      );
+      setViewMode(resolveInitialFileViewMode({
+        htmlPreview,
+        jump: Boolean(props.tab.jump),
+        readonly: Boolean(res.readonly),
+        detached,
+        markdown: isMarkdown,
+        model3d,
+      }));
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));

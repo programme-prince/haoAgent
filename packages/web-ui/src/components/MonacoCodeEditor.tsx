@@ -13,7 +13,7 @@ ensureMonacoConfigured();
 const LARGE_FILE_CHAR_THRESHOLD = 512 * 1024;
 
 export interface MonacoCodeEditorProps {
-  jump?: { line: number };
+  jump?: { line: number; column?: number };
   tabId: string;
   value: string;
   fileName: string;
@@ -106,14 +106,16 @@ function MonacoCodeEditorImpl({
   const language = useMemo(() => detectMonacoLanguage(fileName), [fileName]);
   const modelPath = useMemo(() => buildMonacoModelPath(tabId, fileName), [tabId, fileName]);
 
-  function reveal(editor: MonacoEditorNS.IStandaloneCodeEditor, line: number) {
-    const lineNumber = Math.min(line, editor.getModel()?.getLineCount() ?? 1);
-    editor.setPosition({ lineNumber, column: 1 });
+  function reveal(editor: MonacoEditorNS.IStandaloneCodeEditor, location: { line: number; column?: number }) {
+    const lineNumber = Math.min(location.line, editor.getModel()?.getLineCount() ?? 1);
+    const maxColumn = editor.getModel()?.getLineMaxColumn(lineNumber) ?? 1;
+    const column = Math.max(1, Math.min(location.column ?? 1, maxColumn));
+    editor.setPosition({ lineNumber, column });
     editor.revealLineInCenter(lineNumber);
   }
 
   useEffect(() => {
-    if (jump && editorRef.current) reveal(editorRef.current, jump.line);
+    if (jump && editorRef.current) reveal(editorRef.current, jump);
   }, [jump]);
 
   const handleMount: OnMount = useCallback((editor, monacoInstance) => {
@@ -139,7 +141,7 @@ function MonacoCodeEditorImpl({
       }
     }
 
-    if (jumpRef.current) reveal(editor, jumpRef.current.line);
+    if (jumpRef.current) reveal(editor, jumpRef.current);
     const disposeFindAriaGuard = attachFindWidgetAriaGuard(editor);
     editor.onDidDispose(disposeFindAriaGuard);
     editor.addAction({
@@ -239,6 +241,11 @@ function MonacoCodeEditorImpl({
         verticalScrollbarSize: 10,
         horizontalScrollbarSize: 10,
         useShadows: false,
+      },
+      find: {
+        addExtraSpaceOnTop: false,
+        autoFindInSelection: "never",
+        seedSearchStringFromSelection: "selection",
       },
     }),
     [readOnly, wrap, isLargeFile],

@@ -8,6 +8,9 @@ describe("SSH upload API authentication routing", () => {
     expect(requiresSshControl("/api/v1/channels/ch_1/file-upload")).toBe(true);
     expect(requiresSshControl("/api/v1/remote-hosts/rh_012345abcdef/upload")).toBe(true);
     expect(requiresSshControl("/api/v1/channels/ch_1/files")).toBe(true);
+    expect(requiresSshControl("/api/v1/channels/ch_1/files/list")).toBe(true);
+    expect(requiresSshControl("/api/v1/channels/ch_1/files/list?maxResults=10")).toBe(true);
+    expect(requiresSshControl("/api/v1/channels/ch_1/files/other")).toBe(false);
   });
 
   it("sends Authorization Bearer token and scope=workspace for channel file-upload", async () => {

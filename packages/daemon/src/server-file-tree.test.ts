@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildFileTree, buildLazySubtree, startDaemonServer, type DaemonInstance } from "./server.js";
+import { openDaemonDatabase } from "./db/schema.js";
+import { SshGateway } from "./core/ssh/ssh-gateway.js";
 
 describe("buildFileTree and buildLazySubtree", () => {
   let tmpDir: string;
@@ -131,5 +133,100 @@ describe("rowToChannel cross-engine fallback", () => {
     expect(switched?.session?.effectiveModel).toBeUndefined();
     expect(switched?.session?.reasoningEffort).toBeUndefined();
     expect(switched?.session?.effectiveReasoningEffort).toBeUndefined();
+  });
+});
+
+describe("workspace file list route", () => {
+  it("returns a bounded, ignored-aware flat list for a bound session", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-file-list-route-"));
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: path.join(root, ".data"),
+      dbPath: path.join(root, "daemon.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+    });
+    try {
+      fs.writeFileSync(path.join(root, ".gitignore"), "ignored.txt\n");
+      fs.writeFileSync(path.join(root, "keep.ts"), "");
+      fs.writeFileSync(path.join(root, "ignored.txt"), "");
+      const bot = daemon.botRegistry.createBot({
+        id: "file-list-bot", name: "File List", role: "", persona: "", avatar: "",
+        runtimeType: "mock", runtimeConfig: {}, workspaceRoot: root, isMaster: true,
+        extraMcpServers: [], approvalPolicy: "ask-all",
+      });
+      const channel = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "mock", workspaceRoot: root });
+      const response = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/list?maxResults=1`);
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        channelId: channel.id,
+        files: [{ path: ".gitignore", name: ".gitignore" }],
+        truncated: true,
+      });
+      const filtered = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/list?query=KEEP`);
+      expect(filtered.status).toBe(200);
+      await expect(filtered.json()).resolves.toEqual({
+        channelId: channel.id,
+        files: [{ path: "keep.ts", name: "keep.ts" }],
+        truncated: false,
+      });
+      const invalid = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/list?maxResults=0`);
+      expect(invalid.status).toBe(400);
+      const missing = await fetch(`${daemon.baseUrl}/api/v1/channels/ch_missing/files/list`);
+      expect(missing.status).toBe(404);
+      for (const query of ["maxResults=20001", "maxResults=abc", `query=${"a".repeat(257)}`]) {
+        const rejected = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/list?${query}`);
+        expect(rejected.status).toBe(400);
+      }
+    } finally {
+      await daemon.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects remote file list requests without the desktop capability before touching SSH", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-file-list-remote-"));
+    const dbPath = path.join(root, "daemon.db");
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: path.join(root, ".data"),
+      dbPath,
+      seedDefaults: false,
+      watchMemoryFiles: false,
+    });
+    try {
+      const hostId = "rh_000000000042";
+      const db = openDaemonDatabase(dbPath);
+      try {
+        const now = new Date().toISOString();
+        db.prepare(
+          `INSERT INTO remote_hosts (id, label, host, port, username, auth_method, source, created_at, updated_at)
+           VALUES (?, 'Remote', '127.0.0.1', 22, 'ubuntu', 'password', 'manual', ?, ?)`
+        ).run(hostId, now, now);
+        db.prepare("INSERT INTO projects (id, name, root, host_id) VALUES ('rp-file-list', 'rapp', '/srv/plain', ?)").run(hostId);
+      } finally {
+        db.close();
+      }
+      const channel = daemon.collabEngine.createChannel({
+        type: "group",
+        name: "RemoteGroup",
+        projectId: "rp-file-list",
+        masterBotId: null,
+        memberBotIds: [],
+      });
+      expect(channel.hostId).toBe(hostId);
+      const fsSpy = vi.spyOn(SshGateway.prototype, "withWorkspaceFs").mockRejectedValue(new Error("ssh must not be reached"));
+      const unauthorized = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/list`);
+      expect(unauthorized.status).toBe(403);
+      const wrongToken = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/list`, {
+        headers: { Authorization: "Bearer wrong-token" },
+      });
+      expect(wrongToken.status).toBe(403);
+      expect(fsSpy).not.toHaveBeenCalled();
+      fsSpy.mockRestore();
+    } finally {
+      await daemon.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

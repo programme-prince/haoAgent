@@ -208,6 +208,27 @@
     "readonlyProtectedPathHint": ".git 文件或替代数据流等受保护路径仅支持预览。",
     "readonlyLinkHint": "符号链接和硬链接文件仅支持预览。"
   },
+  "quickOpen": {
+    "buttonLabel": "打开文件",
+    "buttonTitle": "快速打开工作区文件",
+    "buttonAria": "快速打开工作区文件",
+    "dialogAria": "快速打开工作区文件",
+    "searchAria": "搜索工作区文件",
+    "closeAria": "关闭快速打开",
+    "placeholder": "输入文件名或路径",
+    "lineHint": "追加 :行号 或 :行号:列号 可跳转到指定位置",
+    "resultsAria": "工作区文件",
+    "loading": "正在加载工作区文件…",
+    "failed": "工作区文件加载失败：{{error}}",
+    "retry": "重试",
+    "noWorkspace": "当前会话没有绑定工作区。",
+    "noFiles": "该工作区中没有可列出的文件",
+    "empty": "没有匹配的文件",
+    "truncatedHint": "工作区文件过多，仅加载了前 {{count}} 个，可输入关键字缩小范围",
+    "truncatedHint_one": "工作区文件过多，仅加载了前 {{count}} 个，可输入关键字缩小范围",
+    "truncatedHint_other": "工作区文件过多，仅加载了前 {{count}} 个，可输入关键字缩小范围",
+    "moreResults": "另有 {{count}} 个匹配未显示，请继续输入以缩小范围"
+  },
   "fileTreeMenu": {
     "menuAria": "文件操作",
     "copyPaths": "复制 {{count}} 个路径",

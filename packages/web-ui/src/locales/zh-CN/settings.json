@@ -767,6 +767,7 @@
       "browser.zoomIn": { "label": "浏览器放大", "desc": "提高当前内嵌网页缩放比例" },
       "browser.zoomOut": { "label": "浏览器缩小", "desc": "降低当前内嵌网页缩放比例" },
       "browser.zoomReset": { "label": "浏览器重置缩放", "desc": "恢复默认网页缩放比例" },
+      "files.quickOpen": { "label": "快速打开文件", "desc": "按名称或路径打开工作区文件" },
       "files.rename": { "label": "文件重命名", "desc": "重命名右侧文件树中选中的文件或目录" },
       "files.delete": { "label": "删除文件", "desc": "删除右侧文件树中选中的文件或目录" }
     }

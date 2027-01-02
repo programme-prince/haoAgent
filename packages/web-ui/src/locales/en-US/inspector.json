@@ -208,6 +208,27 @@
     "readonlyProtectedPathHint": "Protected paths such as .git files or alternate data streams are preview-only.",
     "readonlyLinkHint": "Symbolic links and hard-linked files are preview-only."
   },
+  "quickOpen": {
+    "buttonLabel": "Open file",
+    "buttonTitle": "Quick open a workspace file",
+    "buttonAria": "Quick open workspace file",
+    "dialogAria": "Quick open workspace file",
+    "searchAria": "Search workspace files",
+    "closeAria": "Close quick open",
+    "placeholder": "Type a file name or path",
+    "lineHint": "Append :line or :line:column to jump to a location",
+    "resultsAria": "Workspace files",
+    "loading": "Loading workspace files...",
+    "failed": "Could not load workspace files: {{error}}",
+    "retry": "Retry",
+    "noWorkspace": "This session has no bound workspace.",
+    "noFiles": "No files found in this workspace",
+    "empty": "No matching files",
+    "truncatedHint": "This workspace has many files; only the first {{count}} were loaded — type to narrow the list",
+    "truncatedHint_one": "This workspace has many files; only the first {{count}} file was loaded — type to narrow the list",
+    "truncatedHint_other": "This workspace has many files; only the first {{count}} files were loaded — type to narrow the list",
+    "moreResults": "{{count}} more matches are hidden — keep typing to narrow the list"
+  },
   "fileTreeMenu": {
     "menuAria": "File actions",
     "copyPaths": "Copy {{count}} paths",

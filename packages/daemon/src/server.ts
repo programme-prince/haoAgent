@@ -19,8 +19,10 @@ import {
   assertRemotePathWithinRoot,
   buildRemoteFileTree,
   createRemoteWorkspaceFs,
+  createLocalWorkspaceFs,
   resolveSafeRemotePath,
 } from "./core/workspace-fs.js";
+import { listWorkspaceFiles } from "./core/workspace-file-list.js";
 import {
   remoteAddWorktree,
   remoteGitCommit,
@@ -113,6 +115,7 @@ import {
   UpdateChannelInputSchema,
   UpdateGlobalMcpInputSchema,
   UpdateWorkItemInputSchema,
+  WorkspaceFileListQuerySchema,
   type AiAccountProvider,
   type AiAccountsSnapshot,
   type AiProviderAccountGroup,
@@ -5247,6 +5250,34 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           tree,
           writable: channel.type === "dm" ? isWorkspaceEditable(channel, browseDir) : true,
         });
+      }
+
+      // ── 工作区文件清单（Quick Open 数据源）：与 workspace 作用域读文件使用同一根目录 ──
+      const chFilesListMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/files\/list$/);
+      if (chFilesListMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(chFilesListMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        const parsed = WorkspaceFileListQuerySchema.safeParse(Object.fromEntries(url.searchParams.entries()));
+        if (!parsed.success) return sendJson(res, 400, { error: "Invalid file list query" });
+        try {
+          let result;
+          if (channel.hostId) {
+            if (!ssh.authorized(req)) {
+              return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
+            }
+            if (!channel.workspaceRoot) return sendJson(res, 200, { channelId, files: [], truncated: false });
+            result = await ssh.withWorkspaceFs(channel.hostId, fsImpl =>
+              listWorkspaceFiles(fsImpl, channel.workspaceRoot, parsed.data)
+            );
+          } else {
+            result = await listWorkspaceFiles(createLocalWorkspaceFs(), previewRoot(channel), parsed.data);
+          }
+          return sendJson(res, 200, { channelId, ...result });
+        } catch (error) {
+          if (error instanceof SshError) return sendJson(res, 409, { error: error.localizedMessage(resolveRequestLocale(req)) });
+          return sendJson(res, 400, { error: "Unable to list workspace files" });
+        }
       }
 
       // ── 远程文件流式下载：仅限远程主机会话、桌面能力令牌与受控路径，按块转发不整读进内存 ──
