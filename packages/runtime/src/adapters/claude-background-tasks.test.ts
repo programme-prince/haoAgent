@@ -1,0 +1,595 @@
+import { describe, expect, it, vi } from "vitest";
+import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { RuntimeEvent } from "@haoagent/shared";
+import { ClaudeSdkAdapter } from "./claude-sdk.js";
+
+vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn() }));
+
+interface FakeStreamOptions {
+  messages?: unknown[];
+  generator?: (controls: {
+    inputMessages: SDKUserMessage[];
+    stopTaskSpy: ReturnType<typeof vi.fn>;
+    closeSpy: ReturnType<typeof vi.fn>;
+  }) => AsyncGenerator<unknown>;
+  runtimeConfig?: {
+    backgroundTaskMaxWaitMs?: number;
+    backgroundTaskIdleTimeoutMs?: number;
+  };
+  resumeExternalSessionId?: string;
+}
+
+async function createFakeSession(opts: FakeStreamOptions) {
+  const stopTaskSpy = vi.fn(async () => {});
+  const closeSpy = vi.fn();
+  const inputMessages: SDKUserMessage[] = [];
+
+  vi.mocked(query).mockImplementation(({ prompt }) => {
+    if (prompt && typeof prompt !== "string" && Symbol.asyncIterator in prompt) {
+      void (async () => {
+        for await (const msg of prompt as AsyncIterable<SDKUserMessage>) {
+          inputMessages.push(msg);
+        }
+      })();
+    }
+    const gen = opts.generator
+      ? opts.generator({ inputMessages, stopTaskSpy, closeSpy })
+      : (async function* () {
+          for (const msg of opts.messages ?? []) yield msg;
+        })();
+    return {
+      [Symbol.asyncIterator]: () => gen,
+      stopTask: stopTaskSpy,
+      close: closeSpy,
+    } as unknown as Query;
+  });
+
+  const session = await new ClaudeSdkAdapter().createSession({
+    botId: "bot",
+    botName: "bot",
+    channelId: "ch",
+    cwd: process.cwd(),
+    systemPrompt: "",
+    mcpServers: [],
+    runtimeConfig: {
+      binary: process.execPath,
+      ...opts.runtimeConfig,
+    },
+    approvalPolicy: "ask-all",
+    resumeExternalSessionId: opts.resumeExternalSessionId,
+  });
+
+  return { session, stopTaskSpy, closeSpy, inputMessages };
+}
+
+describe("ClaudeSdkAdapter background task lifecycle (Batch 1)", () => {
+  it("scenario 1 & 9: keeps query alive after main result until background task_notification + follow-up result, linking tool_use_id", async () => {
+    const { session, closeSpy } = await createFakeSession({
+      messages: [
+        {
+          type: "assistant",
+          message: {
+            id: "msg_main_1",
+            model: "claude-sonnet-4-5",
+            stop_reason: "tool_use",
+            usage: { input_tokens: 100, output_tokens: 20 },
+            content: [
+              {
+                type: "tool_use",
+                id: "tu_agent_1",
+                name: "Agent",
+                input: { description: "Research architecture", prompt: "Inspect codebase", run_in_background: true },
+              },
+            ],
+          },
+        },
+        {
+          type: "system",
+          subtype: "task_started",
+          task_id: "bg_1",
+          tool_use_id: "tu_agent_1",
+          description: "Research architecture",
+          subagent_type: "Explore",
+          is_backgrounded: true,
+        },
+        {
+          type: "user",
+          message: {
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "tu_agent_1",
+                content: "Async agent launched successfully.",
+              },
+            ],
+          },
+        },
+        {
+          type: "stream_event",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "已启动后台调研。" } },
+        },
+        {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          num_turns: 2,
+          result: "已启动后台调研。",
+          stop_reason: "end_turn",
+          modelUsage: { "claude-sonnet-4-5": { inputTokens: 100, outputTokens: 20, costUSD: 0.01 } },
+        },
+        {
+          type: "system",
+          subtype: "task_progress",
+          task_id: "bg_1",
+          tool_use_id: "tu_agent_1",
+          description: "Research architecture",
+          usage: { total_tokens: 500, tool_uses: 3, duration_ms: 1200 },
+          last_tool_name: "Read",
+          summary: "Reading adapter code",
+        },
+        {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "bg_1",
+          tool_use_id: "tu_agent_1",
+          status: "completed",
+          output_file: "/tmp/bg_1.out",
+          summary: "Found root cause in claude-sdk.ts",
+          usage: { total_tokens: 1500, tool_uses: 6, duration_ms: 4200 },
+        },
+        {
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [],
+        },
+        {
+          type: "stream_event",
+          event: { type: "content_block_delta", delta: { type: "text_delta", text: "调研结论：根因在适配器。" } },
+        },
+        {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          num_turns: 1,
+          queued_turn_count: 0,
+          result: "调研结论：根因在适配器。",
+          stop_reason: "end_turn",
+          modelUsage: { "claude-sonnet-4-5": { inputTokens: 400, outputTokens: 80, costUSD: 0.04 } },
+        },
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("调查一下")) events.push(ev);
+
+    // Exactly one turn_complete, after the notification turn finishes
+    const completions = events.filter((e) => e.type === "turn_complete");
+    expect(completions).toHaveLength(1);
+    expect(completions[0]).toMatchObject({
+      stopReason: "end_turn",
+      nativeTurns: 3,
+      finalText: "已启动后台调研。\n\n调研结论：根因在适配器。",
+    });
+    expect(events.some((e) => e.type === "error")).toBe(false);
+
+    // Final usage emitted once using the cumulative modelUsage from the final result
+    const finalUsages = events.filter((e) => e.type === "usage" && !e.live);
+    expect(finalUsages).toHaveLength(1);
+    expect(finalUsages[0]).toMatchObject({ usage: { input: 400, output: 80, costUsd: 0.04 } });
+
+    // Tool call linked via tool_use_id stayed running after launch tool_result and became completed on task_notification
+    const agentUpdates = events
+      .filter((e): e is Extract<RuntimeEvent, { type: "tool_call" }> => e.type === "tool_call")
+      .map((e) => e.toolCall)
+      .filter((tc) => tc.callId === "tu_agent_1");
+    expect(agentUpdates.some((tc) => tc.backgroundTaskId === "bg_1" && tc.status === "running")).toBe(true);
+    // Launch tool_result must not prematurely mark background tool call completed
+    const afterLaunchResult = agentUpdates.find((tc) => tc.resultPreview?.includes("Async agent launched"));
+    expect(afterLaunchResult?.status).toBe("running");
+    expect(afterLaunchResult?.backgroundState).toBe("running");
+    expect(agentUpdates.at(-1)).toMatchObject({
+      callId: "tu_agent_1",
+      status: "completed",
+      backgroundTaskId: "bg_1",
+      backgroundState: "completed",
+      resultPreview: "Found root cause in claude-sdk.ts",
+      durationMs: 4200,
+    });
+
+    // background_wait activity emitted while waiting
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "runtime_activity", phase: "background_wait" })
+    );
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("scenario 2: tracks two concurrent background tasks finishing out of order", async () => {
+    const { session } = await createFakeSession({
+      messages: [
+        {
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "tu_a", name: "Agent", input: { description: "Task A", run_in_background: true } },
+              { type: "tool_use", id: "tu_b", name: "Agent", input: { description: "Task B", run_in_background: true } },
+            ],
+          },
+        },
+        { type: "system", subtype: "task_started", task_id: "t_a", tool_use_id: "tu_a", description: "Task A", is_backgrounded: true },
+        { type: "system", subtype: "task_started", task_id: "t_b", tool_use_id: "tu_b", description: "Task B", is_backgrounded: true },
+        {
+          type: "user",
+          message: {
+            content: [
+              { type: "tool_result", tool_use_id: "tu_a", content: "launched A" },
+              { type: "tool_result", tool_use_id: "tu_b", content: "launched B" },
+            ],
+          },
+        },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Launched A and B", stop_reason: "end_turn" },
+        // Task B finishes first, triggering an intermediate notification turn while A is still pending
+        { type: "system", subtype: "task_notification", task_id: "t_b", tool_use_id: "tu_b", status: "completed", output_file: "/tmp/b", summary: "B done" },
+        { type: "assistant", message: { content: [{ type: "text", text: "B 完成，继续等 A。" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "B 完成，继续等 A。", stop_reason: "end_turn" },
+        // Task A finishes second
+        { type: "system", subtype: "task_notification", task_id: "t_a", tool_use_id: "tu_a", status: "completed", output_file: "/tmp/a", summary: "A done" },
+        { type: "assistant", message: { content: [{ type: "text", text: "A 也完成了，汇总如下。" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "A 也完成了，汇总如下。", stop_reason: "end_turn" },
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("并行调研")) events.push(ev);
+
+    const completions = events.filter((e) => e.type === "turn_complete");
+    expect(completions).toHaveLength(1);
+    expect(completions[0]).toMatchObject({
+      stopReason: "end_turn",
+      finalText: "Launched A and B\n\nB 完成，继续等 A。\n\nA 也完成了，汇总如下。",
+    });
+
+    const taskUpdates = events.filter((e): e is Extract<RuntimeEvent, { type: "task_update" }> => e.type === "task_update");
+    expect(taskUpdates.map((e) => [e.task.taskId, e.task.state, e.activeCount])).toEqual([
+      ["t_a", "started", 1],
+      ["t_b", "started", 2],
+      ["t_b", "completed", 1],
+      ["t_a", "completed", 0],
+    ]);
+
+    const finalTools = new Map(
+      events
+        .filter((e): e is Extract<RuntimeEvent, { type: "tool_call" }> => e.type === "tool_call")
+        .map((e) => [e.toolCall.callId, e.toolCall])
+    );
+    expect(finalTools.get("tu_a")).toMatchObject({ status: "completed", backgroundState: "completed", resultPreview: "A done" });
+    expect(finalTools.get("tu_b")).toMatchObject({ status: "completed", backgroundState: "completed", resultPreview: "B done" });
+  });
+
+  it("scenario 3 (User Decision #4): failed background subagent marks tool row error with reason but keeps turn_complete end_turn", async () => {
+    const { session } = await createFakeSession({
+      messages: [
+        {
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "tu_fail", name: "Agent", input: { description: "Run check", run_in_background: true } },
+            ],
+          },
+        },
+        { type: "system", subtype: "task_started", task_id: "t_fail", tool_use_id: "tu_fail", description: "Run check", is_backgrounded: true },
+        { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_fail", content: "launched" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Launched check", stop_reason: "end_turn" },
+        {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "t_fail",
+          tool_use_id: "tu_fail",
+          status: "failed",
+          output_file: "/tmp/fail",
+          summary: "Permission denied while reading config",
+        },
+        { type: "assistant", message: { content: [{ type: "text", text: "子任务失败：权限不足。" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "子任务失败：权限不足。", stop_reason: "end_turn" },
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("检查")) events.push(ev);
+
+    // Per user decision #4: single failed background subagent does NOT pollute overall turn stopReason
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    expect(events.at(-1)).toMatchObject({
+      type: "turn_complete",
+      stopReason: "end_turn",
+      finalText: "Launched check\n\n子任务失败：权限不足。",
+    });
+    const lastTool = events
+      .filter((e): e is Extract<RuntimeEvent, { type: "tool_call" }> => e.type === "tool_call")
+      .map((e) => e.toolCall)
+      .filter((tc) => tc.callId === "tu_fail")
+      .at(-1);
+    expect(lastTool).toMatchObject({
+      status: "error",
+      backgroundState: "failed",
+      backgroundError: "Permission denied while reading config",
+      resultPreview: "Permission denied while reading config",
+    });
+  });
+
+  it("scenario 4 (regression/rollback test): stream ending after result with pending background task emits explicit error instead of silent end_turn", async () => {
+    const { session } = await createFakeSession({
+      messages: [
+        {
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "tu_orphan", name: "Agent", input: { description: "Explore repo", run_in_background: true } },
+            ],
+          },
+        },
+        { type: "system", subtype: "task_started", task_id: "t_orphan", tool_use_id: "tu_orphan", description: "Explore repo", is_backgrounded: true },
+        { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_orphan", content: "launched" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "两个子代理已在后台启动", stop_reason: "end_turn" },
+        // Stream ends abruptly here (simulating CLI exit / crash before task_notification arrives)
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("调研")) events.push(ev);
+
+    const errEvents = events.filter((e): e is Extract<RuntimeEvent, { type: "error" }> => e.type === "error");
+    expect(errEvents).toHaveLength(1);
+    expect(errEvents[0]).toMatchObject({
+      code: "CLAUDE_BG_TASK_INTERRUPTED",
+      params: { count: 1 },
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "turn_complete",
+      stopReason: "error",
+    });
+
+    // The orphaned Agent tool call must also be marked error/stopped
+    const lastTool = events
+      .filter((e): e is Extract<RuntimeEvent, { type: "tool_call" }> => e.type === "tool_call")
+      .map((e) => e.toolCall)
+      .filter((tc) => tc.callId === "tu_orphan")
+      .at(-1);
+    expect(lastTool).toMatchObject({
+      status: "error",
+      backgroundState: "stopped",
+    });
+  });
+
+  it("scenario 5a (idle timeout): stops pending task via stopTask and emits explicit timeout error when no heartbeat arrives", async () => {
+    let resolveStop!: () => void;
+    const stopCalled = new Promise<void>((r) => { resolveStop = r; });
+
+    const { session, stopTaskSpy } = await createFakeSession({
+      runtimeConfig: {
+        backgroundTaskIdleTimeoutMs: 60,
+        backgroundTaskMaxWaitMs: 5_000,
+      },
+      generator: async function* ({ stopTaskSpy: spy }) {
+        spy.mockImplementation(async () => {
+          resolveStop();
+        });
+        yield {
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "tu_hang", name: "Agent", input: { description: "Hung agent", run_in_background: true } },
+            ],
+          },
+        };
+        yield { type: "system", subtype: "task_started", task_id: "t_hang", tool_use_id: "tu_hang", description: "Hung agent", is_backgrounded: true };
+        yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_hang", content: "launched" }] } };
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Launched", stop_reason: "end_turn" };
+        // Hang until stopTask is called, then emit task_notification(stopped)
+        await stopCalled;
+        yield {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "t_hang",
+          tool_use_id: "tu_hang",
+          status: "stopped",
+          output_file: "/tmp/hang",
+          summary: "Stopped by host",
+        };
+      },
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("run")) events.push(ev);
+
+    expect(stopTaskSpy).toHaveBeenCalledWith("t_hang");
+    expect(events.some((e) => e.type === "runtime_notice")).toBe(true);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "error",
+        code: "CLAUDE_BG_TASK_TIMEOUT",
+        params: expect.objectContaining({ reason: "idle" }),
+      })
+    );
+    expect(events.at(-1)).toMatchObject({ type: "turn_complete", stopReason: "error" });
+  });
+
+  it("scenario 5b (max wait timeout): enforces single-task max wait even when task_progress heartbeats keep arriving", async () => {
+    const { session, stopTaskSpy } = await createFakeSession({
+      runtimeConfig: {
+        backgroundTaskIdleTimeoutMs: 5_000,
+        backgroundTaskMaxWaitMs: 80,
+      },
+      generator: async function* () {
+        yield {
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "tu_long", name: "Agent", input: { description: "Endless agent", run_in_background: true } },
+            ],
+          },
+        };
+        yield { type: "system", subtype: "task_started", task_id: "t_long", tool_use_id: "tu_long", description: "Endless agent", is_backgrounded: true };
+        yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_long", content: "launched" }] } };
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Launched", stop_reason: "end_turn" };
+        // Keep emitting progress heartbeats every 25ms past the 80ms maxWaitMs cap
+        for (let i = 1; i <= 10; i++) {
+          await new Promise((r) => setTimeout(r, 25));
+          yield {
+            type: "system",
+            subtype: "task_progress",
+            task_id: "t_long",
+            tool_use_id: "tu_long",
+            description: "Endless agent",
+            usage: { total_tokens: i * 100, tool_uses: i, duration_ms: i * 25 },
+            last_tool_name: "Grep",
+          };
+        }
+      },
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("run long")) events.push(ev);
+
+    expect(stopTaskSpy).toHaveBeenCalledWith("t_long");
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "error",
+        code: "CLAUDE_BG_TASK_TIMEOUT",
+        params: expect.objectContaining({ reason: "max_wait" }),
+      })
+    );
+    expect(events.at(-1)).toMatchObject({ type: "turn_complete", stopReason: "error" });
+  });
+
+  it("scenario 6: handles noop result coexisting with pending background task without premature exit", async () => {
+    const { session } = await createFakeSession({
+      messages: [
+        { type: "assistant", message: { content: [{ type: "tool_use", id: "tu_1", name: "Agent", input: { description: "Bg", run_in_background: true } }] } },
+        { type: "system", subtype: "task_started", task_id: "t_1", tool_use_id: "tu_1", description: "Bg", is_backgrounded: true },
+        { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_1", content: "launched" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Started", stop_reason: "end_turn" },
+        // Intermediate noop result while task is still running
+        { type: "result", subtype: "success", is_error: false, num_turns: 0, result: "", stop_reason: "stop_sequence" },
+        { type: "system", subtype: "task_notification", task_id: "t_1", tool_use_id: "tu_1", status: "completed", output_file: "/tmp/1", summary: "Done" },
+        { type: "assistant", message: { content: [{ type: "text", text: "Completed!" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Completed!", stop_reason: "end_turn" },
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("go")) events.push(ev);
+
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    expect(events.at(-1)).toMatchObject({
+      type: "turn_complete",
+      stopReason: "end_turn",
+      finalText: "Started\n\nCompleted!",
+    });
+  });
+
+  it("scenario 7: legacy stream without task_* messages behaves identically to before", async () => {
+    const { session } = await createFakeSession({
+      messages: [
+        { type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hello legacy" } } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Hello legacy", stop_reason: "end_turn" },
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("hi")) events.push(ev);
+
+    expect(events.some((e) => e.type === "task_update")).toBe(false);
+    expect(events.at(-1)).toMatchObject({
+      type: "turn_complete",
+      stopReason: "end_turn",
+      finalText: "Hello legacy",
+      nativeTurns: 1,
+    });
+  });
+
+  it("scenario 8: allows steerTurn while awaiting background tasks", async () => {
+    let releaseAfterSteer!: () => void;
+    const waitSteer = new Promise<void>((r) => { releaseAfterSteer = r; });
+
+    const { session, inputMessages } = await createFakeSession({
+      generator: async function* () {
+        yield { type: "assistant", message: { content: [{ type: "tool_use", id: "tu_s", name: "Agent", input: { description: "Bg", run_in_background: true } }] } };
+        yield { type: "system", subtype: "task_started", task_id: "t_s", tool_use_id: "tu_s", description: "Bg", is_backgrounded: true };
+        yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_s", content: "launched" }] } };
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Launched", stop_reason: "end_turn" };
+        await waitSteer;
+        yield { type: "system", subtype: "task_notification", task_id: "t_s", tool_use_id: "tu_s", status: "completed", output_file: "/tmp/s", summary: "ok" };
+        yield { type: "assistant", message: { content: [{ type: "text", text: "收到插话并完成。" }] } };
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "收到插话并完成。", stop_reason: "end_turn" };
+      },
+    });
+
+    const events: RuntimeEvent[] = [];
+    let steered = false;
+    for await (const ev of session.sendTurn("start")) {
+      events.push(ev);
+      if (ev.type === "runtime_activity" && ev.phase === "background_wait" && !steered) {
+        steered = true;
+        await expect(session.steerTurn?.("补充重点看性能")).resolves.toBeUndefined();
+        releaseAfterSteer();
+      }
+    }
+
+    expect(steered).toBe(true);
+    expect(inputMessages.some((m) => JSON.stringify(m.message).includes("补充重点看性能"))).toBe(true);
+    expect(events.at(-1)).toMatchObject({
+      type: "turn_complete",
+      stopReason: "end_turn",
+      finalText: "Launched\n\n收到插话并完成。",
+    });
+  });
+
+  it("ignores ambient/skip_transcript tasks and honors queued_turn_count > 0", async () => {
+    const { session } = await createFakeSession({
+      messages: [
+        { type: "system", subtype: "task_started", task_id: "t_ambient", description: "Watcher", is_backgrounded: true, ambient: true },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, queued_turn_count: 1, result: "First", stop_reason: "end_turn" },
+        { type: "assistant", message: { content: [{ type: "text", text: "Second" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, queued_turn_count: 0, result: "Second", stop_reason: "end_turn" },
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("go")) events.push(ev);
+
+    expect(events.some((e) => e.type === "task_update")).toBe(false);
+    expect(events.at(-1)).toMatchObject({
+      type: "turn_complete",
+      stopReason: "end_turn",
+      finalText: "First\n\nSecond",
+    });
+  });
+
+  it("keeps cancelTurn killing the query and reporting cancelled (User Decision #2)", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+
+    const { session, closeSpy } = await createFakeSession({
+      generator: async function* () {
+        yield { type: "assistant", message: { content: [{ type: "tool_use", id: "tu_c", name: "Agent", input: { description: "Bg", run_in_background: true } }] } };
+        yield { type: "system", subtype: "task_started", task_id: "t_c", tool_use_id: "tu_c", description: "Bg", is_backgrounded: true };
+        yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_c", content: "launched" }] } };
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Launched", stop_reason: "end_turn" };
+        await gate;
+      },
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("start")) {
+      events.push(ev);
+      if (ev.type === "runtime_activity" && ev.phase === "background_wait") {
+        await session.cancelTurn();
+        release();
+      }
+    }
+
+    expect(closeSpy).toHaveBeenCalled();
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: "turn_complete", stopReason: "cancelled" });
+  });
+});

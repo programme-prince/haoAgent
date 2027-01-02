@@ -5406,7 +5406,7 @@ export class CollabEngine implements HubBackendBridge {
       };
     };
 
-    const setLiveActivityPhase = (phase: "thinking" | "compacting", customMessage?: string) => {
+    const setLiveActivityPhase = (phase: "thinking" | "compacting" | "background_wait", customMessage?: string) => {
       activeStallNotice = false;
       const sinceAt =
         runtimeNoticeMeta?.kind === phase && runtimeNoticeMeta.sinceAt
@@ -5414,7 +5414,9 @@ export class CollabEngine implements HubBackendBridge {
           : new Date().toISOString();
       const message =
         customMessage ||
-        (phase === "compacting" ? "压缩上下文" : "等待下一步响应");
+        (phase === "background_wait"
+          ? formatMessage("notice.backgroundWait", "zh-CN")
+          : (phase === "compacting" ? "压缩上下文" : "等待下一步响应"));
       setRuntimeNotice(message, { kind: phase, sinceAt });
     };
 

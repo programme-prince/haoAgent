@@ -363,6 +363,22 @@ export interface ToolCallSnapshot {
   filePatch?: { path: string; lines: string[]; kind: "create" | "update"; staged?: boolean };
   /** Offset in MessageRecord.thought when this tool call started, used for interleaved timeline rendering. */
   thoughtOffset?: number;
+  /** Associated background task ID when this tool call spawns/runs a background task. */
+  backgroundTaskId?: string;
+  /** Lifecycle state of an associated background task. */
+  backgroundState?: "running" | "completed" | "failed" | "stopped";
+  /** Error or stop reason reported for an associated background task. */
+  backgroundError?: string;
+  /** Latest progress summary or active tool hint for an associated background task. */
+  backgroundSummary?: string;
+  /** Subagent/background task usage telemetry (tokens / tool uses / duration). */
+  backgroundUsage?: {
+    totalTokens: number;
+    toolUses: number;
+    durationMs: number;
+  };
+  /** Parent tool call ID when this tool call was invoked inside a subagent. */
+  parentCallId?: string;
 }
 
 export type SubsessionEventKind = "dispatched" | "reused" | "report" | "blocker";
@@ -818,7 +834,8 @@ export type RuntimeNoticeKind =
   | "stall_model"
   | "stall_tool"
   | "thinking"
-  | "compacting";
+  | "compacting"
+  | "background_wait";
 
 export interface RuntimeNoticeMeta {
   kind: RuntimeNoticeKind;
@@ -826,6 +843,8 @@ export interface RuntimeNoticeMeta {
   sinceAt?: string;
   /** Short label of the currently running tool when kind === "stall_tool". */
   toolName?: string;
+  /** Number of active background tasks when kind === "background_wait". */
+  backgroundTaskCount?: number;
 }
 
 export interface MessageRevisionPatch {

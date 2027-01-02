@@ -75,6 +75,10 @@ export const RuntimeConfigSchema = z.object({
   model: z.string().optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
   env: z.record(z.string(), z.string()).optional(),
+  /** Maximum cumulative wait time (ms) for a single background task before stopping it. Defaults to 60 minutes. */
+  backgroundTaskMaxWaitMs: z.number().int().positive().optional(),
+  /** Maximum silence (ms) with no stream messages/heartbeats while awaiting background tasks. Defaults to 10 minutes. */
+  backgroundTaskIdleTimeoutMs: z.number().int().positive().optional(),
 });
 export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;
 

@@ -105,6 +105,17 @@ export const EN_US_MESSAGES: Record<SharedMessageKey, string> = {
   "notice.codexRequestFailed": "Codex request failed",
   "notice.openCodeQuota": "The current model's quota is exhausted. Switch to an available model in the main session and retry.",
   "notice.mainSessionEmptyRetry": "Main session returned an empty result, retrying…",
+  "notice.backgroundWait": "Waiting for background subagents",
+  "notice.backgroundWaitCount": "Waiting for {{count}} background subagent(s)",
+  "notice.bgTaskFailed": "Background subagent failed",
+  "notice.bgTaskStopped": "Background subagent stopped",
+  "notice.bgTaskExitedEarly": "Background subagent exited early",
+  "notice.bgTaskInterruptedDetail": "Claude Code exited before the background subagent finished",
+  "notice.bgTaskInterrupted": "Claude Code exited early while {{count}} background subagent(s) were still running",
+  "notice.bgTaskTimeoutMaxWait": "Background subagent exceeded the {{minutes}}-minute maximum wait and was stopped",
+  "notice.bgTaskTimeoutIdle": "Background subagent made no progress for {{minutes}} minute(s) and was stopped",
+  "notice.bgTaskTimeoutMaxWaitSeconds": "Background subagent exceeded the {{seconds}}-second maximum wait and was stopped",
+  "notice.bgTaskTimeoutIdleSeconds": "Background subagent made no progress for {{seconds}} second(s) and was stopped",
 
   // Default team seed templates (used ONLY on fresh install / empty DB)
   "defaults.bots.master.name": "Hao Master (Main Bot)",

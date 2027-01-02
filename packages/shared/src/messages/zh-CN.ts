@@ -104,6 +104,17 @@ export const ZH_CN_MESSAGES = {
   "notice.codexRequestFailed": "Codex 请求失败",
   "notice.openCodeQuota": "当前模型额度已用尽，请在主会话切换可用模型后重试。",
   "notice.mainSessionEmptyRetry": "主会话返回空结果，正在重试…",
+  "notice.backgroundWait": "等待后台子代理完成",
+  "notice.backgroundWaitCount": "正在等待 {{count}} 个后台子代理完成",
+  "notice.bgTaskFailed": "后台子代理执行失败",
+  "notice.bgTaskStopped": "后台子代理已终止",
+  "notice.bgTaskExitedEarly": "后台子代理已提前退出",
+  "notice.bgTaskInterruptedDetail": "后台子代理尚未完成，Claude Code 进程已提前退出",
+  "notice.bgTaskInterrupted": "有 {{count}} 个后台子代理尚未完成，Claude Code 进程已提前退出",
+  "notice.bgTaskTimeoutMaxWait": "后台子代理运行超过 {{minutes}} 分钟上限，已终止",
+  "notice.bgTaskTimeoutIdle": "后台子代理连续 {{minutes}} 分钟无进展，已终止",
+  "notice.bgTaskTimeoutMaxWaitSeconds": "后台子代理运行超过 {{seconds}} 秒上限，已终止",
+  "notice.bgTaskTimeoutIdleSeconds": "后台子代理连续 {{seconds}} 秒无进展，已终止",
 
   // Default team seed templates (used ONLY on fresh install / empty DB)
   "defaults.bots.master.name": "浩总管 (主 Bot)",
