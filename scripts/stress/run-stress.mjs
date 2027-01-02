@@ -261,9 +261,15 @@ if (args.help) {
 
 // ─── Tiny HTTP client (loopback only, no secrets) ────────────────────────────
 
+function stripTrailingSlashes(raw) {
+  let out = String(raw || "");
+  while (out.endsWith("/")) out = out.slice(0, -1);
+  return out;
+}
+
 class Api {
   constructor(baseUrl) {
-    this.baseUrl = baseUrl.replace(/\/+$/, "");
+    this.baseUrl = stripTrailingSlashes(baseUrl);
   }
   async #req(method, pathname, body, timeoutMs = 30_000) {
     const controller = new AbortController();
@@ -318,6 +324,14 @@ let hardExitTimer = null;
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
+async function sleepInterruptible(ms, shouldStop) {
+  const deadline = Date.now() + Math.max(0, ms);
+  while (Date.now() < deadline) {
+    if (shouldStop()) return;
+    await sleep(Math.min(250, Math.max(10, deadline - Date.now())));
+  }
+}
+
 // ─── Isolated daemon lifecycle ───────────────────────────────────────────────
 
 async function waitHealthy(targetApi, { deadlineMs = 120_000 } = {}) {
@@ -360,7 +374,7 @@ function spawnIsolatedDaemon(dir, listenPort, logPath) {
   const forward = (chunk, isErr) => {
     const text = String(chunk);
     logStream.write(text);
-    if (/unrecognized_model|\[.*error\]|Bot turn failed|fatal/i.test(text)) {
+    if (/unrecognized_model|\[[^\]\r\n]{0,80}error\]|Bot turn failed|fatal/i.test(text)) {
       console.error(`[daemon${isErr ? ":err" : ""}] ${text.trimEnd().slice(0, 300)}`);
     }
   };
@@ -1075,7 +1089,6 @@ function renderReport({ args: a, dataDir: dir, port: p, tierResults, verdict, le
 const outDir = args.outDir ? path.resolve(args.outDir) : path.join(SCRIPT_DIR, "out");
 const runStamp = new Date().toISOString().replace(/[:.]/g, "-");
 const runOutDir = path.join(outDir, runStamp);
-fs.mkdirSync(runOutDir, { recursive: true });
 
 // ─── Dry run ─────────────────────────────────────────────────────────────────
 
@@ -1096,6 +1109,8 @@ if (args.dryRun) {
   console.log(`  report:     ${runOutDir}/report.md + report.json`);
   process.exit(0);
 }
+
+fs.mkdirSync(runOutDir, { recursive: true });
 
 async function main() {
   const startedWall = Date.now();
@@ -1132,6 +1147,8 @@ async function main() {
     console.log(`[stress] daemon pid: ${daemonPid}`);
     api = new Api(`http://127.0.0.1:${port}`);
   } else {
+    dataDir = path.join(os.tmpdir(), `haoagent-stress-ws-${runStamp}`);
+    fs.mkdirSync(dataDir, { recursive: true });
     port = Number(new URL(args.daemonUrl).port) || 18790;
     api = new Api(args.daemonUrl);
     const h = await api.health();
@@ -1166,7 +1183,7 @@ async function main() {
         pollMs: args.pollIntervalMs,
         timeoutMs: args.turnTimeoutSec * 1000,
       }),
-      taskCursor: i % TASK_POOL.length, // desync round-robin across bots
+      taskCursor: i, // desync round-robin across bots
     });
     console.log(`[stress] bot ${spec.id} ready (runtime=${profile.runtime}, model=${profile.model}, effort=${profile.effort}, approval=${args.approvalPolicy}, channel=${channelId})`);
   }
@@ -1197,11 +1214,20 @@ async function main() {
     if (args.minFreeRamMb > 0 && firstRow?.sys_free && Number(firstRow.sys_free) < args.minFreeRamMb * 1024 * 1024) {
       hostRamTripped = true;
       console.warn(`[stress] RAM fuse triggered before tier ${tier}: free=${bytesFmt(firstRow.sys_free)} < ${args.minFreeRamMb}MB`);
+      const preM = (await api.metrics().catch(() => null))?.json ?? {};
       tierResults.push({
         tier,
         perBot: runners.slice(0, tier).map((slot) => ({ spec: slot.spec, profile: slot.profile, runner: slot.runner })),
         sampler,
-        guard: { turnsRejected: 0, turnsTimedOut: 0, httpRejected: 0, httpTimedOut: 0, rqOverflow: 0, rqDropped: 0, wsResync: 0 },
+        guard: {
+          turnsRejected: Number(preM.turns?.rejected ?? 0),
+          turnsTimedOut: Number(preM.turns?.timedOut ?? 0),
+          httpRejected: Number(preM.http?.rejected ?? 0),
+          httpTimedOut: Number(preM.http?.timedOut ?? 0),
+          rqOverflow: Number(preM.runtimeQueues?.totalOverflowCount ?? 0),
+          rqDropped: Number(preM.runtimeQueues?.totalDroppedCount ?? 0),
+          wsResync: Number(preM.ws?.resyncEmittedTotal ?? 0),
+        },
         breakerEvents: [...breaker.events],
         stoppedReason: `host_free_ram_below_${args.minFreeRamMb}MB`,
       });
@@ -1263,7 +1289,10 @@ async function main() {
             category: cat,
           });
           console.log(`[stress] ${slot.spec.id} backing off ${(delay / 1000).toFixed(1)}s (cat=${cat}, streak=${consecutiveBotErrors})`);
-          await sleep(delay);
+          await sleepInterruptible(
+            delay,
+            () => aborting || hostRamTripped || breaker.isGlobalTripped() || breaker.isProfileTripped(pk) || Date.now() >= tierEnd
+          );
         }
       }
       return dispatched;

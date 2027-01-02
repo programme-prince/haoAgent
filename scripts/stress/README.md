@@ -37,9 +37,6 @@ node scripts/stress/run-stress.mjs --tiers 10,30,60 --tier-seconds 1500
 ```
 
 > ⚠️ 大规模压测**只提供命令，不自动全量跑**。正式跑之前先 smoke。
-> 结果写入 `scripts/stress/out/<时间戳>/`：`report.md`、`report.json`、
-> `metrics.csv`、`daemon.log`。
-
 > 产物写入 `scripts/stress/out/<时间戳>/`：`report.md`、`report.json`、`metrics.csv`、`samples.jsonl`、`daemon.log`。
 
 ## 2027-01-02 健壮性增强（防额度/错误风暴 + WS/Private 细粒度采样）
@@ -65,8 +62,8 @@ node scripts/stress/run-stress.mjs \
 
 ## 默认轮转 profile（三引擎混合）
 
-Bot 按 `(runtime, model, effort)` profile 轮转分配，默认 7 个 profile
-（workbuddy 免费组模型，免费期至 2027-01-14）：
+Bot 按 `(runtime, model, effort)` profile 轮转分配，默认 9 个 profile
+（含 workbuddy 免费组模型与 `antigravity` 轻量模型）：
 
 | # | runtime | model | effort |
 | --- | --- | --- | --- |
@@ -77,6 +74,8 @@ Bot 按 `(runtime, model, effort)` profile 轮转分配，默认 7 个 profile
 | 5 | `codex-app` | `group/wb-glm-5.3-flash` | high |
 | 6 | `claude-sdk` | `group/wb-hy4.1-flash-free` | medium |
 | 7 | `codex-app` | `group/wb-hy4.1-flash-free` | high |
+| 8 | `antigravity` | `gemini-helium` | low |
+| 9 | `antigravity` | `gemini-4-hydrogen` | low |
 
 > 注意 codex-app 下的模型**没有 `[1m]` 后缀**。
 > 第 i 个 Bot 用 `profiles[i % profiles.length]`；smoke 模式取每个 runtime 的
@@ -177,7 +176,7 @@ Bot 按 `(runtime, model, effort)` profile 轮转分配，默认 7 个 profile
 | --- | --- | --- |
 | `--smoke` | - | 每 runtime 1 Bot × 1 轮（默认 3 个 Bot） |
 | `--dry-run` | - | 只打印计划 |
-| `--tiers` | `10,30,60` | 并发阶梯 |
+| `--tiers` | `1,4,8,12` | 并发阶梯 |
 | `--tier-seconds` | `1500` | 每档时长（秒） |
 | `--bots` | max(tiers) / smoke=每 runtime 1 | Bot 总数 |
 | `--runtime` | 全部三引擎 | 过滤默认 profile 的 runtime |

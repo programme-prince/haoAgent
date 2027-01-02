@@ -93,9 +93,17 @@ assert.strictEqual(slope.r2, 1);
 // 8. Error classification, backoff, and circuit breaker
 assert.strictEqual(classifyTurnError("account is held signed out until it is signed in again"), "auth");
 assert.strictEqual(classifyTurnError("quota exceeded for today"), "quota");
+assert.strictEqual(classifyTurnError("insufficient account balance to continue"), "quota");
+assert.strictEqual(classifyTurnError("free tier daily limit reached"), "quota");
 assert.strictEqual(classifyTurnError("HTTP 429 rate limit reached"), "rate-limit");
 assert.strictEqual(classifyTurnError("fetch failed: ECONNRESET"), "network");
 assert.strictEqual(classifyTurnError("syntax error in tool output"), "other");
+
+// ReDoS regression guard: adversarial long input must stay linear.
+const redosStart = Date.now();
+assert.strictEqual(classifyTurnError("insufficient " + "x".repeat(50_000)), "other");
+assert.strictEqual(classifyTurnError("free tier ".repeat(5_000)), "other");
+assert.ok(Date.now() - redosStart < 250, "classifyTurnError must run in linear time on adversarial inputs");
 
 const b1 = computeErrorBackoffMs(1, { baseMs: 2000, maxMs: 60_000, category: "other", jitter: false });
 const b3 = computeErrorBackoffMs(3, { baseMs: 2000, maxMs: 60_000, category: "other", jitter: false });

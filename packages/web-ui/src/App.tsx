@@ -3380,9 +3380,9 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       onPressure: (snap) => {
         const key =
           snap.level === "critical"
-            ? "memoryGuard.criticalWarning"
-            : "memoryGuard.highWarning";
-        showToastMsg(t(key, { usedMb: snap.usedMb }));
+            ? "common:memoryGuard.criticalWarning"
+            : "common:memoryGuard.highWarning";
+        showToastMsg(i18n.t(key, { usedMb: snap.usedMb }));
       },
     });
 

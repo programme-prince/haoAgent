@@ -149,5 +149,46 @@ describe("download-manager", () => {
       releaseGuestDownloadState(10_000 + i);
     }
     expect(getGuestDownloadStateCounts()).toEqual({ channels: 0, agentOps: 0 });
+
+    // Invalid guest IDs are ignored.
+    registerGuestChannelForDownloads(0, "ch_zero");
+    registerGuestChannelForDownloads(-5, "ch_neg");
+    registerGuestChannelForDownloads(Number.NaN, "ch_nan");
+    markGuestAgentActive(Number.POSITIVE_INFINITY);
+    expect(getGuestDownloadStateCounts()).toEqual({ channels: 0, agentOps: 0 });
+  });
+
+  it("releasing guest tracking state does not delete an active download", () => {
+    const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-dl-rel-app-"));
+    const tmpDl = fs.mkdtempSync(path.join(os.tmpdir(), "hao-dl-rel-usr-"));
+    configureDownloadManagerPaths({ appDataDir: tmpApp, userDownloadsDir: tmpDl });
+    let willDownloadHandler: ((ev: unknown, item: DownloadItemLike, wc?: { id?: number }) => void) | undefined;
+    const ses = {
+      on: (_ev: "will-download", fn: (ev: unknown, item: DownloadItemLike, wc?: { id?: number }) => void) => {
+        willDownloadHandler = fn;
+      },
+    };
+    attachDownloadManager(ses, "persist:haoagent-browser-rel");
+    registerGuestChannelForDownloads(777, "ch_active_dl");
+    markGuestAgentActive(777);
+
+    try {
+      const fake = createFakeDownloadItem({ getFilename: () => "big-archive.tar.gz" });
+      willDownloadHandler!({}, fake.item, { id: 777 });
+
+      // Guest tab closes while the download is still progressing.
+      releaseGuestDownloadState(777);
+      expect(getGuestDownloadStateCounts()).toEqual({ channels: 0, agentOps: 0 });
+
+      const active = listDownloads().find((d) => d.guestId === 777 && d.filename === "big-archive.tar.gz");
+      expect(active).toBeDefined();
+      expect(active?.state).toBe("progressing");
+
+      fake.emit("done", {}, "completed");
+      expect(clearCompletedDownloads()).toBeGreaterThanOrEqual(1);
+    } finally {
+      fs.rmSync(tmpApp, { recursive: true, force: true });
+      fs.rmSync(tmpDl, { recursive: true, force: true });
+    }
   });
 });

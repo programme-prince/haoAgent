@@ -14,6 +14,11 @@ export const DEFAULT_MEM_WARN_INTERVAL_MS = 30_000;
 const MB = 1024 * 1024;
 const NS_PER_MS = 1_000_000;
 
+function clampPositiveInt(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
 function readPositiveIntEnv(name: string, fallback: number, min = 1, max = 10_000_000): number {
   const raw = process.env[name];
   if (!raw) return fallback;
@@ -154,6 +159,7 @@ export class DaemonMemoryMonitor {
   private readonly readSystemMemory: () => { totalBytes: number; freeBytes: number };
 
   private histogram: IntervalHistogram | null = null;
+  private lastWindowEventLoop: DaemonMemorySnapshot["eventLoop"] | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private rssPeakBytes = 0;
   private heapUsedPeakBytes = 0;
@@ -163,21 +169,44 @@ export class DaemonMemoryMonitor {
   private lastWarningReason: string | null = null;
 
   constructor(options: DaemonMemoryMonitorOptions = {}) {
-    const elevatedMb = options.elevatedMb ?? readPositiveIntEnv("HAOAGENT_MEM_ELEVATED_MB", DEFAULT_MEM_ELEVATED_MB, 64, 65536);
+    const elevatedMb = clampPositiveInt(
+      options.elevatedMb,
+      readPositiveIntEnv("HAOAGENT_MEM_ELEVATED_MB", DEFAULT_MEM_ELEVATED_MB, 64, 65536),
+      1,
+      65536
+    );
     const highMb = Math.max(
       elevatedMb,
-      options.highMb ?? readPositiveIntEnv("HAOAGENT_MEM_HIGH_MB", DEFAULT_MEM_HIGH_MB, 128, 65536)
+      clampPositiveInt(
+        options.highMb,
+        readPositiveIntEnv("HAOAGENT_MEM_HIGH_MB", DEFAULT_MEM_HIGH_MB, 128, 65536),
+        1,
+        65536
+      )
     );
     const criticalMb = Math.max(
       highMb,
-      options.criticalMb ?? readPositiveIntEnv("HAOAGENT_MEM_CRITICAL_MB", DEFAULT_MEM_CRITICAL_MB, 256, 131072)
+      clampPositiveInt(
+        options.criticalMb,
+        readPositiveIntEnv("HAOAGENT_MEM_CRITICAL_MB", DEFAULT_MEM_CRITICAL_MB, 256, 131072),
+        1,
+        131072
+      )
     );
-    const eventLoopWarnMs =
-      options.eventLoopWarnMs ?? readPositiveIntEnv("HAOAGENT_EVENT_LOOP_WARN_MS", DEFAULT_EVENT_LOOP_WARN_MS, 20, 60_000);
+    const eventLoopWarnMs = clampPositiveInt(
+      options.eventLoopWarnMs,
+      readPositiveIntEnv("HAOAGENT_EVENT_LOOP_WARN_MS", DEFAULT_EVENT_LOOP_WARN_MS, 20, 60_000),
+      1,
+      60_000
+    );
     const eventLoopCriticalMs = Math.max(
       eventLoopWarnMs,
-      options.eventLoopCriticalMs ??
-        readPositiveIntEnv("HAOAGENT_EVENT_LOOP_CRITICAL_MS", DEFAULT_EVENT_LOOP_CRITICAL_MS, 50, 120_000)
+      clampPositiveInt(
+        options.eventLoopCriticalMs,
+        readPositiveIntEnv("HAOAGENT_EVENT_LOOP_CRITICAL_MS", DEFAULT_EVENT_LOOP_CRITICAL_MS, 50, 120_000),
+        1,
+        120_000
+      )
     );
 
     this.thresholds = {
@@ -187,10 +216,18 @@ export class DaemonMemoryMonitor {
       eventLoopWarnMs,
       eventLoopCriticalMs,
     };
-    this.sampleIntervalMs =
-      options.sampleIntervalMs ?? readPositiveIntEnv("HAOAGENT_MEM_SAMPLE_INTERVAL_MS", DEFAULT_MEM_SAMPLE_INTERVAL_MS, 1000, 600_000);
-    this.warnIntervalMs =
-      options.warnIntervalMs ?? readPositiveIntEnv("HAOAGENT_MEM_WARN_INTERVAL_MS", DEFAULT_MEM_WARN_INTERVAL_MS, 1000, 3_600_000);
+    this.sampleIntervalMs = clampPositiveInt(
+      options.sampleIntervalMs,
+      readPositiveIntEnv("HAOAGENT_MEM_SAMPLE_INTERVAL_MS", DEFAULT_MEM_SAMPLE_INTERVAL_MS, 1000, 600_000),
+      50,
+      600_000
+    );
+    this.warnIntervalMs = clampPositiveInt(
+      options.warnIntervalMs,
+      readPositiveIntEnv("HAOAGENT_MEM_WARN_INTERVAL_MS", DEFAULT_MEM_WARN_INTERVAL_MS, 1000, 3_600_000),
+      50,
+      3_600_000
+    );
     this.onWarn =
       options.onWarn ??
       ((message) => {
@@ -214,9 +251,17 @@ export class DaemonMemoryMonitor {
     } catch {
       this.histogram = null;
     }
-    this.check();
-    this.timer = setInterval(() => {
+    try {
       this.check();
+    } catch {
+      // Never crash the daemon from memory telemetry startup.
+    }
+    this.timer = setInterval(() => {
+      try {
+        this.check();
+      } catch {
+        // Never crash the daemon from periodic memory telemetry.
+      }
     }, this.sampleIntervalMs);
     this.timer.unref?.();
   }
@@ -234,9 +279,38 @@ export class DaemonMemoryMonitor {
       }
       this.histogram = null;
     }
+    this.lastWindowEventLoop = null;
   }
 
-  getSnapshot(): DaemonMemorySnapshot {
+  private readEventLoopMetrics(): DaemonMemorySnapshot["eventLoop"] {
+    if (!this.histogram) {
+      return { p50Ms: 0, p99Ms: 0, maxMs: 0, meanMs: 0 };
+    }
+    if (this.histogram.count < 5) {
+      if (this.lastWindowEventLoop) return { ...this.lastWindowEventLoop };
+      if (this.histogram.count === 0) return { p50Ms: 0, p99Ms: 0, maxMs: 0, meanMs: 0 };
+    }
+    return {
+      p50Ms: roundMs(this.histogram.percentile(50)),
+      p99Ms: roundMs(this.histogram.percentile(99)),
+      maxMs: roundMs(this.histogram.max),
+      meanMs: roundMs(this.histogram.mean),
+    };
+  }
+
+  private resetHistogramWindow(currentEventLoop: DaemonMemorySnapshot["eventLoop"]): void {
+    if (!this.histogram) return;
+    if (this.histogram.count > 0) {
+      this.lastWindowEventLoop = { ...currentEventLoop };
+    }
+    try {
+      this.histogram.reset();
+    } catch {
+      // ignore
+    }
+  }
+
+  private sampleInternal(): { snapshot: DaemonMemorySnapshot; reasons: string[] } {
     const mem = this.readProcessMemory();
     const sys = this.readSystemMemory();
     const arrayBuffersBytes = Number.isFinite(mem.arrayBuffers) ? mem.arrayBuffers : 0;
@@ -244,20 +318,13 @@ export class DaemonMemoryMonitor {
     if (mem.rss > this.rssPeakBytes) this.rssPeakBytes = mem.rss;
     if (mem.heapUsed > this.heapUsedPeakBytes) this.heapUsedPeakBytes = mem.heapUsed;
 
-    const eventLoop = this.histogram
-      ? {
-          p50Ms: roundMs(this.histogram.percentile(50)),
-          p99Ms: roundMs(this.histogram.percentile(99)),
-          maxMs: roundMs(this.histogram.max),
-          meanMs: roundMs(this.histogram.mean),
-        }
-      : { p50Ms: 0, p99Ms: 0, maxMs: 0, meanMs: 0 };
+    const eventLoop = this.readEventLoopMetrics();
 
     const totalBytes = Math.max(0, sys.totalBytes);
     const freeBytes = Math.max(0, Math.min(totalBytes || sys.freeBytes, sys.freeBytes));
     const usedRatio = totalBytes > 0 ? Math.round(((totalBytes - freeBytes) / totalBytes) * 1000) / 1000 : 0;
 
-    const { level } = classifyMemoryPressure({
+    const { level, reasons } = classifyMemoryPressure({
       rssBytes: mem.rss,
       heapUsedBytes: mem.heapUsed,
       heapTotalBytes: mem.heapTotal,
@@ -268,38 +335,37 @@ export class DaemonMemoryMonitor {
     });
 
     return {
-      status: level,
-      rssBytes: mem.rss,
-      heapUsedBytes: mem.heapUsed,
-      heapTotalBytes: mem.heapTotal,
-      externalBytes: mem.external,
-      arrayBuffersBytes,
-      rssPeakBytes: this.rssPeakBytes,
-      heapUsedPeakBytes: this.heapUsedPeakBytes,
-      thresholdsMb: { ...this.thresholds },
-      system: {
-        totalBytes,
-        freeBytes,
-        usedRatio,
+      reasons,
+      snapshot: {
+        status: level,
+        rssBytes: mem.rss,
+        heapUsedBytes: mem.heapUsed,
+        heapTotalBytes: mem.heapTotal,
+        externalBytes: mem.external,
+        arrayBuffersBytes,
+        rssPeakBytes: this.rssPeakBytes,
+        heapUsedPeakBytes: this.heapUsedPeakBytes,
+        thresholdsMb: { ...this.thresholds },
+        system: {
+          totalBytes,
+          freeBytes,
+          usedRatio,
+        },
+        eventLoop,
+        warningsTotal: this.warningsTotal,
+        lastWarningAt: this.lastWarningAt,
+        lastWarningReason: this.lastWarningReason,
       },
-      eventLoop,
-      warningsTotal: this.warningsTotal,
-      lastWarningAt: this.lastWarningAt,
-      lastWarningReason: this.lastWarningReason,
     };
   }
 
+  getSnapshot(): DaemonMemorySnapshot {
+    return this.sampleInternal().snapshot;
+  }
+
   check(): DaemonMemorySnapshot {
-    const snap = this.getSnapshot();
-    const { level, reasons } = classifyMemoryPressure({
-      rssBytes: snap.rssBytes,
-      heapUsedBytes: snap.heapUsedBytes,
-      heapTotalBytes: snap.heapTotalBytes,
-      systemTotalBytes: snap.system.totalBytes,
-      systemFreeBytes: snap.system.freeBytes,
-      eventLoopP99Ms: snap.eventLoop.p99Ms,
-      thresholds: this.thresholds,
-    });
+    const { snapshot: snap, reasons } = this.sampleInternal();
+    const level = snap.status;
 
     if (level === "high" || level === "critical") {
       const nowMs = this.now();
@@ -315,27 +381,24 @@ export class DaemonMemoryMonitor {
           lastWarningAt: this.lastWarningAt,
           lastWarningReason: this.lastWarningReason,
         };
-        this.onWarn(
-          `[haoAgent Daemon][memory] pressure=${level} reasons=${reason} ` +
-            `rss=${Math.round(snap.rssBytes / MB)}MB heap=${Math.round(snap.heapUsedBytes / MB)}/${Math.round(snap.heapTotalBytes / MB)}MB ` +
-            `el_p99=${snap.eventLoop.p99Ms}ms host_free=${Math.round(snap.system.freeBytes / MB)}MB`,
-          updated
-        );
-        // Reset histogram window after alerting so a past spike does not pin pressure forever.
         try {
-          this.histogram?.reset();
+          this.onWarn(
+            `[haoAgent Daemon][memory] pressure=${level} reasons=${reason} ` +
+              `rss=${Math.round(snap.rssBytes / MB)}MB heap=${Math.round(snap.heapUsedBytes / MB)}/${Math.round(snap.heapTotalBytes / MB)}MB ` +
+              `el_p99=${snap.eventLoop.p99Ms}ms host_free=${Math.round(snap.system.freeBytes / MB)}MB`,
+            updated
+          );
         } catch {
-          // ignore
+          // Never let warning callbacks break monitoring or crash the daemon.
         }
+        // Reset histogram window after alerting so a past spike does not pin pressure forever.
+        this.resetHistogramWindow(snap.eventLoop);
         return updated;
       }
-    } else if (this.histogram && this.histogram.count > 1000) {
-      // Keep the rolling histogram fresh when healthy.
-      try {
-        this.histogram.reset();
-      } catch {
-        // ignore
-      }
+    }
+    if (this.histogram && this.histogram.count > 1000) {
+      // Keep the rolling histogram fresh across both healthy and cooldown windows.
+      this.resetHistogramWindow(snap.eventLoop);
     }
     return snap;
   }

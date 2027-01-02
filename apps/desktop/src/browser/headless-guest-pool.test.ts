@@ -55,10 +55,13 @@ vi.mock("./cdp-session.js", () => ({
   disposeCdpSession: vi.fn(),
 }));
 
+const releaseGuestDownloadStateMock = vi.fn();
+
 vi.mock("./download-manager.js", () => ({
   attachDownloadManager: vi.fn(),
   markGuestAgentActive: vi.fn(),
   registerGuestChannelForDownloads: vi.fn(),
+  releaseGuestDownloadState: releaseGuestDownloadStateMock,
 }));
 
 vi.mock("./proxy-manager.js", () => ({
@@ -79,6 +82,7 @@ describe("HeadlessGuestPool limits, LRU eviction, queueing, and TTL", () => {
     createdWindows.length = 0;
     nextWcId = 1;
     proxyGate = null;
+    releaseGuestDownloadStateMock.mockClear();
     executeOpImpl = async () => ({ ok: true });
     poolMod.configureHeadlessGuestPool({
       maxGuests: poolMod.DEFAULT_MAX_HEADLESS_GUESTS,
@@ -248,5 +252,13 @@ describe("HeadlessGuestPool limits, LRU eviction, queueing, and TTL", () => {
     resolvers[1]();
     await Promise.all([op1, op2]);
     expect(poolMod.getHeadlessGuestPoolStats().waiting).toBe(0);
+  });
+
+  it("releases guest download tracking state when headless guests are disposed or closed", async () => {
+    const win = await poolMod.getOrCreateHeadlessGuest("ch_dl_cleanup", "persist:a", "s1");
+    const wcId = win.webContents.id;
+
+    poolMod.disposeHeadlessGuest("ch_dl_cleanup", "persist:a", "s1");
+    expect(releaseGuestDownloadStateMock).toHaveBeenCalledWith(wcId);
   });
 });

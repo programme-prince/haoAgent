@@ -6,7 +6,7 @@
 const AUTH_ERROR_RE =
   /signed\s*out|sign\s*in\s*again|unauthenticated|unauthorized|\b401\b|invalid\s*api\s*key|auth(?:entication)?\s*failed/i;
 const QUOTA_ERROR_RE =
-  /quota|insufficient.*(?:credit|balance|quota)|billing|resource[_\s-]*exhausted|usage\s*limit|free\s*tier.*limit/i;
+  /quota|insufficient[^.\r\n]{0,40}(?:credit|balance|quota)|billing|resource[_\s-]*exhausted|usage\s+limit|free\s+tier[^.\r\n]{0,40}limit/i;
 const RATE_LIMIT_RE = /rate[\s_-]*limit|\b429\b|too\s*many\s*requests|overloaded|capacity|throttl/i;
 const NETWORK_ERROR_RE =
   /econnreset|econnrefused|etimedout|enotfound|fetch\s*failed|network\s*(?:error|changed)|socket\s*hang\s*up|aborted/i;

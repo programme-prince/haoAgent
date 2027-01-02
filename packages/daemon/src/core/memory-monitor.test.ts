@@ -142,4 +142,37 @@ describe("DaemonMemoryMonitor", () => {
     monitor.stop();
     monitor.stop(); // idempotent
   });
+
+  it("isolates throwing onWarn callbacks and clamps invalid intervals", () => {
+    let calls = 0;
+    const monitor = new DaemonMemoryMonitor({
+      elevatedMb: 100,
+      highMb: 200,
+      criticalMb: 300,
+      sampleIntervalMs: 0,
+      warnIntervalMs: Number.NaN,
+      readProcessMemory: () => ({
+        rss: 400 * MB,
+        heapUsed: 100 * MB,
+        heapTotal: 200 * MB,
+        external: 1 * MB,
+        arrayBuffers: 1 * MB,
+      }),
+      readSystemMemory: () => ({
+        totalBytes: 16_000 * MB,
+        freeBytes: 8_000 * MB,
+      }),
+      onWarn: () => {
+        calls += 1;
+        throw new Error("sink unavailable");
+      },
+    });
+
+    const snap = monitor.check();
+    expect(calls).toBe(1);
+    expect(snap.status).toBe("critical");
+    expect(snap.warningsTotal).toBe(1);
+    expect(snap.lastWarningReason).toContain("daemon_rss_400MB");
+    monitor.stop();
+  });
 });

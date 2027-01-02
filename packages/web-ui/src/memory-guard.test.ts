@@ -95,4 +95,43 @@ describe("renderer memory guard", () => {
     vi.advanceTimersByTime(2_000);
     expect(alerts).toEqual(["high", "high"]);
   });
+
+  it("breaks cooldown when pressure escalates from high to critical and isolates callback errors", () => {
+    vi.useFakeTimers();
+    let nowMs = 1_000;
+    let usedMb = 950;
+    const alerts: string[] = [];
+
+    const stop = startRendererMemoryMonitor({
+      intervalMs: 1_000,
+      cooldownMs: 600_000,
+      isVisible: () => true,
+      now: () => nowMs,
+      readMemory: () => ({
+        usedJSHeapSize: usedMb * MB,
+        totalJSHeapSize: (usedMb + 100) * MB,
+        jsHeapSizeLimit: 4000 * MB,
+      }),
+      onPressure: (snap) => {
+        alerts.push(snap.level);
+        if (alerts.length === 1) throw new Error("toast failure");
+      },
+    });
+
+    vi.advanceTimersByTime(1_000);
+    expect(alerts).toEqual(["high"]);
+
+    // Escalating from high -> critical notifies immediately despite cooldown.
+    nowMs = 5_000;
+    usedMb = 1300;
+    vi.advanceTimersByTime(1_000);
+    expect(alerts).toEqual(["high", "critical"]);
+
+    // Repeated critical stays within cooldown and does not spam.
+    nowMs = 10_000;
+    vi.advanceTimersByTime(1_000);
+    expect(alerts).toEqual(["high", "critical"]);
+
+    stop();
+  });
 });

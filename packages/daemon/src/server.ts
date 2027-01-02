@@ -2370,7 +2370,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
   let getWsMetrics: (() => WsBroadcastMetrics) | null = null;
   const memoryMonitor = new DaemonMemoryMonitor();
-  memoryMonitor.start();
   const httpGuard = new DaemonHttpGuard({
     onOverload: (res, req) => {
       sendError(res, req, 503, "server.overloaded", undefined, resolveRequestLocale(req));
@@ -3184,7 +3183,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           sendJson(res, 403, { error: "Forbidden" });
           return;
         }
-        const mem = process.memoryUsage();
         const memory = memoryMonitor.getSnapshot();
         sendJson(res, 200, {
           ok: true,
@@ -3196,11 +3194,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           memory,
           process: {
             uptimeSec: Math.floor(process.uptime()),
-            rssBytes: mem.rss,
-            heapUsedBytes: mem.heapUsed,
-            heapTotalBytes: mem.heapTotal,
-            externalBytes: mem.external,
-            arrayBuffersBytes: mem.arrayBuffers,
+            rssBytes: memory.rssBytes,
+            heapUsedBytes: memory.heapUsedBytes,
+            heapTotalBytes: memory.heapTotalBytes,
+            externalBytes: memory.externalBytes,
+            arrayBuffersBytes: memory.arrayBuffersBytes,
           },
         });
         return;
@@ -7187,6 +7185,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       resolve();
     });
   });
+
+  memoryMonitor.start();
 
   const triggerPendingRestartNotifications = async (): Promise<void> => {
     if (imGatewaysClosing || restartNotificationsDispatched) return;

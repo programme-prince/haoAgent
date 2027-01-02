@@ -29,8 +29,13 @@ export function readChromiumMemory(): ChromiumMemoryInfo | null {
     !mem ||
     typeof mem.usedJSHeapSize !== "number" ||
     !Number.isFinite(mem.usedJSHeapSize) ||
+    mem.usedJSHeapSize < 0 ||
     typeof mem.totalJSHeapSize !== "number" ||
-    typeof mem.jsHeapSizeLimit !== "number"
+    !Number.isFinite(mem.totalJSHeapSize) ||
+    mem.totalJSHeapSize < 0 ||
+    typeof mem.jsHeapSizeLimit !== "number" ||
+    !Number.isFinite(mem.jsHeapSizeLimit) ||
+    mem.jsHeapSizeLimit < 0
   ) {
     return null;
   }
@@ -88,8 +93,10 @@ export interface RendererMemoryMonitorOptions {
  * and notifies the user (with cooldown) when heap pressure becomes high.
  */
 export function startRendererMemoryMonitor(options: RendererMemoryMonitorOptions): () => void {
-  const intervalMs = options.intervalMs ?? DEFAULT_RENDERER_CHECK_INTERVAL_MS;
-  const cooldownMs = options.cooldownMs ?? DEFAULT_RENDERER_COOLDOWN_MS;
+  const rawInterval = options.intervalMs ?? DEFAULT_RENDERER_CHECK_INTERVAL_MS;
+  const intervalMs = Number.isFinite(rawInterval) && rawInterval > 0 ? Math.max(50, rawInterval) : DEFAULT_RENDERER_CHECK_INTERVAL_MS;
+  const rawCooldown = options.cooldownMs ?? DEFAULT_RENDERER_COOLDOWN_MS;
+  const cooldownMs = Number.isFinite(rawCooldown) && rawCooldown >= 0 ? rawCooldown : DEFAULT_RENDERER_COOLDOWN_MS;
   const readMemory = options.readMemory ?? readChromiumMemory;
   const isVisible =
     options.isVisible ??
@@ -97,6 +104,7 @@ export function startRendererMemoryMonitor(options: RendererMemoryMonitorOptions
   const now = options.now ?? (() => Date.now());
 
   let lastNotifiedAt = 0;
+  let lastNotifiedLevel: RendererMemoryLevel | null = null;
 
   const check = () => {
     if (!isVisible()) return;
@@ -104,11 +112,20 @@ export function startRendererMemoryMonitor(options: RendererMemoryMonitorOptions
       highMb: options.highMb,
       criticalMb: options.criticalMb,
     });
-    if (!snap.supported || snap.level === "ok") return;
+    if (!snap.supported || snap.level === "ok") {
+      lastNotifiedLevel = null;
+      return;
+    }
     const t = now();
-    if (lastNotifiedAt > 0 && t - lastNotifiedAt < cooldownMs) return;
+    const escalatedToCritical = snap.level === "critical" && lastNotifiedLevel === "high";
+    if (!escalatedToCritical && lastNotifiedAt > 0 && t - lastNotifiedAt < cooldownMs) return;
     lastNotifiedAt = t;
-    options.onPressure(snap);
+    lastNotifiedLevel = snap.level;
+    try {
+      options.onPressure(snap);
+    } catch {
+      // Never break periodic monitoring on toast/UI callback errors.
+    }
   };
 
   const timer = globalThis.setInterval(check, intervalMs);

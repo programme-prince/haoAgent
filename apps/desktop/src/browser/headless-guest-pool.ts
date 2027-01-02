@@ -2,7 +2,12 @@ import { BrowserWindow, session } from "electron";
 import type { BrowserAgentOpPayload, BrowserAgentOpRequest, BrowserAgentOpResult } from "@haoagent/shared";
 import { executeBrowserAgentOp } from "./action-executor.js";
 import { disposeCdpSession } from "./cdp-session.js";
-import { attachDownloadManager, markGuestAgentActive, registerGuestChannelForDownloads } from "./download-manager.js";
+import {
+  attachDownloadManager,
+  markGuestAgentActive,
+  registerGuestChannelForDownloads,
+  releaseGuestDownloadState,
+} from "./download-manager.js";
 import { applyProxyToSession } from "./proxy-manager.js";
 import { attachSecurityGuard } from "./security-guard.js";
 
@@ -138,7 +143,9 @@ export function disposeHeadlessGuest(channelId: string, partition: string, space
   }
   try {
     if (!entry.win.isDestroyed()) {
-      disposeCdpSession(entry.win.webContents.id);
+      const wcId = entry.win.webContents.id;
+      disposeCdpSession(wcId);
+      releaseGuestDownloadState(wcId);
       entry.win.destroy();
     }
   } catch {
@@ -270,13 +277,15 @@ async function acquireOrCreateHeadlessGuest(
       throw new Error("Headless guest pool was disposed during creation");
     }
 
-    registerGuestChannelForDownloads(win.webContents.id, channelId);
+    const wcId = win.webContents.id;
+    registerGuestChannelForDownloads(wcId, channelId);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.once("closed", () => {
+      releaseGuestDownloadState(wcId);
       const current = pool.get(key);
       if (current?.win === win) {
         if (current.idleTimer) clearTimeout(current.idleTimer);
-        disposeCdpSession(win.webContents.id);
+        disposeCdpSession(wcId);
         pool.delete(key);
         wakeSlotWaiter();
       }

@@ -193,19 +193,19 @@ export function setDownloadDangerGuardListener(listener: ((record: BrowserDownlo
 }
 
 export function registerGuestChannelForDownloads(guestId: number, channelId: string): void {
-  if (guestId > 0 && channelId) {
+  if (Number.isInteger(guestId) && guestId > 0 && channelId) {
     setBoundedGuestEntry(guestChannelMap, guestId, channelId);
   }
 }
 
 export function markGuestAgentActive(guestId: number): void {
-  if (guestId > 0) {
+  if (Number.isInteger(guestId) && guestId > 0) {
     setBoundedGuestEntry(guestAgentOpAtMap, guestId, Date.now());
   }
 }
 
 export function releaseGuestDownloadState(guestId: number): void {
-  if (guestId > 0) {
+  if (Number.isInteger(guestId) && guestId > 0) {
     guestChannelMap.delete(guestId);
     guestAgentOpAtMap.delete(guestId);
   }
@@ -414,6 +414,7 @@ export function attachDownloadManager(ses: DownloadSessionLike, partition: strin
         record.error = String(state);
       }
       emitUpdate(record);
+      pruneRecords();
     });
   });
 }

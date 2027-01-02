@@ -549,9 +549,10 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
         const cleanWebContentsUa = buildStandardBrowserUserAgent(contents.getUserAgent());
         if (cleanWebContentsUa) contents.setUserAgent(cleanWebContentsUa);
       }
+      const guestId = contents.id;
       contents.once("destroyed", () => {
-        disposeCdpSession(contents.id);
-        releaseGuestDownloadState(contents.id);
+        disposeCdpSession(guestId);
+        releaseGuestDownloadState(guestId);
       });
       contents.setWindowOpenHandler(({ url, disposition }) =>
         handleGuestWindowOpen(contents, url, disposition)
