@@ -5,11 +5,14 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type {
-  TerminalAction,
-  TerminalAttachResult,
-  TerminalDaemonSessionInfo,
-  TerminalEvent,
+import {
+  summarizeKillResults,
+  type TerminalAction,
+  type TerminalAttachResult,
+  type TerminalDaemonSessionInfo,
+  type TerminalEvent,
+  type TerminalKillBatchResult,
+  type TerminalKillRequest,
 } from "@haoagent/shared";
 import type { DaemonClientRequest, DaemonServerMessage, DaemonStartPayload } from "./terminal-daemon.js";
 
@@ -42,6 +45,7 @@ export function buildPipePath(stateDir: string): string {
 
 export class TerminalDaemonClient {
   private socket: net.Socket | null = null;
+  private socketIntentionalDisconnect = new WeakSet<net.Socket>();
   private connecting: Promise<void> | null = null;
   private pending = new Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void }>();
   private lineBuf = "";
@@ -88,6 +92,7 @@ export class TerminalDaemonClient {
     this.intentionalDisconnect = false;
 
     socket.on("data", (chunk) => {
+      if (this.socket !== socket) return;
       this.lineBuf += chunk.toString("utf8");
       let nl = this.lineBuf.indexOf("\n");
       while (nl !== -1) {
@@ -115,7 +120,16 @@ export class TerminalDaemonClient {
     });
 
     socket.on("close", () => {
-      const wasIntentional = this.intentionalDisconnect;
+      const wasIntentional =
+        this.socketIntentionalDisconnect.has(socket) ||
+        (this.socket === socket && this.intentionalDisconnect);
+      // Ignore stale socket close events after a replacement socket has connected.
+      if (this.socket !== socket) {
+        if (!wasIntentional) {
+          this.options.onDisconnect(dtCurrent("terminal.daemonReadOnly"));
+        }
+        return;
+      }
       this.socket = null;
       this.daemonPid = 0;
       for (const [, waiter] of this.pending.entries()) {
@@ -242,26 +256,55 @@ export class TerminalDaemonClient {
     await this.request({ type: "clear_buffer", id });
   }
 
+  async killSessions(
+    request: TerminalKillRequest & { claimedIds?: string[]; attachedIds?: string[] }
+  ): Promise<TerminalKillBatchResult> {
+    if (request.ids.length === 0) {
+      return summarizeKillResults([]);
+    }
+    if ((!this.socket || this.socket.destroyed) && !this.readMeta()) {
+      return summarizeKillResults(
+        request.ids.map((id) => ({ id, outcome: "already_exited" as const }))
+      );
+    }
+    return this.request<TerminalKillBatchResult>({
+      type: "kill_sessions",
+      ids: request.ids,
+      requireIdle: request.requireIdle,
+      force: request.force,
+      expectedStartedAt: request.expectedStartedAt,
+      claimedIds: request.claimedIds,
+      attachedIds: request.attachedIds,
+    });
+  }
+
   async disconnectOnly(): Promise<void> {
     this.intentionalDisconnect = true;
+    const sock = this.socket;
+    if (sock) this.socketIntentionalDisconnect.add(sock);
     await this.detach();
-    if (this.socket && !this.socket.destroyed) {
-      this.socket.end();
-      this.socket.destroy();
+    if (sock && !sock.destroyed) {
+      sock.end();
+      sock.destroy();
     }
-    this.socket = null;
+    if (this.socket === sock) this.socket = null;
   }
 
   async shutdownAll(): Promise<void> {
     this.intentionalDisconnect = true;
-    if (this.socket && !this.socket.destroyed) {
-      await this.sendRaw({ reqId: crypto.randomUUID(), type: "shutdown_all" }).catch(() => {});
-      this.socket.destroy();
-      this.socket = null;
+    const sock = this.socket;
+    if (sock) {
+      this.socketIntentionalDisconnect.add(sock);
+      if (!sock.destroyed) {
+        await this.sendRaw({ reqId: crypto.randomUUID(), type: "shutdown_all" }).catch(() => {});
+        sock.destroy();
+      }
     }
+    if (this.socket === sock) this.socket = null;
   }
 
   async restartDaemon(): Promise<{ ok: boolean; pid?: number }> {
+    const oldPid = this.daemonPid;
     await this.shutdownAll();
     // The dying daemon needs ~300ms of PTY cleanup before it unlinks the meta
     // file and closes the pipe. Waiting for the meta file to disappear avoids
@@ -275,7 +318,7 @@ export class TerminalDaemonClient {
     if (fs.existsSync(meta)) {
       try {
         const cur = JSON.parse(fs.readFileSync(meta, "utf8")) as { pid?: number };
-        if (cur.pid && cur.pid !== this.daemonPid) {
+        if (cur.pid && oldPid > 0 && cur.pid !== oldPid) {
           // A different daemon took over; leave it alone.
         } else {
           try { fs.unlinkSync(meta); } catch { /* stale file */ }

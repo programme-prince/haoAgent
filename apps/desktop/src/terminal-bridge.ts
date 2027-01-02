@@ -7,17 +7,24 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent } from "electron";
-import type {
-  DesktopMetricsTerminalSummary,
-  SshDesktopAccess,
-  TerminalAction,
-  TerminalAgentId,
-  TerminalAttachResult,
-  TerminalEvent,
-  TerminalSessionListResult,
-  TerminalShell,
-  TerminalStart,
-  TerminalSystemInfo,
+import {
+  isOrphanPtySession,
+  summarizeKillResults,
+  type DesktopMetricsTerminalSummary,
+  type SshDesktopAccess,
+  type TerminalAction,
+  type TerminalAgentId,
+  type TerminalAgentOwnership,
+  type TerminalAttachResult,
+  type TerminalBindingState,
+  type TerminalDaemonSessionInfo,
+  type TerminalEvent,
+  type TerminalKillBatchResult,
+  type TerminalKillItemResult,
+  type TerminalSessionListResult,
+  type TerminalShell,
+  type TerminalStart,
+  type TerminalSystemInfo,
 } from "@haoagent/shared";
 import {
   detectAgentClis,
@@ -28,6 +35,12 @@ import {
 } from "./terminal-agent.js";
 import { TerminalDaemonClient } from "./terminal-daemon-client.js";
 import { openRemoteTerminal, remoteSocketUrl, remoteTerminalStart } from "./remote-terminal-host.js";
+import {
+  evaluatePtyKill,
+  terminatePtyProcessTree,
+  validateKillRequest,
+  validPtySessionId,
+} from "./terminal-pty-safety.js";
 
 export function gitBashPath(env = process.env) {
   const roots = [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Programs")];
@@ -254,6 +267,7 @@ export interface RegisterTerminalBridgeOptions {
   ssh?: { baseUrl: string; access: () => SshDesktopAccess | undefined };
   canAccess?: (id: string, channelId?: string) => boolean;
   runtimeEnv?: { bundledNodeDir?: string; managedNpmPrefix?: string };
+  resolveAgentOwnership?: (id: string, session: TerminalDaemonSessionInfo) => TerminalAgentOwnership | undefined;
 }
 
 export interface RelaunchAsAdminDeps {
@@ -305,6 +319,8 @@ export function registerTerminalBridge(
     for (const host of prior) host.action({ type: "stop" });
   };
   const liveDaemonIds = new Set<string>();
+  const openTabIds = new Set<string>();
+  const lastKnownDaemonSessions = new Map<string, TerminalDaemonSessionInfo>();
   const pendingStarts = new Map<string, { cancelled: boolean }>();
   const trusted = (event: IpcMainEvent | IpcMainInvokeEvent) =>
     event.sender === contents && event.senderFrame === contents.mainFrame && event.senderFrame.url === entry;
@@ -428,9 +444,186 @@ export function registerTerminalBridge(
     for (const pending of pendingStarts.values()) pending.cancelled = true;
     await stopAll();
   });
+  const enrichDaemonSession = (s: TerminalDaemonSessionInfo): TerminalDaemonSessionInfo => {
+    const tabOpen = openTabIds.has(s.id);
+    const attached = (s.attachedClientCount ?? 0) > 0 || tabOpen;
+    const overrideOwnership = bridgeOptions?.resolveAgentOwnership?.(s.id, s);
+    const agentOwnership: TerminalAgentOwnership =
+      s.status !== "running"
+        ? "absent"
+        : overrideOwnership ?? s.agentOwnership ?? (s.agentLaunch ? "present" : "absent");
+    const enriched: TerminalDaemonSessionInfo = {
+      ...s,
+      boundTabCount: tabOpen ? 1 : 0,
+      agentOwnership,
+    };
+    enriched.isOrphan = isOrphanPtySession(enriched, { tabOpen, attached });
+    return enriched;
+  };
+  const buildBindingsSnapshot = (): Record<string, TerminalBindingState> => {
+    const bindings: Record<string, TerminalBindingState> = {};
+    const ids = new Set<string>([
+      ...openTabIds,
+      ...liveDaemonIds,
+      ...lastKnownDaemonSessions.keys(),
+      ...hosts.keys(),
+      ...remote.keys(),
+    ]);
+    for (const id of ids) {
+      if (!allowed(id)) continue;
+      const tabOpen = openTabIds.has(id);
+      const daemonSession = lastKnownDaemonSessions.get(id);
+      const attached =
+        tabOpen ||
+        remote.has(id) ||
+        hosts.has(id) ||
+        (daemonSession ? (daemonSession.attachedClientCount ?? 0) > 0 : liveDaemonIds.has(id));
+      bindings[id] = { tabOpen, attached };
+    }
+    return bindings;
+  };
+  contents.ipc.on("haoagent:terminal-report-open-tabs", (event, rawIds: unknown) => {
+    if (!trusted(event) || !Array.isArray(rawIds)) return;
+    const next = new Set<string>();
+    for (const id of rawIds) {
+      if (validPtySessionId(id) && allowed(id)) {
+        next.add(id);
+        if (next.size >= 512) break;
+      }
+    }
+    openTabIds.clear();
+    for (const id of next) openTabIds.add(id);
+  });
+  contents.ipc.handle("haoagent:terminal-bindings", (event): Record<string, TerminalBindingState> => {
+    if (!trusted(event)) return {};
+    return buildBindingsSnapshot();
+  });
+  contents.ipc.handle("haoagent:terminal-kill", async (event, rawReq: unknown): Promise<TerminalKillBatchResult> => {
+    if (!trusted(event)) return summarizeKillResults([]);
+    const req = validateKillRequest(rawReq);
+    if (!req) {
+      return {
+        ok: false,
+        results: [],
+        killedCount: 0,
+        alreadyExitedCount: 0,
+        refusedCount: 0,
+        unverifiableCount: 0,
+      };
+    }
+    const immediateResults: TerminalKillItemResult[] = [];
+    const localIds: string[] = [];
+    const attachedIds: string[] = [];
+    const claimedIds: string[] = [];
+
+    for (const id of req.ids) {
+      if (!allowed(id)) {
+        immediateResults.push({ id, outcome: "refused", reason: "unsupported" });
+        continue;
+      }
+      if (remote.has(id)) {
+        immediateResults.push({ id, outcome: "refused", reason: "unsupported" });
+        continue;
+      }
+      localIds.push(id);
+      if (openTabIds.has(id)) attachedIds.push(id);
+      const cached = lastKnownDaemonSessions.get(id);
+      if (cached && cached.status === "running") {
+        const ownership = bridgeOptions?.resolveAgentOwnership?.(id, cached) ?? cached.agentOwnership;
+        if (ownership === "present") claimedIds.push(id);
+      }
+    }
+
+    if (localIds.length === 0) {
+      return summarizeKillResults(immediateResults);
+    }
+
+    if (daemonClient) {
+      try {
+        const batch = await daemonClient.killSessions({
+          ...req,
+          ids: localIds,
+          attachedIds,
+          claimedIds,
+        });
+        for (const item of batch.results) {
+          if (item.outcome === "killed" || item.outcome === "already_exited") {
+            const pending = pendingStarts.get(item.id);
+            if (pending) pending.cancelled = true;
+            liveDaemonIds.delete(item.id);
+            openTabIds.delete(item.id);
+            lastKnownDaemonSessions.delete(item.id);
+          }
+        }
+        return summarizeKillResults([...immediateResults, ...batch.results]);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const failed = localIds.map<TerminalKillItemResult>((id) => ({
+          id,
+          outcome: "unverifiable",
+          error: message,
+        }));
+        return summarizeKillResults([...immediateResults, ...failed]);
+      }
+    }
+
+    // Legacy non-daemon child-process host fallback (uses strict kill gate).
+    const registeredPids = new Set<number>();
+    for (const child of hosts.values()) {
+      if (child.exitCode === null && !child.killed && typeof child.pid === "number" && child.pid > 0) {
+        registeredPids.add(child.pid);
+      }
+    }
+    const hostResults: TerminalKillItemResult[] = [];
+    for (const id of localIds) {
+      const host = hosts.get(id);
+      const status = host && host.exitCode === null && !host.killed ? "running" : "exited";
+      const decision = evaluatePtyKill(
+        host
+          ? {
+              id,
+              status,
+              pid: host.pid,
+              attachedClientCount: openTabIds.has(id) ? 1 : 0,
+              agentOwnership: "absent",
+            }
+          : undefined,
+        {
+          requireIdle: req.requireIdle,
+          force: req.force,
+          expectedStartedAt: req.expectedStartedAt?.[id],
+        }
+      );
+      if (!decision.allow) {
+        hostResults.push({
+          id,
+          outcome: decision.outcome,
+          ...(decision.reason ? { reason: decision.reason } : {}),
+          ...(host?.pid ? { pid: host.pid } : {}),
+        });
+        continue;
+      }
+      const res = await terminatePtyProcessTree(host!.pid, registeredPids, {
+        ptyKill: () => stop(host!),
+      });
+      if (res.ok) {
+        stop(host!);
+        openTabIds.delete(id);
+      }
+      hostResults.push({
+        id,
+        outcome: res.outcome,
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(host?.pid ? { pid: host.pid } : {}),
+        ...(res.error ? { error: res.error } : {}),
+      });
+    }
+    return summarizeKillResults([...immediateResults, ...hostResults]);
+  });
   contents.ipc.handle("haoagent:terminal-restart-daemon", async (event) => {
     if (!trusted(event) || !daemonClient) return { ok: false };
     liveDaemonIds.clear();
+    lastKnownDaemonSessions.clear();
     return daemonClient.restartDaemon();
   });
   contents.ipc.handle("haoagent:terminal-relaunch-admin", async (event) => {
@@ -489,10 +682,14 @@ export function registerTerminalBridge(
     try {
       const list = await daemonClient.listSessions();
       liveDaemonIds.clear();
-      for (const item of list) {
-        if (item.status === "running") liveDaemonIds.add(item.id);
-      }
-      return { persistent: true, sessions: list };
+      lastKnownDaemonSessions.clear();
+      const enriched = list.map((item) => {
+        const next = enrichDaemonSession(item);
+        lastKnownDaemonSessions.set(next.id, next);
+        if (next.status === "running") liveDaemonIds.add(next.id);
+        return next;
+      });
+      return { persistent: true, sessions: enriched };
     } catch {
       return { persistent: true, sessions: [] };
     }
@@ -683,17 +880,20 @@ export function registerTerminalBridge(
   contents.on("did-start-navigation", (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
       stopRemote();
+      openTabIds.clear();
       if (daemonClient) void daemonClient.detach();
       else void stopAll();
     }
   });
   contents.on("render-process-gone", () => {
     stopRemote();
+    openTabIds.clear();
     if (daemonClient) void daemonClient.detach();
     else void stopAll();
   });
   win.once("closed", () => {
     stopRemote();
+    openTabIds.clear();
     if (daemonClient) void daemonClient.disconnectOnly();
     else void stopAll();
   });
