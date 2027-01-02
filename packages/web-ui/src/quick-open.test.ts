@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { filterQuickOpenPaths, parseQuickOpenInput, scoreQuickOpenPath, sliceQuickOpenResults } from "./quick-open.js";
-import { detectShortcutConflicts, findConflictsForCandidate } from "./shortcuts/registry.js";
+import {
+  detectShortcutConflicts,
+  findConflictsForCandidate,
+  matchShortcutEvent,
+  resolveShortcutChord,
+} from "./shortcuts/registry.js";
+
+const winCtrlP = {
+  key: "p",
+  code: "KeyP",
+  ctrlKey: true,
+  metaKey: false,
+  altKey: false,
+  shiftKey: false,
+  isComposing: false,
+  keyCode: 80,
+  getModifierState: () => false,
+};
 
 describe("quick open matching", () => {
   it("parses line and column suffixes without losing the path query", () => {
@@ -59,8 +76,30 @@ describe("quick open matching", () => {
   });
 
   it("keeps Mod+P quick open free of conflicts with existing shortcuts", () => {
+    expect(resolveShortcutChord("files.quickOpen", { bindings: {} })).toBe("Mod+P");
+    expect(resolveShortcutChord("app.commandPalette", { bindings: {} })).toBe("Mod+Shift+P");
     expect(findConflictsForCandidate("files.quickOpen", "Mod+P", null, "Win32")).toEqual([]);
     expect(findConflictsForCandidate("files.quickOpen", "Mod+P", null, "MacIntel")).toEqual([]);
     expect(detectShortcutConflicts(null, "Win32").has("files.quickOpen")).toBe(false);
+    expect(matchShortcutEvent(winCtrlP, "Mod+P", "Win32")).toBe(true);
+    expect(matchShortcutEvent(winCtrlP, "Mod+Shift+P", "Win32")).toBe(false);
+  });
+
+  it("uses a rebound chord immediately and stops matching the default chord", () => {
+    const prefs = { bindings: { "files.quickOpen": "Alt+P" as const } };
+    expect(resolveShortcutChord("files.quickOpen", prefs)).toBe("Alt+P");
+    expect(matchShortcutEvent(winCtrlP, resolveShortcutChord("files.quickOpen", prefs), "Win32")).toBe(false);
+    expect(matchShortcutEvent({ ...winCtrlP, ctrlKey: false, altKey: true }, "Alt+P", "Win32")).toBe(true);
+  });
+
+  it("reports conflicts when rebinding files.quickOpen onto another global shortcut", () => {
+    expect(findConflictsForCandidate("files.quickOpen", "Mod+Shift+P", null, "Win32")).toEqual(["app.commandPalette"]);
+    expect(findConflictsForCandidate("files.quickOpen", "Ctrl+Shift+Y", null, "Win32")).toEqual([]);
+  });
+
+  it("does not match Mod+P after an explicit unbind", () => {
+    const prefs = { bindings: { "files.quickOpen": null } };
+    expect(resolveShortcutChord("files.quickOpen", prefs)).toBeNull();
+    expect(matchShortcutEvent(winCtrlP, resolveShortcutChord("files.quickOpen", prefs), "Win32")).toBe(false);
   });
 });

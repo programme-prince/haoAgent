@@ -779,7 +779,7 @@
       "browser.zoomIn": { "label": "浏览器放大", "desc": "提高当前内嵌网页缩放比例" },
       "browser.zoomOut": { "label": "浏览器缩小", "desc": "降低当前内嵌网页缩放比例" },
       "browser.zoomReset": { "label": "浏览器重置缩放", "desc": "恢复默认网页缩放比例" },
-      "files.quickOpen": { "label": "快速打开文件", "desc": "按名称或路径打开工作区文件" },
+      "files.quickOpen": { "label": "打开文件（快速打开）", "desc": "按名称或路径快速打开工作区文件，支持 :行号 跳转与 # 符号搜索" },
       "files.searchInWorkspace": { "label": "在工作区中搜索", "desc": "在右侧文件面板中搜索文件名与文件内容" },
       "files.navigateBack": { "label": "返回上一代码位置", "desc": "跳回上一个代码跳转历史位置" },
       "files.navigateForward": { "label": "前进到下一代码位置", "desc": "跳到下一个代码跳转历史位置" },

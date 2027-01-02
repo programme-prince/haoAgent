@@ -143,7 +143,6 @@ import { BotActions } from "./components/SidebarActions.js";
 import { CommandPalette, useCommandPalette } from "./components/CommandPalette.js";
 import { QuickOpen, useQuickOpen } from "./components/QuickOpen.js";
 import {
-  formatShortcutLabel,
   getBrowserShortcutBindings,
   matchShortcutEvent,
   resolveShortcutChord,
@@ -629,7 +628,6 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const [hasAppliedRuntimes, setHasAppliedRuntimes] = useState(false);
   const { t } = useTranslation("common");
   const { t: tc } = useTranslation("chat");
-  const { t: ti } = useTranslation("inspector");
   const { t: tm } = useTranslation("misc");
   const { t: tob } = useTranslation(["onboarding"]);
   const locale = useLocale();
@@ -857,7 +855,6 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     : undefined;
   const palette = useCommandPalette(commandPaletteChord);
   const quickOpen = useQuickOpen(shortcutPrefs, !child);
-  const quickOpenKeyLabel = formatShortcutLabel(resolveShortcutChord("files.quickOpen", shortcutPrefs));
   const [navHistoryState, setNavHistoryState] = useState({ canGoBack: false, canGoForward: false });
   const [diskChangeSignals, setDiskChangeSignals] = useState<Record<string, number>>({});
   const [editorSplitActive, setEditorSplitActive] = useState(false);
@@ -10622,12 +10619,6 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       {/* 3. Bottom Minimal Status Bar */}
       <footer className="statusbar">
         <div className="status-group">
-          {!child && (
-            <button type="button" className="btn-ghost quick-open-trigger" onClick={quickOpen.show}
-              title={ti("quickOpen.buttonTitle")} aria-label={ti("quickOpen.buttonAria")}>
-              {ti("quickOpen.buttonLabel")} {quickOpenKeyLabel && <kbd>{quickOpenKeyLabel}</kbd>}
-            </button>
-          )}
           <button
             type="button"
             className="status-conn-btn"
