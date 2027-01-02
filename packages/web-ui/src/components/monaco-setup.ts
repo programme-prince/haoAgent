@@ -22,18 +22,23 @@ import "monaco-editor/editor/contrib/folding/browser/folding.js";
 import "monaco-editor/editor/contrib/fontZoom/browser/fontZoom.js";
 import "monaco-editor/editor/contrib/format/browser/formatActions.js";
 import "monaco-editor/editor/contrib/gotoError/browser/gotoError.js";
+import "monaco-editor/editor/contrib/gotoSymbol/browser/goToCommands.js";
+import "monaco-editor/editor/contrib/gotoSymbol/browser/link/goToDefinitionAtPosition.js";
 import "monaco-editor/editor/contrib/hover/browser/hoverContribution.js";
 import "monaco-editor/editor/contrib/indentation/browser/indentation.js";
 import "monaco-editor/editor/contrib/inPlaceReplace/browser/inPlaceReplace.js";
 import "monaco-editor/editor/contrib/lineSelection/browser/lineSelection.js";
 import "monaco-editor/editor/contrib/linesOperations/browser/linesOperations.js";
+import "monaco-editor/editor/contrib/linkedEditing/browser/linkedEditing.js";
 import "monaco-editor/editor/contrib/links/browser/links.js";
 import "monaco-editor/editor/contrib/longLinesHelper/browser/longLinesHelper.js";
 import "monaco-editor/editor/contrib/multicursor/browser/multicursor.js";
 import "monaco-editor/editor/contrib/parameterHints/browser/parameterHints.js";
+import "monaco-editor/editor/contrib/peekView/browser/peekView.js";
 import "monaco-editor/editor/contrib/readOnlyMessage/browser/contribution.js";
 import "monaco-editor/editor/contrib/smartSelect/browser/smartSelect.js";
 import "monaco-editor/editor/contrib/snippet/browser/snippetController2.js";
+import "monaco-editor/editor/contrib/stickyScroll/browser/stickyScrollContribution.js";
 import "monaco-editor/editor/contrib/suggest/browser/suggestController.js";
 import "monaco-editor/editor/contrib/toggleTabFocusMode/browser/toggleTabFocusMode.js";
 import "monaco-editor/editor/contrib/tokenization/browser/tokenization.js";
@@ -43,6 +48,8 @@ import "monaco-editor/editor/contrib/wordHighlighter/browser/wordHighlighter.js"
 import "monaco-editor/editor/contrib/wordOperations/browser/wordOperations.js";
 import "monaco-editor/editor/contrib/wordPartOperations/browser/wordPartOperations.js";
 import "monaco-editor/editor/standalone/browser/quickAccess/standaloneGotoLineQuickAccess.js";
+import "monaco-editor/editor/standalone/browser/quickAccess/standaloneGotoSymbolQuickAccess.js";
+import "monaco-editor/editor/standalone/browser/referenceSearch/standaloneReferenceSearch.js";
 import "monaco-editor/editor/common/standaloneStrings.js";
 
 // Language grammars matching monaco-language.ts (30 common languages instead of all 81 built-in definitions).
@@ -270,6 +277,26 @@ export function ensureMonacoConfigured(): typeof monaco {
     allowJs: true,
     allowNonTsExtensions: true,
   });
+  // Hand off navigation providers (Definition/Hover/References/DocumentSymbols/Highlights)
+  // to our workspace-aware code-nav providers so single-file ts.worker stubs do not shadow
+  // cross-file jumps or emit duplicate import-line hits that force Peek instead of jumping.
+  const navModeConfig = {
+    completionItems: true,
+    hovers: false,
+    documentSymbols: false,
+    definitions: false,
+    references: false,
+    documentHighlights: false,
+    rename: true,
+    diagnostics: true,
+    documentRangeFormattingEdits: true,
+    signatureHelp: true,
+    onTypeFormattingEdits: true,
+    codeActions: true,
+    inlayHints: true,
+  };
+  monacoTs.typescriptDefaults.setModeConfiguration(navModeConfig);
+  monacoTs.javascriptDefaults.setModeConfiguration(navModeConfig);
   monacoJson.jsonDefaults.setDiagnosticsOptions({
     validate: true,
     allowComments: true,

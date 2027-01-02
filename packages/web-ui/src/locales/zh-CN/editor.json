@@ -23,6 +23,18 @@
     "referenceSelection": "引用到会话草稿",
     "loading": "正在加载编辑器…"
   },
+  "diffPane": {
+    "toolbarAria": "差异视图工具栏",
+    "sideBySide": "并排对比",
+    "inline": "行内对比",
+    "foldUnchanged": "折叠未改行",
+    "showAllLines": "展开全部行",
+    "prevHunk": "上一处",
+    "prevHunkTitle": "上一处变更 (Shift+Alt+F5)",
+    "nextHunk": "下一处",
+    "nextHunkTitle": "下一处变更 (Alt+F5)",
+    "largeFileWarning": "文件较大：已关闭折叠未改行以保证流畅度"
+  },
   "reviewRead": {
     "expandToMark": "展开差异后可标记已读",
     "checkboxAria": "已读 {{path}}",

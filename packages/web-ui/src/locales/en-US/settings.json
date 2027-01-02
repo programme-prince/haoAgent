@@ -23,6 +23,7 @@
       "shortcuts": "Keyboard Shortcuts",
       "browser": "Browser",
       "terminal": "Terminal",
+      "editor": "Editor",
       "git": "Git & Code Review",
       "hooks": "Hooks",
       "integrations": "IM Integrations",
@@ -780,9 +781,29 @@
       "browser.zoomReset": { "label": "Reset Zoom", "desc": "Reset embedded browser zoom to default" },
       "files.quickOpen": { "label": "Quick Open File", "desc": "Open a workspace file by name or path" },
       "files.searchInWorkspace": { "label": "Search in Workspace", "desc": "Search file names and file contents in the right files panel" },
+      "files.navigateBack": { "label": "Navigate Back", "desc": "Jump back to the previous code location" },
+      "files.navigateForward": { "label": "Navigate Forward", "desc": "Jump forward to the next code location" },
       "files.rename": { "label": "Rename File", "desc": "Rename the selected file or folder in the file tree" },
       "files.delete": { "label": "Delete File", "desc": "Delete the selected files or folders in the file tree" }
     }
+  },
+  "editorPrefs": {
+    "title": "Code Editor",
+    "description": "Configure font size, wrapping, minimap, sticky scroll, auto-save, and format-on-save behavior.",
+    "fontSizeLabel": "Font size",
+    "fontSizeDesc": "Editor font size in pixels (10–24).",
+    "wordWrapLabel": "Word wrap by default",
+    "wordWrapDesc": "Wrap long lines when opening a code file.",
+    "minimapLabel": "Minimap",
+    "minimapDesc": "Show the code overview minimap on the right side.",
+    "stickyScrollLabel": "Sticky scroll",
+    "stickyScrollDesc": "Keep enclosing function and class headers pinned at the top.",
+    "autoSaveLabel": "Auto-save",
+    "autoSaveDesc": "Automatically save edits after a pause. Pauses while a Bot is actively writing.",
+    "autoSaveDelayLabel": "Auto-save delay (ms)",
+    "autoSaveDelayDesc": "Wait time before auto-saving changes (300–10000 ms).",
+    "formatOnSaveLabel": "Format on save",
+    "formatOnSaveDesc": "Run document formatting before saving; falls back to saving raw text if formatting fails."
   },
   "git": {
     "title": "Git & Code Review",

@@ -116,3 +116,50 @@ export function buildMonacoModelPath(tabId: string, fileName: string): string {
   const base = (fileName.split(/[\\/]/).pop() ?? fileName).replace(/[^a-zA-Z0-9._-]/g, "_") || "file.txt";
   return `inmemory://haoagent/${encodeURIComponent(tabId)}/${base}`;
 }
+
+export type WorkspaceMonacoScope = "workspace" | "channel" | "group-attachment";
+
+/**
+ * Stable URI carrying real workspace relative path segments so Monaco's Definition,
+ * Peek, References, and Hover providers resolve imports and cross-file jumps accurately.
+ */
+export function buildWorkspaceMonacoModelPath(
+  channelId: string,
+  relPath: string,
+  scope: WorkspaceMonacoScope = "workspace",
+): string {
+  const segments = relPath
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((s) => s && s !== ".")
+    .map((s) => encodeURIComponent(s));
+  return `haoagent-ws://${encodeURIComponent(scope)}/${encodeURIComponent(channelId)}/${segments.join("/")}`;
+}
+
+export function parseWorkspaceMonacoModelUri(uriStr: string): {
+  scope: WorkspaceMonacoScope;
+  channelId: string;
+  relPath: string;
+} | null {
+  if (!uriStr.startsWith("haoagent-ws://")) return null;
+  try {
+    const rest = uriStr.slice("haoagent-ws://".length);
+    const firstSlash = rest.indexOf("/");
+    if (firstSlash <= 0) return null;
+    const secondSlash = rest.indexOf("/", firstSlash + 1);
+    if (secondSlash <= firstSlash + 1) return null;
+    const scopeRaw = decodeURIComponent(rest.slice(0, firstSlash));
+    if (scopeRaw !== "workspace" && scopeRaw !== "channel" && scopeRaw !== "group-attachment") return null;
+    const channelId = decodeURIComponent(rest.slice(firstSlash + 1, secondSlash));
+    const relEncoded = rest.slice(secondSlash + 1).split(/[?#]/)[0] ?? "";
+    const relPath = relEncoded
+      .split("/")
+      .filter(Boolean)
+      .map((s) => decodeURIComponent(s))
+      .join("/");
+    if (!channelId || !relPath) return null;
+    return { scope: scopeRaw, channelId, relPath };
+  } catch {
+    return null;
+  }
+}

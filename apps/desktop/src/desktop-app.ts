@@ -31,7 +31,7 @@ import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { HeadlessFallbackBridge, disposeAllHeadlessGuests } from "./browser/headless-guest-pool.js";
 import { updateSecurityGuardConfig } from "./browser/security-guard.js";
-import { registerWorkspaceFileIpc } from "./workspace-ipc.js";
+import { registerWorkspaceFileIpc, resolveExternalEditorCommand } from "./workspace-ipc.js";
 import { registerDownloadFileIpc } from "./download-ipc.js";
 import { registerNotificationBridge } from "./notifications.js";
 import {
@@ -1004,6 +1004,34 @@ async function createMainWindow(
     getLocale: getDesktopLocale,
     showItemInFolder: (fullPath) => shell.showItemInFolder(fullPath),
     openPath: (fullPath) => shell.openPath(fullPath),
+    trashItem: (fullPath) => shell.trashItem(fullPath),
+    openInEditor: async (fullPath) => {
+      // Cross-platform lookup for popular editors on PATH (cursor / code) with shell: false;
+      // Windows .cmd shims are unwrapped directly to avoid cmd.exe argument injection.
+      const resolved = resolveExternalEditorCommand(fullPath, ["cursor", "code"]);
+      if (resolved) {
+        const { spawn } = await import("node:child_process");
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const child = spawn(resolved.file, resolved.args, {
+              detached: true,
+              stdio: "ignore",
+              shell: false,
+              env: resolved.env,
+            });
+            child.once("error", reject);
+            child.once("spawn", () => {
+              child.unref();
+              resolve();
+            });
+          });
+          return "";
+        } catch {
+          // Fall through to OS default app below.
+        }
+      }
+      return shell.openPath(fullPath);
+    },
   });
   registerDownloadFileIpc(win.webContents.ipc, {
     isTrustedFrame: (frame) => frame === win.webContents.mainFrame && frame?.url === entryUrl.href,

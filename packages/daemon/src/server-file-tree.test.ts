@@ -372,4 +372,51 @@ describe("workspace file search route", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("checks candidate workspace paths via POST /files/exists with traversal and origin guards", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-paths-exist-api-"));
+    const ws = path.join(root, "ws");
+    fs.mkdirSync(path.join(ws, "src"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "src", "callee.ts"), "export const x = 1;\n");
+    const dbPath = path.join(root, "daemon.db");
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: path.join(root, ".data"),
+      dbPath,
+      seedDefaults: false,
+      watchMemoryFiles: false,
+    });
+    try {
+      const db = openDaemonDatabase(dbPath);
+      try {
+        db.prepare("INSERT INTO projects (id, name, root) VALUES ('p-exists', 'pexists', ?)").run(ws);
+      } finally {
+        db.close();
+      }
+      const channel = daemon.collabEngine.createChannel({
+        type: "group",
+        name: "ExistsGroup",
+        projectId: "p-exists",
+        masterBotId: null,
+        memberBotIds: [],
+      });
+      const res = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/exists`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ paths: ["src/missing.ts", "src/callee.ts", "../outside.ts"] }),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ channelId: channel.id, existing: ["src/callee.ts"] });
+
+      const badOrigin = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/exists`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://evil.example" },
+        body: JSON.stringify({ paths: ["src/callee.ts"] }),
+      });
+      expect(badOrigin.status).toBe(403);
+    } finally {
+      await daemon.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

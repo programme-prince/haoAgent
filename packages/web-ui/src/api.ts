@@ -130,6 +130,7 @@ import type {
   WorkspaceFileListResponse,
   WorkspaceFileSearchRequest,
   WorkspaceFileSearchResponse,
+  WorkspacePathsExistResponse,
 } from "@haoagent/shared";
 
 const DEFAULT_API_BASE =
@@ -695,6 +696,12 @@ export const api = {
     if (options?.base) params.set("base", options.base);
     if (options?.commit) params.set("commit", options.commit);
     return request<{ diff: string }>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/diff?${params.toString()}`);
+  },
+  gitFileContent: (channelId: string, file: string, ref = "HEAD") => {
+    const params = new URLSearchParams({ path: file, ref });
+    return request<{ content: string; missing: boolean }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/git/file-content?${params.toString()}`,
+    );
   },
   gitStage: (channelId: string, paths?: string[]) =>
     request<GitWorkspace>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/stage`, {
@@ -1381,6 +1388,11 @@ export const api = {
     request<WorkspaceFileSearchResponse>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/files/search`,
       { method: "POST", body: JSON.stringify(body), ...(options?.signal ? { signal: options.signal } : {}) }
+    ),
+  checkWorkspacePathsExist: (channelId: string, paths: string[], options?: ApiRequestOptions) =>
+    request<WorkspacePathsExistResponse>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/files/exists`,
+      { method: "POST", body: JSON.stringify({ paths }), ...(options?.signal ? { signal: options.signal } : {}) }
     ),
   readChannelFile: (channelId: string, relPath: string, workspacePreview: boolean | "group" = false) =>
     request<{

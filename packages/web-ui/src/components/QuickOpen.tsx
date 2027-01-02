@@ -4,6 +4,7 @@ import type { ChannelRecord, KeyboardShortcutPreferences } from "@haoagent/share
 import { api } from "../api.js";
 import { matchShortcutEvent, resolveShortcutChord } from "../shortcuts/registry.js";
 import { filterQuickOpenPaths, parseQuickOpenInput, sliceQuickOpenResults } from "../quick-open.js";
+import { searchWorkspaceSymbols, type WorkspaceSymbolResult } from "../code-nav/workspace-symbol-search.js";
 import { IconClose, IconFile, IconSearch } from "../icons.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./quick-open.css";
@@ -61,13 +62,20 @@ export function QuickOpen(props: QuickOpenProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [index, setIndex] = useState(0);
+  const [symbolResults, setSymbolResults] = useState<WorkspaceSymbolResult[]>([]);
+  const [symbolLoading, setSymbolLoading] = useState(false);
+  const [symbolError, setSymbolError] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const loadSeq = useRef(0);
+  const symbolAbortRef = useRef<AbortController | null>(null);
   const dialog = useWorkspaceDialog<HTMLElement>(props.onClose);
+  const isSymbolMode = input.trimStart().startsWith("#");
+  const symbolQuery = isSymbolMode ? input.trimStart().slice(1).trim() : "";
   const parsed = useMemo(() => parseQuickOpenInput(input), [input]);
   const results = useMemo(() => filterQuickOpenPaths(paths, parsed.query, props.recentPaths), [paths, parsed.query, props.recentPaths]);
   const { visible, hidden } = useMemo(() => sliceQuickOpenResults(results), [results]);
-  const current = Math.min(index, Math.max(0, visible.length - 1));
+  const activeCount = isSymbolMode ? symbolResults.length : visible.length;
+  const current = Math.min(index, Math.max(0, activeCount - 1));
   const hasWorkspace = channelHasWorkspace(props.channel);
 
   const load = async () => {
@@ -107,11 +115,90 @@ export function QuickOpen(props: QuickOpenProps) {
   useEffect(() => {
     const selected = dialog.current?.querySelector('[aria-selected="true"]');
     selected?.scrollIntoView({ block: "nearest" });
-  }, [current, parsed.query, visible.length]);
+  }, [current, parsed.query, visible.length, symbolResults.length]);
+
+  useEffect(() => {
+    symbolAbortRef.current?.abort();
+    symbolAbortRef.current = null;
+    if (!isSymbolMode || !hasWorkspace || !props.channel) {
+      setSymbolResults([]);
+      setSymbolLoading(false);
+      setSymbolError("");
+      return;
+    }
+    if (!symbolQuery) {
+      setSymbolResults([]);
+      setSymbolLoading(false);
+      setSymbolError("");
+      return;
+    }
+    const channelId = props.channel.id;
+    const controller = new AbortController();
+    symbolAbortRef.current = controller;
+    setSymbolLoading(true);
+    setSymbolError("");
+    const timer = setTimeout(() => {
+      void searchWorkspaceSymbols(
+        {
+          async readFile(relPath) {
+            try {
+              const res = await api.readChannelFile(channelId, relPath, true);
+              return typeof res.content === "string" ? res.content : null;
+            } catch {
+              return null;
+            }
+          },
+          async pathsExist(relPaths) {
+            try {
+              const res = await api.checkWorkspacePathsExist(channelId, relPaths);
+              return res.existing;
+            } catch {
+              return [];
+            }
+          },
+          async searchIdentifier(query, opts) {
+            const res = await api.searchWorkspaceFiles(
+              channelId,
+              { query, caseSensitive: false, wholeWord: false, maxResults: opts?.maxResults ?? 200 },
+              { signal: opts?.signal },
+            );
+            return res.files;
+          },
+        },
+        symbolQuery,
+        {
+          signal: controller.signal,
+          onFirstHits: (hits) => {
+            if (!controller.signal.aborted) setSymbolResults(hits);
+          },
+        },
+      )
+        .then((hits) => {
+          if (!controller.signal.aborted) setSymbolResults(hits);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setSymbolError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSymbolLoading(false);
+        });
+    }, 120);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isSymbolMode, symbolQuery, hasWorkspace, props.channel?.id]);
 
   const choose = (path?: string) => {
     if (!path || !props.channel) return;
     props.onOpen(props.channel, path, parsed.location.line, parsed.location.column);
+    props.onClose();
+  };
+
+  const chooseSymbol = (sym?: WorkspaceSymbolResult) => {
+    if (!sym || !props.channel) return;
+    props.onOpen(props.channel, sym.path, sym.line, sym.column);
     props.onClose();
   };
 
@@ -145,35 +232,74 @@ export function QuickOpen(props: QuickOpenProps) {
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             const step = event.key === "ArrowDown" ? 1 : -1;
-            const count = Math.max(visible.length, 1);
+            const count = Math.max(activeCount, 1);
             setIndex((current + step + count) % count);
           }
-          if (event.key === "Enter" && !event.repeat) { event.preventDefault(); choose(visible[current]); }
+          if (event.key === "Enter" && !event.repeat) {
+            event.preventDefault();
+            if (isSymbolMode) chooseSymbol(symbolResults[current]);
+            else choose(visible[current]);
+          }
         }}>
         <div className="finder-input">
           <IconSearch size={18} />
           <input ref={search} autoFocus role="combobox" aria-label={t("quickOpen.searchAria")} value={input}
             aria-controls="quick-open-results" aria-expanded="true" aria-autocomplete="list"
-            aria-activedescendant={visible.length ? `quick-open-option-${current}` : undefined}
+            aria-activedescendant={activeCount ? `quick-open-option-${current}` : undefined}
             placeholder={t("quickOpen.placeholder")} onChange={event => { setInput(event.target.value); setIndex(0); }} />
           <button className="icon-btn" type="button" aria-label={t("quickOpen.closeAria")} onClick={props.onClose}><IconClose /></button>
         </div>
-        <div className="quick-open-hint">{t("quickOpen.lineHint")}</div>
-        {!loading && !error && truncated && (
+        <div className="quick-open-hint">{isSymbolMode ? t("quickOpen.symbolHint") : t("quickOpen.lineHint")}</div>
+        {!isSymbolMode && !loading && !error && truncated && (
           <div className="quick-open-hint quick-open-truncated" role="status">{t("quickOpen.truncatedHint", { count: MAX_QUICK_OPEN_FILES })}</div>
         )}
-        <div className="finder-results" id="quick-open-results" role="listbox" aria-label={t("quickOpen.resultsAria")}>
-          {loading && <div className="finder-empty">{t("quickOpen.loading")}</div>}
-          {!loading && error && <div className="finder-empty" role="alert">{t("quickOpen.failed", { error })}<button className="btn-ghost" type="button" onClick={() => void load()}>{t("quickOpen.retry")}</button></div>}
-          {!loading && !error && !hasWorkspace && <div className="finder-empty">{t("quickOpen.noWorkspace")}</div>}
-          {!loading && !error && hasWorkspace && visible.map((path, rowIndex) => (
-            <button key={path} id={`quick-open-option-${rowIndex}`} type="button" className="finder-result" role="option" tabIndex={-1} aria-selected={rowIndex === current} onClick={() => choose(path)}>
-              <IconFile size={16} /><span className="finder-copy"><strong className="project-text">{path}</strong></span>
-            </button>
-          ))}
-          {!loading && !error && hasWorkspace && hidden > 0 && <div className="finder-empty quick-open-more">{t("quickOpen.moreResults", { count: hidden })}</div>}
-          {!loading && !error && hasWorkspace && paths.length === 0 && <div className="finder-empty">{t("quickOpen.noFiles")}</div>}
-          {!loading && !error && hasWorkspace && paths.length > 0 && results.length === 0 && <div className="finder-empty">{t("quickOpen.empty")}</div>}
+        <div className="finder-results" id="quick-open-results" role="listbox" aria-label={isSymbolMode ? t("quickOpen.symbolResultsAria") : t("quickOpen.resultsAria")}>
+          {isSymbolMode ? (
+            <>
+              {!hasWorkspace && <div className="finder-empty">{t("quickOpen.noWorkspace")}</div>}
+              {hasWorkspace && !symbolQuery && <div className="finder-empty">{t("quickOpen.symbolEmptyPrompt")}</div>}
+              {hasWorkspace && symbolQuery && symbolLoading && symbolResults.length === 0 && <div className="finder-empty">{t("quickOpen.symbolLoading")}</div>}
+              {hasWorkspace && symbolError && <div className="finder-empty" role="alert">{t("quickOpen.failed", { error: symbolError })}</div>}
+              {hasWorkspace && symbolResults.map((sym, rowIndex) => (
+                <button
+                  key={`${sym.path}:${sym.line}:${sym.column}:${sym.name}`}
+                  id={`quick-open-option-${rowIndex}`}
+                  type="button"
+                  className="finder-result quick-open-symbol-row"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={rowIndex === current}
+                  onClick={() => chooseSymbol(sym)}
+                >
+                  <span className={`quick-open-sym-kind sym-${sym.kind}`}>{sym.kind.slice(0, 1).toUpperCase()}</span>
+                  <span className="finder-copy">
+                    <strong className="project-text">
+                      {sym.name}
+                      {sym.containerName ? <span className="quick-open-sym-container"> · {sym.containerName}</span> : null}
+                    </strong>
+                    <span className="quick-open-sym-loc mono">{sym.path}:{sym.line}</span>
+                  </span>
+                </button>
+              ))}
+              {hasWorkspace && symbolQuery && !symbolLoading && !symbolError && symbolResults.length === 0 && (
+                <div className="finder-empty">{t("quickOpen.symbolEmpty")}</div>
+              )}
+            </>
+          ) : (
+            <>
+              {loading && <div className="finder-empty">{t("quickOpen.loading")}</div>}
+              {!loading && error && <div className="finder-empty" role="alert">{t("quickOpen.failed", { error })}<button className="btn-ghost" type="button" onClick={() => void load()}>{t("quickOpen.retry")}</button></div>}
+              {!loading && !error && !hasWorkspace && <div className="finder-empty">{t("quickOpen.noWorkspace")}</div>}
+              {!loading && !error && hasWorkspace && visible.map((path, rowIndex) => (
+                <button key={path} id={`quick-open-option-${rowIndex}`} type="button" className="finder-result" role="option" tabIndex={-1} aria-selected={rowIndex === current} onClick={() => choose(path)}>
+                  <IconFile size={16} /><span className="finder-copy"><strong className="project-text">{path}</strong></span>
+                </button>
+              ))}
+              {!loading && !error && hasWorkspace && hidden > 0 && <div className="finder-empty quick-open-more">{t("quickOpen.moreResults", { count: hidden })}</div>}
+              {!loading && !error && hasWorkspace && paths.length === 0 && <div className="finder-empty">{t("quickOpen.noFiles")}</div>}
+              {!loading && !error && hasWorkspace && paths.length > 0 && results.length === 0 && <div className="finder-empty">{t("quickOpen.empty")}</div>}
+            </>
+          )}
         </div>
       </section>
     </div>

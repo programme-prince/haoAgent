@@ -29,6 +29,8 @@ export const SHORTCUT_ACTION_IDS = [
   "files.delete",
   "files.quickOpen",
   "files.searchInWorkspace",
+  "files.navigateBack",
+  "files.navigateForward",
 ] as const;
 
 export type ShortcutActionId = (typeof SHORTCUT_ACTION_IDS)[number];
@@ -69,6 +71,8 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   { id: "files.quickOpen", scope: "global", defaultChord: "Mod+P", allowInInput: true },
   // Mod+Shift+F is taken by app.globalSearch; Mod+Shift+E focuses the workspace File/Text search.
   { id: "files.searchInWorkspace", scope: "global", defaultChord: "Mod+Shift+E", allowInInput: true },
+  { id: "files.navigateBack", scope: "global", defaultChord: "Alt+ArrowLeft", allowInInput: true },
+  { id: "files.navigateForward", scope: "global", defaultChord: "Alt+ArrowRight", allowInInput: true },
 ];
 
 export const SHORTCUT_DEFINITION_MAP: Readonly<Record<ShortcutActionId, ShortcutDefinition>> =

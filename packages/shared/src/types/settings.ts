@@ -25,6 +25,10 @@ import {
   type BrowserPreferences,
 } from "./browser-settings.js";
 import {
+  EditorPreferencesPatchSchema,
+  type EditorPreferences,
+} from "./editor-settings.js";
+import {
   TerminalPreferencesPatchSchema,
   type TerminalPreferencesConfig,
 } from "./terminal-settings.js";
@@ -495,6 +499,7 @@ export interface AppSettings {
   browser?: BrowserPreferences;
   terminal?: TerminalPreferencesConfig;
   git?: GitPreferences;
+  editor?: EditorPreferences;
   hooks?: HooksPreferences;
   afterTurn?: AfterTurnPreferences;
   imGateways?: ImGatewayPreferences;
@@ -520,6 +525,7 @@ export const UpdateAppSettingsInputSchema = z.object({
   browser: BrowserPreferencesPatchSchema.optional(),
   terminal: TerminalPreferencesPatchSchema.optional(),
   git: GitPreferencesPatchSchema.optional(),
+  editor: EditorPreferencesPatchSchema.optional(),
   hooks: HooksPreferencesPatchSchema.optional(),
   afterTurn: AfterTurnPreferencesPatchSchema.optional(),
   imGateways: ImGatewayPreferencesPatchSchema.optional(),

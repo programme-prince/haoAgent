@@ -23,6 +23,18 @@
     "referenceSelection": "Reference in draft",
     "loading": "Loading editor…"
   },
+  "diffPane": {
+    "toolbarAria": "Diff view controls",
+    "sideBySide": "Side-by-side",
+    "inline": "Inline",
+    "foldUnchanged": "Fold unchanged",
+    "showAllLines": "Show all lines",
+    "prevHunk": "Prev hunk",
+    "prevHunkTitle": "Previous change (Shift+Alt+F5)",
+    "nextHunk": "Next hunk",
+    "nextHunkTitle": "Next change (Alt+F5)",
+    "largeFileWarning": "Large file: diff folding disabled for performance"
+  },
   "reviewRead": {
     "expandToMark": "Expand diff to mark as read",
     "checkboxAria": "Read {{path}}",

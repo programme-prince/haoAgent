@@ -349,7 +349,8 @@ export type WsServerEvent =
       runtime?: BootRuntimeProgressItem;
       summary: BootStatusSummary;
     }
-  | { type: "skill_candidate.updated"; candidate: import("./after-turn.js").SkillCandidateRecord };
+  | { type: "skill_candidate.updated"; candidate: import("./after-turn.js").SkillCandidateRecord }
+  | { type: "workspace.files_changed"; paths: string[]; dirs: string[]; truncated?: boolean; source: "watch" };
 
 export interface WsServerEnvelope {
   seq: number;

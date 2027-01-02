@@ -38,6 +38,18 @@ contextBridge.exposeInMainWorld("__HAOAGENT_OPEN_WORKSPACE__", async (dirPath: s
   }
   return ipcRenderer.invoke("haoagent:open-workspace", dirPath);
 });
+contextBridge.exposeInMainWorld("__HAOAGENT_TRASH_FILE__", async (filePath: string) => {
+  if (!navigator.userActivation.isActive) {
+    throw new Error(isZh() ? "请通过点击按钮移入回收站" : "Click a button to move items to trash");
+  }
+  return ipcRenderer.invoke("haoagent:trash-file", filePath);
+});
+contextBridge.exposeInMainWorld("__HAOAGENT_OPEN_IN_EDITOR__", async (targetPath: string) => {
+  if (!navigator.userActivation.isActive) {
+    throw new Error(isZh() ? "请通过点击按钮在外部编辑器打开" : "Click a button to open in an external editor");
+  }
+  return ipcRenderer.invoke("haoagent:open-in-editor", targetPath);
+});
 // Streams a remote-host file to a user-chosen local path via the main process.
 // The daemon capability token stays in the main process; the renderer only
 // passes the download URL and the suggested file name.

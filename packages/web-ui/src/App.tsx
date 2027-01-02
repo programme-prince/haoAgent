@@ -192,6 +192,7 @@ import { resolveActiveChannelPlan } from "./plan-steps.js";
 import { AnnotationDialog, CodeReferences, useCodeReferences } from "./components/CodeReferences.js";
 import { type Annotate, type CodeReference, type CodeSelection, type DiffAnchor, formatReferences } from "./code-references.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
+import { globalNavHistory, invalidateWorkspaceNavCaches, registerWorkspaceNavHost, type NavLocation } from "./code-nav/index.js";
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
 import { dataUrlToFile } from "./components/browser-utils.js";
 import { LinkRoutingProvider } from "./components/LinkRoutingContext.js";
@@ -856,6 +857,19 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const palette = useCommandPalette(commandPaletteChord);
   const quickOpen = useQuickOpen(shortcutPrefs, !child);
   const quickOpenKeyLabel = formatShortcutLabel(resolveShortcutChord("files.quickOpen", shortcutPrefs));
+  const [navHistoryState, setNavHistoryState] = useState({ canGoBack: false, canGoForward: false });
+  const [diskChangeSignals, setDiskChangeSignals] = useState<Record<string, number>>({});
+  const [editorSplitActive, setEditorSplitActive] = useState(false);
+  const [editorSplitWidth, setEditorSplitWidth] = useState(560);
+  useEffect(() => {
+    const sync = () =>
+      setNavHistoryState({
+        canGoBack: globalNavHistory.canGoBack,
+        canGoForward: globalNavHistory.canGoForward,
+      });
+    sync();
+    return globalNavHistory.subscribe(sync);
+  }, []);
 
   const browserSettingsConfig = systemInfo?.settings.browser;
   const browserSettingsConfigRef = useRef(browserSettingsConfig);
@@ -1643,9 +1657,24 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         return;
       }
       if (matchShortcutEvent(e, resolveShortcutChord("browser.openNewTab", prefs))) {
+        if ((e.target as Element | null)?.closest?.(".monaco-editor")) return;
         e.preventDefault();
         openBrowserTabRef.current();
         return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("files.navigateBack", prefs))) {
+        if (activeFileTabIdRef.current && globalNavHistory.canGoBack) {
+          e.preventDefault();
+          navigateHistoryBackRef.current();
+          return;
+        }
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("files.navigateForward", prefs))) {
+        if (activeFileTabIdRef.current && globalNavHistory.canGoForward) {
+          e.preventDefault();
+          navigateHistoryForwardRef.current();
+          return;
+        }
       }
       if (matchShortcutEvent(e, resolveShortcutChord("terminal.newTab", prefs))) {
         e.preventDefault();
@@ -2230,7 +2259,15 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     setActiveFileTabId(tabId);
   };
 
-  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" | "group-attachment" = "channel", line?: number, column?: number) => {
+  const openChannelFileInCenter = (
+    channel: ChannelRecord,
+    relPath: string,
+    pin = false,
+    scope: "channel" | "workspace" | "group-attachment" = "channel",
+    line?: number,
+    column?: number,
+    jumpMeta?: { endLine?: number; endColumn?: number; highlight?: boolean; initialDiff?: boolean },
+  ) => {
     saveVisibleChatScroll();
     if (!ownsSession(channel.id)) return host?.focus(channel.id);
     if (scope === "workspace") {
@@ -2239,20 +2276,28 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     const prefix = scope === "workspace" ? "wsfile" : scope === "group-attachment" ? "groupfile" : "chfile";
     const tabId = `${prefix}:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
+    const nextJump = line
+      ? { line, column, endLine: jumpMeta?.endLine, endColumn: jumpMeta?.endColumn, highlight: jumpMeta?.highlight, nonce: Date.now() }
+      : undefined;
     closeSettings();
     setWorkspaceView("chat");
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
-        if (line || (pin && prev[existingIdx].isPreview)) {
-          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: line ? { line, column } : undefined } : t));
+        if (nextJump || jumpMeta?.initialDiff || (pin && prev[existingIdx].isPreview)) {
+          return prev.map((t, i) => (i === existingIdx ? {
+            ...t,
+            isPreview: false,
+            ...(nextJump ? { jump: nextJump } : {}),
+            ...(jumpMeta?.initialDiff ? { initialDiff: true } : {}),
+          } : t));
         }
         return prev;
       }
       const nextTab: OpenFileTab = {
         tabId,
         scope,
-        jump: line ? { line, column } : undefined,
+        jump: nextJump,
         botId: "",
         botName: channel.name,
         channelId: channel.id,
@@ -2261,6 +2306,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         fileName,
         isPreview: !pin,
         isDirty: false,
+        ...(jumpMeta?.initialDiff ? { initialDiff: true } : {}),
       };
       if (!pin) {
         const previewIdx = prev.findIndex((t) => t.isPreview && !t.isDirty);
@@ -2277,6 +2323,71 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     setActiveBrowserTabId("");
     setActiveFileTabId(tabId);
   };
+
+  const navigateToHistoryEntry = (entry: { channelId: string; scope: "workspace" | "channel" | "group-attachment"; relPath: string; line: number; column: number } | null) => {
+    if (!entry) return;
+    const targetChannel = channelMapRef.current.get(entry.channelId);
+    if (!targetChannel) return;
+    openChannelFileInCenter(targetChannel, entry.relPath, true, entry.scope, entry.line, entry.column, { highlight: true });
+  };
+  const navigateHistoryBack = () => navigateToHistoryEntry(globalNavHistory.back());
+  const navigateHistoryForward = () => navigateToHistoryEntry(globalNavHistory.forward());
+  const navigateHistoryBackRef = useRef(navigateHistoryBack);
+  navigateHistoryBackRef.current = navigateHistoryBack;
+  const navigateHistoryForwardRef = useRef(navigateHistoryForward);
+  navigateHistoryForwardRef.current = navigateHistoryForward;
+
+  const openChannelFileRef = useRef(openChannelFileInCenter);
+  openChannelFileRef.current = openChannelFileInCenter;
+  const channelMapRef = useRef(channelMap);
+  channelMapRef.current = channelMap;
+
+  useEffect(() => {
+    if (!activeChannelId) return;
+    const channelId = activeChannelId;
+    return registerWorkspaceNavHost({
+      channelId,
+      fs: {
+        async readFile(relPath) {
+          try {
+            const res = await api.readChannelFile(channelId, relPath, true);
+            return typeof res.content === "string" ? res.content : null;
+          } catch {
+            return null;
+          }
+        },
+        async pathsExist(relPaths) {
+          try {
+            const res = await api.checkWorkspacePathsExist(channelId, relPaths);
+            return res.existing;
+          } catch {
+            return [];
+          }
+        },
+        async searchIdentifier(query, opts) {
+          const res = await api.searchWorkspaceFiles(
+            channelId,
+            { query, caseSensitive: true, wholeWord: true, maxResults: opts?.maxResults ?? 200, scopePath: opts?.scopePath },
+            { signal: opts?.signal },
+          );
+          return res.files;
+        },
+      },
+      openLocation(loc: NavLocation) {
+        const targetChannel = channelMapRef.current.get(loc.channelId);
+        if (!targetChannel) return;
+        openChannelFileRef.current(
+          targetChannel,
+          loc.relPath,
+          true,
+          loc.scope,
+          loc.line,
+          loc.column,
+          { endLine: loc.endLine, endColumn: loc.endColumn, highlight: true },
+        );
+      },
+    });
+  }, [activeChannelId]);
 
   const openGitChangesInCenter = (
     channel: ChannelRecord,
@@ -3593,6 +3704,36 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               : item
           );
         });
+      } else if (ev.type === "workspace.files_changed") {
+        for (const p of ev.paths) {
+          invalidateWorkspaceNavCaches(env.channelId, p);
+        }
+        setDiskChangeSignals((prev) => ({
+          ...prev,
+          [env.channelId]: (prev[env.channelId] ?? 0) + 1,
+        }));
+        // Incrementally refresh only affected directories in the active project tree without collapsing expanded folders.
+        if (env.channelId === activeChannelRef.current && projectKeyRef.current) {
+          const reqKey = projectKeyRef.current;
+          const reqEpoch = projectExpandEpochRef.current;
+          const affectedDirs = ev.dirs ?? [];
+          if (ev.truncated || affectedDirs.includes("")) {
+            refreshProject();
+          } else {
+            const expandedMap = projectExpandedDirsRef.current.key === reqKey ? projectExpandedDirsRef.current.dirs : {};
+            for (const dir of affectedDirs) {
+              if (!expandedMap[dir]) continue;
+              void api.listChannelFiles(env.channelId, dir).then((sub) => {
+                if (projectExpandEpochRef.current !== reqEpoch || projectKeyRef.current !== reqKey || sub.dirPath == null) {
+                  return;
+                }
+                setProject((prev) => prev && prev.key === reqKey
+                  ? { ...prev, data: { ...prev.data, tree: mergeLazySubtree(prev.data.tree, sub.dirPath!, sub.tree) } }
+                  : prev);
+              }).catch(() => {});
+            }
+          }
+        }
       } else if (ev.type === "queue.updated") {
         setChannelQueues((prev) => ({ ...prev, [env.channelId]: ev.queue }));
       } else if (ev.type === "dispatch.progress") {
@@ -8770,7 +8911,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               <button className="btn primary" onClick={() => host?.focus(activeChannelId)}>{tc("views.focusChild")}</button>
               <button className="btn" onClick={() => host?.recall(activeChannelId)}>{tc("views.recallSession")}</button>
             </section>
-          ) : activeFileTab || isBrowserFull || expandedTerminal ? null : (
+          ) : (activeFileTab && !editorSplitActive) || isBrowserFull || expandedTerminal ? null : (
             <>
           {daemonError && (
             <div className="daemon-error-banner" role="alert">
@@ -10030,27 +10171,47 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                   onOpenFile={(relPath) => {
                     if (targetChannel) openChannelFileInCenter(targetChannel, relPath, true, "workspace");
                   }}
+                  onOpenDiffFile={(relPath) => {
+                    if (targetChannel) openChannelFileInCenter(targetChannel, relPath, true, "workspace", undefined, undefined, { initialDiff: true });
+                  }}
                   onToast={showToastMsg}
                 />
               );
             }
             return (
-              <FileEditorPane
+              <div
                 key={tab.tabId}
-                tab={tab}
-                hidden={isHidden}
-                onClose={() => closeFileTab(tab.tabId)}
-                onDirtyChange={setFileTabDirty}
-                onReference={(selection, saved) => referenceSelection(tab, selection, saved)}
-                resume={buffers.current.get(tab.tabId)}
-                onBuffer={trackBuffer}
-                workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
-                  projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
-                onSaved={tab.scope === "workspace" ? async () => refreshProject() : async () => { await refreshCore(false, { revalidate: true }); }}
-                recordingChannelId={activeChannelId}
-                onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
-                onToast={showToastMsg}
-              />
+                className={editorSplitActive && !isHidden ? "editor-split-dock" : undefined}
+                style={editorSplitActive && !isHidden ? { width: `${editorSplitWidth}px`, display: "flex", flexShrink: 0, minWidth: 280, maxWidth: "70vw" } : isHidden ? { display: "none" } : { display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}
+              >
+                {editorSplitActive && !isHidden && (
+                  <PanelResizeHandle side="right" onResize={(nextWidth) => setEditorSplitWidth(nextWidth === null ? 560 : Math.max(280, Math.min(1100, nextWidth)))} />
+                )}
+                <FileEditorPane
+                  tab={tab}
+                  hidden={isHidden}
+                  onClose={() => closeFileTab(tab.tabId)}
+                  onDirtyChange={setFileTabDirty}
+                  onReference={(selection, saved) => referenceSelection(tab, selection, saved)}
+                  resume={buffers.current.get(tab.tabId)}
+                  onBuffer={trackBuffer}
+                  workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
+                    projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
+                  onSaved={tab.scope === "workspace" ? async () => refreshProject() : async () => { await refreshCore(false, { revalidate: true }); }}
+                  recordingChannelId={activeChannelId}
+                  onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
+                  onToast={showToastMsg}
+                  canGoBack={navHistoryState.canGoBack}
+                  canGoForward={navHistoryState.canGoForward}
+                  onNavigateBack={navigateHistoryBack}
+                  onNavigateForward={navigateHistoryForward}
+                  diskChangeSignal={tab.channelId ? diskChangeSignals[tab.channelId] : undefined}
+                  editorPrefs={systemInfo?.settings.editor}
+                  botBusy={Boolean(tab.channelId && channelMap.get(tab.channelId)?.session?.busy)}
+                  isSplitActive={editorSplitActive}
+                  onToggleSplit={() => setEditorSplitActive((v) => !v)}
+                />
+              </div>
             );
           })}
           {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
@@ -10937,6 +11098,7 @@ function GitChangesTabHost(props: {
   onAnnotate?: Annotate;
   hidden: boolean;
   onOpenFile: (relPath: string) => void;
+  onOpenDiffFile?: (relPath: string) => void;
   onToast: (msg: string) => void;
 }) {
   const ownGit = useGitWorkspace(
@@ -10957,6 +11119,7 @@ function GitChangesTabHost(props: {
       hidden={props.hidden}
       reviewDefaults={props.reviewDefaults}
       onOpenFile={props.onOpenFile}
+      onOpenDiffFile={props.onOpenDiffFile}
       onAnnotate={props.onAnnotate}
       onToast={props.onToast}
     />

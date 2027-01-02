@@ -125,6 +125,7 @@
         "shortcuts": "键盘快捷键",
         "browser": "浏览器",
         "terminal": "终端",
+        "editor": "编辑器",
         "git": "Git 与代码审查",
         "hooks": "钩子",
         "integrations": "IM 集成",

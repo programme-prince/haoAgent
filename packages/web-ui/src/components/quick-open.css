@@ -6,3 +6,18 @@
 .quick-open .finder-empty button { margin-left: 8px; }
 .quick-open .quick-open-truncated { border-bottom: 0; }
 .quick-open .quick-open-more { margin-top: 0; }
+.quick-open-sym-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.quick-open-sym-container { font-weight: 400; color: var(--text-muted); }
+.quick-open-sym-loc { display: block; font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

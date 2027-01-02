@@ -58,6 +58,13 @@ import { GitMark, GitPanel, type useGitWorkspace } from "./GitPanel.js";
 import type { GitChangesScope } from "./GitChangesPane.js";
 import { useIdleScrollbar } from "../use-idle-scrollbar.js";
 import { FileTreeActionDialog, FileTreeMenu, type FileTreeMenuTarget } from "./FileTreeMenu.js";
+import {
+  computeVirtualWindow,
+  FILE_TREE_ROW_HEIGHT,
+  flattenTreeForVirtualList,
+  isDotfileName,
+  VIRTUALIZE_MIN_ROWS,
+} from "./file-tree-view.js";
 import { FilePanelSearch } from "./FilePanelSearch.js";
 import { mapTreePathToSearchScope } from "../file-search.js";
 import { FileTypeIcon, FolderIcon } from "./FileTypeIcon.js";
@@ -409,6 +416,35 @@ export function Inspector(props: {
   const searchChannel = projectView ? props.activeChannel : groupFileChannel;
   const searchSupported = Boolean(searchChannel);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [treePrefs, setTreePrefs] = useState<{ compactFolders: boolean; showDotfiles: boolean; showGitIgnored: boolean }>(() => {
+    try {
+      const raw = localStorage.getItem("haoagent.fileTree.prefs.v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{ compactFolders: boolean; showDotfiles: boolean; showGitIgnored: boolean }>;
+        return {
+          compactFolders: Boolean(parsed.compactFolders ?? true),
+          showDotfiles: Boolean(parsed.showDotfiles ?? true),
+          showGitIgnored: Boolean(parsed.showGitIgnored ?? true),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { compactFolders: true, showDotfiles: true, showGitIgnored: true };
+  });
+  const updateTreePref = (key: "compactFolders" | "showDotfiles" | "showGitIgnored") => {
+    setTreePrefs((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem("haoagent.fileTree.prefs.v1", JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+  const [treeScrollTop, setTreeScrollTop] = useState(0);
+  const [treeViewportHeight, setTreeViewportHeight] = useState(480);
   const [expandedSource, setExpandedSource] = useState(fileSource);
   const expandedDirsRef = useRef<Record<string, boolean>>(expandedDirs);
   expandedDirsRef.current = expandedDirs;
@@ -1311,7 +1347,9 @@ export function Inspector(props: {
   };
 
   const renderTreeNodes = (nodes: BotFileNode[], depth = 0): React.ReactNode => {
-    return nodes.map((node) => {
+    return nodes
+      .filter((node) => treePrefs.showDotfiles || !isDotfileName(node.name))
+      .map((node) => {
       const isDir = node.type === "dir";
       const isExpanded = Boolean(fileFilter.trim()) || Boolean(expandedDirs[node.path]);
       const isActive = !isDir && props.activeFilePath === node.path;
@@ -2504,6 +2542,59 @@ export function Inspector(props: {
                           >
                             <span className="ins-popover-item-label">{t("inspector.collapseAllFolders")}</span>
                           </button>
+                          <button
+                            type="button"
+                            className="ins-popover-item"
+                            onClick={() => {
+                              updateTreePref("compactFolders");
+                              setOpenPopover(null);
+                            }}
+                          >
+                            <span className="ins-popover-item-label">{t("inspector.compactFolders")}</span>
+                            {treePrefs.compactFolders && <IconCheck size={13} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="ins-popover-item"
+                            onClick={() => {
+                              updateTreePref("showDotfiles");
+                              setOpenPopover(null);
+                            }}
+                          >
+                            <span className="ins-popover-item-label">{t("inspector.showDotfiles")}</span>
+                            {treePrefs.showDotfiles && <IconCheck size={13} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="ins-popover-item"
+                            onClick={() => {
+                              updateTreePref("showGitIgnored");
+                              setOpenPopover(null);
+                            }}
+                          >
+                            <span className="ins-popover-item-label">{t("inspector.showGitIgnored")}</span>
+                            {treePrefs.showGitIgnored && <IconCheck size={13} />}
+                          </button>
+                          {fileDirPath && !isRemoteTree && (
+                            <button
+                              type="button"
+                              className="ins-popover-item"
+                              onClick={() => {
+                                setOpenPopover(null);
+                                const bridge = (window as Window & { __HAOAGENT_OPEN_IN_EDITOR__?: (p: string) => Promise<void> }).__HAOAGENT_OPEN_IN_EDITOR__;
+                                if (bridge) {
+                                  void bridge(fileDirPath).catch((err) => {
+                                    props.onToast(err instanceof Error ? err.message : String(err));
+                                  });
+                                } else {
+                                  props.onToast(t("inspector.dirPathCopied"));
+                                  void copyText(fileDirPath, t("inspector.dirPathCopied"));
+                                }
+                              }}
+                            >
+                              <span className="ins-popover-item-label">{t("inspector.openInExternalEditor")}</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2580,6 +2671,13 @@ export function Inspector(props: {
                   aria-label={t("inspector.fileTreeAria")}
                   aria-multiselectable="true"
                   tabIndex={0}
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    setTreeScrollTop(el.scrollTop);
+                    if (el.clientHeight > 0 && el.clientHeight !== treeViewportHeight) {
+                      setTreeViewportHeight(el.clientHeight);
+                    }
+                  }}
                   onContextMenu={event => showFileMenu(event)}
                   onDragOver={event => handleTreeTargetDragOver(event, "")}
                   onDragLeave={event => {
@@ -2607,9 +2705,75 @@ export function Inspector(props: {
                 >
                   {filteredTree.length === 0 ? (
                     <div className="ins-quiet-note">{t("inspector.noMatchingFiles")}</div>
-                  ) : (
-                    renderTreeNodes(filteredTree)
-                  )}
+                  ) : (() => {
+                    const flatRows = flattenTreeForVirtualList(filteredTree, {
+                      expandedDirs,
+                      showDotfiles: treePrefs.showDotfiles,
+                      showGitIgnored: treePrefs.showGitIgnored,
+                      compactFolders: treePrefs.compactFolders,
+                      isFiltering: Boolean(fileFilter.trim()),
+                    });
+                    if (flatRows.length <= VIRTUALIZE_MIN_ROWS || renaming) {
+                      return renderTreeNodes(filteredTree);
+                    }
+                    const win = computeVirtualWindow(treeScrollTop, treeViewportHeight, flatRows.length, FILE_TREE_ROW_HEIGHT);
+                    const slice = flatRows.slice(win.startIndex, win.endIndex);
+                    const showGitMarks = projectView || Boolean(groupFileChannel?.projectId);
+                    return (
+                      <div style={{ height: win.totalHeight, position: "relative" }}>
+                        <div style={{ transform: `translateY(${win.offsetTop}px)` }}>
+                          {slice.map((row) => {
+                            const { node, depth, displayLabel, isExpanded, isIgnored } = row;
+                            const isDir = node.type === "dir";
+                            const isActive = !isDir && props.activeFilePath === node.path;
+                            const isSelected = selection.selected.has(node.path);
+                            const mark = showGitMarks ? git.marks.get(node.path) : undefined;
+                            return (
+                              <button
+                                key={node.path}
+                                type="button"
+                                role="treeitem"
+                                aria-selected={isSelected}
+                                aria-expanded={isDir ? isExpanded : undefined}
+                                className={`ins-file-row${isSelected ? " selected" : ""}${isActive ? " active" : ""}${isIgnored ? " git-ignored" : ""}`}
+                                style={{ paddingLeft: 6 + depth * 14, height: FILE_TREE_ROW_HEIGHT }}
+                                title={isDir ? displayLabel : t("inspector.rowTitle", { path: node.path })}
+                                onClick={(event) => {
+                                  const modKey = event.ctrlKey || event.metaKey;
+                                  if (event.shiftKey) {
+                                    event.preventDefault();
+                                    setSelection((prev) => selectRange(prev, node.path, visibleRows, modKey, filterAncestorPaths));
+                                    return;
+                                  }
+                                  if (modKey) {
+                                    event.preventDefault();
+                                    setSelection((prev) => toggleSelect(prev, node.path, filterAncestorPaths));
+                                    return;
+                                  }
+                                  if (!filterAncestorPaths.has(node.path)) setSelection(selectPlain(node.path));
+                                  if (isDir) toggleDir(node.path);
+                                  else openTreeFile(node.path, false);
+                                }}
+                                onDoubleClick={() => {
+                                  if (!isDir) openTreeFile(node.path, true);
+                                }}
+                                onContextMenu={(event) => showFileMenu(event, node)}
+                              >
+                                <span className="ins-file-chevron">
+                                  {isDir ? (isExpanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />) : null}
+                                </span>
+                                <span className="ins-file-icon">
+                                  {isDir ? <FolderIcon open={isExpanded} size={14} /> : <FileTypeIcon name={node.name} size={14} />}
+                                </span>
+                                <span className="ins-file-name">{displayLabel}</span>
+                                {mark && <GitMark change={mark} />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
                 </>)}
               </>

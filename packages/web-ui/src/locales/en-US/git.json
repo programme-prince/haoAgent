@@ -223,6 +223,8 @@
     "gitNotInstalled": "Git is not installed. Install Git to use version control and worktrees.",
     "stageFile": "Stage file",
     "collapseDiff": "Collapse diff",
+    "editInDiff": "Edit Diff",
+    "editInDiffTitle": "Open this file in the editable Monaco DiffEditor against HEAD",
     "expandDiff": "Expand diff",
     "truncatedLines": "Showing first {{max}} diff lines"
   },

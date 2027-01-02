@@ -260,9 +260,9 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
     expect(initial).toEqual({
       dialog: "true",
       focused: true,
-      placeholder: "输入文件名或路径",
+      placeholder: "输入文件名、路径或 #符号",
       paths: ["docs/app-guide.md", "src/App.tsx", "src/components/QuickOpen.tsx"],
-      hint: "追加 :行号 或 :行号:列号 可跳转到指定位置",
+      hint: "追加 :行号 或 :行号:列号 可跳转；输入 # 可搜索工作区符号",
     });
 
     // 1b. Tab stays inside the modal dialog (focus trap) instead of escaping to the page behind it.
@@ -322,13 +322,13 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
 
     // 6. English locale renders English copy without layout breakage markers.
     await evaluate(`window.__changeLang("en-US")`);
-    expect(await waitFor(`(document.querySelector(".quick-open input")?.placeholder ?? "") === "Type a file name or path"`)).toBe(true);
+    expect(await waitFor(`(document.querySelector(".quick-open input")?.placeholder ?? "") === "Type a file name, path, or #symbol"`)).toBe(true);
     const english = await evaluate(`({
       hint: document.querySelector(".quick-open-hint")?.textContent,
       closeAria: document.querySelector(".quick-open .icon-btn")?.getAttribute("aria-label"),
     })`);
     expect(english).toEqual({
-      hint: "Append :line or :line:column to jump to a location",
+      hint: "Append :line or :line:column to jump; prefix with # to search workspace symbols",
       closeAria: "Close quick open",
     });
     await pressKey("Escape", "Escape", 27);

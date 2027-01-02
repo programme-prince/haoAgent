@@ -28,6 +28,8 @@ import {
   resolveSafeRemotePath,
 } from "./core/workspace-fs.js";
 import { listWorkspaceFiles } from "./core/workspace-file-list.js";
+import { checkWorkspacePathsExist } from "./core/workspace-paths-exist.js";
+import { WorkspaceWatcherManager } from "./core/workspace-watcher.js";
 import { searchWorkspaceFiles, WorkspaceSearchError, type WorkspaceSearchErrorCode } from "./core/workspace-file-search.js";
 import {
   remoteAddWorktree,
@@ -123,6 +125,7 @@ import {
   UpdateWorkItemInputSchema,
   WorkspaceFileListQuerySchema,
   WorkspaceFileSearchRequestSchema,
+  WorkspacePathsExistRequestSchema,
   type WorkspaceFileSearchResult,
   type AiAccountProvider,
   type AiAccountsSnapshot,
@@ -189,6 +192,7 @@ import {
   gitCommit,
   gitCompare,
   gitDiff,
+  gitFileContent,
   gitDiscard,
   gitLog,
   gitRefs,
@@ -3933,7 +3937,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendCaughtError(res, req, 400, error, "无法移除 Worktree");
         }
       }
-      const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(?:\/(diff|refs|compare|log|stage|unstage|discard|commit|sync|suggest-message))?$/);
+      const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(?:\/(diff|file-content|refs|compare|log|stage|unstage|discard|commit|sync|suggest-message))?$/);
       if (gitMatch && (req.method === "GET" || req.method === "POST")) {
         const [, scope, key, action] = gitMatch;
         const id = decodeURIComponent(key);
@@ -4093,6 +4097,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               const base = url.searchParams.get("base") || undefined;
               const commit = url.searchParams.get("commit") || undefined;
               return sendJson(res, 200, { diff: await gitDiff(directory, url.searchParams.get("path") || "", { section, base, commit }) });
+            }
+            if (action === "file-content") {
+              const ref = url.searchParams.get("ref") || "HEAD";
+              return sendJson(res, 200, await gitFileContent(directory, url.searchParams.get("path") || "", ref));
             }
             if (action === "refs") return sendJson(res, 200, await gitRefs(directory));
             if (action === "compare") return sendJson(res, 200, await gitCompare(directory, url.searchParams.get("base") || ""));
@@ -5373,6 +5381,43 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendError(res, req, 500, "server.fileSearchFailed", undefined, resolveRequestLocale(req));
         } finally {
           res.off("close", onClose);
+        }
+      }
+
+      // ── 批量路径存在性检测（代码导航模块解析，复用 workspace 根与安全边界） ──
+      const chFilesExistsMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/files\/exists$/);
+      if (chFilesExistsMatch && req.method === "POST") {
+        const origin = req.headers.origin;
+        if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+          return sendError(res, req, 403, "server.fileSearchLocalOnly", undefined, resolveRequestLocale(req));
+        }
+        if (!req.headers["content-type"]?.startsWith("application/json")) {
+          return sendError(res, req, 415, "server.submitJsonRequired", undefined, resolveRequestLocale(req));
+        }
+        const channelId = decodeURIComponent(chFilesExistsMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
+        const parsed = WorkspacePathsExistRequestSchema.safeParse(await readJsonBody(req));
+        if (!parsed.success) {
+          return sendError(res, req, 400, "server.fileSearchInvalidQuery", undefined, resolveRequestLocale(req));
+        }
+        try {
+          let existing: string[];
+          if (channel.hostId) {
+            if (!ssh.authorized(req)) {
+              return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
+            }
+            if (!channel.workspaceRoot) return sendJson(res, 200, { channelId, existing: [] });
+            existing = await ssh.withWorkspaceFs(channel.hostId, (fsImpl) =>
+              checkWorkspacePathsExist(fsImpl, channel.workspaceRoot, parsed.data.paths)
+            );
+          } else {
+            existing = await checkWorkspacePathsExist(createLocalWorkspaceFs(), previewRoot(channel), parsed.data.paths);
+          }
+          return sendJson(res, 200, { channelId, existing });
+        } catch (error) {
+          if (error instanceof SshError) return sendJson(res, 409, { error: error.localizedMessage(resolveRequestLocale(req)) });
+          return sendJson(res, 400, { error: "Unable to check workspace paths" });
         }
       }
 
@@ -7068,6 +7113,37 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     },
   });
   getWsMetrics = () => wsHub.getMetrics();
+  const workspaceWatcher = new WorkspaceWatcherManager({
+    onChange: (channelIds, batch) => {
+      for (const chId of channelIds) {
+        eventBus.emit(chId, "workspace-watch", {
+          type: "workspace.files_changed",
+          paths: batch.paths,
+          dirs: batch.dirs,
+          ...(batch.truncated ? { truncated: true } : {}),
+          source: "watch",
+        });
+      }
+    },
+  });
+  // Refcount watched channels across WS sockets so handles are released when no client listens.
+  const socketWatchedChannels = new Map<WebSocket, Set<string>>();
+  const channelWatcherRefCount = new Map<string, number>();
+  const releaseSocketWatches = (ws: WebSocket, nextSet?: Set<string>) => {
+    const prev = socketWatchedChannels.get(ws);
+    if (!prev) return;
+    for (const chId of prev) {
+      if (nextSet?.has(chId)) continue;
+      const count = (channelWatcherRefCount.get(chId) ?? 1) - 1;
+      if (count <= 0) {
+        channelWatcherRefCount.delete(chId);
+        workspaceWatcher.unwatchChannel(chId);
+      } else {
+        channelWatcherRefCount.set(chId, count);
+      }
+    }
+    if (!nextSet) socketWatchedChannels.delete(ws);
+  };
 
   wss.on("connection", (ws, req) => {
     const url = new URL(req.url || "/", "http://localhost");
@@ -7082,6 +7158,23 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             msg.channelIds,
             Array.isArray(msg.globalEvents) ? msg.globalEvents : undefined
           );
+          const nextWatched = new Set<string>();
+          const prevWatched = socketWatchedChannels.get(ws);
+          for (const chId of msg.channelIds) {
+            if (typeof chId !== "string" || !chId || chId === "*") continue;
+            const ch = collabEngine.getChannel(chId);
+            if (!ch || ch.hostId) continue; // Remote SSH degrades to focus revalidation on frontend.
+            const root = previewRoot(ch);
+            if (!root || nextWatched.has(ch.id)) continue;
+            nextWatched.add(ch.id);
+            if (!prevWatched?.has(ch.id)) {
+              const count = (channelWatcherRefCount.get(ch.id) ?? 0) + 1;
+              channelWatcherRefCount.set(ch.id, count);
+              if (count === 1) workspaceWatcher.watchChannel(ch.id, root);
+            }
+          }
+          releaseSocketWatches(ws, nextWatched);
+          socketWatchedChannels.set(ws, nextWatched);
         } else if (msg.type === "ping") {
           ws.send(JSON.stringify({ type: "pong", timestamp: new Date().toISOString() }));
         }
@@ -7090,6 +7183,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
     });
     ws.on("close", () => {
+      releaseSocketWatches(ws);
       windowOccupancy.disconnect(ws);
       wsHub.unregister(ws);
     });
@@ -7541,6 +7635,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       notificationService.dispose();
       unsubscribeBus();
       if (watcher) await watcher.stop();
+      workspaceWatcher.close();
       wsHub.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => {
