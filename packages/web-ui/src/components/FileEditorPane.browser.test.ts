@@ -229,6 +229,15 @@ it("opens a read-only code file in read-only Monaco with a working find widget",
     })`);
     expect(state).toMatchObject({ monacoEditors: 1, readOnly: true, hasHighlightPreview: false });
 
+    // The theme must define widget.shadow as a valid hex color; an invalid value falls back to Color.red (#ff0000).
+    const widgetShadow = await evaluate(`(() => {
+      const css = Array.from(document.querySelectorAll("style")).map((el) => el.textContent || "").join("\\n");
+      const match = css.match(/--vscode-widget-shadow:\\s*([^;]+);/);
+      return match ? match[1].trim() : "";
+    })()`);
+    expect(String(widgetShadow)).not.toBe("");
+    expect(String(widgetShadow)).not.toMatch(/(?:#ff0000|255,\\s*0,\\s*0)/i);
+
     await evaluate(`window.__monaco.editor.getEditors()[0].focus()`);
     await call("Input.dispatchKeyEvent", { type: "keyDown", key: "f", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: 2 });
     await call("Input.dispatchKeyEvent", { type: "keyUp", key: "f", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: 2 });

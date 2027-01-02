@@ -4,3 +4,5 @@
 .quick-open .finder-results { max-height: 520px; }
 .quick-open .finder-result[aria-selected="true"] { background: var(--surface-hover); }
 .quick-open .finder-empty button { margin-left: 8px; }
+.quick-open .quick-open-truncated { border-bottom: 0; }
+.quick-open .quick-open-more { margin-top: 0; }

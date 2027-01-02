@@ -91,7 +91,7 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
                     { path: "src/components/QuickOpen.tsx", name: "QuickOpen.tsx" },
                     { path: "docs/app-guide.md", name: "app-guide.md" },
                   ],
-                  truncated: false,
+                  truncated: window.__mode === "truncated",
                 }), { status: 200, headers: { "content-type": "application/json" } });
               }
               return new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } });
@@ -228,7 +228,10 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
       await call("Input.dispatchKeyEvent", { type: "keyUp", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 2 });
     };
     const pressKey = async (key: string, code: string, keyCode: number) => {
-      await call("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode });
+      await call("Input.dispatchKeyEvent", {
+        type: "keyDown", key, code, windowsVirtualKeyCode: keyCode,
+        ...(key === "Enter" ? { text: "\r" } : {}),
+      });
       await call("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
     };
     const setInput = async (value: string) => {
@@ -262,6 +265,13 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
       hint: "追加 :行号 或 :行号:列号 可跳转到指定位置",
     });
 
+    // 1b. Tab stays inside the modal dialog (focus trap) instead of escaping to the page behind it.
+    for (let i = 0; i < 8; i += 1) {
+      await pressKey("Tab", "Tab", 9);
+      expect(await evaluate(`Boolean(document.querySelector(".quick-open")?.contains(document.activeElement))`)).toBe(true);
+    }
+    await evaluate(`document.querySelector(".quick-open input")?.focus()`);
+
     // 2. Filtering + keyboard navigation + :line:col jump.
     await setInput("app");
     const filtered = await evaluate(`Array.from(document.querySelectorAll(".quick-open .finder-result strong")).map((el) => el.textContent)`);
@@ -269,6 +279,14 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
     await pressKey("ArrowDown", "ArrowDown", 40);
     const selectedAfterDown = await evaluate(`document.querySelector('.quick-open .finder-result[aria-selected="true"] strong')?.textContent`);
     expect(selectedAfterDown).toBe("src/App.tsx");
+    // 2b. Enter while an IME composition is active must not pick a row.
+    await evaluate(`(() => {
+      const input = document.querySelector(".quick-open input");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, isComposing: true }));
+    })()`);
+    await delay(50);
+    expect(await evaluate(`Boolean(document.querySelector(".quick-open"))`)).toBe(true);
+    expect(await evaluate(`window.__openedResult`)).toBeUndefined();
     await setInput("src/App.tsx:7:3");
     await pressKey("Enter", "Enter", 13);
     expect(await evaluate(`window.__openedResult`)).toEqual({
@@ -293,7 +311,8 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
     const alertText = await evaluate(`document.querySelector('.quick-open [role="alert"]')?.textContent ?? ""`);
     expect(String(alertText)).toContain("工作区文件加载失败");
     await evaluate(`window.__setMode("ok")`);
-    await evaluate(`document.querySelector('.quick-open [role="alert"] button')?.click()`);
+    await evaluate(`document.querySelector('.quick-open [role="alert"] button')?.focus()`);
+    await pressKey("Enter", "Enter", 13);
     expect(await waitFor(`document.querySelectorAll(".quick-open .finder-result").length === 3`)).toBe(true);
 
     // 5. Empty state for a query with no matches.
@@ -315,8 +334,16 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
     await pressKey("Escape", "Escape", 27);
     expect(await waitFor(`!document.querySelector(".quick-open")`)).toBe(true);
 
+    // 7. Truncated workspace listing surfaces a notice instead of silently dropping files.
+    await evaluate(`window.__setMode("truncated")`);
+    await pressCtrlP();
+    expect(await waitFor(`(document.querySelector(".quick-open .quick-open-truncated")?.textContent ?? "").includes("only the first")`)).toBe(true);
+    await pressKey("Escape", "Escape", 27);
+    expect(await waitFor(`!document.querySelector(".quick-open")`)).toBe(true);
+    await evaluate(`window.__setMode("ok")`);
+
     const fetchCount = await evaluate(`window.__fetchCount`);
-    expect(Number(fetchCount)).toBeGreaterThanOrEqual(4);
+    expect(Number(fetchCount)).toBeGreaterThanOrEqual(5);
     ws.close();
   } finally {
     await closeBrowser(browser, exited, profile);

@@ -5,6 +5,8 @@ import type { WorkspaceFs } from "./workspace-fs.js";
 const ALWAYS_IGNORED = new Set([".git", "node_modules", "__pycache__", ".next", ".turbo", "dist", "build"]);
 /** Hard ceiling on visited dirents so a filtered query can never walk an unbounded tree forever. */
 const MAX_SCANNED_ENTRIES = 200_000;
+/** Soft wall-clock budget so a huge local tree or slow SSH scan still returns a partial list promptly. */
+const DEFAULT_TIME_BUDGET_MS = 10_000;
 
 interface IgnoreRule {
   pattern: string;
@@ -19,20 +21,30 @@ function parseIgnoreFile(content: string, base: string): IgnoreRule[] {
   const rules: IgnoreRule[] = [];
   for (const rawLine of content.split(/\r?\n/)) {
     let line = rawLine.trim();
-    if (!line || line.startsWith("\\#")) continue;
+    if (!line || line.startsWith("#")) continue;
     let negated = false;
     if (line.startsWith("!")) {
       negated = true;
       line = line.slice(1);
+    } else if (line.startsWith("\\#") || line.startsWith("\\!")) {
+      // Escaped leading `#` or `!` is a literal pattern character, not a comment / negation marker.
+      line = line.slice(1);
     }
-    if (!line || line.startsWith("#")) continue;
+    if (!line) continue;
     const directoryOnly = line.endsWith("/");
     if (directoryOnly) line = line.slice(0, -1);
     const anchored = line.startsWith("/");
     if (anchored) line = line.slice(1);
     if (!line) continue;
     const pattern = line.replace(/\\/g, "/");
-    rules.push({ pattern, regex: globToRegExp(pattern), negated, directoryOnly, anchored, base });
+    let regex: RegExp;
+    try {
+      regex = globToRegExp(pattern);
+    } catch {
+      // A malformed character class must not disable the rest of the .gitignore file.
+      continue;
+    }
+    rules.push({ pattern, regex, negated, directoryOnly, anchored, base });
   }
   return rules;
 }
@@ -43,8 +55,13 @@ function globToRegExp(pattern: string): RegExp {
     const ch = pattern[i];
     if (ch === "*") {
       if (pattern[i + 1] === "*") {
-        i += 1;
-        source += ".*";
+        if (pattern[i + 2] === "/") {
+          source += "(?:.*/)?";
+          i += 2;
+        } else {
+          source += ".*";
+          i += 1;
+        }
       } else {
         source += "[^/]*";
       }
@@ -88,6 +105,8 @@ async function readIgnoreRules(fsImpl: WorkspaceFs, dir: string, relativeDir: st
 export interface WorkspaceFileListOptions {
   maxResults?: number;
   query?: string;
+  /** Internal soft time budget (ms); not exposed on the HTTP route. */
+  timeBudgetMs?: number;
 }
 
 export async function listWorkspaceFiles(
@@ -97,6 +116,7 @@ export async function listWorkspaceFiles(
 ): Promise<{ files: WorkspaceFileListEntry[]; truncated: boolean }> {
   const maxResults = Math.max(1, Math.min(options.maxResults ?? 5_000, 20_000));
   const query = options.query?.trim().toLowerCase();
+  const deadline = Date.now() + Math.max(0, options.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS);
   const files: WorkspaceFileListEntry[] = [];
   let truncated = false;
   let scanned = 0;
@@ -109,24 +129,38 @@ export async function listWorkspaceFiles(
   }
   const pending: Array<{ absDir: string; relDir: string; inherited: IgnoreRule[] }> = [{ absDir: root, relDir: "", inherited: [] }];
 
-  while (pending.length && files.length < maxResults && scanned <= MAX_SCANNED_ENTRIES) {
+  scan: while (pending.length && files.length < maxResults) {
+    if (Date.now() >= deadline) {
+      truncated = true;
+      break;
+    }
     const current = pending.pop()!;
-    const localRules = await readIgnoreRules(fsImpl, current.absDir, current.relDir);
-    const rules = [...current.inherited, ...localRules];
     let entries;
     try {
       entries = await fsImpl.readdir(current.absDir);
     } catch {
       continue;
     }
+    // Skip the extra .gitignore read (a SFTP round-trip on remote hosts) when the directory has none.
+    const localRules = entries.some(entry => entry.name === ".gitignore")
+      ? await readIgnoreRules(fsImpl, current.absDir, current.relDir)
+      : [];
+    const rules = [...current.inherited, ...localRules];
     entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
     for (const [entryIndex, entry] of entries.entries()) {
       if (files.length >= maxResults) {
         truncated = entryIndex < entries.length;
         break;
       }
+      if (scanned >= MAX_SCANNED_ENTRIES) {
+        truncated = true;
+        break scan;
+      }
+      if ((scanned & 255) === 0 && Date.now() >= deadline) {
+        truncated = true;
+        break scan;
+      }
       scanned += 1;
-      if (scanned > MAX_SCANNED_ENTRIES) break;
       if (!entry.name || entry.name === "." || entry.name === ".." || entry.name.includes("/") || entry.name.includes("\\")) continue;
       if (ALWAYS_IGNORED.has(entry.name)) continue;
       // Never follow symlinks while walking: a link inside the workspace may point outside it.
@@ -135,19 +169,18 @@ export async function listWorkspaceFiles(
       const ignored = rules.reduce((value, rule) => ruleMatches(rule, relPath, entry.isDirectory) ? !rule.negated : value, false);
       if (ignored) continue;
       if (entry.isDirectory) {
-        pending.push({
-          absDir: fsImpl.kind === "remote" ? `${current.absDir}/${entry.name}` : path.join(current.absDir, entry.name),
-          relDir: relPath,
-          inherited: rules,
-        });
+        const absDir = fsImpl.kind === "remote"
+          ? path.posix.join(current.absDir, entry.name)
+          : path.join(current.absDir, entry.name);
+        pending.push({ absDir, relDir: relPath, inherited: rules });
         continue;
       }
       if (!entry.isDirectory && (!query || relPath.toLowerCase().includes(query))) {
         files.push({ path: relPath, name: entry.name });
       }
     }
-    if (scanned > MAX_SCANNED_ENTRIES) truncated = true;
   }
+  if (pending.length > 0) truncated = true;
   files.sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: "base" }));
-  return { files, truncated: truncated || scanned > MAX_SCANNED_ENTRIES || pending.length > 0 };
+  return { files, truncated };
 }

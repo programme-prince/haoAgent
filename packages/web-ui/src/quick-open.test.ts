@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterQuickOpenPaths, parseQuickOpenInput, scoreQuickOpenPath } from "./quick-open.js";
+import { filterQuickOpenPaths, parseQuickOpenInput, scoreQuickOpenPath, sliceQuickOpenResults } from "./quick-open.js";
 import { detectShortcutConflicts, findConflictsForCandidate } from "./shortcuts/registry.js";
 
 describe("quick open matching", () => {
@@ -36,6 +36,26 @@ describe("quick open matching", () => {
       scoreQuickOpenPath("src/components/App.tsx.bak", "app.tsx"),
     );
     expect(filterQuickOpenPaths(["src/api.ts", "src/app.ts"], "app")).toEqual(["src/app.ts"]);
+  });
+
+  it("matches multi-token and abbreviated fuzzy queries without accepting unrelated paths", () => {
+    expect(filterQuickOpenPaths(
+      ["src/components/App.tsx", "src/components/QuickOpen.tsx", "src/api.ts"],
+      "comp app",
+    )).toEqual(["src/components/App.tsx"]);
+    expect(filterQuickOpenPaths(["src/components/QuickOpen.tsx", "src/api.ts"], "scomp")).toEqual([
+      "src/components/QuickOpen.tsx",
+    ]);
+    expect(filterQuickOpenPaths(["src/api.ts"], "app")).toEqual([]);
+    expect(scoreQuickOpenPath("src/components/App.tsx", "app tsx")).toBeGreaterThan(0);
+  });
+
+  it("bounds the rendered result rows and reports how many matches are hidden", () => {
+    const paths = Array.from({ length: 250 }, (_, index) => `src/file-${index}.ts`);
+    const sliced = sliceQuickOpenResults(paths, 200);
+    expect(sliced.visible).toHaveLength(200);
+    expect(sliced.hidden).toBe(50);
+    expect(sliceQuickOpenResults(paths, 250)).toEqual({ visible: paths, hidden: 0 });
   });
 
   it("keeps Mod+P quick open free of conflicts with existing shortcuts", () => {

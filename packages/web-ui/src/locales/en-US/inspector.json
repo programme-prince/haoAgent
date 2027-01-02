@@ -223,7 +223,11 @@
     "retry": "Retry",
     "noWorkspace": "This session has no bound workspace.",
     "noFiles": "No files found in this workspace",
-    "empty": "No matching files"
+    "empty": "No matching files",
+    "truncatedHint": "This workspace has many files; only the first {{count}} were loaded — type to narrow the list",
+    "truncatedHint_one": "This workspace has many files; only the first {{count}} file was loaded — type to narrow the list",
+    "truncatedHint_other": "This workspace has many files; only the first {{count}} files were loaded — type to narrow the list",
+    "moreResults": "{{count}} more matches are hidden — keep typing to narrow the list"
   },
   "fileTreeMenu": {
     "menuAria": "File actions",

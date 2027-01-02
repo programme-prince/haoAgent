@@ -170,7 +170,7 @@ function applyMonacoAccentTheme(accentHex: string): void {
       "editorSuggestWidget.border": "#dedad8",
       "editorSuggestWidget.foreground": "#161616",
       "editorSuggestWidget.selectedBackground": "#3366d018",
-      "widget.shadow": "0 8px 24px #14141326",
+      "widget.shadow": "#14141326",
       "icon.foreground": accentHex,
       "input.background": "#ffffff",
       "input.border": "#dedad8",

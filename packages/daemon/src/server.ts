@@ -5263,10 +5263,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         try {
           let result;
           if (channel.hostId) {
-            if (!channel.workspaceRoot) return sendJson(res, 200, { channelId, files: [], truncated: false });
             if (!ssh.authorized(req)) {
               return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
             }
+            if (!channel.workspaceRoot) return sendJson(res, 200, { channelId, files: [], truncated: false });
             result = await ssh.withWorkspaceFs(channel.hostId, fsImpl =>
               listWorkspaceFiles(fsImpl, channel.workspaceRoot, parsed.data)
             );
@@ -5276,7 +5276,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendJson(res, 200, { channelId, ...result });
         } catch (error) {
           if (error instanceof SshError) return sendJson(res, 409, { error: error.localizedMessage(resolveRequestLocale(req)) });
-          return sendJson(res, 400, { error: error instanceof Error ? error.message : "Unable to list workspace files" });
+          return sendJson(res, 400, { error: "Unable to list workspace files" });
         }
       }
 

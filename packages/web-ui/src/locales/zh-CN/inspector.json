@@ -223,7 +223,11 @@
     "retry": "重试",
     "noWorkspace": "当前会话没有绑定工作区。",
     "noFiles": "该工作区中没有可列出的文件",
-    "empty": "没有匹配的文件"
+    "empty": "没有匹配的文件",
+    "truncatedHint": "工作区文件过多，仅加载了前 {{count}} 个，可输入关键字缩小范围",
+    "truncatedHint_one": "工作区文件过多，仅加载了前 {{count}} 个，可输入关键字缩小范围",
+    "truncatedHint_other": "工作区文件过多，仅加载了前 {{count}} 个，可输入关键字缩小范围",
+    "moreResults": "另有 {{count}} 个匹配未显示，请继续输入以缩小范围"
   },
   "fileTreeMenu": {
     "menuAria": "文件操作",

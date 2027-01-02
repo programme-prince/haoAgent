@@ -852,7 +852,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     ? resolveShortcutChord("app.commandPalette", shortcutPrefs)
     : undefined;
   const palette = useCommandPalette(commandPaletteChord);
-  const quickOpen = useQuickOpen(shortcutPrefs);
+  const quickOpen = useQuickOpen(shortcutPrefs, !child);
   const quickOpenKeyLabel = formatShortcutLabel(resolveShortcutChord("files.quickOpen", shortcutPrefs));
 
   const browserSettingsConfig = systemInfo?.settings.browser;
