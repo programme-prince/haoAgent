@@ -1,6 +1,7 @@
 import { WindowOccupancy } from "./core/window-occupancy.js";
 import { WsBroadcastHub, type WsBroadcastMetrics } from "./core/ws-broadcast.js";
 import { DaemonHttpGuard } from "./core/http-guard.js";
+import { DaemonMemoryMonitor } from "./core/memory-monitor.js";
 import {
   evaluateChannelFileAccess,
   hasProtectedWorkspaceSegment,
@@ -2368,6 +2369,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   }
 
   let getWsMetrics: (() => WsBroadcastMetrics) | null = null;
+  const memoryMonitor = new DaemonMemoryMonitor();
+  memoryMonitor.start();
   const httpGuard = new DaemonHttpGuard({
     onOverload: (res, req) => {
       sendError(res, req, 503, "server.overloaded", undefined, resolveRequestLocale(req));
@@ -3182,6 +3185,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return;
         }
         const mem = process.memoryUsage();
+        const memory = memoryMonitor.getSnapshot();
         sendJson(res, 200, {
           ok: true,
           timestamp: new Date().toISOString(),
@@ -3189,12 +3193,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           turns: collabEngine.getTurnConcurrencyMetrics(),
           ws: getWsMetrics ? getWsMetrics() : null,
           runtimeQueues: getRuntimeQueueAggregateMetrics(),
+          memory,
           process: {
             uptimeSec: Math.floor(process.uptime()),
             rssBytes: mem.rss,
             heapUsedBytes: mem.heapUsed,
             heapTotalBytes: mem.heapTotal,
             externalBytes: mem.external,
+            arrayBuffersBytes: mem.arrayBuffers,
           },
         });
         return;
@@ -7372,6 +7378,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     codeHostRegistry,
     async close() {
       daemonClosing = true;
+      memoryMonitor.stop();
       giteeProvider?.dispose();
       gitHosts.dispose();
       aiAccountWatcher?.close();

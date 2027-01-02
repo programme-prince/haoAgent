@@ -10,9 +10,11 @@ import {
   configureDownloadManagerPaths,
   denyDownload,
   evaluateDownloadDanger,
+  getGuestDownloadStateCounts,
   listDownloads,
   markGuestAgentActive,
   registerGuestChannelForDownloads,
+  releaseGuestDownloadState,
   sanitizeDownloadFilename,
   setDownloadDangerGuardListener,
   type DownloadItemLike,
@@ -124,5 +126,28 @@ describe("download-manager", () => {
       fs.rmSync(tmpApp, { recursive: true, force: true });
       fs.rmSync(tmpDl, { recursive: true, force: true });
     }
+  });
+
+  it("releases and bounds per-guest download tracking maps", () => {
+    const base = getGuestDownloadStateCounts();
+    registerGuestChannelForDownloads(9001, "ch_1");
+    markGuestAgentActive(9001);
+    expect(getGuestDownloadStateCounts().channels).toBe(base.channels + 1);
+    expect(getGuestDownloadStateCounts().agentOps).toBe(base.agentOps + 1);
+    releaseGuestDownloadState(9001);
+    expect(getGuestDownloadStateCounts()).toEqual(base);
+
+    for (let i = 1; i <= 300; i += 1) {
+      registerGuestChannelForDownloads(10_000 + i, `ch_${i}`);
+      markGuestAgentActive(10_000 + i);
+    }
+    const counts = getGuestDownloadStateCounts();
+    expect(counts.channels).toBe(256);
+    expect(counts.agentOps).toBe(256);
+
+    for (let i = 1; i <= 300; i += 1) {
+      releaseGuestDownloadState(10_000 + i);
+    }
+    expect(getGuestDownloadStateCounts()).toEqual({ channels: 0, agentOps: 0 });
   });
 });

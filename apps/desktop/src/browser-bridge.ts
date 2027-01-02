@@ -34,6 +34,7 @@ import {
   listDownloads,
   pauseDownload,
   registerGuestChannelForDownloads,
+  releaseGuestDownloadState,
   resumeDownload,
   setDownloadDangerGuardListener,
   setDownloadPreferences,
@@ -548,7 +549,10 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
         const cleanWebContentsUa = buildStandardBrowserUserAgent(contents.getUserAgent());
         if (cleanWebContentsUa) contents.setUserAgent(cleanWebContentsUa);
       }
-      contents.once("destroyed", () => disposeCdpSession(contents.id));
+      contents.once("destroyed", () => {
+        disposeCdpSession(contents.id);
+        releaseGuestDownloadState(contents.id);
+      });
       contents.setWindowOpenHandler(({ url, disposition }) =>
         handleGuestWindowOpen(contents, url, disposition)
       );

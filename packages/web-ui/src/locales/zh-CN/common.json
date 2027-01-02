@@ -424,5 +424,9 @@
       "retry": "重试连接",
       "retrying": "正在重试…"
     }
+  },
+  "memoryGuard": {
+    "highWarning": "界面内存占用较高（约 {{usedMb}} MB），建议适时关闭闲置标签页或刷新窗口。",
+    "criticalWarning": "界面内存接近上限（约 {{usedMb}} MB），建议立即保存编辑并刷新窗口以释放内存。"
   }
 }
