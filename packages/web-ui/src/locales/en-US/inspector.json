@@ -224,7 +224,11 @@
     "statusSpaces": "Spaces: {{count}}",
     "statusTabs": "Tabs: {{count}}",
     "statusToggleEol": "Switch line ending (LF / CRLF)",
-    "autoSavePaused": "Auto-save paused (Bot active)"
+    "autoSavePaused": "Auto-save paused (Bot active)",
+    "diffLabel": "Diff",
+    "toggleDiffTitle": "Toggle editable Git DiffEditor against HEAD",
+    "splitLabel": "Split",
+    "toggleSplitTitle": "Toggle side-by-side split view with chat"
   },
   "quickOpen": {
     "buttonLabel": "Open file",

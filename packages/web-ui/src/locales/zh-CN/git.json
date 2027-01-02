@@ -223,6 +223,8 @@
     "gitNotInstalled": "未检测到 Git，请先安装 Git 以使用版本控制与 Worktree 功能",
     "stageFile": "暂存文件",
     "collapseDiff": "折叠差异",
+    "editInDiff": "差异编辑",
+    "editInDiffTitle": "在可编辑的 Monaco DiffEditor 中对比 HEAD 并直接修改",
     "expandDiff": "展开差异",
     "truncatedLines": "仅显示前 {{max}} 行差异"
   },

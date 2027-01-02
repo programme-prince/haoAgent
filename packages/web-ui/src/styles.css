@@ -8548,6 +8548,38 @@ textarea.input {
 .file-status-readonly { color: var(--amber); font-weight: 500; }
 .file-status-held { color: var(--amber); }
 .ins-file-row.git-ignored { opacity: 0.55; }
+.file-mode-toggle-btn { font-size: 11px; padding: 2px 7px; border-radius: var(--radius-sm); }
+.file-mode-toggle-btn.active { color: var(--color-accent); background: var(--color-accent-soft); }
+.file-diff-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; width: 100%; height: 100%; }
+.file-diff-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-2xs) var(--space-md);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-chrome);
+  flex-shrink: 0;
+}
+.file-diff-toolbar .btn-ghost { font-size: 11px; padding: 2px 8px; }
+.file-diff-toolbar .btn-ghost.active { color: var(--color-accent); background: var(--color-accent-soft); }
+.file-diff-large-warn { margin-inline-start: auto; font-size: 11px; color: var(--amber); }
+.file-diff-editor-mount { flex: 1; min-height: 0; min-width: 0; width: 100%; }
+.editor-split-wrapper {
+  display: flex;
+  flex-direction: row;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+}
+.editor-split-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 240px;
+  min-height: 0;
+}
 
 /* ── Tiptap WYSIWYG Rich Markdown Editor (Orca-aligned) ── */
 .rich-md-editor {

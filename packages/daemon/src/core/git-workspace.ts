@@ -756,3 +756,32 @@ export async function gitDiff(
   const unstaged = change.unstaged ? await diff([]) : "";
   return [staged && "已暂存\n" + staged, unstaged && "未暂存\n" + unstaged].filter(Boolean).join("\n") || "没有可显示的文本差异";
 }
+
+/**
+ * Reads a file's text content at a given git ref (default `HEAD`) for Monaco DiffEditor.
+ * Uses strict ref validation and normalized relative paths to prevent injection or traversal.
+ */
+export async function gitFileContent(
+  directory: string,
+  file: string,
+  ref = "HEAD",
+): Promise<{ content: string; missing: boolean }> {
+  const { prefix } = await repository(directory);
+  const safeRef = validateGitRef(ref);
+  const [safeFile] = normalizeRelPaths(directory, [file]);
+  const repoRel = prefix ? `${prefix.replace(/\/+$/, "")}/${safeFile}` : safeFile;
+  try {
+    const out = await git(directory, ["show", `${safeRef}:${repoRel}`], 2 * 1024 * 1024);
+    if (out.includes("\0")) {
+      throw new CodedError("core.gitPreviewTextOnly", undefined, 413);
+    }
+    return { content: out, missing: false };
+  } catch (error) {
+    if (error instanceof CodedError && error.code === "core.gitPreviewTextOnly") throw error;
+    const msg = error instanceof Error ? error.message : String(error);
+    if (/exists on disk, but not in|does not exist in|path .* exists on disk|unknown revision/i.test(msg)) {
+      return { content: "", missing: true };
+    }
+    return { content: "", missing: true };
+  }
+}

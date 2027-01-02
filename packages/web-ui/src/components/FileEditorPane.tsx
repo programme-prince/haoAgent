@@ -20,6 +20,7 @@ import { detectModel3dFormat, type Model3dFormat } from "./model3d-utils.js";
 
 const RichMarkdownEditor = lazy(() => import("./RichMarkdownEditor.js"));
 const MonacoCodeEditor = lazy(() => import("./MonacoCodeEditor.js"));
+const MonacoDiffPane = lazy(() => import("./MonacoDiffPane.js"));
 const DocumentPreview = lazy(() => import("./DocumentPreview.js"));
 const Model3DViewer = lazy(() => import("./Model3DViewer.js"));
 const MAX_PREVIEW_LINES_CHARS = 250_000;
@@ -43,6 +44,7 @@ export interface OpenFileTab {
   fileName: string;
   isPreview?: boolean;
   isDirty?: boolean;
+  initialDiff?: boolean;
   gitChanges?: {
     scope: "all" | "staged" | "unstaged" | "compare";
     baseRef?: string;
@@ -89,6 +91,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   editorPrefs?: EditorPreferences;
   /** True while a Bot turn is actively running in this channel (pauses auto-save). */
   botBusy?: boolean;
+  isSplitActive?: boolean;
+  onToggleSplit?: () => void;
 }) {
   const { t } = useTranslation("inspector");
   const lowerName = props.tab.fileName.toLowerCase();
@@ -98,6 +102,9 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const langMeta = useMemo(() => detectLanguage(props.tab.fileName), [props.tab.fileName]);
 
   const [viewMode, setViewMode] = useState<"browser" | "preview" | "formatted" | "edit">("preview");
+  const [diffMode, setDiffMode] = useState(Boolean(props.tab.initialDiff));
+  const [diffOriginal, setDiffOriginal] = useState<string>("");
+  const [diffLoading, setDiffLoading] = useState(false);
   const [wordWrap, setWordWrap] = useState(Boolean(props.editorPrefs?.wordWrap));
   const [cursorStatus, setCursorStatus] = useState<EditorCursorStatus>({
     line: 1,
@@ -233,6 +240,27 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   }, [props.tab.scope, props.tab.botId, props.tab.channelId, props.tab.relPath]);
 
   // Reusing a tab with a line reference must reveal it even when the file was already open.
+  useEffect(() => {
+    if (props.tab.initialDiff) setDiffMode(true);
+  }, [props.tab.initialDiff, props.tab.tabId]);
+
+  useEffect(() => {
+    if (!diffMode || !props.tab.channelId || props.tab.scope !== "workspace") return;
+    let alive = true;
+    setDiffLoading(true);
+    void api.gitFileContent(props.tab.channelId, props.tab.relPath, "HEAD")
+      .then((res) => {
+        if (alive) setDiffOriginal(res.content ?? "");
+      })
+      .catch(() => {
+        if (alive) setDiffOriginal("");
+      })
+      .finally(() => {
+        if (alive) setDiffLoading(false);
+      });
+    return () => { alive = false; };
+  }, [diffMode, props.tab.channelId, props.tab.scope, props.tab.relPath, savedContent]);
+
   useEffect(() => {
     if (props.tab.jump && !isVisualPreview) setViewMode("edit");
   }, [props.tab.jump, isVisualPreview]);
@@ -490,7 +518,29 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
           )}
           {!loading && !error && !isVisualPreview && !isBrowserView && (
             <>
-              {isEditing && !formattedMarkdown && props.onNavigateBack && props.onNavigateForward && (
+              {props.tab.scope === "workspace" && props.tab.channelId && (
+                <button
+                  type="button"
+                  className={`btn-ghost file-mode-toggle-btn${diffMode ? " active" : ""}`}
+                  title={t("fileEditorPane.toggleDiffTitle")}
+                  aria-pressed={diffMode}
+                  onClick={() => setDiffMode((v) => !v)}
+                >
+                  {t("fileEditorPane.diffLabel")}
+                </button>
+              )}
+              {props.onToggleSplit && (
+                <button
+                  type="button"
+                  className={`btn-ghost file-mode-toggle-btn${props.isSplitActive ? " active" : ""}`}
+                  title={t("fileEditorPane.toggleSplitTitle")}
+                  aria-pressed={Boolean(props.isSplitActive)}
+                  onClick={props.onToggleSplit}
+                >
+                  {t("fileEditorPane.splitLabel")}
+                </button>
+              )}
+              {isEditing && !formattedMarkdown && !diffMode && props.onNavigateBack && props.onNavigateForward && (
                 <div className="file-nav-group">
                   <button
                     type="button"
@@ -687,7 +737,35 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
         </div>
       ) : (
         <div className="code-preview-container">
-          {formattedMarkdown ? (
+          {diffMode && props.tab.channelId && props.tab.scope === "workspace" ? (
+            diffLoading ? (
+              <div className="file-pane-empty">{t("fileEditorPane.loadingEditor")}</div>
+            ) : (
+              <ErrorBoundary
+                variant="pane"
+                resetKey={`${props.tab.tabId}:diff`}
+                title={t("fileEditorPane.codeEditorErrorTitle")}
+                onRetry={() => setDiffMode(true)}
+                onClose={() => setDiffMode(false)}
+              >
+                <Suspense fallback={<div className="file-pane-empty">{t("fileEditorPane.loadingEditor")}</div>}>
+                  <MonacoDiffPane
+                    channelId={props.tab.channelId}
+                    relPath={props.tab.relPath}
+                    scope="workspace"
+                    fileName={props.tab.fileName}
+                    original={diffOriginal}
+                    modified={content}
+                    readOnly={readonly || saving}
+                    hidden={props.hidden}
+                    fontSize={props.editorPrefs?.fontSize ?? 13}
+                    onChange={readonly ? undefined : setContent}
+                    onSave={readonly ? undefined : () => void handleSave()}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            )
+          ) : formattedMarkdown ? (
             <ErrorBoundary
               variant="pane"
               resetKey={`${props.tab.tabId}:md`}

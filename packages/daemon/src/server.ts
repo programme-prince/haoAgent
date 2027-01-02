@@ -192,6 +192,7 @@ import {
   gitCommit,
   gitCompare,
   gitDiff,
+  gitFileContent,
   gitDiscard,
   gitLog,
   gitRefs,
@@ -3936,7 +3937,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendCaughtError(res, req, 400, error, "无法移除 Worktree");
         }
       }
-      const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(?:\/(diff|refs|compare|log|stage|unstage|discard|commit|sync|suggest-message))?$/);
+      const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(?:\/(diff|file-content|refs|compare|log|stage|unstage|discard|commit|sync|suggest-message))?$/);
       if (gitMatch && (req.method === "GET" || req.method === "POST")) {
         const [, scope, key, action] = gitMatch;
         const id = decodeURIComponent(key);
@@ -4096,6 +4097,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               const base = url.searchParams.get("base") || undefined;
               const commit = url.searchParams.get("commit") || undefined;
               return sendJson(res, 200, { diff: await gitDiff(directory, url.searchParams.get("path") || "", { section, base, commit }) });
+            }
+            if (action === "file-content") {
+              const ref = url.searchParams.get("ref") || "HEAD";
+              return sendJson(res, 200, await gitFileContent(directory, url.searchParams.get("path") || "", ref));
             }
             if (action === "refs") return sendJson(res, 200, await gitRefs(directory));
             if (action === "compare") return sendJson(res, 200, await gitCompare(directory, url.searchParams.get("base") || ""));

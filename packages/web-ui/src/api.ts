@@ -697,6 +697,12 @@ export const api = {
     if (options?.commit) params.set("commit", options.commit);
     return request<{ diff: string }>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/diff?${params.toString()}`);
   },
+  gitFileContent: (channelId: string, file: string, ref = "HEAD") => {
+    const params = new URLSearchParams({ path: file, ref });
+    return request<{ content: string; missing: boolean }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/git/file-content?${params.toString()}`,
+    );
+  },
   gitStage: (channelId: string, paths?: string[]) =>
     request<GitWorkspace>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/stage`, {
       method: "POST", body: JSON.stringify(paths ? { paths } : {}),

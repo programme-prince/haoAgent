@@ -859,6 +859,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const quickOpenKeyLabel = formatShortcutLabel(resolveShortcutChord("files.quickOpen", shortcutPrefs));
   const [navHistoryState, setNavHistoryState] = useState({ canGoBack: false, canGoForward: false });
   const [diskChangeSignals, setDiskChangeSignals] = useState<Record<string, number>>({});
+  const [editorSplitActive, setEditorSplitActive] = useState(false);
+  const [editorSplitWidth, setEditorSplitWidth] = useState(560);
   useEffect(() => {
     const sync = () =>
       setNavHistoryState({
@@ -2225,7 +2227,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     scope: "channel" | "workspace" | "group-attachment" = "channel",
     line?: number,
     column?: number,
-    jumpMeta?: { endLine?: number; endColumn?: number; highlight?: boolean },
+    jumpMeta?: { endLine?: number; endColumn?: number; highlight?: boolean; initialDiff?: boolean },
   ) => {
     saveVisibleChatScroll();
     if (!ownsSession(channel.id)) return host?.focus(channel.id);
@@ -2243,8 +2245,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
-        if (nextJump || (pin && prev[existingIdx].isPreview)) {
-          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: nextJump } : t));
+        if (nextJump || jumpMeta?.initialDiff || (pin && prev[existingIdx].isPreview)) {
+          return prev.map((t, i) => (i === existingIdx ? {
+            ...t,
+            isPreview: false,
+            ...(nextJump ? { jump: nextJump } : {}),
+            ...(jumpMeta?.initialDiff ? { initialDiff: true } : {}),
+          } : t));
         }
         return prev;
       }
@@ -2260,6 +2267,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         fileName,
         isPreview: !pin,
         isDirty: false,
+        ...(jumpMeta?.initialDiff ? { initialDiff: true } : {}),
       };
       if (!pin) {
         const previewIdx = prev.findIndex((t) => t.isPreview && !t.isDirty);
@@ -8861,7 +8869,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               <button className="btn primary" onClick={() => host?.focus(activeChannelId)}>{tc("views.focusChild")}</button>
               <button className="btn" onClick={() => host?.recall(activeChannelId)}>{tc("views.recallSession")}</button>
             </section>
-          ) : activeFileTab || isBrowserFull || expandedTerminal ? null : (
+          ) : (activeFileTab && !editorSplitActive) || isBrowserFull || expandedTerminal ? null : (
             <>
           {daemonError && (
             <div className="daemon-error-banner" role="alert">
@@ -10121,34 +10129,47 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                   onOpenFile={(relPath) => {
                     if (targetChannel) openChannelFileInCenter(targetChannel, relPath, true, "workspace");
                   }}
+                  onOpenDiffFile={(relPath) => {
+                    if (targetChannel) openChannelFileInCenter(targetChannel, relPath, true, "workspace", undefined, undefined, { initialDiff: true });
+                  }}
                   onToast={showToastMsg}
                 />
               );
             }
             return (
-              <FileEditorPane
+              <div
                 key={tab.tabId}
-                tab={tab}
-                hidden={isHidden}
-                onClose={() => closeFileTab(tab.tabId)}
-                onDirtyChange={setFileTabDirty}
-                onReference={(selection, saved) => referenceSelection(tab, selection, saved)}
-                resume={buffers.current.get(tab.tabId)}
-                onBuffer={trackBuffer}
-                workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
-                  projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
-                onSaved={tab.scope === "workspace" ? async () => refreshProject() : async () => { await refreshCore(false, { revalidate: true }); }}
-                recordingChannelId={activeChannelId}
-                onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
-                onToast={showToastMsg}
-                canGoBack={navHistoryState.canGoBack}
-                canGoForward={navHistoryState.canGoForward}
-                onNavigateBack={navigateHistoryBack}
-                onNavigateForward={navigateHistoryForward}
-                diskChangeSignal={tab.channelId ? diskChangeSignals[tab.channelId] : undefined}
-                editorPrefs={systemInfo?.settings.editor}
-                botBusy={Boolean(tab.channelId && channelMap.get(tab.channelId)?.session?.busy)}
-              />
+                className={editorSplitActive && !isHidden ? "editor-split-dock" : undefined}
+                style={editorSplitActive && !isHidden ? { width: `${editorSplitWidth}px`, display: "flex", flexShrink: 0, minWidth: 280, maxWidth: "70vw" } : isHidden ? { display: "none" } : { display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}
+              >
+                {editorSplitActive && !isHidden && (
+                  <PanelResizeHandle side="right" onResize={(delta) => { if (delta !== null) setEditorSplitWidth((w) => Math.max(280, Math.min(1100, w + delta))); }} />
+                )}
+                <FileEditorPane
+                  tab={tab}
+                  hidden={isHidden}
+                  onClose={() => closeFileTab(tab.tabId)}
+                  onDirtyChange={setFileTabDirty}
+                  onReference={(selection, saved) => referenceSelection(tab, selection, saved)}
+                  resume={buffers.current.get(tab.tabId)}
+                  onBuffer={trackBuffer}
+                  workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
+                    projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
+                  onSaved={tab.scope === "workspace" ? async () => refreshProject() : async () => { await refreshCore(false, { revalidate: true }); }}
+                  recordingChannelId={activeChannelId}
+                  onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
+                  onToast={showToastMsg}
+                  canGoBack={navHistoryState.canGoBack}
+                  canGoForward={navHistoryState.canGoForward}
+                  onNavigateBack={navigateHistoryBack}
+                  onNavigateForward={navigateHistoryForward}
+                  diskChangeSignal={tab.channelId ? diskChangeSignals[tab.channelId] : undefined}
+                  editorPrefs={systemInfo?.settings.editor}
+                  botBusy={Boolean(tab.channelId && channelMap.get(tab.channelId)?.session?.busy)}
+                  isSplitActive={editorSplitActive}
+                  onToggleSplit={() => setEditorSplitActive((v) => !v)}
+                />
+              </div>
             );
           })}
           {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} terminalConfig={terminalSettingsConfig} shortcutPrefs={shortcutPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
@@ -11035,6 +11056,7 @@ function GitChangesTabHost(props: {
   onAnnotate?: Annotate;
   hidden: boolean;
   onOpenFile: (relPath: string) => void;
+  onOpenDiffFile?: (relPath: string) => void;
   onToast: (msg: string) => void;
 }) {
   const ownGit = useGitWorkspace(
@@ -11055,6 +11077,7 @@ function GitChangesTabHost(props: {
       hidden={props.hidden}
       reviewDefaults={props.reviewDefaults}
       onOpenFile={props.onOpenFile}
+      onOpenDiffFile={props.onOpenDiffFile}
       onAnnotate={props.onAnnotate}
       onToast={props.onToast}
     />

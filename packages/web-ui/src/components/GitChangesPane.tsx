@@ -40,6 +40,7 @@ export interface GitChangesPaneProps {
   reviewDefaults?: GitPreferences["reviewDefaults"];
   onAnnotate?: Annotate;
   onOpenFile: (relPath: string) => void;
+  onOpenDiffFile?: (relPath: string) => void;
   onToast?: (msg: string) => void;
 }
 
@@ -406,6 +407,17 @@ export function GitChangesPane(props: GitChangesPaneProps) {
                       ) : (
                         <IconPlus size={13} />
                       )}
+                    </button>
+                  )}
+                  {change.status !== "D" && props.onOpenDiffFile && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{ fontSize: 11, padding: "2px 6px" }}
+                      title={t("changesPane.editInDiffTitle")}
+                      onClick={() => props.onOpenDiffFile?.(change.path)}
+                    >
+                      {t("changesPane.editInDiff")}
                     </button>
                   )}
                   {change.status !== "D" && (
