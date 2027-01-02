@@ -446,6 +446,72 @@ it("discovers Antigravity Desktop and CLI stores, filters mirrors/subagents, and
   // Source outside configured Antigravity directories is rejected.
   await expect(assertHistorySource(appSource, { ANTIGRAVITY_APP_DATA_DIR: path.join(root, "other-app"), ANTIGRAVITY_CLI_HOME: path.join(root, "other-cli") }))
     .rejects.toMatchObject({ code: "EACCES" });
+
+  // resolveHistoryHome returns the native CLI home even when ANTIGRAVITY_APP_DATA_DIR or ANTIGRAVITY_CLI_DATA_DIR is set.
+  expect(await resolveHistoryHome("antigravity", { ANTIGRAVITY_APP_DATA_DIR: desktopDir })).toBe(cliSource.key);
+  expect(await resolveHistoryHome("antigravity", { ANTIGRAVITY_CLI_DATA_DIR: cliDir })).toBe(cliSource.key);
+});
+
+it("handles malformed, oversized, and empty Antigravity transcripts with pagination and FTS fallback", async () => {
+  const desktopDir = path.join(root, "gemini-resilience", "antigravity");
+  const resilienceEnv: NodeJS.ProcessEnv = { ANTIGRAVITY_APP_DATA_DIR: desktopDir };
+  await mkdir(desktopDir, { recursive: true });
+  const mixedId = "mixed-transcript-id";
+  const corruptOnlyId = "corrupt-only-id";
+  const db = new DatabaseSync(path.join(desktopDir, "conversation_summaries.db"));
+  try {
+    db.exec(
+      "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER," +
+      " last_modified_time TEXT, workspace_uris TEXT, last_user_input_time TEXT, app_data_dir TEXT," +
+      " nesting_depth INTEGER, parent_conversation_id TEXT);" +
+      "CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, chunk_index UNINDEXED, title, workspace," +
+      " project, user_body, agent_body);",
+    );
+    const ins = db.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)");
+    ins.run(mixedId, "Mixed", "Preview", 3, "2027-01-02 02:44:57+00:00", "[]", "2027-01-02 02:28:58+00:00", "antigravity", 0, "");
+    ins.run(corruptOnlyId, "Corrupt", "Preview", 1, "2027-01-02 02:44:57+00:00", "[]", "2027-01-02 02:28:58+00:00", "antigravity", 0, "");
+    db.prepare("INSERT INTO conversations_fts VALUES (?,?,?,?,?,?,?)")
+      .run(corruptOnlyId, 0, "", "", "", "Fallback FTS user", "Fallback FTS assistant");
+  } finally {
+    db.close();
+  }
+
+  const mixedTranscript = path.join(desktopDir, "brain", mixedId, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(mixedTranscript), { recursive: true });
+  const oversized = JSON.stringify({
+    source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2027-01-02T02:29:30Z", content: "x".repeat(1024 * 1024 + 64),
+  });
+  await writeFile(mixedTranscript, [
+    "{not valid json",
+    JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2027-01-02 02:28:58.1234567+00:00", content: "First ask" }),
+    oversized,
+    JSON.stringify({ source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2027-01-02T02:30:00Z", content: "First reply" }),
+    JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2027-01-02T02:31:00Z", content: "Second ask" }),
+  ].join("\n"));
+
+  const corruptTranscript = path.join(desktopDir, "brain", corruptOnlyId, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(corruptTranscript), { recursive: true });
+  await writeFile(corruptTranscript, "{broken\nnot-json\n");
+
+  const found: HistorySource[] = [];
+  for await (const source of discoverHistorySources("antigravity", resilienceEnv)) found.push(source);
+  const appSource = found.find((item) => path.dirname(item.path).toLowerCase() === desktopDir.toLowerCase())!;
+  expect(appSource).toBeTruthy();
+
+  const latest = await readHistoryMessages(appSource, mixedId, undefined, 2, resilienceEnv);
+  expect(latest.totalCount).toBe(3);
+  expect(latest.nextBefore).toBe(1);
+  expect(latest.messages.map((item) => item.content)).toEqual(["First reply", "Second ask"]);
+
+  const earlier = await readHistoryMessages(appSource, mixedId, latest.nextBefore, 2, resilienceEnv);
+  expect(earlier.totalCount).toBe(1);
+  expect(earlier.nextBefore).toBeUndefined();
+  expect(earlier.messages).toEqual([
+    { role: "user", content: "First ask", createdAt: "2027-01-02T02:28:58.123Z" },
+  ]);
+
+  const fallback = await readHistoryMessages(appSource, corruptOnlyId, undefined, 10, resilienceEnv);
+  expect(fallback.messages.map((item) => item.content)).toEqual(["Fallback FTS user", "Fallback FTS assistant"]);
 });
 
 it("accepts Antigravity database without app_data_dir or non_top_level columns and ignores inherited host ANTIGRAVITY_APP_DATA_DIR", async () => {

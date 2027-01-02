@@ -15,6 +15,7 @@ const MAX_PREVIEW_CHARS = 320;
 const MAX_BASENAME_CHARS = 255;
 const MAX_DSH_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_DSH_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
+const MAX_ANTIGRAVITY_TRANSCRIPT_BYTES = 128 * 1024 * 1024;
 
 export type SourceAgent = "codex" | "claude" | "opencode" | "pi" | "dsh" | "antigravity";
 export type JsonlHistoryAgent = Exclude<SourceAgent, "opencode" | "antigravity">;
@@ -182,6 +183,10 @@ export async function resolveHistoryHomes(agent: SourceAgent, env?: NodeJS.Proce
 }
 
 export async function resolveHistoryHome(agent: SourceAgent, env?: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (agent === "antigravity") {
+    const homes = await allowedHistoryHomes(agent, env);
+    return homes.find((entry) => entry.kind === "cli")?.key;
+  }
   try {
     return pathKey(await realpath(sourceHome(agent, env)));
   } catch (error) {
@@ -993,76 +998,120 @@ function extractAntigravityUserText(raw: string): string {
   return trimmed;
 }
 
-async function resolveAntigravityTranscriptPath(home: string, providerSessionId: string): Promise<string | undefined> {
+async function resolveAntigravityTranscriptPath(
+  home: string,
+  providerSessionId: string,
+): Promise<{ filename: string; stat: Awaited<ReturnType<typeof lstat>> } | undefined> {
   if (!isSafeAntigravitySessionId(providerSessionId)) return undefined;
   const parts = ["brain", providerSessionId, ".system_generated", "logs", "transcript.jsonl"];
   let candidate = home;
   try {
+    let fileStat: Awaited<ReturnType<typeof lstat>> | undefined;
     for (const [index, part] of parts.entries()) {
       candidate = path.join(candidate, part);
       const stat = await lstat(candidate);
       const isFile = index === parts.length - 1;
       if (stat.isSymbolicLink() || (isFile ? !stat.isFile() : !stat.isDirectory())) return undefined;
+      if (isFile) fileStat = stat;
     }
+    if (!fileStat) return undefined;
     const brainPrefix = pathKey(path.join(home, "brain")) + path.sep;
     const resolved = pathKey(await realpath(candidate));
     if (resolved !== pathKey(candidate) || !resolved.startsWith(brainPrefix)) return undefined;
-    return candidate;
+    return { filename: candidate, stat: fileStat };
   } catch {
     return undefined;
   }
 }
 
-async function readAntigravityTranscript(home: string, providerSessionId: string): Promise<SourceMessage[] | undefined> {
-  const filename = await resolveAntigravityTranscriptPath(home, providerSessionId);
-  if (!filename) return undefined;
+async function readAntigravityTranscript(
+  home: string,
+  providerSessionId: string,
+  before: number | undefined,
+  limit: number,
+): Promise<{ messages: SourceMessage[]; nextBefore?: number; totalCount: number } | undefined> {
+  const initial = await resolveAntigravityTranscriptPath(home, providerSessionId);
+  if (!initial) return undefined;
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    handle = await open(initial.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const stat = await handle.stat();
-    if (!stat.isFile()) return undefined;
+    const verified = await resolveAntigravityTranscriptPath(home, providerSessionId);
+    if (
+      !stat.isFile() ||
+      !verified ||
+      stat.dev !== verified.stat.dev ||
+      stat.ino !== verified.stat.ino ||
+      stat.size === 0 ||
+      stat.size > MAX_ANTIGRAVITY_TRANSCRIPT_BYTES
+    ) {
+      return undefined;
+    }
     const messages: SourceMessage[] = [];
+    let total = 0;
+    let foundAny = false;
+    let stopped = false;
+    let remaining = stat.size;
     const chunk = Buffer.allocUnsafe(64 * 1024);
-    let pending: Buffer = Buffer.alloc(0);
+    let fragments: Buffer[] = [];
+    let lineLength = 0;
     let skipping = false;
     const processLine = (line: Buffer) => {
       const entry = parseLine(line);
       if (!entry) return;
+      let msg: SourceMessage | undefined;
       if (entry.source === "USER_EXPLICIT" && entry.type === "USER_INPUT") {
         const raw = string(entry.content);
-        if (!raw) return;
-        const msg = historyMessage("user", extractAntigravityUserText(raw), entry.created_at);
-        if (msg) messages.push(msg);
+        if (raw) msg = historyMessage("user", extractAntigravityUserText(raw), antigravityTimestamp(entry.created_at));
       } else if (entry.source === "MODEL" && entry.type === "PLANNER_RESPONSE") {
-        const msg = historyMessage("assistant", entry.content, entry.created_at);
-        if (msg) messages.push(msg);
+        msg = historyMessage("assistant", entry.content, antigravityTimestamp(entry.created_at));
+      }
+      if (!msg) return;
+      foundAny = true;
+      if (before !== undefined && total >= before) {
+        stopped = true;
+        return;
+      }
+      total += 1;
+      if (limit > 0) {
+        messages.push(msg);
+        if (messages.length > limit) messages.shift();
       }
     };
-    while (true) {
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+    while (!stopped && remaining > 0) {
+      const toRead = Math.min(chunk.length, remaining);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, null);
       if (bytesRead === 0) break;
+      remaining -= bytesRead;
       let start = 0;
-      while (start < bytesRead) {
+      while (!stopped && start < bytesRead) {
         const newline = chunk.indexOf(10, start);
-        const end = newline === -1 || newline >= bytesRead ? bytesRead : newline;
+        const hasNewline = newline !== -1 && newline < bytesRead;
+        const end = hasNewline ? newline : bytesRead;
         const slice = chunk.subarray(start, end);
         if (skipping) {
-          if (newline !== -1 && newline < bytesRead) skipping = false;
-        } else if (pending.length + slice.length > MAX_LINE_BYTES) {
-          pending = Buffer.alloc(0);
-          if (newline === -1 || newline >= bytesRead) skipping = true;
-        } else if (newline !== -1 && newline < bytesRead) {
-          const line = pending.length ? Buffer.concat([pending, slice]) : slice;
-          pending = Buffer.alloc(0);
+          if (hasNewline) skipping = false;
+        } else if (lineLength + slice.length > MAX_LINE_BYTES) {
+          fragments = [];
+          lineLength = 0;
+          if (!hasNewline) skipping = true;
+        } else if (hasNewline) {
+          const line = fragments.length === 0 ? slice : Buffer.concat([...fragments, slice], lineLength + slice.length);
+          fragments = [];
+          lineLength = 0;
           processLine(line);
-        } else {
-          pending = pending.length ? Buffer.concat([pending, slice]) : Buffer.from(slice);
+        } else if (slice.length > 0) {
+          fragments.push(Buffer.from(slice));
+          lineLength += slice.length;
         }
-        start = newline === -1 || newline >= bytesRead ? bytesRead : newline + 1;
+        start = hasNewline ? newline + 1 : bytesRead;
       }
     }
-    if (!skipping && pending.length > 0) processLine(pending);
-    return messages.length > 0 ? messages : undefined;
+    if (!stopped && !skipping && lineLength > 0) {
+      const line = fragments.length === 1 ? fragments[0]! : Buffer.concat(fragments, lineLength);
+      processLine(line);
+    }
+    return foundAny ? messagePage(messages, total, limit) : undefined;
   } catch {
     return undefined;
   } finally {
@@ -1191,10 +1240,12 @@ export async function readHistoryMessages(
   }
   if (source.agent === "antigravity") {
     const known = withOpenCodeDatabase(source.path, (db) => assertAntigravitySession(db, providerSessionId, checked.kind));
-    const fromTranscript = await readAntigravityTranscript(checked.home, providerSessionId);
-    const all = fromTranscript ?? withOpenCodeDatabase(source.path, (db) => antigravityFtsMessages(db, providerSessionId, known.last_modified_time));
-    const selected = before !== undefined ? all.slice(0, before) : all;
-    const page = messagePage(selected.slice(-limit), selected.length, limit);
+    const fromTranscript = await readAntigravityTranscript(checked.home, providerSessionId, before, limit);
+    const page = fromTranscript ?? (() => {
+      const all = withOpenCodeDatabase(source.path, (db) => antigravityFtsMessages(db, providerSessionId, known.last_modified_time));
+      const selected = before !== undefined ? all.slice(0, before) : all;
+      return messagePage(selected.slice(-limit), selected.length, limit);
+    })();
     await assertHistorySource(source, env);
     return page;
   }

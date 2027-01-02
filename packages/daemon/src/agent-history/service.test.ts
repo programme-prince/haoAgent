@@ -533,9 +533,11 @@ it("indexes Antigravity Desktop sessions as read-only without wrongAccount error
     { source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2027-01-02T02:44:57Z", content: "Desktop assistant reply" },
   ].map((row) => JSON.stringify(row)).join("\n") + "\n");
 
-  // Simulate pre-upgrade DB missing `native_resume_supported` column and keep an existing row.
+  // Simulate pre-upgrade DB missing `native_resume_supported` column and keep an existing row
+  // plus a stale Antigravity source fingerprint that must be invalidated on upgrade.
   const legacyDb = openDaemonDatabase(dbPath);
   legacyDb.exec("INSERT INTO external_agent_sources VALUES ('legacy-src', 'codex', 'legacy-key', 'fp', 'indexed')");
+  legacyDb.exec("INSERT INTO external_agent_sources VALUES ('legacy-agy-src', 'antigravity', 'legacy-agy-key', 'stale-fp', 'indexed')");
   legacyDb.exec(`INSERT INTO external_agent_sessions
     (id, source_path, provider_session_id, title, updated_at, message_count)
     VALUES ('ahs_legacy', 'legacy-src', 'legacy-sid', 'Legacy row', '2026-01-01T00:00:00.000Z', 1)`);
@@ -545,7 +547,11 @@ it("indexes Antigravity Desktop sessions as read-only without wrongAccount error
   const migratedDb = openDaemonDatabase(dbPath);
   expect(migratedDb.prepare("SELECT native_resume_supported FROM external_agent_sessions WHERE id='ahs_legacy'").get())
     .toEqual({ native_resume_supported: 1 });
-  migratedDb.exec("DELETE FROM external_agent_sources WHERE path='legacy-src'");
+  expect(migratedDb.prepare("SELECT fingerprint FROM external_agent_sources WHERE path='legacy-agy-src'").get())
+    .toEqual({ fingerprint: "" });
+  expect(migratedDb.prepare("SELECT fingerprint FROM external_agent_sources WHERE path='legacy-src'").get())
+    .toEqual({ fingerprint: "fp" });
+  migratedDb.exec("DELETE FROM external_agent_sources WHERE path IN ('legacy-src', 'legacy-agy-src')");
   migratedDb.close();
 
   const instance = daemon = await startDaemonServer({
