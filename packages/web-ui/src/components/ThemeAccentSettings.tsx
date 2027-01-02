@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   DEFAULT_THEME_ACCENT,
@@ -12,15 +12,72 @@ import "./theme-accent.css";
 export function ThemeAccentSettings() {
   const { t } = useTranslation("common");
   const { prefs, tokens, selectPreset, selectCustomColor, reset } = useThemeAccent();
-  const [hexDraft, setHexDraft] = useState(prefs.color);
+  // Keep only the active text-input draft in state (`null` displays `prefs.color` directly).
+  // Mirroring `prefs.color` via useEffect+setState caused React error #185 (nestedUpdateCount > 50)
+  // when dragging the native <input type="color"> picker rapidly with useSyncExternalStore.
+  const [hexDraft, setHexDraft] = useState<string | null>(null);
   const [hexInvalid, setHexInvalid] = useState(false);
+  const colorInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingPickerColorRef = useRef<string | null>(null);
+  const pickerRafRef = useRef<number | null>(null);
 
+  // Sync the uncontrolled native color input DOM value when prefs change externally
+  // (preset/reset/hex edit/storage event) without triggering React restoreControlledState
+  // during rAF-coalesced drags. Never calls setState here.
   useEffect(() => {
-    setHexDraft(prefs.color);
-    setHexInvalid(false);
+    if (
+      colorInputRef.current &&
+      pendingPickerColorRef.current === null &&
+      colorInputRef.current.value !== prefs.color
+    ) {
+      colorInputRef.current.value = prefs.color;
+    }
   }, [prefs.color]);
 
+  const cancelPendingPicker = useCallback(() => {
+    if (pickerRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pickerRafRef.current);
+    }
+    pickerRafRef.current = null;
+    pendingPickerColorRef.current = null;
+  }, []);
+
+  const flushPendingPicker = useCallback(() => {
+    if (pickerRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pickerRafRef.current);
+    }
+    pickerRafRef.current = null;
+    const next = pendingPickerColorRef.current;
+    pendingPickerColorRef.current = null;
+    if (next !== null) {
+      selectCustomColor(next);
+    }
+  }, [selectCustomColor]);
+
+  useEffect(() => flushPendingPicker, [flushPendingPicker]);
+
+  const handlePickerChange = (raw: string) => {
+    if (hexDraft !== null) setHexDraft(null);
+    if (hexInvalid) setHexInvalid(false);
+    pendingPickerColorRef.current = raw;
+    if (typeof requestAnimationFrame !== "function") {
+      flushPendingPicker();
+      return;
+    }
+    if (pickerRafRef.current === null) {
+      pickerRafRef.current = requestAnimationFrame(() => {
+        pickerRafRef.current = null;
+        const next = pendingPickerColorRef.current;
+        pendingPickerColorRef.current = null;
+        if (next !== null) {
+          selectCustomColor(next);
+        }
+      });
+    }
+  };
+
   const handleHexChange = (raw: string) => {
+    cancelPendingPicker();
     setHexDraft(raw);
     const trimmed = raw.trim();
     if (!trimmed) {
@@ -37,14 +94,19 @@ export function ThemeAccentSettings() {
   };
 
   const commitHexDraft = () => {
-    const normalized = normalizeHexColor(hexDraft);
-    if (!normalized) {
-      setHexDraft(prefs.color);
+    if (hexDraft === null) {
       setHexInvalid(false);
       return;
     }
+    const normalized = normalizeHexColor(hexDraft);
+    if (!normalized) {
+      setHexDraft(null);
+      setHexInvalid(false);
+      return;
+    }
+    cancelPendingPicker();
     selectCustomColor(normalized);
-    setHexDraft(normalized);
+    setHexDraft(null);
     setHexInvalid(false);
   };
 
@@ -83,7 +145,12 @@ export function ThemeAccentSettings() {
                     className={`theme-accent-swatch-btn ${active ? "active" : ""}`}
                     aria-pressed={active}
                     title={`${presetLabel} (${preset.color}) · ${presetHint}`}
-                    onClick={() => selectPreset(preset.id)}
+                    onClick={() => {
+                      cancelPendingPicker();
+                      setHexDraft(null);
+                      setHexInvalid(false);
+                      selectPreset(preset.id);
+                    }}
                   >
                     <span className="theme-accent-dot" style={{ background: preset.color }}>
                       {active && (
@@ -124,13 +191,15 @@ export function ThemeAccentSettings() {
                 title={t("settings.appearance.accent.pickerTitle")}
               >
                 <input
+                  ref={colorInputRef}
                   className="theme-accent-native-picker"
                   type="color"
                   aria-label={t("settings.appearance.accent.pickerAria")}
-                  value={prefs.color}
+                  defaultValue={prefs.color}
                   onChange={(e) => {
-                    selectCustomColor(e.target.value);
+                    handlePickerChange(e.target.value);
                   }}
+                  onBlur={flushPendingPicker}
                 />
               </label>
               <input
@@ -140,7 +209,7 @@ export function ThemeAccentSettings() {
                 spellCheck={false}
                 placeholder={DEFAULT_THEME_ACCENT.color}
                 aria-label={t("settings.appearance.accent.hexAria")}
-                value={hexDraft}
+                value={hexDraft ?? prefs.color}
                 onChange={(e) => handleHexChange(e.target.value)}
                 onBlur={commitHexDraft}
                 onKeyDown={(e) => {
@@ -148,7 +217,7 @@ export function ThemeAccentSettings() {
                     commitHexDraft();
                     e.currentTarget.blur();
                   } else if (e.key === "Escape") {
-                    setHexDraft(prefs.color);
+                    setHexDraft(null);
                     setHexInvalid(false);
                     e.currentTarget.blur();
                   }
@@ -196,7 +265,12 @@ export function ThemeAccentSettings() {
               type="button"
               className="btn sm"
               disabled={isDefaultThemeAccent(prefs)}
-              onClick={reset}
+              onClick={() => {
+                cancelPendingPicker();
+                setHexDraft(null);
+                setHexInvalid(false);
+                reset();
+              }}
             >
               {t("actions.reset")}
             </button>
