@@ -76,15 +76,24 @@ function detectEol(text: unknown): "\r\n" | "\n" {
   return typeof text === "string" && text.includes("\r\n") ? "\r\n" : "\n";
 }
 
+import { findConflictBlocks, resolveConflictBlockText, type ConflictBlock } from "./monaco-conflict.js";
+export { findConflictBlocks, resolveConflictBlockText, type ConflictBlock };
+
+function escapeHoverMarkdown(value: string): string {
+  return value.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, "\\$&");
+}
+
 function formatBlameAge(authorTime?: string): string {
   if (!authorTime) return "";
-  const elapsed = Date.now() - Date.parse(authorTime);
+  const parsed = Date.parse(authorTime);
+  if (!Number.isFinite(parsed)) return "";
+  const elapsed = Date.now() - parsed;
   if (!Number.isFinite(elapsed)) return "";
   const absolute = Math.abs(elapsed);
   const unit = absolute < 60 * 60 * 1000 ? "minute" : absolute < 24 * 60 * 60 * 1000 ? "hour" : "day";
   const divisor = unit === "minute" ? 60 * 1000 : unit === "hour" ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
   const amount = Math.max(1, Math.round(elapsed / divisor));
-  return new Intl.RelativeTimeFormat(i18n.language.startsWith("zh") ? "zh-CN" : "en-US", { numeric: "auto" }).format(amount, unit);
+  return new Intl.RelativeTimeFormat(i18n.language.startsWith("zh") ? "zh-CN" : "en-US", { numeric: "auto" }).format(-amount, unit);
 }
 
 const pendingModelDisposals = new Map<string, ReturnType<typeof setTimeout>>();
@@ -170,6 +179,8 @@ function MonacoCodeEditorImpl({
   const highlightCollectionRef = useRef<MonacoEditorNS.IEditorDecorationsCollection | null>(null);
   const blameCollectionRef = useRef<MonacoEditorNS.IEditorDecorationsCollection | null>(null);
   const conflictCollectionRef = useRef<MonacoEditorNS.IEditorDecorationsCollection | null>(null);
+  const inConflictKeyRef = useRef<{ set: (value: boolean) => void } | null>(null);
+  const lineBlameMapRef = useRef<Map<number, { oid: string; author: string; authorTime?: string; summary: string } | "uncommitted">>(new Map());
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isSyncingRef = useRef(false);
   const latestValueRef = useRef(safeValue);
@@ -181,29 +192,74 @@ function MonacoCodeEditorImpl({
   const jumpRef = useRef(jump);
   jumpRef.current = jump;
 
+  useEffect(() => {
+    const next = new Map<number, { oid: string; author: string; authorTime?: string; summary: string } | "uncommitted">();
+    for (const row of blameRows) {
+      next.set(row.line, /^0+$/.test(row.oid) ? "uncommitted" : row);
+    }
+    lineBlameMapRef.current = next;
+  }, [blameRows]);
+
   const applyLineDecorations = useCallback(() => {
     const editor = editorRef.current;
     const model = editor?.getModel();
     if (!editor || !model) return;
     const cursorLine = editor.getPosition()?.lineNumber ?? 0;
-    const blame = blameRows.find(row => row.line === cursorLine);
+    const entry = lineBlameMapRef.current.get(cursorLine);
     blameCollectionRef.current ??= editor.createDecorationsCollection();
-    blameCollectionRef.current.set(blame ? [{
-      range: { startLineNumber: cursorLine, startColumn: model.getLineMaxColumn(cursorLine), endLineNumber: cursorLine, endColumn: model.getLineMaxColumn(cursorLine) },
-      options: { after: { content: `  ${dirty ? uncommittedLabel : `${blame.author} · ${formatBlameAge(blame.authorTime)} · ${blame.summary}`}`, inlineClassName: "monaco-blame-ghost" }, hoverMessage: { value: dirty ? uncommittedLabel : `${blame.author}\n${blame.authorTime || ""}\n\n${blame.summary}` } },
-    }] : []);
+    if (entry === "uncommitted" || (entry && dirty && !blameRows.length)) {
+      blameCollectionRef.current.set([{
+        range: { startLineNumber: cursorLine, startColumn: model.getLineMaxColumn(cursorLine), endLineNumber: cursorLine, endColumn: model.getLineMaxColumn(cursorLine) },
+        options: {
+          after: { content: `  ${uncommittedLabel}`, inlineClassName: "monaco-blame-ghost" },
+          hoverMessage: { value: escapeHoverMarkdown(uncommittedLabel) },
+        },
+      }]);
+    } else if (entry) {
+      const age = formatBlameAge(entry.authorTime);
+      const text = [entry.author, age, entry.summary].filter(Boolean).join(" · ");
+      blameCollectionRef.current.set([{
+        range: { startLineNumber: cursorLine, startColumn: model.getLineMaxColumn(cursorLine), endLineNumber: cursorLine, endColumn: model.getLineMaxColumn(cursorLine) },
+        options: {
+          after: { content: `  ${text}`, inlineClassName: "monaco-blame-ghost" },
+          hoverMessage: { value: `${escapeHoverMarkdown(entry.author)}${entry.authorTime ? `\n${escapeHoverMarkdown(entry.authorTime)}` : ""}${entry.summary ? `\n\n${escapeHoverMarkdown(entry.summary)}` : ""}` },
+        },
+      }]);
+    } else if (dirty && blameRows.length > 0 && cursorLine > 0) {
+      blameCollectionRef.current.set([{
+        range: { startLineNumber: cursorLine, startColumn: model.getLineMaxColumn(cursorLine), endLineNumber: cursorLine, endColumn: model.getLineMaxColumn(cursorLine) },
+        options: {
+          after: { content: `  ${uncommittedLabel}`, inlineClassName: "monaco-blame-ghost" },
+          hoverMessage: { value: escapeHoverMarkdown(uncommittedLabel) },
+        },
+      }]);
+    } else {
+      blameCollectionRef.current.set([]);
+    }
+    const blocks = findConflictBlocks(model.getLinesContent());
+    const inConflict = blocks.some(b => cursorLine >= b.startLine && cursorLine <= b.endLine);
+    inConflictKeyRef.current?.set(inConflict);
     const conflictDecorations: MonacoEditorNS.IModelDeltaDecoration[] = [];
-    let section: "current" | "incoming" | null = null;
-    for (let line = 1; line <= model.getLineCount(); line++) {
-      const text = model.getLineContent(line);
-      if (text.startsWith("<<<<<<<")) section = "current";
-      if (section) conflictDecorations.push({ range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: model.getLineMaxColumn(line) }, options: { inlineClassName: `monaco-conflict-${section}` } });
-      if (text.startsWith("=======")) section = "incoming";
-      if (text.startsWith(">>>>>>>")) { conflictDecorations.push({ range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: model.getLineMaxColumn(line) }, options: { inlineClassName: "monaco-conflict-incoming" } }); section = null; }
+    for (const block of blocks) {
+      const currentEnd = (block.baseLine > 0 ? block.baseLine : block.separatorLine) - 1;
+      for (let line = block.startLine; line <= currentEnd; line++) {
+        conflictDecorations.push({
+          range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+          options: { isWholeLine: true, className: "monaco-conflict-current" },
+        });
+      }
+      for (let line = block.separatorLine; line <= block.endLine; line++) {
+        conflictDecorations.push({
+          range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+          options: { isWholeLine: true, className: "monaco-conflict-incoming" },
+        });
+      }
     }
     conflictCollectionRef.current ??= editor.createDecorationsCollection();
     conflictCollectionRef.current.set(conflictDecorations);
-  }, [blameRows, dirty]);
+  }, [blameRows, dirty, uncommittedLabel]);
+  const applyLineDecorationsRef = useRef(applyLineDecorations);
+  applyLineDecorationsRef.current = applyLineDecorations;
 
   const language = useMemo(() => detectMonacoLanguage(fileName), [fileName]);
   const isWorkspaceModel = Boolean(channelId && relPath);
@@ -264,6 +320,9 @@ function MonacoCodeEditorImpl({
   useEffect(() => {
     applyLineDecorations();
   }, [applyLineDecorations]);
+  useEffect(() => {
+    if (hidden) setSelectionActions(null);
+  }, [hidden]);
 
   const handleMount: OnMount = useCallback((editor, monacoInstance) => {
     editorRef.current = editor;
@@ -337,31 +396,68 @@ function MonacoCodeEditorImpl({
       }
     }
     emitStatus();
-    const dPos = editor.onDidChangeCursorPosition(emitStatus);
+    inConflictKeyRef.current = editor.createContextKey<boolean>("haoagentInConflict", false);
+    const dPos = editor.onDidChangeCursorPosition(() => {
+      emitStatus();
+      applyLineDecorationsRef.current();
+    });
     const dSel = editor.onDidChangeCursorSelection(emitStatus);
     const updateSelectionActions = () => {
       const range = editor.getSelection();
       const model = editor.getModel();
-      if (!range || range.isEmpty() || !model || !onReference) {
+      if (!range || range.isEmpty() || !model || !callbacksRef.current.onReference) {
         setSelectionActions(null);
         return;
       }
       const position = editor.getScrolledVisiblePosition({ lineNumber: range.startLineNumber, column: range.startColumn });
       const dom = editor.getDomNode();
-      if (!position || !dom) return;
+      if (!position || !dom || position.top < 0 || position.top > dom.clientHeight) {
+        setSelectionActions(null);
+        return;
+      }
+      const top = position.top < 40
+        ? Math.min(Math.max(4, dom.clientHeight - 36), position.top + (position.height || 20) + 6)
+        : Math.max(4, position.top - 36);
       setSelectionActions({
-        top: Math.max(4, position.top - 34),
-        left: Math.max(4, Math.min(dom.clientWidth - 190, position.left)),
+        top,
+        left: Math.max(4, Math.min(Math.max(4, dom.clientWidth - 190), position.left)),
         selection: codeSelection(model.getValue(), model.getValueInRange(range), range),
       });
     };
     updateSelectionActions();
-    applyLineDecorations();
+    applyLineDecorationsRef.current();
     const dSelActions = editor.onDidChangeCursorSelection(updateSelectionActions);
-    const dDecorations = editor.onDidChangeModelContent(() => applyLineDecorations());
+    const dKeyDown = editor.onKeyDown((event) => {
+      if (event.keyCode === monacoInstance.KeyCode.Escape) setSelectionActions(null);
+    });
+    const dDecorations = editor.onDidChangeModelContent((event) => {
+      const prevMap = lineBlameMapRef.current;
+      if (prevMap.size > 0 && event.changes.length > 0) {
+        const sortedChanges = [...event.changes].sort((a, b) => b.range.startLineNumber - a.range.startLineNumber);
+        let working = prevMap;
+        for (const change of sortedChanges) {
+          const startLine = change.range.startLineNumber;
+          const endLine = change.range.endLineNumber;
+          const insertedNewlines = (change.text.match(/\n/g) ?? []).length;
+          const lineDelta = insertedNewlines - (endLine - startLine);
+          const next = new Map<number, { oid: string; author: string; authorTime?: string; summary: string } | "uncommitted">();
+          for (const [line, val] of working) {
+            if (line < startLine) next.set(line, val);
+            else if (line > endLine) next.set(line + lineDelta, val);
+          }
+          for (let line = startLine; line <= startLine + insertedNewlines; line++) {
+            next.set(line, "uncommitted");
+          }
+          working = next;
+        }
+        lineBlameMapRef.current = working;
+      }
+      applyLineDecorationsRef.current();
+    });
     const dModelOpts = editor.onDidChangeModelOptions(emitStatus);
     let scrollPersistTimer: ReturnType<typeof setTimeout> | null = null;
     const dScroll = editor.onDidScrollChange(() => {
+      updateSelectionActions();
       if (scrollPersistTimer !== null) return;
       scrollPersistTimer = setTimeout(() => {
         scrollPersistTimer = null;
@@ -377,11 +473,13 @@ function MonacoCodeEditorImpl({
       dPos.dispose();
       dSel.dispose();
       dSelActions.dispose();
+      dKeyDown.dispose();
       dDecorations.dispose();
       dModelOpts.dispose();
       dScroll.dispose();
       blameCollectionRef.current?.clear();
       conflictCollectionRef.current?.clear();
+      inConflictKeyRef.current = null;
       disposeFindAriaGuard();
       if (highlightTimerRef.current !== null) {
         clearTimeout(highlightTimerRef.current);
@@ -411,10 +509,11 @@ function MonacoCodeEditorImpl({
       run: current => {
         const model = current.getModel();
         const selection = current.getSelection();
-        const query = selection && !selection.isEmpty()
+        const rawQuery = selection && !selection.isEmpty()
           ? model?.getValueInRange(selection)
           : model?.getWordAtPosition(current.getPosition() ?? { lineNumber: 1, column: 1 })?.word;
-        if (query?.trim()) callbacksRef.current.onSearchInFiles?.(query.trim());
+        const query = rawQuery?.split(/\r?\n/).map(line => line.trim()).find(Boolean);
+        if (query) callbacksRef.current.onSearchInFiles?.(query);
       },
     });
     editor.addAction({
@@ -437,27 +536,45 @@ function MonacoCodeEditorImpl({
         if (range) callbacksRef.current.onCopyRemoteLink?.(range.startLineNumber, Math.max(range.startLineNumber, range.endLineNumber));
       },
     });
-    const resolveConflicts = (currentSide: boolean) => {
+    const resolveConflictAtCursor = (currentSide: boolean) => {
       const model = editor.getModel();
-      if (!model || readOnly) return;
+      if (!model || editor.getOption(monacoInstance.editor.EditorOption.readOnly)) return;
+      const cursorLine = editor.getPosition()?.lineNumber ?? 1;
       const lines = model.getLinesContent();
-      const edits: MonacoEditorNS.IIdentifiedSingleEditOperation[] = [];
-      for (let index = 0; index < lines.length; index++) {
-        if (!lines[index].startsWith("<<<<<<<")) continue;
-        const separator = lines.findIndex((line, i) => i > index && line.startsWith("======="));
-        const end = separator < 0 ? -1 : lines.findIndex((line, i) => i > separator && line.startsWith(">>>>>>>"));
-        if (separator < 0 || end < 0) continue;
-        const chosen = (currentSide ? lines.slice(index + 1, separator) : lines.slice(separator + 1, end)).join(model.getEOL());
-        edits.push({
-          range: { startLineNumber: index + 1, startColumn: 1, endLineNumber: end + 1, endColumn: model.getLineMaxColumn(end + 1) },
-          text: chosen,
-        });
-        index = end;
-      }
-      if (edits.length) model.pushEditOperations([], edits, () => null);
+      const blocks = findConflictBlocks(lines);
+      const block = blocks.find(b => cursorLine >= b.startLine && cursorLine <= b.endLine);
+      if (!block) return;
+      const resolved = resolveConflictBlockText(lines, block, currentSide ? "current" : "incoming");
+      const eol = model.getEOL();
+      const lineCount = model.getLineCount();
+      const range =
+        resolved.deleteFullLines && resolved.endLine < lineCount
+          ? { startLineNumber: resolved.startLine, startColumn: 1, endLineNumber: resolved.endLine + 1, endColumn: 1 }
+          : resolved.deleteFullLines && resolved.startLine > 1
+            ? { startLineNumber: resolved.startLine - 1, startColumn: model.getLineMaxColumn(resolved.startLine - 1), endLineNumber: resolved.endLine, endColumn: model.getLineMaxColumn(resolved.endLine) }
+            : { startLineNumber: resolved.startLine, startColumn: 1, endLineNumber: resolved.endLine, endColumn: model.getLineMaxColumn(resolved.endLine) };
+      const text = resolved.deleteFullLines ? "" : resolved.text.replaceAll("\n", eol);
+      editor.pushUndoStop();
+      editor.executeEdits("haoagent.resolveConflict", [{ range, text }]);
+      editor.pushUndoStop();
+      applyLineDecorationsRef.current();
     };
-    editor.addAction({ id: "haoagent.acceptCurrentConflict", label: i18n.t("editor:monaco.acceptCurrent"), contextMenuGroupId: "navigation", contextMenuOrder: 4, run: () => resolveConflicts(true) });
-    editor.addAction({ id: "haoagent.acceptIncomingConflict", label: i18n.t("editor:monaco.acceptIncoming"), contextMenuGroupId: "navigation", contextMenuOrder: 5, run: () => resolveConflicts(false) });
+    editor.addAction({
+      id: "haoagent.acceptCurrentConflict",
+      label: i18n.t("editor:monaco.acceptCurrent"),
+      precondition: "haoagentInConflict && !editorReadonly",
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 4,
+      run: () => resolveConflictAtCursor(true),
+    });
+    editor.addAction({
+      id: "haoagent.acceptIncomingConflict",
+      label: i18n.t("editor:monaco.acceptIncoming"),
+      precondition: "haoagentInConflict && !editorReadonly",
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 5,
+      run: () => resolveConflictAtCursor(false),
+    });
     editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS, () => {
       callbacksRef.current.onSave?.();
     });
@@ -598,8 +715,26 @@ function MonacoCodeEditorImpl({
     >
       {selectionActions && (
         <div className="monaco-selection-actions" style={{ top: selectionActions.top, left: selectionActions.left }} role="toolbar">
-          <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => callbacksRef.current.onReference?.(selectionActions.selection)}>{t("monaco.addToChat")}</button>
-          <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => callbacksRef.current.onAskBot?.(selectionActions.selection)}>{t("monaco.askBot")}</button>
+          <button
+            type="button"
+            onMouseDown={e => e.preventDefault()}
+            onClick={() => {
+              const sel = selectionActions.selection;
+              setSelectionActions(null);
+              callbacksRef.current.onReference?.(sel);
+            }}
+          >{t("monaco.addToChat")}</button>
+          {onAskBot && (
+            <button
+              type="button"
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => {
+                const sel = selectionActions.selection;
+                setSelectionActions(null);
+                callbacksRef.current.onAskBot?.(sel);
+              }}
+            >{t("monaco.askBot")}</button>
+          )}
         </div>
       )}
       <Editor

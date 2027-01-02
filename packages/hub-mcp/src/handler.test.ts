@@ -347,8 +347,14 @@ describe("workspace file tools", () => {
     const handler = new HubMcpHandler({ ...makeBridge(() => "en-US"), openWorkspaceFile });
     const list = await handler.handleJsonRpc(callerCtx, { id: 1, method: "tools/list" }) as { result: { tools: Array<{ name: string; inputSchema: { properties?: Record<string, { default?: unknown }> } }> } };
     expect(list.result.tools.find(tool => tool.name === "open_file")?.inputSchema.properties?.focus?.default).toBe(false);
+    expect(list.result.tools.find(tool => tool.name === "file_diff")?.inputSchema.properties?.focus?.default).toBe(false);
+    expect(list.result.tools.find(tool => tool.name === "open_changed_files")?.inputSchema.properties?.focus?.default).toBe(false);
     await handler.handleJsonRpc(callerCtx, { id: 2, method: "tools/call", params: { name: "open_file", arguments: { path: "src/app.ts" } } });
     expect(openWorkspaceFile).toHaveBeenCalledWith(callerCtx, expect.objectContaining({ action: "open", path: "src/app.ts", focus: false }));
+    await handler.handleJsonRpc(callerCtx, { id: 3, method: "tools/call", params: { name: "file_diff", arguments: { path: "src/app.ts", focus: true } } });
+    expect(openWorkspaceFile).toHaveBeenCalledWith(callerCtx, expect.objectContaining({ action: "diff", path: "src/app.ts", focus: true }));
+    await handler.handleJsonRpc(callerCtx, { id: 4, method: "tools/call", params: { name: "open_changed_files", arguments: {} } });
+    expect(openWorkspaceFile).toHaveBeenCalledWith(callerCtx, expect.objectContaining({ action: "changed", focus: false }));
   });
 });
 

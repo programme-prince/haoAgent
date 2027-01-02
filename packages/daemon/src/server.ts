@@ -4028,7 +4028,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               if (action === "blame") {
                 const relPath = url.searchParams.get("path") || "";
                 if (!resolveSafeRemotePath(root, relPath)) throw new Error("Path outside workspace");
-                const output = await runGit(["blame", "--line-porcelain", "--", relPath]);
+                const output = await runGit(["blame", "--line-porcelain", "--", relPath], { maxBuffer: 2 * 1024 * 1024 }).catch((error) => {
+                  const msg = error instanceof Error ? error.message : String(error);
+                  if (/no such path|does not exist|not a git repository|ambiguous argument|unknown revision|bad revision|no commit/i.test(msg)) {
+                    return "";
+                  }
+                  throw error;
+                });
                 return sendJson(res, 200, { rows: parseGitBlameOutput(output) });
               }
               if (action === "refs") return sendJson(res, 200, await remoteGitRefs(runGit));

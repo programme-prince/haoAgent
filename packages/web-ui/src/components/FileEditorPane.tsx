@@ -120,6 +120,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
     language: langMeta.hljsLang || "plaintext",
   });
   const [blameRows, setBlameRows] = useState<Array<{ line: number; oid: string; author: string; authorTime?: string; summary: string }>>([]);
+  const [blameRevision, setBlameRevision] = useState(0);
   const [holdVersion, setHoldVersion] = useState(0);
   useEffect(() => autoSaveHolds.subscribe(() => setHoldVersion((v) => v + 1)), []);
   const holdScopeKey = props.tab.channelId ? `${props.tab.channelId}:${props.tab.relPath}` : `bot:${props.tab.botId}:${props.tab.relPath}`;
@@ -260,7 +261,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       .then(result => { if (alive) setBlameRows(result.rows); })
       .catch(() => { if (alive) setBlameRows([]); });
     return () => { alive = false; };
-  }, [props.tab.channelId, props.tab.scope, props.tab.relPath]);
+  }, [props.tab.channelId, props.tab.scope, props.tab.relPath, blameRevision]);
 
   // Reusing a tab with a line reference must reveal it even when the file was already open.
   useEffect(() => {
@@ -334,6 +335,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       setDiskConflict(null);
       setContent(current => (current === content || current === nextContent) ? persisted : current);
       if (isHtml) setBrowserReloadNonce((n) => n + 1);
+      setBlameRevision((n) => n + 1);
       await props.onSaved();
       if (!opts?.isAutoSave) {
         props.onToast(t("fileEditorPane.saved", { path: props.tab.relPath }));
@@ -395,6 +397,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       if (props.tab.channelId) {
         invalidateWorkspaceNavCaches(props.tab.channelId, props.tab.relPath);
       }
+      setBlameRevision((n) => n + 1);
       const isDirtyNow = !readonlyRef.current && contentRef.current !== savedContentRef.current;
       if (!isDirtyNow) {
         // Clean tab: silently reload without interrupting the user.

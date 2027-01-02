@@ -7774,19 +7774,39 @@ export class CollabEngine implements HubBackendBridge {
     if (!channel) throw new CodedError("collab.channelNotFoundById", { id: ctx.channelId }, 404);
     if (!channel.workspaceRoot) throw new Error("Workspace is not bound to the current channel");
     if (params.action !== "changed") {
-      const relPath = params.path?.replaceAll("\\", "/").replace(/^\.\/+/, "") ?? "";
-      if (!relPath || relPath.split("/").some((part) => !part || part === "." || part === "..")) {
+      let relPath = (params.path ?? "").replaceAll("\\", "/");
+      while (relPath.startsWith("./")) relPath = relPath.slice(2);
+      const parts = relPath.split("/");
+      if (
+        !relPath ||
+        path.isAbsolute(relPath) ||
+        /^[a-z]:/i.test(relPath) ||
+        parts.some((part) => !part || part === "." || part === ".." || /^\.git$/i.test(part))
+      ) {
         throw new Error("Path outside workspace");
       }
       if (channel.hostId) {
         if (!resolveSafeRemotePath(channel.workspaceRoot, relPath)) throw new Error("Path outside workspace");
       } else {
-        const resolved = path.resolve(channel.workspaceRoot, ...relPath.split("/"));
-        if (!containsDirectory(path.resolve(channel.workspaceRoot), resolved) || resolved === path.resolve(channel.workspaceRoot)) {
+        const realRoot = fs.realpathSync.native(path.resolve(channel.workspaceRoot));
+        const resolved = path.resolve(realRoot, ...parts);
+        if (!containsDirectory(realRoot, resolved) || resolved === realRoot) {
           throw new Error("Path outside workspace");
+        }
+        if (fs.existsSync(resolved)) {
+          const realTarget = fs.realpathSync.native(resolved);
+          if (!containsDirectory(realRoot, realTarget) || realTarget === realRoot) {
+            throw new Error("Path outside workspace");
+          }
         }
       }
       params = { ...params, path: relPath };
+    }
+    if (params.line !== undefined && (!Number.isSafeInteger(params.line) || params.line < 1)) {
+      throw new Error("Invalid line number");
+    }
+    if (params.column !== undefined && (!Number.isSafeInteger(params.column) || params.column < 1)) {
+      throw new Error("Invalid column number");
     }
     this.eventBus.emit(channel.id, ctx.traceId, {
       type: "workspace.file_open_requested",

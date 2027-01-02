@@ -325,7 +325,7 @@ export function Inspector(props: {
   onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean, scope?: "workspace" | "channel", line?: number, column?: number) => void;
   /** Incremented by the files.searchInWorkspace shortcut to focus the combined search box. */
   focusFileSearchSignal?: number;
-  fileSearchQueryRequest?: string;
+  fileSearchQueryRequest?: { query: string; nonce: number };
   onOpenGitChanges?: (channel: ChannelRecord, opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }) => void;
   onTerminal?: (directory: string) => void;
   onFileTreeMutation?: (
@@ -538,11 +538,12 @@ export function Inspector(props: {
     return () => cancelAnimationFrame(frame);
   }, [props.focusFileSearchSignal, searchSupported, isGroup, props.activeChannel]);
   useEffect(() => {
-    if (typeof props.fileSearchQueryRequest !== "string") return;
-    setFileFilter(props.fileSearchQueryRequest);
+    if (!props.fileSearchQueryRequest) return;
+    setFileFilter(props.fileSearchQueryRequest.query);
+    setFileSearchScope("");
     setFileScope(isGroup ? "group" : "project");
     setSubview(null);
-  }, [props.fileSearchQueryRequest, isGroup]);
+  }, [props.fileSearchQueryRequest?.nonce, isGroup]);
 
   useEffect(() => {
     if (projectView && expandedSource === fileSource) {

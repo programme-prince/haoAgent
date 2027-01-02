@@ -8474,6 +8474,7 @@ textarea.input {
 }
 
 .file-monaco-editor {
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -8528,8 +8529,8 @@ textarea.input {
   animation: monaco-nav-flash 1.2s ease-out forwards;
 }
 .monaco-blame-ghost { color: var(--color-muted); opacity: 0.7; font-style: italic; }
-.monaco-conflict-current { background: var(--color-accent-soft); border-left: 2px solid var(--color-accent); }
-.monaco-conflict-incoming { background: var(--color-warning-soft); border-left: 2px solid var(--color-warning); }
+.monaco-conflict-current { background: var(--color-accent-soft); box-shadow: inset 2px 0 0 var(--color-accent); }
+.monaco-conflict-incoming { background: var(--color-warning-soft); box-shadow: inset 2px 0 0 var(--color-warning); }
 @keyframes monaco-nav-flash {
   0% { background: color-mix(in srgb, var(--color-accent) 28%, transparent); }
   100% { background: transparent; }

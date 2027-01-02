@@ -18,7 +18,8 @@ import { parseGiteeRemote } from "./code-hosts/gitee/parser.js";
 import { githubRepository } from "./github-read.js";
 
 const run = promisify(execFile);
-const blameCache = new Map<string, { head: string; rows: GitBlameRow[] }>();
+const BLAME_CACHE_MAX_ENTRIES = 200;
+const blameCache = new Map<string, { head: string; mtimeMs: number; size: number; rows: GitBlameRow[] }>();
 
 export interface GitBlameRow {
   line: number;
@@ -31,18 +32,34 @@ export interface GitBlameRow {
 export function parseGitBlameOutput(output: string): GitBlameRow[] {
   const rows: GitBlameRow[] = [];
   let current: Partial<GitBlameRow> | undefined;
+  const flush = () => {
+    if (current?.line && current.oid) {
+      rows.push({
+        line: current.line,
+        oid: current.oid,
+        author: current.author || "",
+        authorTime: current.authorTime,
+        summary: current.summary || "",
+      });
+    }
+  };
   for (const line of output.split(/\r?\n/)) {
     const header = line.match(/^([0-9a-f]{7,40}) \d+ (\d+)/);
     if (header) {
-      if (current?.line && current.oid) rows.push({ line: current.line, oid: current.oid, author: current.author || "", authorTime: current.authorTime, summary: current.summary || "" });
+      flush();
       current = { oid: header[1], line: Number(header[2]) };
     } else if (current) {
       if (line.startsWith("author ")) current.author = line.slice(7);
-      else if (line.startsWith("author-time ")) current.authorTime = new Date(Number(line.slice(12)) * 1000).toISOString();
-      else if (line.startsWith("summary ")) current.summary = line.slice(8);
+      else if (line.startsWith("author-time ")) {
+        const ts = Number(line.slice(12));
+        if (Number.isFinite(ts) && ts > 0) {
+          const date = new Date(ts * 1000);
+          if (Number.isFinite(date.getTime())) current.authorTime = date.toISOString();
+        }
+      } else if (line.startsWith("summary ")) current.summary = line.slice(8);
     }
   }
-  if (current?.line && current.oid) rows.push({ line: current.line, oid: current.oid, author: current.author || "", authorTime: current.authorTime, summary: current.summary || "" });
+  flush();
   return rows;
 }
 async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, timeoutMs?: number) {
@@ -818,16 +835,57 @@ export async function gitFileContent(
 }
 
 export async function gitBlame(directory: string, file: string): Promise<{ rows: GitBlameRow[]; head?: string }> {
-  const { prefix } = await repository(directory);
   const [safeFile] = normalizeRelPaths(directory, [file]);
+  const realRoot = fs.realpathSync.native(path.resolve(directory));
+  const candidate = path.resolve(realRoot, ...safeFile.split("/"));
+  if (fs.existsSync(candidate)) {
+    const realTarget = fs.realpathSync.native(candidate);
+    if (!containsDirectory(realRoot, realTarget) || realTarget === realRoot) {
+      throw new CodedError("core.gitPathOutsideWorkspace", undefined, 403);
+    }
+  }
+  let prefix = "";
+  try {
+    ({ prefix } = await repository(directory));
+  } catch (error) {
+    if (error instanceof CodedError && (error.code === "remote.localNotGitRepository" || error.code === "core.gitBinaryNotFound")) {
+      return { rows: [] };
+    }
+    throw error;
+  }
   const head = (await git(directory, ["rev-parse", "HEAD"]).catch(() => "")).trim();
   if (!head) return { rows: [] };
-  const key = `${path.resolve(directory)}\0${safeFile}`;
+  let stat: fs.Stats | null = null;
+  try {
+    stat = fs.statSync(candidate);
+  } catch {
+    return { rows: [], head };
+  }
+  const key = `${realRoot}\0${safeFile}`;
   const cached = blameCache.get(key);
-  if (cached?.head === head) return { rows: cached.rows, head };
-  const repoFile = prefix ? `${prefix}/${safeFile}` : safeFile;
-  const output = await git(directory, ["blame", "--line-porcelain", "--", repoFile], 2 * 1024 * 1024).catch(() => "");
+  if (cached && cached.head === head && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    blameCache.delete(key);
+    blameCache.set(key, cached);
+    return { rows: cached.rows, head };
+  }
+  let cleanPrefix = prefix;
+  while (cleanPrefix.endsWith("/")) cleanPrefix = cleanPrefix.slice(0, -1);
+  const repoFile = cleanPrefix ? `${cleanPrefix}/${safeFile}` : safeFile;
+  const output = await git(directory, ["blame", "--line-porcelain", "--", repoFile], 2 * 1024 * 1024).catch((error) => {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (
+      (error instanceof CodedError && error.code === "core.gitOutputTooLarge") ||
+      /no such path|does not exist|not a git repository|ambiguous argument|unknown revision|bad revision|no commit/i.test(msg)
+    ) {
+      return "";
+    }
+    throw error;
+  });
   const rows = parseGitBlameOutput(output);
-  blameCache.set(key, { head, rows });
+  if (blameCache.size >= BLAME_CACHE_MAX_ENTRIES) {
+    const oldest = blameCache.keys().next().value;
+    if (oldest !== undefined) blameCache.delete(oldest);
+  }
+  blameCache.set(key, { head, mtimeMs: stat.mtimeMs, size: stat.size, rows });
   return { rows, head };
 }
