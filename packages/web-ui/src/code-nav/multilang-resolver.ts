@@ -12,7 +12,16 @@ export async function resolveMultiLangImport(
   specifier: string,
   host: ModuleResolverHost,
 ): Promise<string | null> {
-  const spec = specifier.trim().replace(/^['"<]+|['">]+$/g, "");
+  let spec = specifier.trim();
+  let start = 0;
+  let end = spec.length;
+  while (start < end && (spec[start] === "'" || spec[start] === '"' || spec[start] === "<")) {
+    start += 1;
+  }
+  while (end > start && (spec[end - 1] === "'" || spec[end - 1] === '"' || spec[end - 1] === ">")) {
+    end -= 1;
+  }
+  spec = spec.slice(start, end);
   if (!spec || spec.includes("\0")) return null;
   const fromDir = dirnamePosix(fromRelPath);
 

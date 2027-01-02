@@ -769,7 +769,11 @@ export async function gitFileContent(
   const { prefix } = await repository(directory);
   const safeRef = validateGitRef(ref);
   const [safeFile] = normalizeRelPaths(directory, [file]);
-  const repoRel = prefix ? `${prefix.replace(/\/+$/, "")}/${safeFile}` : safeFile;
+  let cleanPrefix = prefix;
+  while (cleanPrefix.endsWith("/")) {
+    cleanPrefix = cleanPrefix.slice(0, -1);
+  }
+  const repoRel = cleanPrefix ? `${cleanPrefix}/${safeFile}` : safeFile;
   try {
     const out = await git(directory, ["show", `${safeRef}:${repoRel}`], 2 * 1024 * 1024);
     if (out.includes("\0")) {
