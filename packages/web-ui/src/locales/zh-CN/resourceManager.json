@@ -1,0 +1,68 @@
+{
+  "triggerAria": "本机资源使用情况",
+  "triggerAriaLoaded": "本机资源：CPU {{cpu}}，内存 {{memory}}",
+  "triggerTitle": "本机资源管理器\n点击查看 CPU、内存分项与会话资源",
+  "triggerTitleLoaded": "本机资源：CPU {{cpu}} · 内存 {{memory}}\n点击查看详情",
+  "triggerTitleError": "资源采集失败 — 点击查看详情",
+  "triggerShort": "资源",
+  "popoverAria": "本机资源管理器",
+  "popoverTitle": "资源管理器",
+  "localOnlyBadge": "仅本机",
+  "localOnlyHint": "v1 仅支持查看本机资源，远程主机暂不支持。",
+  "refresh": "刷新资源",
+  "close": "关闭",
+  "tabs": {
+    "resources": "资源"
+  },
+  "states": {
+    "loading": "正在采集本机资源指标…",
+    "emptySessions": "当前没有运行中的工作区智能体或终端会话",
+    "errorPrefix": "资源采集失败",
+    "errorPartial": "部分进程指标采集受限：{{detail}}",
+    "errorUnsupported": "当前操作系统平台暂不支持系统资源采集"
+  },
+  "host": {
+    "sectionTitle": "整机资源",
+    "cpuLabel": "CPU",
+    "cpuSampling": "首轮采样中",
+    "cpuCores_one": "{{count}} 核",
+    "cpuCores_other": "{{count}} 核",
+    "loadAvg": "负载 {{value}}",
+    "memoryLabel": "内存",
+    "memoryOf": "{{used}} / {{total}}",
+    "memorySource": {
+      "freemem": "来源：系统空闲内存",
+      "vm_stat": "来源：vm_stat",
+      "win32_os": "来源：Win32 内存统计",
+      "proc_meminfo": "来源：/proc/meminfo",
+      "unknown": "来源：未知"
+    }
+  },
+  "breakdown": {
+    "sectionTitle": "内存分项",
+    "trackedOfCapacity": "已统计 {{tracked}} / 总容量 {{capacity}}",
+    "headlessNote": "当前为无界面守护进程模式，未采集桌面渲染进程内存。",
+    "haoagent": "haoAgent",
+    "agents": "智能体",
+    "terminals": "终端",
+    "browsers": "浏览器",
+    "other": "其他"
+  },
+  "list": {
+    "sectionTitle": "工作区与会话",
+    "colName": "名称",
+    "colCpu": "CPU",
+    "colMemory": "内存",
+    "ungroupedWorkspace": "未归属工作区",
+    "browsersGroup": "内置浏览器预览",
+    "kindAgent": "智能体",
+    "kindTerminal": "终端",
+    "kindBrowser": "浏览器",
+    "unmeasured": "未测量",
+    "unmeasuredTerminals_one": "{{count}} 个终端未测量",
+    "unmeasuredTerminals_other": "{{count}} 个终端未测量",
+    "unmeasuredAgents_one": "{{count}} 个智能体会话未测量",
+    "unmeasuredAgents_other": "{{count}} 个智能体会话未测量",
+    "pidTitle": "PID {{pid}}"
+  }
+}

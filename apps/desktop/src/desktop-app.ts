@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, safeStorage, shell, webContents } from "electron";
 import {
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
@@ -13,6 +13,7 @@ import {
   formatMessage,
   getDataDir,
   isDesktopControlRequest,
+  isDesktopMetricsRequest,
   normalizeStartupAnimationPreferences,
   type DesktopBootInitPayload,
   type DesktopBootStagePayload,
@@ -25,6 +26,7 @@ import {
   notifyDaemonRestartExecuting,
   sendDaemonRestartCancelled,
 } from "./desktop-control.js";
+import { collectDesktopMetrics } from "./desktop-metrics.js";
 import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { HeadlessFallbackBridge, disposeAllHeadlessGuests } from "./browser/headless-guest-pool.js";
@@ -569,6 +571,43 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
   daemonProc = proc;
   sessionWindows?.rebindDaemon();
   const onControlMessage = (msg: unknown) => {
+    if (isDesktopMetricsRequest(msg)) {
+      void collectDesktopMetrics({
+        getAppMetrics: () => app.getAppMetrics(),
+        getAllWebContents: () => webContents.getAllWebContents(),
+        listTerminals: () => terminals?.listRunningSessions() ?? Promise.resolve([]),
+        mainPid: process.pid,
+      })
+        .then((metrics) => {
+          if (proc.connected && typeof proc.send === "function") {
+            try {
+              proc.send({
+                type: "desktop_metrics_response",
+                requestId: msg.requestId,
+                ok: true,
+                metrics,
+              });
+            } catch {
+              // ignore if IPC channel already closed
+            }
+          }
+        })
+        .catch(() => {
+          if (proc.connected && typeof proc.send === "function") {
+            try {
+              proc.send({
+                type: "desktop_metrics_response",
+                requestId: msg.requestId,
+                ok: false,
+                error: "Failed to collect desktop metrics",
+              });
+            } catch {
+              // ignore if IPC channel already closed
+            }
+          }
+        });
+      return;
+    }
     if (!isDesktopControlRequest(msg)) return;
     void desktopControl.handleRequest(msg).then((response) => {
       if (proc.connected && typeof proc.send === "function") {

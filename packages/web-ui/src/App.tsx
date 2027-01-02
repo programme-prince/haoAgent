@@ -160,6 +160,7 @@ import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
 import { StatusUsageChip, StatusUsagePopover, useStatusUsage } from "./components/StatusUsage.js";
 import { PortsStatusBar } from "./components/PortsStatusBar.js";
+import { ResourceStatusBar } from "./components/ResourceStatusBar.js";
 import { pickStatusUsageItems } from "./components/ai-account-shared.js";
 import { LinkedHistoryTranscript } from "./components/LinkedHistoryTranscript.js";
 import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
@@ -10386,6 +10387,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           )}
         </div>
         <div className="status-group">
+          <ResourceStatusBar />
           <PortsStatusBar
             onOpenUrl={(url) => openBrowserTab(url, "default", activeChannel?.id, "full", { applyHomepage: false })}
             onToast={showToastMsg}

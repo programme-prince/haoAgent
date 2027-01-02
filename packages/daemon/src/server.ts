@@ -3,6 +3,11 @@ import { WsBroadcastHub, type WsBroadcastMetrics } from "./core/ws-broadcast.js"
 import { DaemonHttpGuard } from "./core/http-guard.js";
 import { DaemonMemoryMonitor } from "./core/memory-monitor.js";
 import {
+  DesktopMetricsBridge,
+  SystemMetricsCollector,
+  isLoopbackRemoteAddress,
+} from "./core/system-metrics.js";
+import {
   evaluateChannelFileAccess,
   hasProtectedWorkspaceSegment,
   isStrictlyInsideDirectory,
@@ -438,12 +443,15 @@ export interface DaemonServerOptions {
   giteeRetryDelayMs?: number;
   /** Allows route tests to inject a deterministic listening-port scanner. */
   portsScanner?: PortsScanner;
+  /** Allows route tests to inject a deterministic system-metrics collector. */
+  systemMetricsCollector?: SystemMetricsCollector;
 }
 
 export interface DaemonInstance {
   readonly sshDesktop: import("@haoagent/shared").SshDesktopAccess;
   readonly windowOccupancy: WindowOccupancy;
   readonly desktopControl: DesktopControlService;
+  readonly desktopMetricsBridge: DesktopMetricsBridge;
   readonly restartMarkerStore: DesktopRestartMarkerStore;
   readonly port: number;
   readonly host: string;
@@ -1422,70 +1430,79 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader);
   };
   const getCurrentUiLocale = () => resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
+  const resolveLocalWorkspaces = async (): Promise<WorkspaceTarget[]> => {
+    const targets: WorkspaceTarget[] = [];
+    const allProjects = listProjects();
+    const localProjects = allProjects.filter((project) => !project.hostId && project.root);
+    const remoteProjectIds = new Set(
+      allProjects
+        .filter((project) => Boolean(project.hostId))
+        .map((project) => project.id)
+    );
+    for (const project of localProjects) {
+      targets.push({
+        id: `project:${project.id}`,
+        path: project.root,
+        name: project.name || path.basename(project.root),
+        kind: "project",
+      });
+    }
+    const worktreeLookups = await Promise.allSettled(
+      localProjects.map(async (project) => ({
+        project,
+        listed: await listRegisteredWorktrees(project.root),
+      }))
+    );
+    for (const result of worktreeLookups) {
+      if (result.status !== "fulfilled") continue;
+      const { project, listed } = result.value;
+      for (const tree of listed.worktrees) {
+        if (tree.missing) continue;
+        if (tree.main) {
+          targets.push({
+            id: `project:${project.id}`,
+            path: tree.path,
+            name: project.name || path.basename(tree.path),
+            kind: "project",
+          });
+        } else {
+          targets.push({
+            id: `worktree:${tree.path}`,
+            path: tree.path,
+            name: path.basename(tree.path) || tree.branch || project.name,
+            kind: "worktree",
+          });
+        }
+      }
+    }
+    const channelRows = db
+      .prepare("SELECT id, name, workspace_root, project_id, host_id FROM channels WHERE archived = 0 AND workspace_root IS NOT NULL AND workspace_root != ''")
+      .all() as Array<{ id: string; name: string; workspace_root: string; project_id: string | null; host_id: string | null }>;
+    for (const row of channelRows) {
+      if (row.host_id) continue;
+      if (row.project_id && remoteProjectIds.has(row.project_id)) continue;
+      if (!path.isAbsolute(row.workspace_root)) continue;
+      targets.push({
+        id: `channel:${row.id}`,
+        path: row.workspace_root,
+        name: path.basename(row.workspace_root) || row.name,
+        kind: "channel",
+      });
+    }
+    return targets;
+  };
   const portsScanner =
     options.portsScanner ??
     new PortsScanner({
-      resolveWorkspaces: async (): Promise<WorkspaceTarget[]> => {
-        const targets: WorkspaceTarget[] = [];
-        const allProjects = listProjects();
-        const localProjects = allProjects.filter((project) => !project.hostId && project.root);
-        const remoteProjectIds = new Set(
-          allProjects
-            .filter((project) => Boolean(project.hostId))
-            .map((project) => project.id)
-        );
-        for (const project of localProjects) {
-          targets.push({
-            id: `project:${project.id}`,
-            path: project.root,
-            name: project.name || path.basename(project.root),
-            kind: "project",
-          });
-        }
-        const worktreeLookups = await Promise.allSettled(
-          localProjects.map(async (project) => ({
-            project,
-            listed: await listRegisteredWorktrees(project.root),
-          }))
-        );
-        for (const result of worktreeLookups) {
-          if (result.status !== "fulfilled") continue;
-          const { project, listed } = result.value;
-          for (const tree of listed.worktrees) {
-            if (tree.missing) continue;
-            if (tree.main) {
-              targets.push({
-                id: `project:${project.id}`,
-                path: tree.path,
-                name: project.name || path.basename(tree.path),
-                kind: "project",
-              });
-            } else {
-              targets.push({
-                id: `worktree:${tree.path}`,
-                path: tree.path,
-                name: path.basename(tree.path) || tree.branch || project.name,
-                kind: "worktree",
-              });
-            }
-          }
-        }
-        const channelRows = db
-          .prepare("SELECT id, name, workspace_root, project_id, host_id FROM channels WHERE archived = 0 AND workspace_root IS NOT NULL AND workspace_root != ''")
-          .all() as Array<{ id: string; name: string; workspace_root: string; project_id: string | null; host_id: string | null }>;
-        for (const row of channelRows) {
-          if (row.host_id) continue;
-          if (row.project_id && remoteProjectIds.has(row.project_id)) continue;
-          if (!path.isAbsolute(row.workspace_root)) continue;
-          targets.push({
-            id: `channel:${row.id}`,
-            path: row.workspace_root,
-            name: path.basename(row.workspace_root) || row.name,
-            kind: "channel",
-          });
-        }
-        return targets;
-      },
+      resolveWorkspaces: resolveLocalWorkspaces,
+    });
+  const desktopMetricsBridge = new DesktopMetricsBridge();
+  const systemMetricsCollector =
+    options.systemMetricsCollector ??
+    new SystemMetricsCollector({
+      resolveWorkspaces: resolveLocalWorkspaces,
+      resolveActiveAgents: async () => collabEngine.listActiveAgentSessions(),
+      resolveDesktopMetrics: () => desktopMetricsBridge.request(),
     });
   const githubReader = options.githubReader ?? readGitHub;
   const gitHosts = options.gitHostService ?? createGitHostService();
@@ -3234,6 +3251,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
         const snapshot = await portsScanner.scan(forceRefresh);
+        sendJson(res, 200, snapshot);
+        return;
+      }
+
+      if (pathname === "/api/v1/system/metrics" && req.method === "GET") {
+        if (!isLoopbackRemoteAddress(req.socket.remoteAddress) || !isAllowedGitOrigin(req.headers.origin)) {
+          sendJson(res, 403, { error: "Forbidden" });
+          return;
+        }
+        const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const snapshot = await systemMetricsCollector.collect(forceRefresh);
         sendJson(res, 200, snapshot);
         return;
       }
@@ -7446,6 +7474,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     eventBus,
     windowOccupancy,
     desktopControl,
+    desktopMetricsBridge,
     restartMarkerStore,
     approvalHub,
     needsYouHub,
@@ -7498,6 +7527,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       boardEngine.close();
       chromeRelayHub.detach();
       desktopControl.dispose();
+      desktopMetricsBridge.lost();
       for (const socket of chromeRelaySockets.clients) socket.terminate();
       await new Promise<void>(resolve => chromeRelaySockets.close(() => resolve()));
       await imGatewayManager.stopAll().catch(() => {});

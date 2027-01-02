@@ -4853,6 +4853,69 @@ export class CollabEngine implements HubBackendBridge {
       [...this.pendingOfferDecisions.values()].some(queue => queue.length > 0);
   }
 
+  /**
+   * Read-only snapshot of currently active agent turns / live runtime sessions
+   * for system resource attribution (B1 resource manager).
+   */
+  listActiveAgentSessions(): Array<{
+    sessionId: string;
+    label: string;
+    botId?: string;
+    channelId?: string;
+    runtimeType?: string;
+    cwd?: string;
+  }> {
+    const results: Array<{
+      sessionId: string;
+      label: string;
+      botId?: string;
+      channelId?: string;
+      runtimeType?: string;
+      cwd?: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const turn of this.activeTurns.values()) {
+      const key = `${turn.channelId}:${turn.botId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const bot = this.botRegistry.getBot(turn.botId);
+      const channel = this.getChannel(turn.channelId);
+      const botName = bot?.name || turn.botId;
+      const channelName = channel?.name;
+      const label = channelName && channelName !== botName ? `${botName} · ${channelName}` : botName;
+      results.push({
+        sessionId: key,
+        label,
+        botId: turn.botId,
+        channelId: turn.channelId,
+        ...(bot?.runtimeType ? { runtimeType: bot.runtimeType } : {}),
+        ...(turn.cwd || channel?.workspaceRoot ? { cwd: turn.cwd || channel?.workspaceRoot } : {}),
+      });
+    }
+
+    for (const [channelId, sessions] of this.activeSessions.entries()) {
+      if (sessions.size === 0) continue;
+      const channel = this.getChannel(channelId);
+      const memberBotId = channel?.memberBotIds?.[0];
+      const key = memberBotId ? `${channelId}:${memberBotId}` : channelId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const bot = memberBotId ? this.botRegistry.getBot(memberBotId) : undefined;
+      const label = channel?.name || bot?.name || channelId;
+      results.push({
+        sessionId: key,
+        label,
+        ...(memberBotId ? { botId: memberBotId } : {}),
+        channelId,
+        ...(bot?.runtimeType ? { runtimeType: bot.runtimeType } : {}),
+        ...(channel?.workspaceRoot ? { cwd: channel.workspaceRoot } : {}),
+      });
+    }
+
+    return results;
+  }
+
   assertWorkspaceAvailable(cwd: string): void {
     if (cwd && [...this.removingWorktrees].some(root => containsDirectory(root, cwd))) {
       throw new CodedError("collab.worktreeRemoving", undefined, 409);

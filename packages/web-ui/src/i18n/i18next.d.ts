@@ -14,6 +14,7 @@ import type enUSMisc from "../locales/en-US/misc.json";
 import type enUSModals from "../locales/en-US/modals.json";
 import type enUSOnboarding from "../locales/en-US/onboarding.json";
 import type enUSProjects from "../locales/en-US/projects.json";
+import type enUSResourceManager from "../locales/en-US/resourceManager.json";
 import type enUSSettings from "../locales/en-US/settings.json";
 import type enUSTerminal from "../locales/en-US/terminal.json";
 
@@ -40,6 +41,7 @@ declare module "i18next" {
       editor: typeof enUSEditor;
       misc: typeof enUSMisc;
       onboarding: typeof enUSOnboarding;
+      resourceManager: typeof enUSResourceManager;
     };
   }
 }

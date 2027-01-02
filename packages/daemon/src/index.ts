@@ -4,6 +4,7 @@ import {
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   getDataDir,
+  isDesktopMetricsResponse,
   isDesktopRestartCancelledMessage,
   isDesktopRestartExecutingMessage,
 } from "@haoagent/shared";
@@ -121,6 +122,7 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
   process.on("disconnect", () => {
     activeDaemon?.windowOccupancy.lost();
     activeDaemon?.desktopControl.lost();
+    activeDaemon?.desktopMetricsBridge.lost();
   });
   process.on("message", (msg: unknown) => {
     if (!msg || typeof msg !== "object") return;
@@ -129,6 +131,8 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
       activeDaemon?.windowOccupancy.receive(msg as import("@haoagent/shared").WindowInventory);
     } else if (payload.type === "desktop_control_response") {
       activeDaemon?.desktopControl.receiveResponse(msg);
+    } else if (isDesktopMetricsResponse(msg)) {
+      activeDaemon?.desktopMetricsBridge.receiveResponse(msg);
     } else if (isDesktopRestartExecutingMessage(msg)) {
       const outcome = activeDaemon?.desktopControl.markRestartExecuting(msg.requestId) ?? { ok: false };
       if (process.connected && typeof process.send === "function") {
