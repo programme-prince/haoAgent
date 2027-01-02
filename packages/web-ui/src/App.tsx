@@ -1200,6 +1200,45 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   terminalsSelectRef.current = terminals.select;
   const terminalsUpdateRef = useRef(terminals.update);
   terminalsUpdateRef.current = terminals.update;
+  const openLocalTerminalIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const g of terminals.groups) {
+      for (const p of g.panes) {
+        if (!p.hostId && p.recoveryKind !== "readonly_history" && p.status !== "exited") {
+          ids.push(p.id);
+        }
+      }
+    }
+    for (const g of floating.groups) {
+      for (const p of g.panes) {
+        if (!p.hostId && p.recoveryKind !== "readonly_history" && p.status !== "exited") {
+          ids.push(p.id);
+        }
+      }
+    }
+    return ids;
+  }, [terminals.groups, floating.groups]);
+  useEffect(() => {
+    window.__HAOAGENT_TERMINAL__?.reportOpenTabs?.(openLocalTerminalIds);
+  }, [openLocalTerminalIds]);
+  const handleGoToTerminalById = useCallback((paneId: string) => {
+    for (const g of terminals.groups) {
+      if (g.panes.some((p) => p.id === paneId)) {
+        if (g.channelId !== activeChannelId) openChannelTabRef.current(g.channelId);
+        toolOutputsRef.current?.select("");
+        terminals.select(g.id, Boolean(terminals.expanded), JSON.stringify([g.channelId, g.root]));
+        terminals.focus(paneId);
+        return;
+      }
+    }
+    for (const g of floating.groups) {
+      if (g.panes.some((p) => p.id === paneId)) {
+        floating.select(g.id, false, JSON.stringify(["floating", ""]));
+        floating.focus(paneId);
+        return;
+      }
+    }
+  }, [activeChannelId, floating, terminals]);
   const toolOutputs = useToolOutputs(
     activeChannelId,
     !showSettings && workspaceView === "chat",
@@ -10390,7 +10429,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
           )}
         </div>
         <div className="status-group">
-          <ResourceStatusBar />
+          <ResourceStatusBar onGoToTerminal={handleGoToTerminalById} />
           <PortsStatusBar
             onOpenUrl={(url) => openBrowserTab(url, "default", activeChannel?.id, "full", { applyHomepage: false })}
             onToast={showToastMsg}

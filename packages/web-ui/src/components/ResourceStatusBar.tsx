@@ -1,7 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import type { SystemMetricsSnapshot } from "@haoagent/shared";
+import {
+  isOrphanPtySession,
+  type SystemMetricsSnapshot,
+  type TerminalBindingState,
+  type TerminalDaemonSessionInfo,
+  type TerminalKillBatchResult,
+  type TerminalKillRequest,
+  type TerminalSessionListResult,
+} from "@haoagent/shared";
 import { api } from "../api.js";
 import { formatBytes, formatNumber } from "../i18n/format.js";
 import type { ResolvedLocale } from "../i18n/language-prefs.js";
@@ -14,6 +22,10 @@ import {
   IconRefresh,
   IconTerminal,
 } from "../icons.js";
+import {
+  ResourcePtyPanel,
+  type PtyPendingConfirm,
+} from "./ResourcePtyPanel.js";
 import "./resource-status.css";
 
 const POPOVER_WIDTH = 440;
@@ -22,7 +34,23 @@ const POPOVER_MARGIN = 8;
 /** Poll only while the popover is open; closing immediately stops polling. */
 const OPEN_POLL_INTERVAL_MS = 10_000;
 
-export type ResourcePanelTab = "resources";
+export type ResourcePanelTab = "resources" | "ptys";
+
+export interface ResourcePtyAdapter {
+  listSessions(): Promise<TerminalSessionListResult>;
+  getBindings?(): Promise<Record<string, TerminalBindingState>>;
+  killSessions?(request: TerminalKillRequest): Promise<TerminalKillBatchResult>;
+  restartDaemon?(): Promise<{ ok: boolean; pid?: number }>;
+}
+
+export interface ResourcePtyState {
+  available: boolean;
+  persistent: boolean;
+  sessions: TerminalDaemonSessionInfo[];
+  bindings: Record<string, TerminalBindingState> | null;
+  loading: boolean;
+  fetchError: string | null;
+}
 
 export interface ResourceSessionRow {
   key: string;
@@ -174,6 +202,17 @@ export interface ResourcePopoverContentProps {
   onSelectTab?: (tab: ResourcePanelTab) => void;
   onRefresh: () => void;
   onClose: () => void;
+  ptyState?: ResourcePtyState;
+  ptyPendingConfirm?: PtyPendingConfirm;
+  onPtyPendingConfirmChange?: (next: PtyPendingConfirm) => void;
+  onKillSessions?: (options: {
+    ids: string[];
+    requireIdle: boolean;
+    force?: boolean;
+    expectedStartedAt?: Record<string, number>;
+  }) => Promise<TerminalKillBatchResult>;
+  onRestartDaemon?: () => Promise<{ ok: boolean; pid?: number }>;
+  onGoToTerminal?: (id: string) => void;
 }
 
 export const ResourcePopoverContent: React.FC<ResourcePopoverContentProps> = ({
@@ -184,6 +223,12 @@ export const ResourcePopoverContent: React.FC<ResourcePopoverContentProps> = ({
   onSelectTab,
   onRefresh,
   onClose,
+  ptyState,
+  ptyPendingConfirm = null,
+  onPtyPendingConfirmChange,
+  onKillSessions,
+  onRestartDaemon,
+  onGoToTerminal,
 }) => {
   const { t, i18n } = useTranslation("resourceManager");
   const locale = resolveDisplayLocale(i18n.resolvedLanguage ?? i18n.language);
@@ -230,6 +275,17 @@ export const ResourcePopoverContent: React.FC<ResourcePopoverContentProps> = ({
     ? computeMemoryUsagePercent(data.host.usedMemoryBytes, data.host.totalMemoryBytes)
     : 0;
   const cpuPct = data?.host.cpuPercent ?? null;
+  const ptyRunningCount = useMemo(
+    () => (ptyState ? ptyState.sessions.filter((s) => s.status === "running").length : 0),
+    [ptyState]
+  );
+  const ptyOrphanCount = useMemo(
+    () =>
+      ptyState
+        ? ptyState.sessions.filter((s) => isOrphanPtySession(s, ptyState.bindings?.[s.id])).length
+        : 0,
+    [ptyState]
+  );
 
   const renderSessionRow = (row: ResourceSessionRow) => {
     const icon =
@@ -335,14 +391,83 @@ export const ResourcePopoverContent: React.FC<ResourcePopoverContentProps> = ({
         >
           {t("tabs.resources")}
         </button>
+        <button
+          id="resource-tab-ptys"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "ptys"}
+          aria-controls="resource-tabpanel-ptys"
+          className={`resource-tab${activeTab === "ptys" ? " is-active" : ""}`}
+          data-resource-tab="ptys"
+          onClick={() => onSelectTab?.("ptys")}
+        >
+          <span>{t("tabs.ptys")}</span>
+          {ptyRunningCount > 0 && (
+            <span className="resource-tab-badge">{ptyRunningCount}</span>
+          )}
+          {ptyOrphanCount > 0 && (
+            <span
+              className="resource-tab-badge is-orphan"
+              data-tab-orphan-count={ptyOrphanCount}
+            >
+              {ptyOrphanCount}
+            </span>
+          )}
+        </button>
       </div>
 
+      {activeTab === "ptys" ? (
+        <div
+          id="resource-tabpanel-ptys"
+          className="resource-popover-body"
+          role="tabpanel"
+          aria-labelledby="resource-tab-ptys"
+        >
+          <ResourcePtyPanel
+            available={ptyState?.available ?? false}
+            persistent={ptyState?.persistent ?? false}
+            sessions={ptyState?.sessions ?? []}
+            bindings={ptyState?.bindings ?? null}
+            loading={ptyState?.loading ?? false}
+            fetchError={ptyState?.fetchError ?? null}
+            locale={locale}
+            pendingConfirm={ptyPendingConfirm}
+            onPendingConfirmChange={(next) => onPtyPendingConfirmChange?.(next)}
+            onRefresh={onRefresh}
+            onKillSessions={
+              onKillSessions ??
+              (async () => ({
+                ok: false,
+                results: [],
+                killedCount: 0,
+                alreadyExitedCount: 0,
+                refusedCount: 0,
+                unverifiableCount: 0,
+              }))
+            }
+            onRestartDaemon={onRestartDaemon ?? (async () => ({ ok: false }))}
+            onGoToTerminal={onGoToTerminal}
+          />
+        </div>
+      ) : (
       <div
         id="resource-tabpanel-resources"
         className="resource-popover-body"
         role="tabpanel"
         aria-labelledby="resource-tab-resources"
       >
+        {ptyOrphanCount > 0 && (
+          <div className="resource-banner warning resource-orphan-banner" data-resources-orphan-banner="true">
+            <span>{t("pty.orphanBanner", { count: ptyOrphanCount })}</span>
+            <button
+              type="button"
+              className="resource-btn resource-btn-danger"
+              onClick={() => onSelectTab?.("ptys")}
+            >
+              {t("pty.endOrphans")}
+            </button>
+          </div>
+        )}
         {errorMessage && (
           <div
             className={`resource-banner ${!fetchError && hasHostData && !isUnsupported ? "warning" : "error"}`}
@@ -556,6 +681,7 @@ export const ResourcePopoverContent: React.FC<ResourcePopoverContentProps> = ({
           </>
         )}
       </div>
+      )}
     </>
   );
 };
@@ -563,34 +689,102 @@ export const ResourcePopoverContent: React.FC<ResourcePopoverContentProps> = ({
 export interface ResourceStatusBarProps {
   /** Optional fetcher override for tests/fixtures. */
   fetchMetrics?: (forceRefresh: boolean) => Promise<SystemMetricsSnapshot>;
+  /** Optional PTY bridge adapter override for tests/fixtures. */
+  ptyAdapter?: ResourcePtyAdapter | null;
+  /** Optional callback to focus a running terminal pane from the PTY tab. */
+  onGoToTerminal?: (id: string) => void;
   /** Optional polling interval override for tests (defaults to 10_000 ms). */
   pollIntervalMs?: number;
   /** Optional initial state for SSR/unit tests. */
   defaultOpen?: boolean;
+  defaultTab?: ResourcePanelTab;
   initialData?: SystemMetricsSnapshot | null;
 }
 
 export const ResourceStatusBar: React.FC<ResourceStatusBarProps> = ({
   fetchMetrics,
+  ptyAdapter,
+  onGoToTerminal,
   pollIntervalMs = OPEN_POLL_INTERVAL_MS,
   defaultOpen = false,
+  defaultTab = "resources",
   initialData = null,
 }) => {
   const { t, i18n } = useTranslation("resourceManager");
   const locale = resolveDisplayLocale(i18n.resolvedLanguage ?? i18n.language);
 
   const [open, setOpen] = useState(defaultOpen);
-  const [activeTab, setActiveTab] = useState<ResourcePanelTab>("resources");
+  const [activeTab, setActiveTab] = useState<ResourcePanelTab>(defaultTab);
   const [data, setData] = useState<SystemMetricsSnapshot | null>(initialData);
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [ptyState, setPtyState] = useState<ResourcePtyState>({
+    available: false,
+    persistent: false,
+    sessions: [],
+    bindings: null,
+    loading: false,
+    fetchError: null,
+  });
+  const [ptyPendingConfirm, setPtyPendingConfirm] = useState<PtyPendingConfirm>(null);
   const [, setResizeTick] = useState(0);
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const requestSeqRef = useRef(0);
+  const ptySeqRef = useRef(0);
   const isOpenRef = useRef(open);
   isOpenRef.current = open;
+  const ptyConfirmRef = useRef<PtyPendingConfirm>(ptyPendingConfirm);
+  ptyConfirmRef.current = ptyPendingConfirm;
+
+  const resolvePtyAdapter = useCallback((): ResourcePtyAdapter | null => {
+    if (ptyAdapter !== undefined) return ptyAdapter;
+    if (typeof window !== "undefined" && window.__HAOAGENT_TERMINAL__) {
+      return window.__HAOAGENT_TERMINAL__;
+    }
+    return null;
+  }, [ptyAdapter]);
+
+  const loadPtys = useCallback(async () => {
+    const adapter = resolvePtyAdapter();
+    if (!adapter) {
+      setPtyState({
+        available: false,
+        persistent: false,
+        sessions: [],
+        bindings: null,
+        loading: false,
+        fetchError: null,
+      });
+      return;
+    }
+    const seq = ++ptySeqRef.current;
+    setPtyState((prev) => ({ ...prev, available: true, loading: true }));
+    try {
+      const [listRes, bindingsRes] = await Promise.all([
+        adapter.listSessions(),
+        adapter.getBindings ? adapter.getBindings().catch(() => null) : Promise.resolve(null),
+      ]);
+      if (seq !== ptySeqRef.current) return;
+      setPtyState({
+        available: true,
+        persistent: listRes.persistent,
+        sessions: listRes.sessions,
+        bindings: bindingsRes,
+        loading: false,
+        fetchError: null,
+      });
+    } catch (err) {
+      if (seq !== ptySeqRef.current) return;
+      setPtyState((prev) => ({
+        ...prev,
+        available: true,
+        loading: false,
+        fetchError: err instanceof Error ? err.message : String(err),
+      }));
+    }
+  }, [resolvePtyAdapter]);
 
   const load = useCallback(
     async (forceRefresh: boolean) => {
@@ -615,24 +809,71 @@ export const ResourceStatusBar: React.FC<ResourceStatusBarProps> = ({
     [fetchMetrics]
   );
 
+  const handleRefreshAll = useCallback(() => {
+    void load(true);
+    void loadPtys();
+  }, [load, loadPtys]);
+
+  const handleKillSessions = useCallback(
+    async (options: {
+      ids: string[];
+      requireIdle: boolean;
+      force?: boolean;
+      expectedStartedAt?: Record<string, number>;
+    }): Promise<TerminalKillBatchResult> => {
+      const adapter = resolvePtyAdapter();
+      if (!adapter?.killSessions) {
+        return {
+          ok: false,
+          results: options.ids.map((id) => ({
+            id,
+            outcome: "refused" as const,
+            reason: "unsupported" as const,
+          })),
+          killedCount: 0,
+          alreadyExitedCount: 0,
+          refusedCount: options.ids.length,
+          unverifiableCount: 0,
+        };
+      }
+      const res = await adapter.killSessions(options);
+      await loadPtys();
+      return res;
+    },
+    [loadPtys, resolvePtyAdapter]
+  );
+
+  const handleRestartDaemon = useCallback(async () => {
+    const adapter = resolvePtyAdapter();
+    if (!adapter?.restartDaemon) return { ok: false };
+    const res = await adapter.restartDaemon();
+    await loadPtys();
+    return res;
+  }, [loadPtys, resolvePtyAdapter]);
+
   // Open-only polling: fetch on open and poll while open; immediately stop when closed or unmounted.
   useEffect(() => {
     if (!open) {
       // Invalidate any in-flight request started before closing.
       requestSeqRef.current += 1;
+      ptySeqRef.current += 1;
       setLoading(false);
+      setPtyPendingConfirm(null);
       return;
     }
     void load(true);
+    void loadPtys();
     const timer = window.setInterval(() => {
       if (!isOpenRef.current) return;
       void load(false);
+      void loadPtys();
     }, pollIntervalMs);
     return () => {
       window.clearInterval(timer);
       requestSeqRef.current += 1;
+      ptySeqRef.current += 1;
     };
-  }, [open, pollIntervalMs, load]);
+  }, [open, pollIntervalMs, load, loadPtys]);
 
   useEffect(() => {
     if (!open) return;
@@ -652,6 +893,10 @@ export const ResourceStatusBar: React.FC<ResourceStatusBarProps> = ({
         return;
       }
       event.preventDefault();
+      if (ptyConfirmRef.current) {
+        setPtyPendingConfirm(null);
+        return;
+      }
       setOpen(false);
       triggerRef.current?.focus();
     };
@@ -724,15 +969,31 @@ export const ResourceStatusBar: React.FC<ResourceStatusBarProps> = ({
           >
             <ResourcePopoverContent
               data={data}
-              loading={loading}
+              loading={loading || ptyState.loading}
               fetchError={fetchError}
               activeTab={activeTab}
-              onSelectTab={setActiveTab}
-              onRefresh={() => void load(true)}
+              onSelectTab={(tab) => {
+                setActiveTab(tab);
+                if (tab !== "ptys") setPtyPendingConfirm(null);
+              }}
+              onRefresh={handleRefreshAll}
               onClose={() => {
                 setOpen(false);
                 triggerRef.current?.focus();
               }}
+              ptyState={ptyState}
+              ptyPendingConfirm={ptyPendingConfirm}
+              onPtyPendingConfirmChange={setPtyPendingConfirm}
+              onKillSessions={handleKillSessions}
+              onRestartDaemon={handleRestartDaemon}
+              onGoToTerminal={
+                onGoToTerminal
+                  ? (id) => {
+                      onGoToTerminal(id);
+                      setOpen(false);
+                    }
+                  : undefined
+              }
             />
           </div>,
           document.body
