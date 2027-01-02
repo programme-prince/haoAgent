@@ -192,6 +192,7 @@ import { resolveActiveChannelPlan } from "./plan-steps.js";
 import { AnnotationDialog, CodeReferences, useCodeReferences } from "./components/CodeReferences.js";
 import { type Annotate, type CodeReference, type CodeSelection, type DiffAnchor, formatReferences } from "./code-references.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
+import { globalNavHistory, registerWorkspaceNavHost, type NavLocation } from "./code-nav/index.js";
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
 import { dataUrlToFile } from "./components/browser-utils.js";
 import { LinkRoutingProvider } from "./components/LinkRoutingContext.js";
@@ -856,6 +857,16 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const palette = useCommandPalette(commandPaletteChord);
   const quickOpen = useQuickOpen(shortcutPrefs, !child);
   const quickOpenKeyLabel = formatShortcutLabel(resolveShortcutChord("files.quickOpen", shortcutPrefs));
+  const [navHistoryState, setNavHistoryState] = useState({ canGoBack: false, canGoForward: false });
+  useEffect(() => {
+    const sync = () =>
+      setNavHistoryState({
+        canGoBack: globalNavHistory.canGoBack,
+        canGoForward: globalNavHistory.canGoForward,
+      });
+    sync();
+    return globalNavHistory.subscribe(sync);
+  }, []);
 
   const browserSettingsConfig = systemInfo?.settings.browser;
   const browserSettingsConfigRef = useRef(browserSettingsConfig);
@@ -1604,9 +1615,24 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         return;
       }
       if (matchShortcutEvent(e, resolveShortcutChord("browser.openNewTab", prefs))) {
+        if ((e.target as Element | null)?.closest?.(".monaco-editor")) return;
         e.preventDefault();
         openBrowserTabRef.current();
         return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("files.navigateBack", prefs))) {
+        if (activeFileTabIdRef.current && globalNavHistory.canGoBack) {
+          e.preventDefault();
+          navigateHistoryBackRef.current();
+          return;
+        }
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("files.navigateForward", prefs))) {
+        if (activeFileTabIdRef.current && globalNavHistory.canGoForward) {
+          e.preventDefault();
+          navigateHistoryForwardRef.current();
+          return;
+        }
       }
       if (matchShortcutEvent(e, resolveShortcutChord("terminal.newTab", prefs))) {
         e.preventDefault();
@@ -2191,7 +2217,15 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     setActiveFileTabId(tabId);
   };
 
-  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" | "group-attachment" = "channel", line?: number, column?: number) => {
+  const openChannelFileInCenter = (
+    channel: ChannelRecord,
+    relPath: string,
+    pin = false,
+    scope: "channel" | "workspace" | "group-attachment" = "channel",
+    line?: number,
+    column?: number,
+    jumpMeta?: { endLine?: number; endColumn?: number; highlight?: boolean },
+  ) => {
     saveVisibleChatScroll();
     if (!ownsSession(channel.id)) return host?.focus(channel.id);
     if (scope === "workspace") {
@@ -2200,20 +2234,23 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     const prefix = scope === "workspace" ? "wsfile" : scope === "group-attachment" ? "groupfile" : "chfile";
     const tabId = `${prefix}:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
+    const nextJump = line
+      ? { line, column, endLine: jumpMeta?.endLine, endColumn: jumpMeta?.endColumn, highlight: jumpMeta?.highlight, nonce: Date.now() }
+      : undefined;
     closeSettings();
     setWorkspaceView("chat");
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
-        if (line || (pin && prev[existingIdx].isPreview)) {
-          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: line ? { line, column } : undefined } : t));
+        if (nextJump || (pin && prev[existingIdx].isPreview)) {
+          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: nextJump } : t));
         }
         return prev;
       }
       const nextTab: OpenFileTab = {
         tabId,
         scope,
-        jump: line ? { line, column } : undefined,
+        jump: nextJump,
         botId: "",
         botName: channel.name,
         channelId: channel.id,
@@ -2238,6 +2275,71 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     setActiveBrowserTabId("");
     setActiveFileTabId(tabId);
   };
+
+  const navigateToHistoryEntry = (entry: { channelId: string; scope: "workspace" | "channel" | "group-attachment"; relPath: string; line: number; column: number } | null) => {
+    if (!entry) return;
+    const targetChannel = channelMapRef.current.get(entry.channelId);
+    if (!targetChannel) return;
+    openChannelFileInCenter(targetChannel, entry.relPath, true, entry.scope, entry.line, entry.column, { highlight: true });
+  };
+  const navigateHistoryBack = () => navigateToHistoryEntry(globalNavHistory.back());
+  const navigateHistoryForward = () => navigateToHistoryEntry(globalNavHistory.forward());
+  const navigateHistoryBackRef = useRef(navigateHistoryBack);
+  navigateHistoryBackRef.current = navigateHistoryBack;
+  const navigateHistoryForwardRef = useRef(navigateHistoryForward);
+  navigateHistoryForwardRef.current = navigateHistoryForward;
+
+  const openChannelFileRef = useRef(openChannelFileInCenter);
+  openChannelFileRef.current = openChannelFileInCenter;
+  const channelMapRef = useRef(channelMap);
+  channelMapRef.current = channelMap;
+
+  useEffect(() => {
+    if (!activeChannelId) return;
+    const channelId = activeChannelId;
+    return registerWorkspaceNavHost({
+      channelId,
+      fs: {
+        async readFile(relPath) {
+          try {
+            const res = await api.readChannelFile(channelId, relPath, true);
+            return typeof res.content === "string" ? res.content : null;
+          } catch {
+            return null;
+          }
+        },
+        async pathsExist(relPaths) {
+          try {
+            const res = await api.checkWorkspacePathsExist(channelId, relPaths);
+            return res.existing;
+          } catch {
+            return [];
+          }
+        },
+        async searchIdentifier(query, opts) {
+          const res = await api.searchWorkspaceFiles(
+            channelId,
+            { query, caseSensitive: true, wholeWord: true, maxResults: opts?.maxResults ?? 200, scopePath: opts?.scopePath },
+            { signal: opts?.signal },
+          );
+          return res.files;
+        },
+      },
+      openLocation(loc: NavLocation) {
+        const targetChannel = channelMapRef.current.get(loc.channelId);
+        if (!targetChannel) return;
+        openChannelFileRef.current(
+          targetChannel,
+          loc.relPath,
+          true,
+          loc.scope,
+          loc.line,
+          loc.column,
+          { endLine: loc.endLine, endColumn: loc.endColumn, highlight: true },
+        );
+      },
+    });
+  }, [activeChannelId]);
 
   const openGitChangesInCenter = (
     channel: ChannelRecord,
@@ -10008,6 +10110,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 recordingChannelId={activeChannelId}
                 onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
                 onToast={showToastMsg}
+                canGoBack={navHistoryState.canGoBack}
+                canGoForward={navHistoryState.canGoForward}
+                onNavigateBack={navigateHistoryBack}
+                onNavigateForward={navigateHistoryForward}
               />
             );
           })}

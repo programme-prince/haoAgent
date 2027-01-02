@@ -1,4 +1,5 @@
 import { contentVersion, type CodeSelection } from "../code-references.js";
+import type { editor as MonacoEditorNS } from "monaco-editor";
 import React, { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
@@ -19,7 +20,14 @@ const Model3DViewer = lazy(() => import("./Model3DViewer.js"));
 const MAX_PREVIEW_LINES_CHARS = 250_000;
 
 export interface OpenFileTab {
-  jump?: { line: number; column?: number };
+  jump?: {
+    line: number;
+    column?: number;
+    endLine?: number;
+    endColumn?: number;
+    highlight?: boolean;
+    nonce?: number;
+  };
   tabId: string;
   scope?: "bot" | "channel" | "workspace" | "group-attachment" | "git-changes";
   botId: string;
@@ -67,6 +75,10 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   recordingChannelId?: string;
   onSendToChat?: (payload: BrowserChatCapturePayload) => void;
   onToast: (msg: string) => void;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  onNavigateBack?: () => void;
+  onNavigateForward?: () => void;
 }) {
   const { t } = useTranslation("inspector");
   const lowerName = props.tab.fileName.toLowerCase();
@@ -117,6 +129,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
 
   const isChannelScope = Boolean(props.tab.channelId);
   const loadSeqRef = useRef(0);
+  const monacoEditorRef = useRef<MonacoEditorNS.IStandaloneCodeEditor | null>(null);
 
   const load = async () => {
     const seq = ++loadSeqRef.current;
@@ -335,6 +348,44 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
           )}
           {!loading && !error && !isVisualPreview && !isBrowserView && (
             <>
+              {isEditing && !formattedMarkdown && props.onNavigateBack && props.onNavigateForward && (
+                <div className="file-nav-group">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={t("fileEditorPane.navigateBack")}
+                    aria-label={t("fileEditorPane.navigateBack")}
+                    disabled={!props.canGoBack}
+                    onClick={props.onNavigateBack}
+                  >
+                    ←
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={t("fileEditorPane.navigateForward")}
+                    aria-label={t("fileEditorPane.navigateForward")}
+                    disabled={!props.canGoForward}
+                    onClick={props.onNavigateForward}
+                  >
+                    →
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={t("fileEditorPane.outline")}
+                    aria-label={t("fileEditorPane.outline")}
+                    onClick={() => {
+                      const ed = monacoEditorRef.current;
+                      if (!ed) return;
+                      ed.focus();
+                      void ed.getAction("editor.action.quickOutline")?.run();
+                    }}
+                  >
+                    #
+                  </button>
+                </div>
+              )}
               {!formattedMarkdown && !(viewMode === "preview" && isMarkdown) && (
                 <button type="button" className="icon-btn file-wrap-btn" title={t("fileEditorPane.wordWrap")}
                   aria-label={t("fileEditorPane.wordWrap")} aria-pressed={wordWrap} onClick={() => setWordWrap(v => !v)}>↩</button>
@@ -473,6 +524,15 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                 <MonacoCodeEditor
                   jump={props.tab.jump}
                   tabId={props.tab.tabId}
+                  channelId={props.tab.channelId}
+                  relPath={props.tab.channelId ? props.tab.relPath : undefined}
+                  scope={
+                    props.tab.scope === "group-attachment"
+                      ? "group-attachment"
+                      : props.tab.scope === "channel"
+                        ? "channel"
+                        : "workspace"
+                  }
                   value={content}
                   onReference={selection => props.onReference(selection, contentVersion(savedContent))}
                   fileName={props.tab.fileName}
@@ -481,6 +541,11 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                   hidden={props.hidden}
                   onChange={readonly ? undefined : setContent}
                   onSave={readonly ? undefined : () => void handleSave()}
+                  onNavigateBack={props.onNavigateBack}
+                  onNavigateForward={props.onNavigateForward}
+                  onEditorReady={(editor) => {
+                    monacoEditorRef.current = editor;
+                  }}
                 />
               </Suspense>
             </ErrorBoundary>

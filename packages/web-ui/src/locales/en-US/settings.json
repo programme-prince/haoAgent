@@ -769,6 +769,8 @@
       "browser.zoomReset": { "label": "Reset Zoom", "desc": "Reset embedded browser zoom to default" },
       "files.quickOpen": { "label": "Quick Open File", "desc": "Open a workspace file by name or path" },
       "files.searchInWorkspace": { "label": "Search in Workspace", "desc": "Search file names and file contents in the right files panel" },
+      "files.navigateBack": { "label": "Navigate Back", "desc": "Jump back to the previous code location" },
+      "files.navigateForward": { "label": "Navigate Forward", "desc": "Jump forward to the next code location" },
       "files.rename": { "label": "Rename File", "desc": "Rename the selected file or folder in the file tree" },
       "files.delete": { "label": "Delete File", "desc": "Delete the selected files or folders in the file tree" }
     }

@@ -206,7 +206,10 @@
     "readonlyUnboundWorkspaceHint": "This session has no explicitly bound workspace (subsession / inferred directory). File is preview-only.",
     "readonlyGroupArtifactHint": "Group config files, attachments, and group-dir delivery snapshots cannot be edited directly.",
     "readonlyProtectedPathHint": "Protected paths such as .git files or alternate data streams are preview-only.",
-    "readonlyLinkHint": "Symbolic links and hard-linked files are preview-only."
+    "readonlyLinkHint": "Symbolic links and hard-linked files are preview-only.",
+    "navigateBack": "Go Back (Alt+Left)",
+    "navigateForward": "Go Forward (Alt+Right)",
+    "outline": "Go to Symbol / Outline (Ctrl+Shift+O)"
   },
   "quickOpen": {
     "buttonLabel": "Open file",
@@ -215,8 +218,13 @@
     "dialogAria": "Quick open workspace file",
     "searchAria": "Search workspace files",
     "closeAria": "Close quick open",
-    "placeholder": "Type a file name or path",
-    "lineHint": "Append :line or :line:column to jump to a location",
+    "placeholder": "Type a file name, path, or #symbol",
+    "lineHint": "Append :line or :line:column to jump; prefix with # to search workspace symbols",
+    "symbolHint": "Searching workspace symbols (functions, classes, interfaces, types)",
+    "symbolResultsAria": "Workspace symbols",
+    "symbolEmptyPrompt": "Type a symbol name after #",
+    "symbolLoading": "Searching symbols...",
+    "symbolEmpty": "No matching symbols found",
     "resultsAria": "Workspace files",
     "loading": "Loading workspace files...",
     "failed": "Could not load workspace files: {{error}}",

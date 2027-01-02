@@ -3,18 +3,37 @@ import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { ensureCodeNavigationProviders, globalModelLru, globalViewStateCache } from "../code-nav/index.js";
 import { i18n } from "../i18n/index.js";
 import { attachFindWidgetAriaGuard } from "./monaco-find-a11y.js";
-import { buildMonacoModelPath, detectMonacoLanguage } from "./monaco-language.js";
+import {
+  buildMonacoModelPath,
+  buildWorkspaceMonacoModelPath,
+  detectMonacoLanguage,
+  type WorkspaceMonacoScope,
+} from "./monaco-language.js";
 import { ensureMonacoConfigured, HAOAGENT_MONACO_THEME } from "./monaco-setup.js";
 
 ensureMonacoConfigured();
 
 const LARGE_FILE_CHAR_THRESHOLD = 512 * 1024;
+const JUMP_HIGHLIGHT_DURATION_MS = 1200;
+
+export interface MonacoJumpTarget {
+  line: number;
+  column?: number;
+  endLine?: number;
+  endColumn?: number;
+  highlight?: boolean;
+  nonce?: number;
+}
 
 export interface MonacoCodeEditorProps {
-  jump?: { line: number; column?: number };
+  jump?: MonacoJumpTarget;
   tabId: string;
+  channelId?: string;
+  relPath?: string;
+  scope?: WorkspaceMonacoScope;
   value: string;
   fileName: string;
   wrap: boolean;
@@ -23,6 +42,9 @@ export interface MonacoCodeEditorProps {
   onChange?: (value: string) => void;
   onReference?: (selection: CodeSelection) => void;
   onSave?: () => void;
+  onNavigateBack?: () => void;
+  onNavigateForward?: () => void;
+  onEditorReady?: (editor: MonacoEditorNS.IStandaloneCodeEditor | null) => void;
 }
 
 function detectEol(text: unknown): "\r\n" | "\n" {
@@ -81,6 +103,9 @@ export function cancelMonacoModelDisposal(modelPath: string): void {
 function MonacoCodeEditorImpl({
   jump,
   tabId,
+  channelId,
+  relPath,
+  scope = "workspace",
   value,
   fileName,
   wrap,
@@ -89,37 +114,88 @@ function MonacoCodeEditorImpl({
   onChange,
   onSave,
   onReference,
+  onNavigateBack,
+  onNavigateForward,
+  onEditorReady,
 }: MonacoCodeEditorProps) {
   const { t } = useTranslation("editor");
   const safeValue = typeof value === "string" ? value : "";
   const isLargeFile = safeValue.length > LARGE_FILE_CHAR_THRESHOLD;
   const editorRef = useRef<MonacoEditorNS.IStandaloneCodeEditor | null>(null);
+  const highlightCollectionRef = useRef<MonacoEditorNS.IEditorDecorationsCollection | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isSyncingRef = useRef(false);
   const latestValueRef = useRef(safeValue);
   latestValueRef.current = safeValue;
   const eolRef = useRef<"\r\n" | "\n" | null>(null);
-  const callbacksRef = useRef({ onChange, onSave, onReference });
-  callbacksRef.current = { onChange, onSave, onReference };
+  const callbacksRef = useRef({ onChange, onSave, onReference, onNavigateBack, onNavigateForward, onEditorReady });
+  callbacksRef.current = { onChange, onSave, onReference, onNavigateBack, onNavigateForward, onEditorReady };
   const jumpRef = useRef(jump);
   jumpRef.current = jump;
 
   const language = useMemo(() => detectMonacoLanguage(fileName), [fileName]);
-  const modelPath = useMemo(() => buildMonacoModelPath(tabId, fileName), [tabId, fileName]);
+  const isWorkspaceModel = Boolean(channelId && relPath);
+  const modelPath = useMemo(
+    () => (channelId && relPath ? buildWorkspaceMonacoModelPath(channelId, relPath, scope) : buildMonacoModelPath(tabId, fileName)),
+    [channelId, relPath, scope, tabId, fileName],
+  );
+  const viewStateKey = `${tabId}:${modelPath}`;
+  const viewStateKeyRef = useRef(viewStateKey);
+  viewStateKeyRef.current = viewStateKey;
 
-  function reveal(editor: MonacoEditorNS.IStandaloneCodeEditor, location: { line: number; column?: number }) {
-    const lineNumber = Math.min(location.line, editor.getModel()?.getLineCount() ?? 1);
-    const maxColumn = editor.getModel()?.getLineMaxColumn(lineNumber) ?? 1;
+  function reveal(editor: MonacoEditorNS.IStandaloneCodeEditor, location: MonacoJumpTarget) {
+    const model = editor.getModel();
+    const lineCount = model?.getLineCount() ?? 1;
+    const lineNumber = Math.max(1, Math.min(location.line, lineCount));
+    const maxColumn = model?.getLineMaxColumn(lineNumber) ?? 1;
     const column = Math.max(1, Math.min(location.column ?? 1, maxColumn));
     editor.setPosition({ lineNumber, column });
     editor.revealLineInCenter(lineNumber);
+
+    if (location.highlight && model) {
+      const endLine = Math.max(lineNumber, Math.min(location.endLine ?? lineNumber, lineCount));
+      const wordAt = model.getWordAtPosition({ lineNumber, column });
+      const endColumn = location.endColumn
+        ? Math.max(column + 1, Math.min(location.endColumn, model.getLineMaxColumn(endLine)))
+        : wordAt
+          ? wordAt.endColumn
+          : model.getLineMaxColumn(lineNumber);
+      const startColumn = location.endColumn ? column : wordAt ? wordAt.startColumn : 1;
+      if (highlightTimerRef.current !== null) clearTimeout(highlightTimerRef.current);
+      if (!highlightCollectionRef.current) {
+        highlightCollectionRef.current = editor.createDecorationsCollection();
+      }
+      highlightCollectionRef.current.set([
+        {
+          range: {
+            startLineNumber: lineNumber,
+            startColumn,
+            endLineNumber: endLine,
+            endColumn,
+          },
+          options: {
+            className: "monaco-search-result-highlight",
+            isWholeLine: !location.endColumn && !wordAt,
+          },
+        },
+      ]);
+      highlightTimerRef.current = setTimeout(() => {
+        highlightTimerRef.current = null;
+        highlightCollectionRef.current?.clear();
+      }, JUMP_HIGHLIGHT_DURATION_MS);
+    }
   }
 
   useEffect(() => {
     if (jump && editorRef.current) reveal(editorRef.current, jump);
-  }, [jump]);
+  }, [jump, jump?.nonce]);
 
   const handleMount: OnMount = useCallback((editor, monacoInstance) => {
     editorRef.current = editor;
+    callbacksRef.current.onEditorReady?.(editor);
+    if (monacoInstance?.languages) {
+      ensureCodeNavigationProviders(monacoInstance);
+    }
     const model = editor.getModel();
     const currentValue = latestValueRef.current;
     eolRef.current = detectEol(currentValue);
@@ -141,9 +217,28 @@ function MonacoCodeEditorImpl({
       }
     }
 
-    if (jumpRef.current) reveal(editor, jumpRef.current);
+    if (jumpRef.current) {
+      reveal(editor, jumpRef.current);
+    } else {
+      const savedView = globalViewStateCache.get(viewStateKeyRef.current);
+      if (savedView) {
+        try {
+          editor.restoreViewState(savedView);
+        } catch {
+          // Ignore incompatible view state after external reload.
+        }
+      }
+    }
     const disposeFindAriaGuard = attachFindWidgetAriaGuard(editor);
-    editor.onDidDispose(disposeFindAriaGuard);
+    editor.onDidDispose(() => {
+      disposeFindAriaGuard();
+      if (highlightTimerRef.current !== null) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+      highlightCollectionRef.current = null;
+      callbacksRef.current.onEditorReady?.(null);
+    });
     editor.addAction({
       id: "haoagent.referenceSelection",
       label: i18n.t("editor:monaco.referenceSelection"),
@@ -159,6 +254,15 @@ function MonacoCodeEditorImpl({
     });
     editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS, () => {
       callbacksRef.current.onSave?.();
+    });
+    editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyMod.Shift | monacoInstance.KeyCode.KeyO, () => {
+      void editor.getAction("editor.action.quickOutline")?.run();
+    });
+    editor.addCommand(monacoInstance.KeyMod.Alt | monacoInstance.KeyCode.LeftArrow, () => {
+      callbacksRef.current.onNavigateBack?.();
+    });
+    editor.addCommand(monacoInstance.KeyMod.Alt | monacoInstance.KeyCode.RightArrow, () => {
+      callbacksRef.current.onNavigateForward?.();
     });
   }, []);
 
@@ -193,15 +297,32 @@ function MonacoCodeEditorImpl({
     }
   }, [hidden]);
 
-  // Dispose the named Monaco ITextModel when this editor unmounts (tab closed or left edit mode)
-  // or switches to a different modelPath. Deferred by a macrotask so React StrictMode's
-  // mount -> cleanup -> remount cycle cancels disposal and preserves the active model/undo stack.
+  // Preserve workspace models inside a bounded LRU cache (up to 30 models) so Peek Definition,
+  // References, and switching tabs keep navigation context without leaking memory.
+  // Non-workspace inmemory models keep deferred disposal on unmount.
   useEffect(() => {
+    const monacoInstance = ensureMonacoConfigured();
+    if (isWorkspaceModel) {
+      globalModelLru.touch(
+        modelPath,
+        () => disposeMonacoModel(modelPath, monacoInstance, editorRef.current),
+        true,
+      );
+      return () => {
+        if (editorRef.current) {
+          globalViewStateCache.save(viewStateKey, editorRef.current.saveViewState());
+        }
+        globalModelLru.setPinned(modelPath, false);
+      };
+    }
     cancelMonacoModelDisposal(modelPath);
     return () => {
-      scheduleMonacoModelDisposal(modelPath, ensureMonacoConfigured(), editorRef.current);
+      if (editorRef.current) {
+        globalViewStateCache.save(viewStateKey, editorRef.current.saveViewState());
+      }
+      scheduleMonacoModelDisposal(modelPath, monacoInstance, editorRef.current);
     };
-  }, [modelPath]);
+  }, [modelPath, isWorkspaceModel, viewStateKey]);
 
   const handleEditorChange = useCallback((next: string | undefined) => {
     if (isSyncingRef.current || next === undefined) return;
@@ -252,7 +373,18 @@ function MonacoCodeEditorImpl({
   );
 
   return (
-    <div className="file-monaco-editor">
+    <div
+      className="file-monaco-editor"
+      onMouseDown={(e) => {
+        if (e.button === 3 && callbacksRef.current.onNavigateBack) {
+          e.preventDefault();
+          callbacksRef.current.onNavigateBack();
+        } else if (e.button === 4 && callbacksRef.current.onNavigateForward) {
+          e.preventDefault();
+          callbacksRef.current.onNavigateForward();
+        }
+      }}
+    >
       <Editor
         height="100%"
         width="100%"

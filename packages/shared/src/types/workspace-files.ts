@@ -66,3 +66,16 @@ export const WorkspaceFileSearchRequestSchema = z.object({
 });
 
 export type WorkspaceFileSearchRequest = z.infer<typeof WorkspaceFileSearchRequestSchema>;
+
+export const MAX_WORKSPACE_PATHS_EXIST = 200;
+
+export const WorkspacePathsExistRequestSchema = z.object({
+  paths: z.array(z.string().min(1).max(1024)).max(MAX_WORKSPACE_PATHS_EXIST),
+});
+
+export type WorkspacePathsExistRequest = z.infer<typeof WorkspacePathsExistRequestSchema>;
+
+export interface WorkspacePathsExistResponse {
+  channelId: string;
+  existing: string[];
+}

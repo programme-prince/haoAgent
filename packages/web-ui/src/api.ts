@@ -130,6 +130,7 @@ import type {
   WorkspaceFileListResponse,
   WorkspaceFileSearchRequest,
   WorkspaceFileSearchResponse,
+  WorkspacePathsExistResponse,
 } from "@haoagent/shared";
 
 const DEFAULT_API_BASE =
@@ -1381,6 +1382,11 @@ export const api = {
     request<WorkspaceFileSearchResponse>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/files/search`,
       { method: "POST", body: JSON.stringify(body), ...(options?.signal ? { signal: options.signal } : {}) }
+    ),
+  checkWorkspacePathsExist: (channelId: string, paths: string[], options?: ApiRequestOptions) =>
+    request<WorkspacePathsExistResponse>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/files/exists`,
+      { method: "POST", body: JSON.stringify({ paths }), ...(options?.signal ? { signal: options.signal } : {}) }
     ),
   readChannelFile: (channelId: string, relPath: string, workspacePreview: boolean | "group" = false) =>
     request<{

@@ -28,6 +28,7 @@ import {
   resolveSafeRemotePath,
 } from "./core/workspace-fs.js";
 import { listWorkspaceFiles } from "./core/workspace-file-list.js";
+import { checkWorkspacePathsExist } from "./core/workspace-paths-exist.js";
 import { searchWorkspaceFiles, WorkspaceSearchError, type WorkspaceSearchErrorCode } from "./core/workspace-file-search.js";
 import {
   remoteAddWorktree,
@@ -123,6 +124,7 @@ import {
   UpdateWorkItemInputSchema,
   WorkspaceFileListQuerySchema,
   WorkspaceFileSearchRequestSchema,
+  WorkspacePathsExistRequestSchema,
   type WorkspaceFileSearchResult,
   type AiAccountProvider,
   type AiAccountsSnapshot,
@@ -5373,6 +5375,43 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendError(res, req, 500, "server.fileSearchFailed", undefined, resolveRequestLocale(req));
         } finally {
           res.off("close", onClose);
+        }
+      }
+
+      // ── 批量路径存在性检测（代码导航模块解析，复用 workspace 根与安全边界） ──
+      const chFilesExistsMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/files\/exists$/);
+      if (chFilesExistsMatch && req.method === "POST") {
+        const origin = req.headers.origin;
+        if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+          return sendError(res, req, 403, "server.fileSearchLocalOnly", undefined, resolveRequestLocale(req));
+        }
+        if (!req.headers["content-type"]?.startsWith("application/json")) {
+          return sendError(res, req, 415, "server.submitJsonRequired", undefined, resolveRequestLocale(req));
+        }
+        const channelId = decodeURIComponent(chFilesExistsMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
+        const parsed = WorkspacePathsExistRequestSchema.safeParse(await readJsonBody(req));
+        if (!parsed.success) {
+          return sendError(res, req, 400, "server.fileSearchInvalidQuery", undefined, resolveRequestLocale(req));
+        }
+        try {
+          let existing: string[];
+          if (channel.hostId) {
+            if (!ssh.authorized(req)) {
+              return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
+            }
+            if (!channel.workspaceRoot) return sendJson(res, 200, { channelId, existing: [] });
+            existing = await ssh.withWorkspaceFs(channel.hostId, (fsImpl) =>
+              checkWorkspacePathsExist(fsImpl, channel.workspaceRoot, parsed.data.paths)
+            );
+          } else {
+            existing = await checkWorkspacePathsExist(createLocalWorkspaceFs(), previewRoot(channel), parsed.data.paths);
+          }
+          return sendJson(res, 200, { channelId, existing });
+        } catch (error) {
+          if (error instanceof SshError) return sendJson(res, 409, { error: error.localizedMessage(resolveRequestLocale(req)) });
+          return sendJson(res, 400, { error: "Unable to check workspace paths" });
         }
       }
 

@@ -8477,6 +8477,17 @@ textarea.input {
   transition: none;
 }
 .file-wrap-btn[aria-pressed="true"] { color: var(--color-accent); background: var(--color-accent-soft); }
+.file-nav-group { display: inline-flex; align-items: center; gap: 2px; margin-inline-end: 2px; }
+.file-nav-group .icon-btn:disabled { opacity: 0.38; cursor: default; }
+.monaco-search-result-highlight {
+  background: var(--color-accent-soft);
+  border-radius: 2px;
+  animation: monaco-nav-flash 1.2s ease-out forwards;
+}
+@keyframes monaco-nav-flash {
+  0% { background: color-mix(in srgb, var(--color-accent) 28%, transparent); }
+  100% { background: transparent; }
+}
 
 /* ── Tiptap WYSIWYG Rich Markdown Editor (Orca-aligned) ── */
 .rich-md-editor {
