@@ -779,9 +779,9 @@ export async function gitFileContent(
   } catch (error) {
     if (error instanceof CodedError && error.code === "core.gitPreviewTextOnly") throw error;
     const msg = error instanceof Error ? error.message : String(error);
-    if (/exists on disk, but not in|does not exist in|path .* exists on disk|unknown revision/i.test(msg)) {
+    if (/exists on disk, but not in|does not exist in|path .* exists on disk|unknown revision|bad revision|invalid object name/i.test(msg)) {
       return { content: "", missing: true };
     }
-    return { content: "", missing: true };
+    throw error;
   }
 }

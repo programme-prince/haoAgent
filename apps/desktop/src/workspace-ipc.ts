@@ -1,6 +1,100 @@
 import fs from "node:fs";
 import path from "node:path";
 import { formatMessage, type ResolvedUiLocale } from "@haoagent/shared";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+
+export interface ResolvedEditorCommand {
+  file: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Unwraps a Windows `.cmd`/`.bat` editor shim (e.g. VS Code / Cursor `code.cmd`) into a direct
+ * `shell: false` invocation so arbitrary file paths with spaces or shell metacharacters (`&`, `|`,
+ * `^`, `%`) can never be interpreted by `cmd.exe`.
+ */
+export function resolveWindowsCmdEditorShim(
+  shimPath: string,
+  targetPath: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  fileExists: (p: string) => boolean = (p) => {
+    try {
+      return fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  },
+  readFile: (p: string) => string = (p) => fs.readFileSync(p, "utf8"),
+): ResolvedEditorCommand | null {
+  let content: string;
+  try {
+    content = readFile(shimPath);
+  } catch {
+    return null;
+  }
+  const dir = path.win32.dirname(shimPath);
+  const needsElectronRunAsNode = /\bELECTRON_RUN_AS_NODE=1\b/i.test(content);
+  const env = needsElectronRunAsNode ? { ...baseEnv, ELECTRON_RUN_AS_NODE: "1" } : baseEnv;
+
+  // Match VS Code / Cursor style: `"%~dp0\..\Code.exe" "%~dp0\..\resources\app\out\cli.js" %*`
+  const exeWithScript = content.match(
+    /"(?:%~dp0|%dp0%)[\\/]([^"\r\n]+\.exe)"[ \t]+"(?:%~dp0|%dp0%)[\\/]([^"\r\n]+\.(?:js|mjs|cjs))"[ \t]+%\*/i,
+  );
+  if (exeWithScript) {
+    const exe = path.win32.resolve(dir, exeWithScript[1]);
+    const script = path.win32.resolve(dir, exeWithScript[2]);
+    if (fileExists(exe) && fileExists(script)) {
+      return { file: exe, args: [script, targetPath], env };
+    }
+  }
+
+  // Match direct native executable shim: `"%~dp0\..\Cursor.exe" %*`
+  const directExe = content.match(/"(?:%~dp0|%dp0%)[\\/]([^"\r\n]+\.exe)"[ \t]+%\*/i);
+  if (directExe) {
+    const exe = path.win32.resolve(dir, directExe[1]);
+    if (fileExists(exe)) {
+      return { file: exe, args: [targetPath], env };
+    }
+  }
+
+  return null;
+}
+
+export function resolveExternalEditorCommand(
+  targetPath: string,
+  candidates: readonly string[] = ["cursor", "code"],
+  options?: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    locate?: (name: string) => string[];
+    fileExists?: (p: string) => boolean;
+    readFile?: (p: string) => string;
+  },
+): ResolvedEditorCommand | null {
+  if (!targetPath || /[\0\r\n]/.test(targetPath)) return null;
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const locate = options?.locate ?? ((name: string) => locateLocalExecutables(name, { env }));
+  for (const name of candidates) {
+    const found = locate(name);
+    for (const candidate of found) {
+      if (platform === "win32" && /\.(cmd|bat)$/i.test(candidate)) {
+        const unwrapped = resolveWindowsCmdEditorShim(
+          candidate,
+          targetPath,
+          env,
+          options?.fileExists,
+          options?.readFile,
+        );
+        if (unwrapped) return unwrapped;
+        continue;
+      }
+      return { file: candidate, args: [targetPath], env };
+    }
+  }
+  return null;
+}
 
 export interface WorkspaceIpcFrame {
   url: string;

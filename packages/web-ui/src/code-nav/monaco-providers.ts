@@ -50,6 +50,15 @@ function fnv1a(text: string): number {
   return h >>> 0;
 }
 
+function setHoverCache(key: string, value: Monaco.languages.Hover | null): void {
+  hoverCache.set(key, { expiresAt: Date.now() + HOVER_TTL_MS, value });
+  while (hoverCache.size > 120) {
+    const oldest = hoverCache.keys().next().value;
+    if (oldest === undefined) break;
+    hoverCache.delete(oldest);
+  }
+}
+
 export function registerWorkspaceNavHost(host: RegisteredWorkspaceHost): () => void {
   workspaceHosts.set(host.channelId, host);
   if (!resolvers.has(host.channelId)) {
@@ -58,6 +67,7 @@ export function registerWorkspaceNavHost(host: RegisteredWorkspaceHost): () => v
   return () => {
     if (workspaceHosts.get(host.channelId) === host) {
       workspaceHosts.delete(host.channelId);
+      resolvers.delete(host.channelId);
     }
   };
 }
@@ -481,7 +491,7 @@ export function ensureCodeNavigationProviders(monaco: typeof Monaco): void {
         if (token.isCancellationRequested) return null;
         const primary = hits.find((h) => h.declaration);
         if (!primary?.declaration) {
-          hoverCache.set(cacheKey, { expiresAt: Date.now() + HOVER_TTL_MS, value: null });
+          setHoverCache(cacheKey, null);
           return null;
         }
 
@@ -504,12 +514,7 @@ export function ensureCodeNavigationProviders(monaco: typeof Monaco): void {
           },
           contents,
         };
-        hoverCache.set(cacheKey, { expiresAt: Date.now() + HOVER_TTL_MS, value: hover });
-        while (hoverCache.size > 120) {
-          const oldest = hoverCache.keys().next().value;
-          if (oldest === undefined) break;
-          hoverCache.delete(oldest);
-        }
+        setHoverCache(cacheKey, hover);
         return hover;
       },
     }),

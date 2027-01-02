@@ -71,7 +71,14 @@ function MonacoDiffPaneImpl({
     const originalUri = monaco.Uri.parse(origUri);
     const modifiedUri = monaco.Uri.parse(modUri);
 
-    const origModel = monaco.editor.createModel(original, language, originalUri);
+    const origModel = (() => {
+      const existingOrig = monaco.editor.getModel(originalUri);
+      if (existingOrig && !existingOrig.isDisposed()) {
+        if (existingOrig.getValue() !== original) existingOrig.setValue(original);
+        return existingOrig;
+      }
+      return monaco.editor.createModel(original, language, originalUri);
+    })();
     let modModel = monaco.editor.getModel(modifiedUri);
     const ownsModModel = !modModel || modModel.isDisposed();
     if (!modModel || modModel.isDisposed()) {
@@ -125,16 +132,18 @@ function MonacoDiffPaneImpl({
       if (!origModel.isDisposed()) origModel.dispose();
       if (ownsModModel && modModel && !modModel.isDisposed()) modModel.dispose();
     };
-  }, [origUri, modUri, language, readOnly, fontSize, isLarge]);
+  }, [origUri, modUri, language, readOnly, isLarge]);
 
   // Keep options synchronized without recreating the diff editor.
   useEffect(() => {
     diffEditorRef.current?.updateOptions({
       renderSideBySide: sideBySide,
       useInlineViewWhenSpaceIsLimited: false,
+      fontSize,
+      lineHeight: Math.round(fontSize * 1.54),
       hideUnchangedRegions: { enabled: hideUnchanged && !isLarge },
     });
-  }, [sideBySide, hideUnchanged, isLarge]);
+  }, [sideBySide, hideUnchanged, fontSize, isLarge]);
 
   // Keep original/modified models updated on external reload/save.
   useEffect(() => {

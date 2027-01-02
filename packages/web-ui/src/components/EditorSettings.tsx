@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   DEFAULT_EDITOR_PREFERENCES,
@@ -13,6 +14,38 @@ export interface EditorSettingsProps {
 export function EditorSettings({ value, onSave }: EditorSettingsProps) {
   const { t } = useTranslation("settings");
   const prefs = value ?? DEFAULT_EDITOR_PREFERENCES;
+  const [fontSizeDraft, setFontSizeDraft] = useState(String(prefs.fontSize));
+  const [autoSaveDelayDraft, setAutoSaveDelayDraft] = useState(String(prefs.autoSaveDelayMs));
+
+  useEffect(() => {
+    setFontSizeDraft(String(prefs.fontSize));
+  }, [prefs.fontSize]);
+
+  useEffect(() => {
+    setAutoSaveDelayDraft(String(prefs.autoSaveDelayMs));
+  }, [prefs.autoSaveDelayMs]);
+
+  const commitFontSize = () => {
+    const n = Number(fontSizeDraft);
+    if (!Number.isFinite(n) || fontSizeDraft.trim() === "") {
+      setFontSizeDraft(String(prefs.fontSize));
+      return;
+    }
+    const clamped = Math.max(10, Math.min(24, Math.round(n)));
+    setFontSizeDraft(String(clamped));
+    if (clamped !== prefs.fontSize) void onSave({ fontSize: clamped });
+  };
+
+  const commitAutoSaveDelay = () => {
+    const n = Number(autoSaveDelayDraft);
+    if (!Number.isFinite(n) || autoSaveDelayDraft.trim() === "") {
+      setAutoSaveDelayDraft(String(prefs.autoSaveDelayMs));
+      return;
+    }
+    const clamped = Math.max(300, Math.min(10000, Math.round(n)));
+    setAutoSaveDelayDraft(String(clamped));
+    if (clamped !== prefs.autoSaveDelayMs) void onSave({ autoSaveDelayMs: clamped });
+  };
 
   return (
     <section className="settings-section">
@@ -29,13 +62,18 @@ export function EditorSettings({ value, onSave }: EditorSettingsProps) {
           className="input"
           min={10}
           max={24}
-          value={prefs.fontSize}
+          value={fontSizeDraft}
           aria-label={t("editorPrefs.fontSizeLabel")}
           onChange={(e) => {
+            setFontSizeDraft(e.target.value);
             const n = Number(e.target.value);
-            if (Number.isFinite(n) && n >= 10 && n <= 24) {
+            if (e.target.value.trim() !== "" && Number.isFinite(n) && n >= 10 && n <= 24) {
               void onSave({ fontSize: Math.round(n) });
             }
+          }}
+          onBlur={commitFontSize}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commitFontSize();
           }}
         />
       </div>
@@ -100,13 +138,18 @@ export function EditorSettings({ value, onSave }: EditorSettingsProps) {
             min={300}
             max={10000}
             step={100}
-            value={prefs.autoSaveDelayMs}
+            value={autoSaveDelayDraft}
             aria-label={t("editorPrefs.autoSaveDelayLabel")}
             onChange={(e) => {
+              setAutoSaveDelayDraft(e.target.value);
               const n = Number(e.target.value);
-              if (Number.isFinite(n) && n >= 300 && n <= 10000) {
+              if (e.target.value.trim() !== "" && Number.isFinite(n) && n >= 300 && n <= 10000) {
                 void onSave({ autoSaveDelayMs: Math.round(n) });
               }
+            }}
+            onBlur={commitAutoSaveDelay}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitAutoSaveDelay();
             }}
           />
         </div>

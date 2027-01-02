@@ -6,6 +6,7 @@ const FIRST_LOAD_TIMEOUT_MS = 8_000;
 const PARSE_TIMEOUT_MS = 2_000;
 
 interface PendingRequest {
+  language: string;
   resolve: (doc: NavParsedDocument) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -41,16 +42,17 @@ async function getWorker(): Promise<Worker | null> {
         loadedLanguages.add(msg.doc.language.toLowerCase());
         req.resolve(msg.doc);
       } else {
-        req.resolve(createEmptyParsedDocument("", "unsupported"));
+        req.resolve(createEmptyParsedDocument(req.language, "unsupported"));
       }
     });
     worker.addEventListener("error", () => {
       workerFailed = true;
       for (const req of pending.values()) {
         clearTimeout(req.timer);
-        req.resolve(createEmptyParsedDocument("", "unsupported"));
+        req.resolve(createEmptyParsedDocument(req.language, "unsupported"));
       }
       pending.clear();
+      worker.terminate();
       workerInstance = null;
     });
     worker.postMessage({ type: "init", wasmBaseUrl: resolveWasmBaseUrl() });
@@ -78,7 +80,7 @@ export const treeSitterWorkerParser: NavLanguageParser = {
         // Returning `unsupported` lets the registry seamlessly fall back to builtin-ts-js.
         resolve(createEmptyParsedDocument(language, "unsupported"));
       }, timeoutMs);
-      pending.set(id, { resolve, timer });
+      pending.set(id, { language, resolve, timer });
       worker.postMessage({ type: "parse", id, code, language, relPath });
     });
   },
@@ -91,5 +93,9 @@ export const treeSitterWorkerParser: NavLanguageParser = {
 export function ensureTreeSitterNavRegistered(): () => void {
   if (registered) return () => {};
   registered = true;
-  return registerLanguageParser(treeSitterWorkerParser);
+  const unregister = registerLanguageParser(treeSitterWorkerParser);
+  return () => {
+    registered = false;
+    unregister();
+  };
 }

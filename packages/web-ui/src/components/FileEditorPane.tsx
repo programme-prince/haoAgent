@@ -126,7 +126,13 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const [copiedCode, setCopiedCode] = useState(false);
   const [content, setContent] = useState(props.resume?.content ?? "");
   const [savedContent, setSavedContent] = useState(props.resume?.original ?? "");
+  const contentRef = useRef(content);
+  contentRef.current = content;
+  const savedContentRef = useRef(savedContent);
+  savedContentRef.current = savedContent;
   const [readonly, setReadonly] = useState(false);
+  const readonlyRef = useRef(readonly);
+  readonlyRef.current = readonly;
   const [readonlyReason, setReadonlyReason] = useState<string | undefined>(undefined);
   const [isImage, setIsImage] = useState(false);
   const [isHtml, setIsHtml] = useState(isHtmlByName);
@@ -244,22 +250,30 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
     if (props.tab.initialDiff) setDiffMode(true);
   }, [props.tab.initialDiff, props.tab.tabId]);
 
+  const loadedDiffKeyRef = useRef<string>("");
   useEffect(() => {
     if (!diffMode || !props.tab.channelId || props.tab.scope !== "workspace") return;
     let alive = true;
-    setDiffLoading(true);
+    const diffKey = `${props.tab.channelId}:${props.tab.relPath}`;
+    if (loadedDiffKeyRef.current !== diffKey) {
+      setDiffLoading(true);
+    }
     void api.gitFileContent(props.tab.channelId, props.tab.relPath, "HEAD")
       .then((res) => {
-        if (alive) setDiffOriginal(res.content ?? "");
+        if (!alive) return;
+        loadedDiffKeyRef.current = diffKey;
+        setDiffOriginal(res.content ?? "");
       })
       .catch(() => {
-        if (alive) setDiffOriginal("");
+        if (!alive) return;
+        loadedDiffKeyRef.current = diffKey;
+        setDiffOriginal("");
       })
       .finally(() => {
         if (alive) setDiffLoading(false);
       });
     return () => { alive = false; };
-  }, [diffMode, props.tab.channelId, props.tab.scope, props.tab.relPath, savedContent]);
+  }, [diffMode, props.tab.channelId, props.tab.scope, props.tab.relPath]);
 
   useEffect(() => {
     if (props.tab.jump && !isVisualPreview) setViewMode("edit");
@@ -271,7 +285,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
     setSaving(true);
     try {
       let nextContent = content;
-      if (props.editorPrefs?.formatOnSave && isEditing && !formattedMarkdown && monacoEditorRef.current) {
+      if (!opts?.isAutoSave && props.editorPrefs?.formatOnSave && isEditing && !formattedMarkdown && monacoEditorRef.current) {
         try {
           const ed = monacoEditorRef.current;
           const formatAction = ed.getAction("editor.action.formatDocument");
@@ -364,7 +378,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       if (props.tab.channelId) {
         invalidateWorkspaceNavCaches(props.tab.channelId, props.tab.relPath);
       }
-      if (!dirty) {
+      const isDirtyNow = !readonlyRef.current && contentRef.current !== savedContentRef.current;
+      if (!isDirtyNow) {
         // Clean tab: silently reload without interrupting the user.
         setContent(diskContent);
         setSavedContent(diskContent);

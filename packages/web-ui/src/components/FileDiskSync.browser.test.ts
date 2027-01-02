@@ -74,9 +74,13 @@ it("silently reloads clean tabs and shows non-destructive conflict banner on dir
 
             window.__monaco = ensureMonacoConfigured();
             window.__diskContent = "export const v = 1;\\n";
+            window.__diskDelayMs = 0;
             window.fetch = async (input) => {
               const url = String(typeof input === "string" ? input : input.url);
               if (url.includes("/file?")) {
+                if (window.__diskDelayMs > 0) {
+                  await new Promise((r) => setTimeout(r, window.__diskDelayMs));
+                }
                 return new Response(JSON.stringify({
                   path: "src/app.ts", name: "app.ts", readonly: false, content: window.__diskContent,
                 }), { status: 200, headers: { "content-type": "application/json" } });
@@ -224,6 +228,19 @@ it("silently reloads clean tabs and shows non-destructive conflict banner on dir
     await delay(150);
     expect(await evaluate<string>(`window.__monaco.editor.getEditors()[0].getModel().getValue()`)).toBe("export const v = 3;\n");
     expect(await evaluate<boolean>(`Boolean(document.querySelector(".file-disk-conflict-banner"))`)).toBe(false);
+
+    // 5. Race condition: user edits a clean tab WHILE disk sync read is in flight -> must NOT overwrite draft
+    await evaluate(`
+      window.__diskDelayMs = 220;
+      window.__diskContent = "export const v = 4;\\n";
+      window.__bumpDisk();
+      setTimeout(() => {
+        window.__monaco.editor.getEditors()[0].getModel().setValue("export const v = 777;\\n");
+      }, 40);
+    `);
+    await delay(400);
+    expect(await evaluate<string>(`window.__monaco.editor.getEditors()[0].getModel().getValue()`)).toBe("export const v = 777;\n");
+    expect(await evaluate<boolean>(`Boolean(document.querySelector(".file-disk-conflict-banner"))`)).toBe(true);
 
     socket.close();
   } finally {

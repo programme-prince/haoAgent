@@ -40,4 +40,13 @@ describe("gitFileContent", () => {
     await expect(gitFileContent(repo, "../escape.ts", "HEAD")).rejects.toThrow();
     await expect(gitFileContent(repo, "app.ts", "--exec=bad")).rejects.toThrow();
   });
+
+  it("rethrows unexpected git errors instead of reporting missing", async () => {
+    const repo = await makeRepo();
+    const big = "x".repeat(2 * 1024 * 1024 + 4096);
+    await fs.writeFile(path.join(repo, "big.txt"), big);
+    execFileSync("git", ["add", "big.txt"], { cwd: repo });
+    execFileSync("git", ["commit", "-m", "big"], { cwd: repo });
+    await expect(gitFileContent(repo, "big.txt", "HEAD")).rejects.toThrow();
+  });
 });

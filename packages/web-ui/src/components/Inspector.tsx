@@ -62,6 +62,7 @@ import {
   computeVirtualWindow,
   FILE_TREE_ROW_HEIGHT,
   flattenTreeForVirtualList,
+  isDotfileName,
   VIRTUALIZE_MIN_ROWS,
 } from "./file-tree-view.js";
 import { FilePanelSearch } from "./FilePanelSearch.js";
@@ -1346,7 +1347,9 @@ export function Inspector(props: {
   };
 
   const renderTreeNodes = (nodes: BotFileNode[], depth = 0): React.ReactNode => {
-    return nodes.map((node) => {
+    return nodes
+      .filter((node) => treePrefs.showDotfiles || !isDotfileName(node.name))
+      .map((node) => {
       const isDir = node.type === "dir";
       const isExpanded = Boolean(fileFilter.trim()) || Boolean(expandedDirs[node.path]);
       const isActive = !isDir && props.activeFilePath === node.path;

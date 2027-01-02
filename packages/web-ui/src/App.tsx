@@ -10143,7 +10143,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 style={editorSplitActive && !isHidden ? { width: `${editorSplitWidth}px`, display: "flex", flexShrink: 0, minWidth: 280, maxWidth: "70vw" } : isHidden ? { display: "none" } : { display: "flex", flex: 1, minHeight: 0, minWidth: 0 }}
               >
                 {editorSplitActive && !isHidden && (
-                  <PanelResizeHandle side="right" onResize={(delta) => { if (delta !== null) setEditorSplitWidth((w) => Math.max(280, Math.min(1100, w + delta))); }} />
+                  <PanelResizeHandle side="right" onResize={(nextWidth) => setEditorSplitWidth(nextWidth === null ? 560 : Math.max(280, Math.min(1100, nextWidth)))} />
                 )}
                 <FileEditorPane
                   tab={tab}

@@ -1,12 +1,20 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { isValidAbsoluteLocalPath, registerWorkspaceFileIpc, type WorkspaceIpcEvent } from "./workspace-ipc.js";
+import {
+  isValidAbsoluteLocalPath,
+  registerWorkspaceFileIpc,
+  resolveExternalEditorCommand,
+  resolveWindowsCmdEditorShim,
+  type WorkspaceIpcEvent,
+} from "./workspace-ipc.js";
 
 function setupIpc(platform: NodeJS.Platform = "linux") {
   const handlers = new Map<string, (event: WorkspaceIpcEvent, ...args: unknown[]) => Promise<unknown>>();
   const mainFrame = { url: "file:///app/index.html" };
   const showItemInFolder = vi.fn();
   const openPath = vi.fn(async () => "");
+  const trashItem = vi.fn(async () => {});
+  const openInEditor = vi.fn(async () => "");
   const stat = vi.fn(async (target: string) => {
     if (target.includes("missing")) return null;
     if (target.endsWith(".jsonl") || target.endsWith(".log")) {
@@ -26,11 +34,13 @@ function setupIpc(platform: NodeJS.Platform = "linux") {
       getLocale: () => "en-US",
       showItemInFolder,
       openPath,
+      trashItem,
+      openInEditor,
       stat,
       platform,
     },
   );
-  return { handlers, mainFrame, showItemInFolder, openPath, stat };
+  return { handlers, mainFrame, showItemInFolder, openPath, trashItem, openInEditor, stat };
 }
 
 describe("workspace IPC handlers", () => {
@@ -57,7 +67,7 @@ describe("workspace IPC handlers", () => {
   });
 
   it("rejects invalid or missing paths and opens valid ones", async () => {
-    const { handlers, mainFrame, showItemInFolder, openPath } = setupIpc("linux");
+    const { handlers, mainFrame, showItemInFolder, openPath, trashItem, openInEditor } = setupIpc("linux");
     const okEvent = { senderFrame: mainFrame };
 
     await expect(handlers.get("haoagent:open-workspace")!(okEvent, "relative")).rejects.toThrow();
@@ -70,5 +80,52 @@ describe("workspace IPC handlers", () => {
 
     await handlers.get("haoagent:reveal-file")!(okEvent, "/tmp/session.jsonl");
     expect(showItemInFolder).toHaveBeenCalledWith(path.normalize("/tmp/session.jsonl"));
+
+    await handlers.get("haoagent:trash-file")!(okEvent, "/tmp/session.jsonl");
+    expect(trashItem).toHaveBeenCalledWith(path.normalize("/tmp/session.jsonl"));
+
+    await handlers.get("haoagent:open-in-editor")!(okEvent, "/tmp/proj");
+    expect(openInEditor).toHaveBeenCalledWith(path.normalize("/tmp/proj"));
+  });
+
+  it("unwraps Windows .cmd editor shims without shell execution and preserves special characters", () => {
+    const shimPath = "C:\\Program Files\\Microsoft VS Code\\bin\\code.cmd";
+    const shimBody = [
+      "@echo off",
+      "setlocal",
+      "set VSCODE_DEV=",
+      "set ELECTRON_RUN_AS_NODE=1",
+      '"%~dp0\\..\\Code.exe" "%~dp0\\..\\resources\\app\\out\\cli.js" %*',
+      "endlocal",
+    ].join("\r\n");
+    const target = "C:\\Users\\Alice Bob\\repo & demo\\file%1.ts";
+    const resolved = resolveWindowsCmdEditorShim(
+      shimPath,
+      target,
+      { PATH: "C:\\Windows" },
+      (p) => p.endsWith("Code.exe") || p.endsWith("cli.js"),
+      () => shimBody,
+    );
+    expect(resolved).toEqual({
+      file: "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+      args: ["C:\\Program Files\\Microsoft VS Code\\resources\\app\\out\\cli.js", target],
+      env: { PATH: "C:\\Windows", ELECTRON_RUN_AS_NODE: "1" },
+    });
+
+    // Unparseable .cmd shim must be skipped instead of falling back to cmd.exe shell invocation.
+    const skipped = resolveExternalEditorCommand(target, ["code"], {
+      platform: "win32",
+      env: {},
+      locate: () => [shimPath],
+      fileExists: () => true,
+      readFile: () => "@echo off\r\necho custom %*\r\n",
+    });
+    expect(skipped).toBeNull();
+
+    // Control characters / newlines in target path are rejected.
+    expect(resolveExternalEditorCommand("/tmp/foo\nbar", ["code"], {
+      platform: "linux",
+      locate: () => ["/usr/bin/code"],
+    })).toBeNull();
   });
 });

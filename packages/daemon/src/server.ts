@@ -7126,6 +7126,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
     },
   });
+  // Refcount watched channels across WS sockets so handles are released when no client listens.
+  const socketWatchedChannels = new Map<WebSocket, Set<string>>();
+  const channelWatcherRefCount = new Map<string, number>();
+  const releaseSocketWatches = (ws: WebSocket, nextSet?: Set<string>) => {
+    const prev = socketWatchedChannels.get(ws);
+    if (!prev) return;
+    for (const chId of prev) {
+      if (nextSet?.has(chId)) continue;
+      const count = (channelWatcherRefCount.get(chId) ?? 1) - 1;
+      if (count <= 0) {
+        channelWatcherRefCount.delete(chId);
+        workspaceWatcher.unwatchChannel(chId);
+      } else {
+        channelWatcherRefCount.set(chId, count);
+      }
+    }
+    if (!nextSet) socketWatchedChannels.delete(ws);
+  };
 
   wss.on("connection", (ws, req) => {
     const url = new URL(req.url || "/", "http://localhost");
@@ -7140,13 +7158,23 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             msg.channelIds,
             Array.isArray(msg.globalEvents) ? msg.globalEvents : undefined
           );
+          const nextWatched = new Set<string>();
+          const prevWatched = socketWatchedChannels.get(ws);
           for (const chId of msg.channelIds) {
-            if (typeof chId !== "string") continue;
+            if (typeof chId !== "string" || !chId || chId === "*") continue;
             const ch = collabEngine.getChannel(chId);
             if (!ch || ch.hostId) continue; // Remote SSH degrades to focus revalidation on frontend.
             const root = previewRoot(ch);
-            if (root) workspaceWatcher.watchChannel(ch.id, root);
+            if (!root || nextWatched.has(ch.id)) continue;
+            nextWatched.add(ch.id);
+            if (!prevWatched?.has(ch.id)) {
+              const count = (channelWatcherRefCount.get(ch.id) ?? 0) + 1;
+              channelWatcherRefCount.set(ch.id, count);
+              if (count === 1) workspaceWatcher.watchChannel(ch.id, root);
+            }
           }
+          releaseSocketWatches(ws, nextWatched);
+          socketWatchedChannels.set(ws, nextWatched);
         } else if (msg.type === "ping") {
           ws.send(JSON.stringify({ type: "pong", timestamp: new Date().toISOString() }));
         }
@@ -7155,6 +7183,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
     });
     ws.on("close", () => {
+      releaseSocketWatches(ws);
       windowOccupancy.disconnect(ws);
       wsHub.unregister(ws);
     });
