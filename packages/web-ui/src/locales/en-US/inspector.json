@@ -228,7 +228,8 @@
     "diffLabel": "Diff",
     "toggleDiffTitle": "Toggle editable Git DiffEditor against HEAD",
     "splitLabel": "Split",
-    "toggleSplitTitle": "Toggle side-by-side split view with chat"
+    "toggleSplitTitle": "Toggle side-by-side split view with chat",
+    "notCommitted": "Not committed"
   },
   "quickOpen": {
     "buttonLabel": "Open file",

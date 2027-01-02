@@ -21,6 +21,14 @@
   },
   "monaco": {
     "referenceSelection": "Reference in draft",
+    "addToChat": "Add to Chat",
+    "askBot": "Ask Bot",
+    "searchInFiles": "Search in Files",
+    "copyPathWithLines": "Copy path with line numbers",
+    "copyRemoteLink": "Copy remote Git link",
+    "acceptCurrent": "Accept Current",
+    "acceptIncoming": "Accept Incoming",
+    "notCommitted": "Not committed",
     "loading": "Loading editor…"
   },
   "diffPane": {

@@ -21,6 +21,14 @@
   },
   "monaco": {
     "referenceSelection": "引用到会话草稿",
+    "addToChat": "引用到对话",
+    "askBot": "询问 Bot",
+    "searchInFiles": "在工作区搜索",
+    "copyPathWithLines": "复制带行号路径",
+    "copyRemoteLink": "复制远程 Git 链接",
+    "acceptCurrent": "采用 Current",
+    "acceptIncoming": "采用 Incoming",
+    "notCommitted": "未提交更改",
     "loading": "正在加载编辑器…"
   },
   "diffPane": {

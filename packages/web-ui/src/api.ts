@@ -703,6 +703,12 @@ export const api = {
       `/api/v1/channels/${encodeURIComponent(channelId)}/git/file-content?${params.toString()}`,
     );
   },
+  gitBlame: (channelId: string, file: string) => {
+    const params = new URLSearchParams({ path: file });
+    return request<{ rows: Array<{ line: number; oid: string; author: string; authorTime?: string; summary: string }>; head?: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/git/blame?${params.toString()}`,
+    );
+  },
   gitStage: (channelId: string, paths?: string[]) =>
     request<GitWorkspace>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/stage`, {
       method: "POST", body: JSON.stringify(paths ? { paths } : {}),

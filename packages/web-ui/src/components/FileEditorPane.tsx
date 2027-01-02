@@ -78,6 +78,10 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   onDirtyChange: (tabId: string, dirty: boolean) => void;
   onSaved: () => Promise<void>;
   onReference: (selection: CodeSelection, savedVersion: string) => void;
+  onAskBot?: (selection: CodeSelection, savedVersion: string) => void;
+  onSearchInFiles?: (query: string) => void;
+  onCopyPathWithLines?: (startLine: number, endLine: number) => void;
+  onCopyRemoteLink?: (startLine: number, endLine: number) => void;
   onBuffer: (id: string, content?: string, original?: string) => void;
   recordingChannelId?: string;
   onSendToChat?: (payload: BrowserChatCapturePayload) => void;
@@ -115,6 +119,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
     eol: "LF",
     language: langMeta.hljsLang || "plaintext",
   });
+  const [blameRows, setBlameRows] = useState<Array<{ line: number; oid: string; author: string; authorTime?: string; summary: string }>>([]);
   const [holdVersion, setHoldVersion] = useState(0);
   useEffect(() => autoSaveHolds.subscribe(() => setHoldVersion((v) => v + 1)), []);
   const holdScopeKey = props.tab.channelId ? `${props.tab.channelId}:${props.tab.relPath}` : `bot:${props.tab.botId}:${props.tab.relPath}`;
@@ -244,6 +249,18 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       loadSeqRef.current += 1;
     };
   }, [props.tab.scope, props.tab.botId, props.tab.channelId, props.tab.relPath]);
+
+  useEffect(() => {
+    if (!props.tab.channelId || props.tab.scope !== "workspace") {
+      setBlameRows([]);
+      return;
+    }
+    let alive = true;
+    void api.gitBlame(props.tab.channelId, props.tab.relPath)
+      .then(result => { if (alive) setBlameRows(result.rows); })
+      .catch(() => { if (alive) setBlameRows([]); });
+    return () => { alive = false; };
+  }, [props.tab.channelId, props.tab.scope, props.tab.relPath]);
 
   // Reusing a tab with a line reference must reveal it even when the file was already open.
   useEffect(() => {
@@ -820,6 +837,13 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                   }
                   value={content}
                   onReference={selection => props.onReference(selection, contentVersion(savedContent))}
+                  onAskBot={selection => props.onAskBot?.(selection, contentVersion(savedContent))}
+                  onSearchInFiles={props.onSearchInFiles}
+                  onCopyPathWithLines={props.onCopyPathWithLines}
+                  onCopyRemoteLink={props.onCopyRemoteLink}
+                  blameRows={blameRows}
+                  dirty={dirty}
+                  uncommittedLabel={t("fileEditorPane.notCommitted")}
                   fileName={props.tab.fileName}
                   wrap={wordWrap}
                   readOnly={readonly || saving}

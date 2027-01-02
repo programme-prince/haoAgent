@@ -228,7 +228,8 @@
     "diffLabel": "差异",
     "toggleDiffTitle": "切换与 HEAD 的可编辑 Monaco DiffEditor 对比",
     "splitLabel": "分屏",
-    "toggleSplitTitle": "与对话区并排分屏查看"
+    "toggleSplitTitle": "与对话区并排分屏查看",
+    "notCommitted": "未提交更改"
   },
   "quickOpen": {
     "buttonLabel": "打开文件",
