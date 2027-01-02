@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { gitFileContent } from "./git-workspace.js";
+import { gitBlame, gitFileContent } from "./git-workspace.js";
 
 const tempDirs: string[] = [];
 
@@ -48,5 +48,15 @@ describe("gitFileContent", () => {
     execFileSync("git", ["add", "big.txt"], { cwd: repo });
     execFileSync("git", ["commit", "-m", "big"], { cwd: repo });
     await expect(gitFileContent(repo, "big.txt", "HEAD")).rejects.toThrow();
+  });
+
+  it("rejects blame traversal and caches the current HEAD result", async () => {
+    const repo = await makeRepo();
+    await expect(gitBlame(repo, "../escape.ts")).rejects.toThrow();
+    const first = await gitBlame(repo, "app.ts");
+    const second = await gitBlame(repo, "app.ts");
+    expect(first.rows[0]).toMatchObject({ line: 1, author: "Test", summary: "init" });
+    expect(second.rows).toEqual(first.rows);
+    expect(second.head).toBe(first.head);
   });
 });

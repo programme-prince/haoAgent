@@ -341,6 +341,17 @@ describe("report_task_progress", () => {
   });
 });
 
+describe("workspace file tools", () => {
+  it("advertises silent focus=false defaults and forwards explicit focus", async () => {
+    const openWorkspaceFile = vi.fn<NonNullable<HubBackendBridge["openWorkspaceFile"]>>().mockResolvedValue({ queued: true });
+    const handler = new HubMcpHandler({ ...makeBridge(() => "en-US"), openWorkspaceFile });
+    const list = await handler.handleJsonRpc(callerCtx, { id: 1, method: "tools/list" }) as { result: { tools: Array<{ name: string; inputSchema: { properties?: Record<string, { default?: unknown }> } }> } };
+    expect(list.result.tools.find(tool => tool.name === "open_file")?.inputSchema.properties?.focus?.default).toBe(false);
+    await handler.handleJsonRpc(callerCtx, { id: 2, method: "tools/call", params: { name: "open_file", arguments: { path: "src/app.ts" } } });
+    expect(openWorkspaceFile).toHaveBeenCalledWith(callerCtx, expect.objectContaining({ action: "open", path: "src/app.ts", focus: false }));
+  });
+});
+
 describe("Hub MCP bilingual tool definitions and outputs", () => {
   it("covers every Hub and remote tool in en-US with identical schemas and zero Han characters", () => {
     const zhTools = [...HUB_MCP_TOOLS, ...HUB_REMOTE_WORKSPACE_TOOLS];
