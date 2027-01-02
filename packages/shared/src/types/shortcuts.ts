@@ -27,6 +27,7 @@ export const SHORTCUT_ACTION_IDS = [
   "browser.zoomReset",
   "files.rename",
   "files.delete",
+  "files.quickOpen",
 ] as const;
 
 export type ShortcutActionId = (typeof SHORTCUT_ACTION_IDS)[number];
@@ -64,6 +65,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   { id: "browser.zoomReset", scope: "browser", defaultChord: "Mod+0", allowInInput: true },
   { id: "files.rename", scope: "file-tree", defaultChord: "F2", allowInInput: false },
   { id: "files.delete", scope: "file-tree", defaultChord: "Delete", allowInInput: false },
+  { id: "files.quickOpen", scope: "global", defaultChord: "Mod+P", allowInInput: true },
 ];
 
 export const SHORTCUT_DEFINITION_MAP: Readonly<Record<ShortcutActionId, ShortcutDefinition>> =

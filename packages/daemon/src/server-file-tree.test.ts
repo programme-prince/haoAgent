@@ -133,3 +133,48 @@ describe("rowToChannel cross-engine fallback", () => {
     expect(switched?.session?.effectiveReasoningEffort).toBeUndefined();
   });
 });
+
+describe("workspace file list route", () => {
+  it("returns a bounded, ignored-aware flat list for a bound session", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-file-list-route-"));
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: path.join(root, ".data"),
+      dbPath: path.join(root, "daemon.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+    });
+    try {
+      fs.writeFileSync(path.join(root, ".gitignore"), "ignored.txt\n");
+      fs.writeFileSync(path.join(root, "keep.ts"), "");
+      fs.writeFileSync(path.join(root, "ignored.txt"), "");
+      const bot = daemon.botRegistry.createBot({
+        id: "file-list-bot", name: "File List", role: "", persona: "", avatar: "",
+        runtimeType: "mock", runtimeConfig: {}, workspaceRoot: root, isMaster: true,
+        extraMcpServers: [], approvalPolicy: "ask-all",
+      });
+      const channel = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "mock", workspaceRoot: root });
+      const response = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/list?maxResults=1`);
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        channelId: channel.id,
+        files: [{ path: ".gitignore", name: ".gitignore" }],
+        truncated: true,
+      });
+      const filtered = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/list?query=KEEP`);
+      expect(filtered.status).toBe(200);
+      await expect(filtered.json()).resolves.toEqual({
+        channelId: channel.id,
+        files: [{ path: "keep.ts", name: "keep.ts" }],
+        truncated: false,
+      });
+      const invalid = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files/list?maxResults=0`);
+      expect(invalid.status).toBe(400);
+      const missing = await fetch(`${daemon.baseUrl}/api/v1/channels/ch_missing/files/list`);
+      expect(missing.status).toBe(404);
+    } finally {
+      await daemon.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

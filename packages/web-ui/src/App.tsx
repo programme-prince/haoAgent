@@ -141,7 +141,9 @@ import { InlineRenameInput, type InlineRenameTarget } from "./components/InlineR
 import { ProjectSettings } from "./components/ProjectSettings.js";
 import { BotActions } from "./components/SidebarActions.js";
 import { CommandPalette, useCommandPalette } from "./components/CommandPalette.js";
+import { QuickOpen, useQuickOpen } from "./components/QuickOpen.js";
 import {
+  formatShortcutLabel,
   getBrowserShortcutBindings,
   matchShortcutEvent,
   resolveShortcutChord,
@@ -625,6 +627,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const [hasAppliedRuntimes, setHasAppliedRuntimes] = useState(false);
   const { t } = useTranslation("common");
   const { t: tc } = useTranslation("chat");
+  const { t: ti } = useTranslation("inspector");
   const { t: tm } = useTranslation("misc");
   const { t: tob } = useTranslation(["onboarding"]);
   const locale = useLocale();
@@ -676,6 +679,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const [openFileTabs, setOpenFileTabs] = useState<OpenFileTab[]>(
     () => initialWorkspaceTabsRef.current?.openFileTabs ?? []
   );
+  // Most-recently-opened workspace files first; Quick Open gives newer entries a higher match boost.
+  const [recentWorkspacePaths, setRecentWorkspacePaths] = useState<string[]>([]);
   const [activeFileTabId, setActiveFileTabId] = useState<string>(
     () => initialWorkspaceTabsRef.current?.activeFileTabId ?? ""
   );
@@ -847,6 +852,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     ? resolveShortcutChord("app.commandPalette", shortcutPrefs)
     : undefined;
   const palette = useCommandPalette(commandPaletteChord);
+  const quickOpen = useQuickOpen(shortcutPrefs);
+  const quickOpenKeyLabel = formatShortcutLabel(resolveShortcutChord("files.quickOpen", shortcutPrefs));
 
   const browserSettingsConfig = systemInfo?.settings.browser;
   const browserSettingsConfigRef = useRef(browserSettingsConfig);
@@ -2130,7 +2137,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     showToastMsg(tc("toast.historySessionMissing"));
   };
 
-  const openFileInCenter = (bot: BotConfig, relPath: string, pin = false, line?: number) => {
+  const openFileInCenter = (bot: BotConfig, relPath: string, pin = false, line?: number, column?: number) => {
     saveVisibleChatScroll();
     const tabId = `file:${bot.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
@@ -2140,14 +2147,14 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
         if (line || (pin && prev[existingIdx].isPreview)) {
-          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: line ? { line } : undefined } : t));
+          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: line ? { line, column } : undefined } : t));
         }
         return prev;
       }
       const nextTab: OpenFileTab = {
         tabId,
         scope: "bot",
-        jump: line ? { line } : undefined,
+        jump: line ? { line, column } : undefined,
         botId: bot.id,
         botName: bot.name,
         relPath,
@@ -2171,9 +2178,12 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     setActiveFileTabId(tabId);
   };
 
-  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" | "group-attachment" = "channel", line?: number) => {
+  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" | "group-attachment" = "channel", line?: number, column?: number) => {
     saveVisibleChatScroll();
     if (!ownsSession(channel.id)) return host?.focus(channel.id);
+    if (scope === "workspace") {
+      setRecentWorkspacePaths((prev) => [relPath, ...prev.filter((path) => path !== relPath)].slice(0, 50));
+    }
     const prefix = scope === "workspace" ? "wsfile" : scope === "group-attachment" ? "groupfile" : "chfile";
     const tabId = `${prefix}:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
@@ -2183,14 +2193,14 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
         if (line || (pin && prev[existingIdx].isPreview)) {
-          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: line ? { line } : undefined } : t));
+          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: line ? { line, column } : undefined } : t));
         }
         return prev;
       }
       const nextTab: OpenFileTab = {
         tabId,
         scope,
-        jump: line ? { line } : undefined,
+        jump: line ? { line, column } : undefined,
         botId: "",
         botName: channel.name,
         channelId: channel.id,
@@ -10288,6 +10298,12 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       {/* 3. Bottom Minimal Status Bar */}
       <footer className="statusbar">
         <div className="status-group">
+          {!child && (
+            <button type="button" className="btn-ghost quick-open-trigger" onClick={quickOpen.show}
+              title={ti("quickOpen.buttonTitle")} aria-label={ti("quickOpen.buttonAria")}>
+              {ti("quickOpen.buttonLabel")} {quickOpenKeyLabel && <kbd>{quickOpenKeyLabel}</kbd>}
+            </button>
+          )}
           <button
             type="button"
             className="status-conn-btn"
@@ -10373,6 +10389,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       </footer>
 
       {/* Modals */}
+      {!child && quickOpen.open && <QuickOpen
+        channel={activeChannel ?? undefined}
+        recentPaths={recentWorkspacePaths}
+        shortcutPrefs={shortcutPrefs}
+        onOpen={(channel, relPath, line, column) => openChannelFileInCenter(channel, relPath, true, "workspace", line, column)}
+        onClose={quickOpen.close}
+      />}
       {!child && palette.open && <CommandPalette palette={palette} initialQuery={paletteQuery} channels={channelMap} bots={botMap} projects={projects}
         onOpen={jumpToSession} toast={showToastMsg}
         onSettings={openSettings} onOnboarding={openOnboardingShowcase} onNew={project => setWorkspaceTarget({ kind: "project", project })}

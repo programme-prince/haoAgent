@@ -26,6 +26,7 @@ export * from "./types/notification.js";
 export * from "./types/subsession-routing.js";
 export * from "./types/settings.js";
 export * from "./types/shortcuts.js";
+export * from "./types/workspace-files.js";
 export * from "./types/browser-settings.js";
 export * from "./types/terminal-settings.js";
 export * from "./types/git-settings.js";

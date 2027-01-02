@@ -1,0 +1,6 @@
+.quick-open-backdrop { align-items: flex-start; padding-top: 12vh; }
+.quick-open { width: min(720px, calc(100vw - 32px)); max-height: min(640px, calc(100vh - 96px)); overflow: hidden; }
+.quick-open-hint { padding: 6px 16px; color: var(--text-muted); font-size: 12px; border-bottom: 1px solid var(--border-subtle); }
+.quick-open .finder-results { max-height: 520px; }
+.quick-open .finder-result[aria-selected="true"] { background: var(--surface-hover); }
+.quick-open .finder-empty button { margin-left: 8px; }
