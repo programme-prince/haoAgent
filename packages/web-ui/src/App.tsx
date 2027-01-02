@@ -825,6 +825,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const [showSidebar, setShowSidebar] = useState(!child);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
+  const [fileSearchFocusSignal, setFileSearchFocusSignal] = useState(0);
   const [inspectorSubviewRequest, setInspectorSubviewRequest] = useState<{ subview: "memory" | null } | null>(null);
   const [tourAutomationsCreateOpen, setTourAutomationsCreateOpen] = useState(false);
   const [tourInspectorRevealed, setTourInspectorRevealed] = useState(false);
@@ -1568,6 +1569,16 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       if (matchShortcutEvent(e, resolveShortcutChord("app.globalSearch", prefs))) {
         e.preventDefault();
         setSearchScope("");
+        return;
+      }
+      if (matchShortcutEvent(e, resolveShortcutChord("files.searchInWorkspace", prefs))) {
+        e.preventDefault();
+        setSideSource(undefined);
+        closeSettings();
+        setWorkspaceView("chat");
+        setShowInspector(true);
+        setInspectorTab("files");
+        setFileSearchFocusSignal((v) => v + 1);
         return;
       }
       if (matchShortcutEvent(e, resolveShortcutChord("app.toggleSidebar", prefs))) {
@@ -10275,6 +10286,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             onJumpToSession={jumpToSession}
             onOpenFile={openFileInCenter}
             onOpenChannelFile={openChannelFileInCenter}
+            focusFileSearchSignal={fileSearchFocusSignal}
             onAnalyzePull={(text) => {
               openChannelTab(activeChannelId);
               setDraft(prev => prev ? prev.trimEnd() + "\n\n" + text : text);

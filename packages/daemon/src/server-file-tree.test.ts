@@ -230,3 +230,146 @@ describe("workspace file list route", () => {
     }
   });
 });
+
+describe("workspace file search route", () => {
+  it("searches a bound workspace, validates input, enforces origin/content-type and reports errors", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-file-search-route-"));
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: path.join(root, ".data"),
+      dbPath: path.join(root, "daemon.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+    });
+    try {
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, ".gitignore"), "secret.txt\n");
+      fs.writeFileSync(path.join(root, "src", "a.ts"), "const needle = 1;\nneedle();\n");
+      fs.writeFileSync(path.join(root, "secret.txt"), "needle\n");
+      const bot = daemon.botRegistry.createBot({
+        id: "file-search-bot", name: "File Search", role: "", persona: "", avatar: "",
+        runtimeType: "mock", runtimeConfig: {}, workspaceRoot: root, isMaster: true,
+        extraMcpServers: [], approvalPolicy: "ask-all",
+      });
+      const channel = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "mock", workspaceRoot: root });
+      const url = `${daemon.baseUrl}/api/v1/channels/${channel.id}/files/search`;
+      const post = (body: unknown, headers: Record<string, string> = { "content-type": "application/json" }) =>
+        fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+
+      const ok = await post({ query: "needle", scopePath: "src", include: "*.ts" });
+      expect(ok.status).toBe(200);
+      const payload = await ok.json() as Record<string, unknown>;
+      expect(payload).toMatchObject({
+        channelId: channel.id,
+        totalMatches: 2,
+        truncated: false,
+        timedOut: false,
+        maxResults: 500,
+        files: [
+          {
+            path: "src/a.ts",
+            matches: [
+              { line: 1, column: 7, length: 6, text: "const needle = 1;" },
+              { line: 2, column: 1, length: 6, text: "needle();" },
+            ],
+          },
+        ],
+      });
+      expect(["ripgrep", "fallback"]).toContain(payload.engine);
+
+      const capped = await post({ query: "needle", maxResults: 1 });
+      expect(capped.status).toBe(200);
+      await expect(capped.json()).resolves.toMatchObject({ totalMatches: 1, truncated: true, maxResults: 1 });
+
+      const empty = await post({ query: "   " });
+      expect(empty.status).toBe(400);
+      await expect(empty.json()).resolves.toMatchObject({ code: "server.fileSearchEmptyQuery" });
+
+      const badRegex = await post({ query: "(", regex: true });
+      expect(badRegex.status).toBe(400);
+      await expect(badRegex.json()).resolves.toMatchObject({ code: "server.fileSearchInvalidRegex" });
+
+      const badScope = await post({ query: "needle", scopePath: "../outside" });
+      expect(badScope.status).toBe(400);
+      await expect(badScope.json()).resolves.toMatchObject({ code: "server.fileSearchInvalidScope" });
+
+      const badSchema = await post({ query: "needle", maxResults: 0 });
+      expect(badSchema.status).toBe(400);
+      await expect(badSchema.json()).resolves.toMatchObject({ code: "server.fileSearchInvalidQuery" });
+
+      const wrongType = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ query: "needle" }),
+      });
+      expect(wrongType.status).toBe(415);
+
+      const crossOrigin = await post({ query: "needle" }, { "content-type": "application/json", Origin: "https://evil.example" });
+      expect(crossOrigin.status).toBe(403);
+      await expect(crossOrigin.json()).resolves.toMatchObject({ code: "server.fileSearchLocalOnly" });
+
+      const missing = await fetch(`${daemon.baseUrl}/api/v1/channels/ch_missing/files/search`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query: "needle" }),
+      });
+      expect(missing.status).toBe(404);
+    } finally {
+      await daemon.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects remote search requests without the desktop capability before touching SSH", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-file-search-remote-"));
+    const dbPath = path.join(root, "daemon.db");
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: path.join(root, ".data"),
+      dbPath,
+      seedDefaults: false,
+      watchMemoryFiles: false,
+    });
+    try {
+      const hostId = "rh_000000000043";
+      const db = openDaemonDatabase(dbPath);
+      try {
+        const now = new Date().toISOString();
+        db.prepare(
+          `INSERT INTO remote_hosts (id, label, host, port, username, auth_method, source, created_at, updated_at)
+           VALUES (?, 'Remote', '127.0.0.1', 22, 'ubuntu', 'password', 'manual', ?, ?)`
+        ).run(hostId, now, now);
+        db.prepare("INSERT INTO projects (id, name, root, host_id) VALUES ('rp-file-search', 'rsearch', '/srv/plain', ?)").run(hostId);
+      } finally {
+        db.close();
+      }
+      const channel = daemon.collabEngine.createChannel({
+        type: "group",
+        name: "RemoteGroup",
+        projectId: "rp-file-search",
+        masterBotId: null,
+        memberBotIds: [],
+      });
+      expect(channel.hostId).toBe(hostId);
+      const fsSpy = vi.spyOn(SshGateway.prototype, "withWorkspaceFs").mockRejectedValue(new Error("ssh must not be reached"));
+      const url = `${daemon.baseUrl}/api/v1/channels/${channel.id}/files/search`;
+      const unauthorized = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query: "needle" }),
+      });
+      expect(unauthorized.status).toBe(403);
+      const wrongToken = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", Authorization: "Bearer wrong-token" },
+        body: JSON.stringify({ query: "needle" }),
+      });
+      expect(wrongToken.status).toBe(403);
+      expect(fsSpy).not.toHaveBeenCalled();
+      fsSpy.mockRestore();
+    } finally {
+      await daemon.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

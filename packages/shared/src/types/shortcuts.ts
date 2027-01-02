@@ -28,6 +28,7 @@ export const SHORTCUT_ACTION_IDS = [
   "files.rename",
   "files.delete",
   "files.quickOpen",
+  "files.searchInWorkspace",
 ] as const;
 
 export type ShortcutActionId = (typeof SHORTCUT_ACTION_IDS)[number];
@@ -66,6 +67,8 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   { id: "files.rename", scope: "file-tree", defaultChord: "F2", allowInInput: false },
   { id: "files.delete", scope: "file-tree", defaultChord: "Delete", allowInInput: false },
   { id: "files.quickOpen", scope: "global", defaultChord: "Mod+P", allowInInput: true },
+  // Mod+Shift+F is taken by app.globalSearch; Mod+Shift+E focuses the workspace File/Text search.
+  { id: "files.searchInWorkspace", scope: "global", defaultChord: "Mod+Shift+E", allowInInput: true },
 ];
 
 export const SHORTCUT_DEFINITION_MAP: Readonly<Record<ShortcutActionId, ShortcutDefinition>> =
