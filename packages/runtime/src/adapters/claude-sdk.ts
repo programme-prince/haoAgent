@@ -69,6 +69,12 @@ const DEFAULT_BACKGROUND_TASK_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_BACKGROUND_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 /** How long to wait for task_notification(stopped) after calling stopTask() on timeout. */
 const STOP_TASK_DRAIN_MS = 3_000;
+/** How long close() waits for stopTask() notifications before forcefully terminating the CLI process. */
+const CLOSE_STOP_TASK_TIMEOUT_MS = 3_000;
+/** Env variable respected by Claude Code CLI to disable background subagents and background shell tasks. */
+const DISABLE_BACKGROUND_TASKS_ENV_KEY = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
+/** Maximum number of probed CLI binary versions cached for legacy degradation checks. */
+const MAX_PROBED_VERSION_CACHE = 32;
 /** Short grace after session_state_changed("idle") with 0 pending background tasks. */
 const POST_IDLE_DRAIN_GRACE_MS = 1_500;
 /** Minimum interval between throttled progress-only updates for the same task. */
@@ -254,6 +260,36 @@ async function probeClaudeAutomatic(
   return { available: true };
 }
 
+/**
+ * Returns false only when a Claude Code CLI version is explicitly identified as < 2.0.0
+ * (which predates the `task_started` / `task_notification` / `background_tasks_changed` protocol).
+ * Unknown or unparseable version strings default to true so modern/custom builds are never degraded falsely.
+ */
+export function supportsClaudeBackgroundTaskProtocol(version?: string): boolean {
+  if (!version) return true;
+  const match = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(version);
+  if (!match) return true;
+  const major = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(major)) return true;
+  return major >= 2;
+}
+
+export function probeClaudeBackgroundTaskSupport(
+  version?: string
+): NonNullable<RuntimeHealthInfo["backgroundTasksSupport"]> {
+  if (!supportsClaudeBackgroundTaskProtocol(version)) {
+    return {
+      available: false,
+      reason: formatMessage("notice.claudeLegacyBgUnsupported", "zh-CN"),
+      ...(version ? { version } : {}),
+    };
+  }
+  return {
+    available: true,
+    ...(version ? { version } : {}),
+  };
+}
+
 /** Uses the Agent SDK control stream for actual native permission requests. */
 class ClaudeCodeSession implements RuntimeSession {
   readonly id = `claude_${crypto.randomBytes(6).toString("hex")}`;
@@ -262,11 +298,23 @@ class ClaudeCodeSession implements RuntimeSession {
   private inputQueue?: AsyncEventQueue<SDKUserMessage>;
   private steeredSinceLastResult = false;
   private turnEnded = false;
+  private readonly activePendingTaskIds = new Set<string>();
+  private pendingEmptyWaiters: Array<() => void> = [];
   private readonly controller = new AbortController();
   private readonly pendingApprovals = new Map<string, (allow: boolean, reason?: string, answers?: Record<string, string>) => void>();
 
-  constructor(private readonly options: StartSessionOptions, private readonly binary: string) {
+  constructor(
+    private readonly options: StartSessionOptions,
+    private readonly binary: string,
+    private readonly legacyBgUnsupported = false
+  ) {
     this.externalSessionId = options.resumeExternalSessionId;
+  }
+
+  private notifyPendingEmpty(): void {
+    if (this.activePendingTaskIds.size > 0 && !this.turnEnded) return;
+    const waiters = this.pendingEmptyWaiters.splice(0, this.pendingEmptyWaiters.length);
+    for (const wake of waiters) wake();
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
@@ -315,7 +363,8 @@ class ClaudeCodeSession implements RuntimeSession {
     const toolCalls = new Map<string, ToolCallSnapshot>();
     const planTracker = new TodoPlanTracker();
     const trackedTasks = new Map<string, TrackedBackgroundTask>();
-    const pendingBackgroundTasks = new Set<string>();
+    this.activePendingTaskIds.clear();
+    const pendingBackgroundTasks = this.activePendingTaskIds;
     const subagentTextPreviews = new Map<string, { buffer: string; lastEmitAt: number }>();
     const maxWaitMs = clampTimeoutMs(
       this.options.runtimeConfig.backgroundTaskMaxWaitMs,
@@ -636,6 +685,7 @@ class ClaudeCodeSession implements RuntimeSession {
         };
         trackedTasks.set(taskId, entry);
         pendingBackgroundTasks.delete(taskId);
+        if (pendingBackgroundTasks.size === 0) this.notifyPendingEmpty();
 
         const terminalPreview = summary ? truncateToolPreview(summary) : errorText ? truncateToolPreview(errorText) : undefined;
         syncToolCallForTask(entry, { terminalPreview });
@@ -712,6 +762,7 @@ class ClaudeCodeSession implements RuntimeSession {
             }
           }
         }
+        if (pendingBackgroundTasks.size === 0) this.notifyPendingEmpty();
         if (awaitingBackground && pendingBackgroundTasks.size > 0) {
           emitBackgroundWaitActivity();
         }
@@ -786,11 +837,26 @@ class ClaudeCodeSession implements RuntimeSession {
       );
       const shortMcpStartupWait = !this.options.reviewOnly && !this.options.hostId
         && !isRemoteTransport && hasStdioMcp && !hasEnvKey(mergedEnv, MCP_STARTUP_WAIT_ENV_KEY);
+      const disableBgTasks =
+        !this.options.reviewOnly &&
+        Boolean(this.options.runtimeConfig.disableBackgroundTasks || this.legacyBgUnsupported);
+      const effectiveEnv: Record<string, string | undefined> = {
+        ...mergedEnv,
+        ...(shortMcpStartupWait ? { [MCP_STARTUP_WAIT_ENV_KEY]: DEFAULT_MCP_STARTUP_WAIT_MS } : {}),
+        ...(disableBgTasks && !hasEnvKey(mergedEnv, DISABLE_BACKGROUND_TASKS_ENV_KEY)
+          ? { [DISABLE_BACKGROUND_TASKS_ENV_KEY]: "1" }
+          : {}),
+      };
+      const baseSystemPrompt = this.options.systemPrompt;
+      const effectiveSystemPrompt =
+        disableBgTasks && !baseSystemPrompt.includes("run_in_background")
+          ? baseSystemPrompt
+            ? `${baseSystemPrompt}\n\n${formatMessage("notice.claudeDisableBgPrompt", "zh-CN")}`
+            : formatMessage("notice.claudeDisableBgPrompt", "zh-CN")
+          : baseSystemPrompt;
       const options: Options = {
         cwd: this.options.cwd,
-        env: shortMcpStartupWait
-          ? { ...mergedEnv, [MCP_STARTUP_WAIT_ENV_KEY]: DEFAULT_MCP_STARTUP_WAIT_MS }
-          : mergedEnv,
+        env: effectiveEnv,
         pathToClaudeCodeExecutable: this.binary,
         ...(this.options.transport
           ? {
@@ -806,7 +872,7 @@ class ClaudeCodeSession implements RuntimeSession {
           : {}),
         abortController: this.controller,
         ...(this.externalSessionId ? { resume: this.externalSessionId } : {}),
-        systemPrompt: { type: "preset", preset: "claude_code", append: this.options.systemPrompt },
+        systemPrompt: { type: "preset", preset: "claude_code", append: effectiveSystemPrompt },
         model: configuredModel,
         ...(thinkingOff
           ? { thinking: { type: "disabled" as const } }
@@ -1176,6 +1242,8 @@ class ClaudeCodeSession implements RuntimeSession {
         finalText: assembleFinalText() });
     } finally {
       this.turnEnded = true;
+      this.activePendingTaskIds.clear();
+      this.notifyPendingEmpty();
       this.inputQueue?.end();
       this.inputQueue = undefined;
       for (const settle of this.pendingApprovals.values()) settle(false);
@@ -1214,6 +1282,35 @@ class ClaudeCodeSession implements RuntimeSession {
   }
 
   async close(): Promise<void> {
+    if (
+      this.activeQuery &&
+      typeof this.activeQuery.stopTask === "function" &&
+      this.activePendingTaskIds.size > 0 &&
+      !this.turnEnded &&
+      !this.controller.signal.aborted
+    ) {
+      const pendingIds = [...this.activePendingTaskIds];
+      const results = await Promise.allSettled(
+        pendingIds.map((id) => Promise.resolve(this.activeQuery?.stopTask?.(id)))
+      );
+      const anySucceeded = results.some((r) => r.status === "fulfilled");
+      if (anySucceeded && this.activePendingTaskIds.size > 0 && !this.turnEnded) {
+        await new Promise<void>((resolve) => {
+          if (this.activePendingTaskIds.size === 0 || this.turnEnded) {
+            resolve();
+            return;
+          }
+          let timer: NodeJS.Timeout | undefined;
+          const done = () => {
+            if (timer) clearTimeout(timer);
+            resolve();
+          };
+          this.pendingEmptyWaiters.push(done);
+          timer = setTimeout(done, CLOSE_STOP_TASK_TIMEOUT_MS);
+          timer.unref?.();
+        });
+      }
+    }
     await this.cancelTurn();
   }
 
@@ -1737,6 +1834,16 @@ export function readClaudeReviewSettings(settingsPath?: string): {
 export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
   readonly type = "claude-sdk" as const;
   readonly capabilities = RUNTIME_METADATA["claude-sdk"].capabilities;
+  private readonly probedVersions = new Map<string, string>();
+
+  private rememberProbedVersion(binaryPath: string, version?: string): void {
+    if (!binaryPath || !version) return;
+    if (this.probedVersions.size >= MAX_PROBED_VERSION_CACHE && !this.probedVersions.has(binaryPath)) {
+      const oldest = this.probedVersions.keys().next().value;
+      if (oldest) this.probedVersions.delete(oldest);
+    }
+    this.probedVersions.set(binaryPath, version);
+  }
 
   async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "claude";
@@ -1760,6 +1867,9 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
         firstLineOnly: false,
       });
       const effectiveBinary = probedPath || executable;
+      this.rememberProbedVersion(effectiveBinary, version);
+      this.rememberProbedVersion(executable, version);
+      const backgroundTasksSupport = probeClaudeBackgroundTaskSupport(version);
       const [automaticApproval, auth, models] = await Promise.all([
         probeClaudeAutomatic(effectiveBinary, env),
         probeClaudeAuthStatus(effectiveBinary, probeEnv).catch(() => ({ authStatus: "unknown" as const })),
@@ -1772,6 +1882,7 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
         binaryPath: effectiveBinary,
         models,
         automaticApproval,
+        backgroundTasksSupport,
         ...auth,
       };
     } catch (error) {
@@ -1820,7 +1931,9 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
       const support = await probeClaudeAutomatic(binary, options.runtimeConfig.env);
       if (!support.available) throw new Error(support.reason);
     }
-    return new ClaudeCodeSession(options, binary);
+    const cachedVersion = this.probedVersions.get(binary);
+    const legacyBgUnsupported = Boolean(cachedVersion && !supportsClaudeBackgroundTaskProtocol(cachedVersion));
+    return new ClaudeCodeSession(options, binary, legacyBgUnsupported);
   }
 
   async readContextUsage(options: ReadContextUsageOptions) {

@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { RuntimeEvent } from "@haoagent/shared";
-import { ClaudeSdkAdapter } from "./claude-sdk.js";
+import {
+  ClaudeSdkAdapter,
+  probeClaudeBackgroundTaskSupport,
+  supportsClaudeBackgroundTaskProtocol,
+} from "./claude-sdk.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn() }));
 
@@ -691,5 +695,118 @@ describe("ClaudeSdkAdapter background task lifecycle (Batch 1)", () => {
     expect(childUpdates).toHaveLength(2);
     expect(childUpdates[0]).toMatchObject({ callId: "tu_child_read", parentCallId: "tu_parent", status: "running" });
     expect(childUpdates[1]).toMatchObject({ callId: "tu_child_read", parentCallId: "tu_parent", status: "completed" });
+  });
+
+  it("Batch 3: injects CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 and foreground constraint when disableBackgroundTasks is enabled", async () => {
+    const adapter = new ClaudeSdkAdapter();
+    vi.mocked(query).mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "ok", stop_reason: "end_turn" };
+      },
+      close() {},
+    } as unknown as Query);
+
+    const session = await adapter.createSession({
+      botId: "bot",
+      botName: "bot",
+      channelId: "ch",
+      cwd: process.cwd(),
+      systemPrompt: "Base prompt",
+      mcpServers: [],
+      runtimeConfig: { binary: process.execPath, disableBackgroundTasks: true },
+      approvalPolicy: "ask-all",
+    });
+    for await (const _ev of session.sendTurn("hello")) {
+      // drain
+    }
+    const callArgs = vi.mocked(query).mock.calls.at(-1)?.[0];
+    expect(callArgs?.options?.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe("1");
+    expect((callArgs?.options?.systemPrompt as { append?: string })?.append).toContain("run_in_background");
+  });
+
+  it("Batch 3: detects legacy CLI versions (< 2.0) and auto-degrades session options", async () => {
+    expect(supportsClaudeBackgroundTaskProtocol("2.1.358 (Claude Code)")).toBe(true);
+    expect(supportsClaudeBackgroundTaskProtocol("2.0.0")).toBe(true);
+    expect(supportsClaudeBackgroundTaskProtocol("1.0.88 (Claude Code)")).toBe(false);
+    expect(supportsClaudeBackgroundTaskProtocol("0.9.5")).toBe(false);
+    expect(supportsClaudeBackgroundTaskProtocol(undefined)).toBe(true);
+    expect(probeClaudeBackgroundTaskSupport("1.0.88")).toMatchObject({ available: false, version: "1.0.88" });
+    expect(probeClaudeBackgroundTaskSupport("2.1.358")).toMatchObject({ available: true, version: "2.1.358" });
+
+    // Simulate a probed legacy CLI cached on the adapter instance
+    const adapter = new ClaudeSdkAdapter();
+    (adapter as unknown as { rememberProbedVersion: (bin: string, ver: string) => void }).rememberProbedVersion(
+      process.execPath,
+      "1.0.88"
+    );
+    vi.mocked(query).mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "legacy ok", stop_reason: "end_turn" };
+      },
+      close() {},
+    } as unknown as Query);
+
+    const session = await adapter.createSession({
+      botId: "bot",
+      botName: "bot",
+      channelId: "ch",
+      cwd: process.cwd(),
+      systemPrompt: "Base prompt",
+      mcpServers: [],
+      runtimeConfig: { binary: process.execPath },
+      approvalPolicy: "ask-all",
+    });
+    for await (const _ev of session.sendTurn("legacy")) {
+      // drain
+    }
+    const callArgs = vi.mocked(query).mock.calls.at(-1)?.[0];
+    expect(callArgs?.options?.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe("1");
+    expect((callArgs?.options?.systemPrompt as { append?: string })?.append).toContain("run_in_background");
+  });
+
+  it("Batch 3: session close() gracefully calls stopTask() for pending background tasks before closing query", async () => {
+    let releaseStopped!: () => void;
+    const waitStopped = new Promise<void>((r) => { releaseStopped = r; });
+
+    const { session, stopTaskSpy, closeSpy } = await createFakeSession({
+      generator: async function* ({ stopTaskSpy: spy }) {
+        spy.mockImplementation(async () => {
+          releaseStopped();
+        });
+        yield { type: "assistant", message: { content: [{ type: "tool_use", id: "tu_cl", name: "Agent", input: { description: "Bg", run_in_background: true } }] } };
+        yield { type: "system", subtype: "task_started", task_id: "t_cl", tool_use_id: "tu_cl", description: "Bg", is_backgrounded: true };
+        yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_cl", content: "launched" }] } };
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Launched", stop_reason: "end_turn" };
+        await waitStopped;
+        yield {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "t_cl",
+          tool_use_id: "tu_cl",
+          status: "stopped",
+          output_file: "/tmp/cl",
+          summary: "Stopped on session close",
+        };
+      },
+    });
+
+    const events: RuntimeEvent[] = [];
+    let closed = false;
+    for await (const ev of session.sendTurn("start")) {
+      events.push(ev);
+      if (ev.type === "runtime_activity" && ev.phase === "background_wait" && !closed) {
+        closed = true;
+        void session.close();
+      }
+    }
+
+    expect(stopTaskSpy).toHaveBeenCalledWith("t_cl");
+    expect(closeSpy).toHaveBeenCalled();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "task_update",
+        task: expect.objectContaining({ taskId: "t_cl", state: "stopped" }),
+      })
+    );
   });
 });

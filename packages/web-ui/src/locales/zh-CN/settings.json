@@ -208,6 +208,17 @@
       "toastEnabled": "已开启开发者模式（Mock 适配器可见）",
       "toastDisabled": "已关闭开发者模式"
     },
+    "claudeBgTasks": {
+      "title": "禁用后台子代理（Claude Code 稳定模式）",
+      "disabled": "已禁用后台",
+      "defaultOn": "允许后台并行",
+      "legacyFallbackBadge": "旧版 CLI 已自动降级",
+      "description": "开启后将向 Claude Code 注入 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 并约束优先在前台执行子代理与命令，用串行等待换取最高稳定性；关闭时允许后台并行并自动等待全部子代理完成。旧版 CLI 不支持后台任务协议时会自动降级。",
+      "legacyFallbackHint": "当前探测到的 Claude Code CLI（{{version}}）不支持后台任务协议，无论开关状态均已自动降级为前台执行。",
+      "toggleAria": "切换禁用 Claude Code 后台子代理",
+      "toastDisabled": "已禁用 Claude Code 后台子代理（下一轮生效）",
+      "toastEnabled": "已恢复允许 Claude Code 后台子代理并行（下一轮生效）"
+    },
     "auth": {
       "authenticated": "已登录",
       "authenticatedWith": "已登录（{{account}}）",

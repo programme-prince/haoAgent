@@ -208,6 +208,17 @@
       "toastEnabled": "Developer mode enabled (Mock adapter visible)",
       "toastDisabled": "Developer mode disabled"
     },
+    "claudeBgTasks": {
+      "title": "Disable background subagents (Claude Code stability mode)",
+      "disabled": "Background disabled",
+      "defaultOn": "Background allowed",
+      "legacyFallbackBadge": "Legacy CLI auto-degraded",
+      "description": "When enabled, injects CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 and instructs Claude Code to run subagents and commands in the foreground for maximum stability instead of running in the background. When off, background subagents run in parallel and the host waits until they settle. Older CLIs that lack the background-task protocol degrade automatically.",
+      "legacyFallbackHint": "The detected Claude Code CLI ({{version}}) does not support the background-task protocol and automatically falls back to foreground execution regardless of this toggle.",
+      "toggleAria": "Toggle disabling Claude Code background subagents",
+      "toastDisabled": "Disabled Claude Code background subagents (takes effect next turn)",
+      "toastEnabled": "Re-enabled Claude Code background subagents (takes effect next turn)"
+    },
     "auth": {
       "authenticated": "Signed in",
       "authenticatedWith": "Signed in ({{account}})",

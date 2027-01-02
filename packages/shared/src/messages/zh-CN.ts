@@ -115,6 +115,8 @@ export const ZH_CN_MESSAGES = {
   "notice.bgTaskTimeoutIdle": "后台子代理连续 {{minutes}} 分钟无进展，已终止",
   "notice.bgTaskTimeoutMaxWaitSeconds": "后台子代理运行超过 {{seconds}} 秒上限，已终止",
   "notice.bgTaskTimeoutIdleSeconds": "后台子代理连续 {{seconds}} 秒无进展，已终止",
+  "notice.claudeDisableBgPrompt": "[后台任务已禁用] 请勿对子代理（Agent）或命令（Bash）使用 run_in_background: true；请在前台直接执行并等待结果完成后再汇报。",
+  "notice.claudeLegacyBgUnsupported": "当前 Claude Code CLI 版本较旧，不支持后台任务协议，已自动降级为前台执行。",
 
   // Default team seed templates (used ONLY on fresh install / empty DB)
   "defaults.bots.master.name": "浩总管 (主 Bot)",

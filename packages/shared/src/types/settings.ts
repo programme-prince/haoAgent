@@ -483,6 +483,8 @@ function entriesCount(record: Record<string, unknown>): number {
 
 export interface AppSettings {
   developerMode: boolean;
+  /** Disable Claude Code background subagents / tasks (stability mode: injects CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 + prompt constraint). */
+  disableClaudeBackgroundTasks?: boolean;
   defaultWorkspaceRoot: string;
   defaultApprovalPolicy: ApprovalPolicy;
   runtimeBinaryOverrides: Record<string, string>;
@@ -507,6 +509,7 @@ export interface AppSettings {
 
 export const UpdateAppSettingsInputSchema = z.object({
   developerMode: z.boolean().optional(),
+  disableClaudeBackgroundTasks: z.boolean().optional(),
   defaultWorkspaceRoot: z.string().optional(),
   defaultApprovalPolicy: ApprovalPolicySchema.optional(),
   runtimeBinaryOverrides: z.record(z.string(), z.string()).optional(),

@@ -5273,9 +5273,21 @@ export class CollabEngine implements HubBackendBridge {
     }
     const dispatchToken = params.channel.session?.primary ? crypto.randomBytes(32).toString("hex") : undefined;
     if (dispatchToken) this.dispatchTokens.set(dispatchToken, { botId: bot.id, channelId: params.channel.id, traceId: params.traceId, hopDepth: params.hopDepth, issuedAt: Date.now() });
+    const disableClaudeBgTasks =
+      runtimeType === "claude-sdk" &&
+      Boolean(this.settingsStore?.getSettings().disableClaudeBackgroundTasks);
     const effectiveRuntimeConfig = {
       ...baseRuntimeConfig,
-      ...(dispatchToken && { env: { ...baseRuntimeConfig.env, HAOAGENT_DISPATCH_AUTH: dispatchToken } }),
+      ...(dispatchToken || disableClaudeBgTasks
+        ? {
+            env: {
+              ...baseRuntimeConfig.env,
+              ...(dispatchToken ? { HAOAGENT_DISPATCH_AUTH: dispatchToken } : {}),
+              ...(disableClaudeBgTasks ? { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" } : {}),
+            },
+          }
+        : {}),
+      ...(disableClaudeBgTasks ? { disableBackgroundTasks: true } : {}),
       reasoningEffort: effectiveEffort,
       orchestrator: validatedModel.notice ? undefined : params.channel.session?.orchestrator,
       binary: baseRuntimeConfig.binary || binaryOverride,
@@ -5903,6 +5915,12 @@ export class CollabEngine implements HubBackendBridge {
           content: bounded.content,
           ...(bounded.truncated ? { truncated: true } : {}),
         });
+      }
+      if (disableClaudeBgTasks) {
+        const bgConstraint = formatMessage("notice.claudeDisableBgPrompt", agentLocale);
+        staticSystemPrompt = staticSystemPrompt
+          ? `${staticSystemPrompt}\n\n${bgConstraint}`
+          : bgConstraint;
       }
       const combinedSystemPrompt = [staticSystemPrompt, dynamicSystemPrompt].filter(Boolean).join("\n\n");
       checkpoint = await this.checkpoints.begin(params, cwd);

@@ -149,6 +149,7 @@ function parseApprovalPolicy(value: unknown): ApprovalPolicy {
 
 const DEFAULT_SETTINGS: AppSettings = {
   developerMode: false,
+  disableClaudeBackgroundTasks: false,
   defaultWorkspaceRoot: "",
   defaultApprovalPolicy: "ask-all",
   runtimeBinaryOverrides: {},
@@ -232,6 +233,7 @@ export class SettingsStore {
       const onboarding = normalizeOnboardingState(parsed.onboarding);
       return {
         developerMode: Boolean(parsed.developerMode),
+        disableClaudeBackgroundTasks: Boolean(parsed.disableClaudeBackgroundTasks),
         defaultWorkspaceRoot: typeof parsed.defaultWorkspaceRoot === "string" ? parsed.defaultWorkspaceRoot : "",
         defaultApprovalPolicy: parseApprovalPolicy(parsed.defaultApprovalPolicy),
         runtimeBinaryOverrides:
@@ -277,6 +279,8 @@ export class SettingsStore {
     }
     const next: AppSettings = {
       developerMode: patch.developerMode ?? current.developerMode,
+      disableClaudeBackgroundTasks:
+        patch.disableClaudeBackgroundTasks ?? Boolean(current.disableClaudeBackgroundTasks),
       defaultWorkspaceRoot:
         patch.defaultWorkspaceRoot !== undefined
           ? patch.defaultWorkspaceRoot.trim()

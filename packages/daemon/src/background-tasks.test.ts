@@ -231,4 +231,69 @@ describe("CollabEngine background task observability & stall exemption (Batch 2)
       params: { count: 2 },
     });
   });
+
+  it("Batch 3: persists disableClaudeBackgroundTasks setting and injects env + prompt constraint for claude-sdk sessions", async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-bg-setting-"));
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath: path.join(tmpDir, "haoagent.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+
+    expect(daemon.settingsStore.getSettings().disableClaudeBackgroundTasks).toBe(false);
+
+    // Toggle via HTTP API and verify persistence
+    const patchRes = await fetch(`http://127.0.0.1:${daemon.port}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ disableClaudeBackgroundTasks: true }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(daemon.settingsStore.getSettings().disableClaudeBackgroundTasks).toBe(true);
+
+    const bot = daemon.botRegistry.createBot({
+      id: "claudebg",
+      name: "claudebg",
+      avatar: "",
+      role: "",
+      persona: "",
+      runtimeType: "claude-sdk",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      extraMcpServers: [],
+      isMaster: false,
+      approvalPolicy: "ask-all",
+    });
+    const engine = daemon.collabEngine;
+    const channel = engine.createChannel({ type: "dm", name: "claude-bg-off", memberBotIds: [bot.id] });
+
+    const createSpy = vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "test-claude-bg-off",
+      async *sendTurn() {
+        yield { type: "text_delta", text: "foreground ok" };
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "foreground ok" };
+      },
+      async close() {},
+      async cancelTurn() {},
+      async resolveApproval() {},
+    });
+
+    await engine.runBotTurn({
+      botId: bot.id,
+      channel,
+      prompt: "inspect",
+      traceId: "bg_setting_test",
+      parentMessageId: null,
+      hopDepth: 0,
+    });
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    const [, startOpts] = createSpy.mock.calls[0];
+    expect(startOpts.runtimeConfig.disableBackgroundTasks).toBe(true);
+    expect(startOpts.runtimeConfig.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe("1");
+    expect(startOpts.systemPrompt).toContain("run_in_background");
+  });
 });

@@ -79,6 +79,8 @@ export const RuntimeConfigSchema = z.object({
   backgroundTaskMaxWaitMs: z.number().int().positive().optional(),
   /** Maximum silence (ms) with no stream messages/heartbeats while awaiting background tasks. Defaults to 10 minutes. */
   backgroundTaskIdleTimeoutMs: z.number().int().positive().optional(),
+  /** Disable Claude Code background subagents / tasks (injects CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 and foreground prompt constraint). */
+  disableBackgroundTasks: z.boolean().optional(),
 });
 export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;
 

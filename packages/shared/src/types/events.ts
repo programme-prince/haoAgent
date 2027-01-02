@@ -217,6 +217,7 @@ export type RuntimeAuthStatus =
 
 export interface RuntimeHealthInfo {
   automaticApproval?: { available: boolean; reason?: string };
+  backgroundTasksSupport?: { available: boolean; reason?: string; version?: string };
   type: RuntimeType;
   available: boolean;
   displayName?: string;

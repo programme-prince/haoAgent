@@ -116,6 +116,8 @@ export const EN_US_MESSAGES: Record<SharedMessageKey, string> = {
   "notice.bgTaskTimeoutIdle": "Background subagent made no progress for {{minutes}} minute(s) and was stopped",
   "notice.bgTaskTimeoutMaxWaitSeconds": "Background subagent exceeded the {{seconds}}-second maximum wait and was stopped",
   "notice.bgTaskTimeoutIdleSeconds": "Background subagent made no progress for {{seconds}} second(s) and was stopped",
+  "notice.claudeDisableBgPrompt": "[Background tasks disabled] Do not use run_in_background: true for subagents (Agent) or shell commands (Bash); run them in the foreground and wait for results before responding.",
+  "notice.claudeLegacyBgUnsupported": "This Claude Code CLI version is too old to support the background-task protocol and automatically falls back to foreground execution.",
 
   // Default team seed templates (used ONLY on fresh install / empty DB)
   "defaults.bots.master.name": "Hao Master (Main Bot)",

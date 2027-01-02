@@ -286,6 +286,8 @@
     "bgTaskTimeoutIdle": "Background subagent made no progress for {{minutes}} minute(s) and was stopped",
     "bgTaskTimeoutMaxWaitSeconds": "Background subagent exceeded the {{seconds}}-second maximum wait and was stopped",
     "bgTaskTimeoutIdleSeconds": "Background subagent made no progress for {{seconds}} second(s) and was stopped",
+    "claudeDisableBgPrompt": "[Background tasks disabled] Do not use run_in_background: true for subagents (Agent) or shell commands (Bash); run them in the foreground and wait for results before responding.",
+    "claudeLegacyBgUnsupported": "This Claude Code CLI version is too old to support the background-task protocol and automatically falls back to foreground execution.",
     "accountSwitchRetryFailed": "Switched to account \"{{toLabel}}\", but rebuilding the session failed: {{detail}}",
     "codexRequestFailed": "Codex request failed",
     "openCodeQuota": "The current model's quota is exhausted. Switch to an available model in the main session and retry.",
