@@ -21,12 +21,14 @@ function isExecutable(p: string | undefined): p is string {
 }
 
 const configuredChrome = process.env.CHROME_BIN;
-const chrome = configuredChrome ?? [
-  process.env.ProgramFiles && join(process.env.ProgramFiles, "Google/Chrome/Application/chrome.exe"),
-  process.env["ProgramFiles(x86)"] && join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe"),
-  "/usr/bin/chromium", "/usr/bin/google-chrome",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-].find(isExecutable);
+const chrome = isExecutable(configuredChrome)
+  ? configuredChrome
+  : [
+      process.env.ProgramFiles && join(process.env.ProgramFiles, "Google/Chrome/Application/chrome.exe"),
+      process.env["ProgramFiles(x86)"] && join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe"),
+      "/usr/bin/chromium", "/usr/bin/google-chrome",
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ].find(isExecutable);
 
 const launchTimeout = 30_000;
 
@@ -103,6 +105,7 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
         return `
           import React from "react";
           import "./src/test-setup.ts";
+          import "./src/tokens.css";
           import "./src/styles.css";
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
@@ -156,6 +159,12 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
           window.__setLayout = (opts) => {
             inspector.style.display = opts.inspector ? "flex" : "none";
             sidebar.style.width = opts.sidebarWidth + "px";
+          };
+          window.__setPaneHidden = (hidden) => {
+            filePane.hidden = Boolean(hidden);
+          };
+          window.__unmountEditor = () => {
+            flushSync(() => reactRoot.unmount());
           };
           window.__hoverEvents = [];
           new MutationObserver(muts => {
@@ -217,6 +226,9 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
   const browser = spawn(chrome, [
     "--headless=new",
     "--disable-gpu",
+    "--disable-features=Vulkan",
+    "--disable-dev-shm-usage",
+    "--no-sandbox",
     "--no-first-run",
     "--no-default-browser-check",
     "--window-size=1280,800",
@@ -299,11 +311,46 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
       await send("Input.dispatchMouseEvent", { type: "mousePressed", x: editorCenter.x, y: editorCenter.y, button: "left", clickCount: 1 });
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: editorCenter.x, y: editorCenter.y, button: "left", clickCount: 1 });
       await delay(100);
-      await send("Input.dispatchKeyEvent", { type: "keyDown", modifiers: 2, key: "f", code: "KeyF", windowsVirtualKeyCode: 70 });
-      await send("Input.dispatchKeyEvent", { type: "keyUp", modifiers: 2, key: "f", code: "KeyF", windowsVirtualKeyCode: 70 });
+      const findModifier = process.platform === "darwin" ? 4 : 2;
+      await send("Input.dispatchKeyEvent", { type: "keyDown", modifiers: findModifier, key: "f", code: "KeyF", windowsVirtualKeyCode: 70 });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", modifiers: findModifier, key: "f", code: "KeyF", windowsVirtualKeyCode: 70 });
       await delay(350);
       await send("Input.insertText", { text: "sampleFn" });
       await delay(250);
+
+      // Verify find-widget buttons preserve Monaco's 22x22 hit box (not shrunk to 16x16 by global border-box)
+      // and the find textarea is isolated from global `.input` focus ring / border-radius leakage.
+      const widgetStyleAudit = await evalJs<{
+        buttonSizes: Record<string, { w: number; h: number }>;
+        inputFocusBoxShadow: string;
+        inputBorderRadius: string;
+      }>(`(() => {
+        const selectors = [
+          ".find-widget .codicon-find-previous-match",
+          ".find-widget .codicon-find-next-match",
+          ".find-widget .codicon-find-selection",
+          ".find-widget > .button.codicon-widget-close",
+        ];
+        const buttonSizes = {};
+        for (const sel of selectors) {
+          const r = document.querySelector(sel).getBoundingClientRect();
+          buttonSizes[sel] = { w: Math.round(r.width), h: Math.round(r.height) };
+        }
+        const textarea = document.querySelector(".find-widget .monaco-inputbox textarea.input");
+        textarea.focus();
+        const cs = getComputedStyle(textarea);
+        return {
+          buttonSizes,
+          inputFocusBoxShadow: cs.boxShadow,
+          inputBorderRadius: cs.borderRadius,
+        };
+      })()`);
+      for (const [sel, size] of Object.entries(widgetStyleAudit.buttonSizes)) {
+        expect(size.w, `${sel} width shrunk by border-box`).toBeGreaterThanOrEqual(20);
+        expect(size.h, `${sel} height shrunk by border-box`).toBeGreaterThanOrEqual(20);
+      }
+      expect(widgetStyleAudit.inputFocusBoxShadow, "global .input:focus box-shadow leaked into find textarea").toBe("none");
+      expect(widgetStyleAudit.inputBorderRadius, "global .input border-radius leaked into find textarea").toBe("0px");
 
       const inspectButton = async (selector: string): Promise<HoverInspection> => {
         const rect = await evalJs<HoverRect & { cx: number; cy: number }>(`(() => {
@@ -358,6 +405,7 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
       };
 
       const buttons = [
+        { selector: ".find-widget .codicon-case-sensitive", pattern: /Match Case/i },
         { selector: ".find-widget .codicon-find-previous-match", pattern: /Previous Match/i },
         { selector: ".find-widget .codicon-find-next-match", pattern: /Next Match/i },
         { selector: ".find-widget .codicon-find-selection", pattern: /Find in Selection/i },
@@ -377,7 +425,7 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
         expect(parseFloat(info.borderTopWidth), `${btn.selector} border`).toBeGreaterThan(0);
       }
 
-      // Hold pointer stationary over Close (Escape) for 1.2s and confirm zero flicker/remove events.
+      // Hold pointer stationary over Close (Escape) for 1.0s after hover appears and confirm zero flicker/remove events.
       const closeCenter = await evalJs<{ cx: number; cy: number }>(`(() => {
         const r = document.querySelector(".find-widget > .button.codicon-widget-close").getBoundingClientRect();
         return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
@@ -386,8 +434,20 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
       await delay(300);
       await evalJs(`window.__hoverEvents = []`);
       await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: closeCenter.cx, y: closeCenter.cy });
+      const initialRect = await evalJs<HoverRect | null>(`(async () => {
+        for (let i = 0; i < 40; i++) {
+          const h = document.querySelector(".workbench-hover-container .monaco-hover");
+          if (h) {
+            const r = h.getBoundingClientRect();
+            return { l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom), w: Math.round(r.width), h: Math.round(r.height) };
+          }
+          await new Promise(res => setTimeout(res, 50));
+        }
+        return null;
+      })()`);
+      expect(initialRect, "Close hover did not appear").not.toBeNull();
       const samples: (HoverRect | null)[] = [];
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < 5; i++) {
         await delay(200);
         samples.push(await evalJs<HoverRect | null>(`(() => {
           const h = document.querySelector(".workbench-hover-container .monaco-hover");
@@ -406,16 +466,14 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
       expect(stability.events.filter(e => e.op === "rm"), "Close hover flickered/removed while stationary").toEqual([]);
       expect(stability.events.filter(e => e.op === "add")).toHaveLength(1);
       expect(stability.hitsClose, "Close hover covered the Close button").toBe(true);
-      const nonNullSamples = samples.filter((s): s is HoverRect => s !== null);
-      expect(nonNullSamples.length).toBeGreaterThanOrEqual(4);
-      for (const s of nonNullSamples) {
-        expect(s).toEqual(nonNullSamples[0]);
+      for (const s of samples) {
+        expect(s).toEqual(initialRect);
       }
 
       // Scenario 2: Narrow editor flush against viewport right edge (no Inspector).
       await evalJs(`window.__setLayout({ inspector: false, sidebarWidth: 960 })`);
       await delay(250);
-      for (const btn of [buttons[2], buttons[3]]) {
+      for (const btn of [buttons[3], buttons[4]]) {
         const info = await inspectButton(btn.selector);
         expect(info.text, `narrow ${btn.selector}`).toMatch(btn.pattern);
         expect(info.clippedBy, `narrow ${btn.selector} clipped`).toEqual([]);
@@ -425,7 +483,21 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
         expect(info.rect.h, `narrow ${btn.selector} wrapped`).toBeLessThanOrEqual(32);
       }
 
-      // Scenario 3: Clicking Close still dismisses the find widget cleanly.
+      // Scenario 3: Hiding the file pane while a body-mounted hover is open cleans it up without orphan DOM.
+      await evalJs(`window.__setPaneHidden(true)`);
+      const bodyHoverCountAfterHide = await evalJs<number>(`(async () => {
+        for (let i = 0; i < 20; i++) {
+          const count = document.querySelectorAll(".workbench-hover-container").length;
+          if (count === 0) return 0;
+          await new Promise(res => setTimeout(res, 50));
+        }
+        return document.querySelectorAll(".workbench-hover-container").length;
+      })()`);
+      expect(bodyHoverCountAfterHide, "body-mounted hover leaked after hiding pane").toBe(0);
+      await evalJs(`window.__setPaneHidden(false)`);
+      await delay(250);
+
+      // Scenario 4: Clicking Close still dismisses the find widget cleanly, and unmount leaves no hover DOM.
       const narrowClose = await evalJs<{ cx: number; cy: number }>(`(() => {
         const r = document.querySelector(".find-widget > .button.codicon-widget-close").getBoundingClientRect();
         return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
@@ -435,6 +507,10 @@ it("keeps Monaco find-widget button hovers unclipped, single-line, below the bar
       await delay(300);
       const stillVisible = await evalJs<boolean>(`Boolean(document.querySelector(".find-widget.visible"))`);
       expect(stillVisible).toBe(false);
+      await evalJs(`window.__unmountEditor()`);
+      await delay(100);
+      const bodyHoverCountAfterUnmount = await evalJs<number>(`document.querySelectorAll(".workbench-hover-container").length`);
+      expect(bodyHoverCountAfterUnmount, "body-mounted hover leaked after unmount").toBe(0);
     } finally {
       socket.close();
     }

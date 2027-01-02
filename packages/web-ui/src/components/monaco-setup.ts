@@ -83,6 +83,10 @@ import {
   readThemeAccent,
   subscribeThemeAccent,
 } from "../theme-accent.js";
+import {
+  normalizeFindWidgetHoverOptions,
+  type MonacoHoverOptions,
+} from "./monaco-hover-placement.js";
 
 export const HAOAGENT_MONACO_THEME = "haoagent-vs-light";
 
@@ -90,19 +94,6 @@ let configured = false;
 let themeSubscribed = false;
 let hoverPatchRegistered = false;
 const patchedHoverServices = new WeakSet<object>();
-
-// HoverPosition.BELOW from monaco-editor/esm/vs/base/browser/ui/hover/hoverWidget.js
-const MONACO_HOVER_POSITION_BELOW = 2;
-
-interface MonacoHoverTarget {
-  targetElements?: readonly unknown[];
-}
-
-interface MonacoHoverOptions {
-  target?: HTMLElement | MonacoHoverTarget;
-  container?: HTMLElement;
-  position?: { hoverPosition?: number };
-}
 
 interface MonacoHoverServiceLike {
   showDelayedHover?: (options: MonacoHoverOptions, lifecycleOptions?: unknown) => unknown;
@@ -114,58 +105,39 @@ interface MonacoHoverServiceLike {
   ) => unknown;
 }
 
-function resolveHoverTargetElement(target: MonacoHoverOptions["target"]): HTMLElement | undefined {
-  if (target instanceof HTMLElement) return target;
-  const first = target?.targetElements?.[0];
-  return first instanceof HTMLElement ? first : undefined;
-}
-
-function normalizeFindWidgetHoverOptions(options: MonacoHoverOptions): MonacoHoverOptions {
-  const targetEl = resolveHoverTargetElement(options.target);
-  if (!targetEl?.closest(".find-widget")) return options;
-  const body = targetEl.ownerDocument?.body;
-  if (!body) return options;
-  // Standalone Monaco mounts hovers inside .monaco-editor via ContextView(ABSOLUTE) and defaults
-  // to HoverPosition.ABOVE checked against the window edge (not the editor edge). In a docked
-  // workbench pane with a header above and Inspector beside it, that clips tooltips at the top
-  // and shrink-to-fit wraps right-edge labels (e.g. "Close\n(Escape)") onto two lines covering
-  // the button itself, triggering a mouseleave/mouseover flicker loop. Mounting find-widget
-  // hovers in document.body positioned BELOW avoids clipping, wrapping, and button overlap.
-  return {
-    ...options,
-    container: options.container ?? body,
-    position: {
-      ...options.position,
-      hoverPosition: options.position?.hoverPosition ?? MONACO_HOVER_POSITION_BELOW,
-    },
-  };
-}
-
 function ensureFindWidgetHoverPlacement(): void {
   if (hoverPatchRegistered) return;
   hoverPatchRegistered = true;
-  StandaloneServices.withServices(() => {
-    const hoverService = StandaloneServices.get<MonacoHoverServiceLike>(IHoverService);
-    if (hoverService && !patchedHoverServices.has(hoverService)) {
-      patchedHoverServices.add(hoverService);
-      if (typeof hoverService.showDelayedHover === "function") {
-        const origDelayed = hoverService.showDelayedHover.bind(hoverService);
-        hoverService.showDelayedHover = (options, lifecycleOptions) =>
-          origDelayed(normalizeFindWidgetHoverOptions(options), lifecycleOptions);
+  try {
+    StandaloneServices.withServices(() => {
+      try {
+        const hoverService = StandaloneServices.get<MonacoHoverServiceLike>(IHoverService);
+        if (hoverService && !patchedHoverServices.has(hoverService)) {
+          patchedHoverServices.add(hoverService);
+          if (typeof hoverService.showDelayedHover === "function") {
+            const origDelayed = hoverService.showDelayedHover.bind(hoverService);
+            hoverService.showDelayedHover = (options, lifecycleOptions) =>
+              origDelayed(normalizeFindWidgetHoverOptions(options), lifecycleOptions);
+          }
+          if (typeof hoverService.showInstantHover === "function") {
+            const origInstant = hoverService.showInstantHover.bind(hoverService);
+            hoverService.showInstantHover = (options, focus, skipLastFocusedUpdate, dontShow) =>
+              origInstant(
+                normalizeFindWidgetHoverOptions(options),
+                focus,
+                skipLastFocusedUpdate,
+                dontShow,
+              );
+          }
+        }
+      } catch {
+        // Degrade gracefully if Monaco's internal IHoverService shape changes across upgrades.
       }
-      if (typeof hoverService.showInstantHover === "function") {
-        const origInstant = hoverService.showInstantHover.bind(hoverService);
-        hoverService.showInstantHover = (options, focus, skipLastFocusedUpdate, dontShow) =>
-          origInstant(
-            normalizeFindWidgetHoverOptions(options),
-            focus,
-            skipLastFocusedUpdate,
-            dontShow,
-          );
-      }
-    }
-    return { dispose: () => {} };
-  });
+      return { dispose: () => {} };
+    });
+  } catch {
+    // Degrade gracefully if StandaloneServices is unavailable in a mocked environment.
+  }
 }
 
 function applyMonacoAccentTheme(accentHex: string): void {
