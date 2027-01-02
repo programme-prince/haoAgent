@@ -18,6 +18,33 @@ import { parseGiteeRemote } from "./code-hosts/gitee/parser.js";
 import { githubRepository } from "./github-read.js";
 
 const run = promisify(execFile);
+const blameCache = new Map<string, { head: string; rows: GitBlameRow[] }>();
+
+export interface GitBlameRow {
+  line: number;
+  oid: string;
+  author: string;
+  authorTime?: string;
+  summary: string;
+}
+
+export function parseGitBlameOutput(output: string): GitBlameRow[] {
+  const rows: GitBlameRow[] = [];
+  let current: Partial<GitBlameRow> | undefined;
+  for (const line of output.split(/\r?\n/)) {
+    const header = line.match(/^([0-9a-f]{7,40}) \d+ (\d+)/);
+    if (header) {
+      if (current?.line && current.oid) rows.push({ line: current.line, oid: current.oid, author: current.author || "", authorTime: current.authorTime, summary: current.summary || "" });
+      current = { oid: header[1], line: Number(header[2]) };
+    } else if (current) {
+      if (line.startsWith("author ")) current.author = line.slice(7);
+      else if (line.startsWith("author-time ")) current.authorTime = new Date(Number(line.slice(12)) * 1000).toISOString();
+      else if (line.startsWith("summary ")) current.summary = line.slice(8);
+    }
+  }
+  if (current?.line && current.oid) rows.push({ line: current.line, oid: current.oid, author: current.author || "", authorTime: current.authorTime, summary: current.summary || "" });
+  return rows;
+}
 async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, timeoutMs?: number) {
   try {
     const pathspec = args[0] === "check-ignore" ? [] : ["--literal-pathspecs"];
@@ -788,4 +815,19 @@ export async function gitFileContent(
     }
     throw error;
   }
+}
+
+export async function gitBlame(directory: string, file: string): Promise<{ rows: GitBlameRow[]; head?: string }> {
+  const { prefix } = await repository(directory);
+  const [safeFile] = normalizeRelPaths(directory, [file]);
+  const head = (await git(directory, ["rev-parse", "HEAD"]).catch(() => "")).trim();
+  if (!head) return { rows: [] };
+  const key = `${path.resolve(directory)}\0${safeFile}`;
+  const cached = blameCache.get(key);
+  if (cached?.head === head) return { rows: cached.rows, head };
+  const repoFile = prefix ? `${prefix}/${safeFile}` : safeFile;
+  const output = await git(directory, ["blame", "--line-porcelain", "--", repoFile], 2 * 1024 * 1024).catch(() => "");
+  const rows = parseGitBlameOutput(output);
+  blameCache.set(key, { head, rows });
+  return { rows, head };
 }

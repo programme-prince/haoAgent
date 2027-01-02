@@ -7766,6 +7766,39 @@ export class CollabEngine implements HubBackendBridge {
     };
   }
 
+  async openWorkspaceFile(
+    ctx: HubCallerContext,
+    params: { action: "open" | "diff" | "changed"; path?: string; line?: number; column?: number; focus: boolean }
+  ): Promise<Record<string, unknown>> {
+    const channel = this.getChannel(ctx.channelId);
+    if (!channel) throw new CodedError("collab.channelNotFoundById", { id: ctx.channelId }, 404);
+    if (!channel.workspaceRoot) throw new Error("Workspace is not bound to the current channel");
+    if (params.action !== "changed") {
+      const relPath = params.path?.replaceAll("\\", "/").replace(/^\.\/+/, "") ?? "";
+      if (!relPath || relPath.split("/").some((part) => !part || part === "." || part === "..")) {
+        throw new Error("Path outside workspace");
+      }
+      if (channel.hostId) {
+        if (!resolveSafeRemotePath(channel.workspaceRoot, relPath)) throw new Error("Path outside workspace");
+      } else {
+        const resolved = path.resolve(channel.workspaceRoot, ...relPath.split("/"));
+        if (!containsDirectory(path.resolve(channel.workspaceRoot), resolved) || resolved === path.resolve(channel.workspaceRoot)) {
+          throw new Error("Path outside workspace");
+        }
+      }
+      params = { ...params, path: relPath };
+    }
+    this.eventBus.emit(channel.id, ctx.traceId, {
+      type: "workspace.file_open_requested",
+      action: params.action,
+      ...(params.path ? { path: params.path } : {}),
+      ...(params.line !== undefined ? { line: params.line } : {}),
+      ...(params.column !== undefined ? { column: params.column } : {}),
+      focus: params.focus,
+    });
+    return { queued: true, action: params.action, ...(params.path ? { path: params.path } : {}), focus: params.focus };
+  }
+
   private writeTimelineTransaction<T>(write: () => T): T {
     this.db.exec("BEGIN");
     try {
