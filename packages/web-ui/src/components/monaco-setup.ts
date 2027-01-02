@@ -1,6 +1,8 @@
 import * as monaco from "monaco-editor/editor/editor.api.js";
 import * as monacoTs from "monaco-editor/languages/features/typescript/register.js";
 import * as monacoJson from "monaco-editor/languages/features/json/register.js";
+import { StandaloneServices } from "monaco-editor/editor/standalone/browser/standaloneServices.js";
+import { IHoverService } from "monaco-editor/platform/hover/browser/hover.js";
 import "monaco-editor/languages/features/css/register.js";
 import "monaco-editor/languages/features/html/register.js";
 
@@ -81,11 +83,62 @@ import {
   readThemeAccent,
   subscribeThemeAccent,
 } from "../theme-accent.js";
+import {
+  normalizeFindWidgetHoverOptions,
+  type MonacoHoverOptions,
+} from "./monaco-hover-placement.js";
 
 export const HAOAGENT_MONACO_THEME = "haoagent-vs-light";
 
 let configured = false;
 let themeSubscribed = false;
+let hoverPatchRegistered = false;
+const patchedHoverServices = new WeakSet<object>();
+
+interface MonacoHoverServiceLike {
+  showDelayedHover?: (options: MonacoHoverOptions, lifecycleOptions?: unknown) => unknown;
+  showInstantHover?: (
+    options: MonacoHoverOptions,
+    focus?: boolean,
+    skipLastFocusedUpdate?: boolean,
+    dontShow?: boolean,
+  ) => unknown;
+}
+
+function ensureFindWidgetHoverPlacement(): void {
+  if (hoverPatchRegistered) return;
+  hoverPatchRegistered = true;
+  try {
+    StandaloneServices.withServices(() => {
+      try {
+        const hoverService = StandaloneServices.get<MonacoHoverServiceLike>(IHoverService);
+        if (hoverService && !patchedHoverServices.has(hoverService)) {
+          patchedHoverServices.add(hoverService);
+          if (typeof hoverService.showDelayedHover === "function") {
+            const origDelayed = hoverService.showDelayedHover.bind(hoverService);
+            hoverService.showDelayedHover = (options, lifecycleOptions) =>
+              origDelayed(normalizeFindWidgetHoverOptions(options), lifecycleOptions);
+          }
+          if (typeof hoverService.showInstantHover === "function") {
+            const origInstant = hoverService.showInstantHover.bind(hoverService);
+            hoverService.showInstantHover = (options, focus, skipLastFocusedUpdate, dontShow) =>
+              origInstant(
+                normalizeFindWidgetHoverOptions(options),
+                focus,
+                skipLastFocusedUpdate,
+                dontShow,
+              );
+          }
+        }
+      } catch {
+        // Degrade gracefully if Monaco's internal IHoverService shape changes across upgrades.
+      }
+      return { dispose: () => {} };
+    });
+  } catch {
+    // Degrade gracefully if StandaloneServices is unavailable in a mocked environment.
+  }
+}
 
 function applyMonacoAccentTheme(accentHex: string): void {
   // Inherit VS Code / Orca's built-in `vs` syntax palette while harmonizing chrome with DESIGN.md.
@@ -207,6 +260,7 @@ export function ensureMonacoConfigured(): typeof monaco {
   });
 
   applyMonacoAccentTheme(deriveThemeAccentTokens(readThemeAccent().color).accent);
+  ensureFindWidgetHoverPlacement();
   if (!themeSubscribed) {
     themeSubscribed = true;
     subscribeThemeAccent(() => {
