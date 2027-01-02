@@ -49,37 +49,76 @@ function metricMemoryBytes(metric: ElectronProcessMetricLike): number {
   return 0;
 }
 
+function isAsciiScheme(value: string): boolean {
+  if (!value) return false;
+  const first = value.charCodeAt(0);
+  const isAlpha = (first >= 65 && first <= 90) || (first >= 97 && first <= 122);
+  if (!isAlpha) return false;
+  for (let i = 1; i < value.length; i += 1) {
+    const ch = value.charCodeAt(i);
+    const ok =
+      (ch >= 65 && ch <= 90) ||
+      (ch >= 97 && ch <= 122) ||
+      (ch >= 48 && ch <= 57) ||
+      ch === 43 || // +
+      ch === 45 || // -
+      ch === 46; // .
+    if (!ok) return false;
+  }
+  return true;
+}
+
 function trySanitizeUrlString(candidate: string, id: number): string | null {
   const trimmed = candidate.trim();
   if (!trimmed || trimmed === "about:blank") return null;
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith("data:") || lower.startsWith("blob:") || lower.startsWith("javascript:")) {
-    return `Browser #${id}`;
+
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx > 0) {
+    const afterColon = trimmed.slice(colonIdx + 1);
+    // Distinguish `host:port` (e.g. "localhost:3000/app?token=...") from URI schemes.
+    if (/^\d+(?:$|\/)/.test(afterColon)) {
+      try {
+        const parsed = new URL(`http://${trimmed}`);
+        return parsed.host || `Browser #${id}`;
+      } catch {
+        return `Browser #${id}`;
+      }
+    }
+    const scheme = trimmed.slice(0, colonIdx);
+    // Treat any non-spaced `<scheme>:...` as a URI and apply a strict scheme allowlist
+    // (http/https/file only; rejects data/blob/javascript/vbscript/chrome/etc.).
+    if (isAsciiScheme(scheme) && afterColon.length > 0 && !/^\s/.test(afterColon)) {
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          return parsed.host || `Browser #${id}`;
+        }
+        if (parsed.protocol === "file:") {
+          return "Local preview";
+        }
+      } catch {
+        // Malformed URI with a scheme prefix — fall back to generic label.
+      }
+      return `Browser #${id}`;
+    }
   }
-  const hasHostPathQuery =
+
+  // Scheme-less host/path with query string (e.g. "example.com/cb?token=secret").
+  if (
     !trimmed.includes(" ") &&
     trimmed.includes("/") &&
     trimmed.includes("?") &&
-    trimmed.indexOf("/") < trimmed.indexOf("?");
-  const withScheme =
-    lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("file://")
-      ? trimmed
-      : hasHostPathQuery
-        ? `http://${trimmed}`
-        : null;
-  if (!withScheme) return null;
-  try {
-    const parsed = new URL(withScheme);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+    trimmed.indexOf("/") < trimmed.indexOf("?")
+  ) {
+    try {
+      const parsed = new URL(`http://${trimmed}`);
       return parsed.host || `Browser #${id}`;
+    } catch {
+      return `Browser #${id}`;
     }
-    if (parsed.protocol === "file:") {
-      return "Local preview";
-    }
-    return `Browser #${id}`;
-  } catch {
-    return `Browser #${id}`;
   }
+
+  return null;
 }
 
 /**

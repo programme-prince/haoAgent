@@ -26,6 +26,10 @@ describe("desktop-metrics", () => {
       "Local preview"
     );
     expect(sanitizeWebContentsLabel("data:text/html,<script>secret</script>", "", 8)).toBe("Browser #8");
+    expect(sanitizeWebContentsLabel("javascript:alert(1)", "", 9)).toBe("Browser #9");
+    expect(sanitizeWebContentsLabel("vbscript:msgbox(1)", "", 10)).toBe("Browser #10");
+    expect(sanitizeWebContentsLabel("localhost:3000/app?token=leak", "", 11)).toBe("localhost:3000");
+    expect(sanitizeWebContentsLabel("App: Settings", "http://localhost:5173", 12)).toBe("App: Settings");
   });
 
   it("classifies Electron main, app renderers, webview browsers, utility processes, and terminals", async () => {
