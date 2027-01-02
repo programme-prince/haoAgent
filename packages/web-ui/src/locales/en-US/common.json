@@ -125,6 +125,7 @@
         "shortcuts": "Keyboard Shortcuts",
         "browser": "Browser",
         "terminal": "Terminal",
+        "editor": "Editor",
         "git": "Git & Code Review",
         "hooks": "Hooks",
         "integrations": "IM Integrations",

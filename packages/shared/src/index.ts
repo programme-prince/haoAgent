@@ -28,6 +28,7 @@ export * from "./types/settings.js";
 export * from "./types/shortcuts.js";
 export * from "./types/workspace-files.js";
 export * from "./types/browser-settings.js";
+export * from "./types/editor-settings.js";
 export * from "./types/terminal-settings.js";
 export * from "./types/git-settings.js";
 export * from "./types/hooks-settings.js";

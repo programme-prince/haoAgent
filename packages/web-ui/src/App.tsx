@@ -10146,6 +10146,8 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 onNavigateBack={navigateHistoryBack}
                 onNavigateForward={navigateHistoryForward}
                 diskChangeSignal={tab.channelId ? diskChangeSignals[tab.channelId] : undefined}
+                editorPrefs={systemInfo?.settings.editor}
+                botBusy={Boolean(tab.channelId && channelMap.get(tab.channelId)?.session?.busy)}
               />
             );
           })}

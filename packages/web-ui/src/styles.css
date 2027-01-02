@@ -8519,6 +8519,35 @@ textarea.input {
   line-height: 1.45;
   white-space: pre;
 }
+.file-status-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  height: 24px;
+  padding: 0 var(--space-md);
+  border-top: 1px solid var(--border);
+  background: var(--bg-chrome);
+  color: var(--muted);
+  font-size: 11px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.file-status-item { white-space: nowrap; }
+.file-status-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.file-status-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.file-status-btn:disabled { cursor: default; opacity: 0.7; }
+.file-status-lang { margin-inline-start: auto; text-transform: lowercase; }
+.file-status-readonly { color: var(--amber); font-weight: 500; }
+.file-status-held { color: var(--amber); }
+.ins-file-row.git-ignored { opacity: 0.55; }
 
 /* ── Tiptap WYSIWYG Rich Markdown Editor (Orca-aligned) ── */
 .rich-md-editor {

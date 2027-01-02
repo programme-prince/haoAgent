@@ -9,6 +9,7 @@ import {
   mergeSubsessionRouting,
   cloneDefaultComposerAssist,
   cloneDefaultBrowserPreferences,
+  cloneDefaultEditorPreferences,
   cloneDefaultGitPreferences,
   cloneDefaultHooksPreferences,
   cloneDefaultAfterTurnPreferences,
@@ -18,6 +19,7 @@ import {
   cloneDefaultKeyboardShortcuts,
   cloneDefaultTerminalPreferences,
   mergeBrowserPreferences,
+  mergeEditorPreferences,
   mergeComposerAssist,
   mergeGitPreferences,
   mergeHooksPreferences,
@@ -28,6 +30,7 @@ import {
   mergeKeyboardShortcuts,
   mergeTerminalPreferences,
   normalizeBrowserPreferences,
+  normalizeEditorPreferences,
   normalizeComposerAssist,
   normalizeGitPreferences,
   normalizeHooksPreferences,
@@ -159,6 +162,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   browser: cloneDefaultBrowserPreferences(),
   terminal: cloneDefaultTerminalPreferences(),
   git: cloneDefaultGitPreferences(),
+  editor: cloneDefaultEditorPreferences(),
   hooks: cloneDefaultHooksPreferences(),
   afterTurn: cloneDefaultAfterTurnPreferences(),
   imGateways: cloneDefaultImGatewayPreferences(),
@@ -245,6 +249,7 @@ export class SettingsStore {
         browser: normalizeBrowserPreferences(parsed.browser),
         terminal: normalizeTerminalPreferences(parsed.terminal),
         git: normalizeGitPreferences(parsed.git),
+        editor: normalizeEditorPreferences(parsed.editor),
         hooks: normalizeHooksPreferences(parsed.hooks),
         afterTurn: normalizeAfterTurnPreferences(parsed.afterTurn),
         imGateways: normalizeImGatewayPreferences(parsed.imGateways),
@@ -307,6 +312,9 @@ export class SettingsStore {
       git: patch.git
         ? mergeGitPreferences(current.git ?? cloneDefaultGitPreferences(), patch.git)
         : (current.git ?? cloneDefaultGitPreferences()),
+      editor: patch.editor
+        ? mergeEditorPreferences(current.editor ?? cloneDefaultEditorPreferences(), patch.editor)
+        : (current.editor ?? cloneDefaultEditorPreferences()),
       hooks: patch.hooks
         ? mergeHooksPreferences(current.hooks ?? cloneDefaultHooksPreferences(), patch.hooks)
         : (current.hooks ?? cloneDefaultHooksPreferences()),

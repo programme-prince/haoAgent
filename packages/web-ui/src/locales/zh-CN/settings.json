@@ -23,6 +23,7 @@
       "shortcuts": "键盘快捷键",
       "browser": "浏览器",
       "terminal": "终端",
+      "editor": "编辑器",
       "git": "Git 与代码审查",
       "hooks": "钩子",
       "integrations": "IM 集成",
@@ -774,6 +775,24 @@
       "files.rename": { "label": "文件重命名", "desc": "重命名右侧文件树中选中的文件或目录" },
       "files.delete": { "label": "删除文件", "desc": "删除右侧文件树中选中的文件或目录" }
     }
+  },
+  "editorPrefs": {
+    "title": "代码编辑器",
+    "description": "配置字号、自动换行、缩略图、Sticky Scroll、自动保存及保存时格式化偏好。",
+    "fontSizeLabel": "字号",
+    "fontSizeDesc": "编辑器字体大小（10–24 像素）。",
+    "wordWrapLabel": "默认自动换行",
+    "wordWrapDesc": "打开代码文件时默认启用自动换行。",
+    "minimapLabel": "缩略图 (Minimap)",
+    "minimapDesc": "在编辑器右侧显示代码缩略图。",
+    "stickyScrollLabel": "顶部粘性滚动 (Sticky Scroll)",
+    "stickyScrollDesc": "滚动时在顶部固定当前所在的函数/类作用域头。",
+    "autoSaveLabel": "自动保存",
+    "autoSaveDesc": "停止输入后自动落盘保存；Bot 正在执行写入时会自动暂停防止踩踏。",
+    "autoSaveDelayLabel": "自动保存延迟 (毫秒)",
+    "autoSaveDelayDesc": "自动保存前的防抖等待时间（300–10000 毫秒）。",
+    "formatOnSaveLabel": "保存时格式化",
+    "formatOnSaveDesc": "保存前尝试执行文档格式化，失败或超时时自动降级按原样保存。"
   },
   "git": {
     "title": "Git 与代码审查",

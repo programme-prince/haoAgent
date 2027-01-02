@@ -20,6 +20,8 @@ export interface WorkspaceIpcDeps {
   getLocale: () => ResolvedUiLocale;
   showItemInFolder: (fullPath: string) => void;
   openPath: (fullPath: string) => Promise<string>;
+  trashItem?: (fullPath: string) => Promise<void>;
+  openInEditor?: (fullPath: string) => Promise<string>;
   stat?: (targetPath: string) => Promise<{ isFile(): boolean; isDirectory(): boolean } | null>;
   platform?: NodeJS.Platform;
 }
@@ -73,6 +75,41 @@ export function registerWorkspaceFileIpc(ipc: WorkspaceIpcRegistrar, deps: Works
       throw new Error(formatMessage("file.notFound", deps.getLocale()));
     }
     const openError = await deps.openPath(path.normalize(dir));
+    if (openError) {
+      throw new Error(openError);
+    }
+  });
+
+  ipc.handle("haoagent:trash-file", async (event, file: unknown) => {
+    assertTrusted(event);
+    if (!deps.trashItem) {
+      throw new Error(formatMessage("file.invalidPath", deps.getLocale()));
+    }
+    if (!isValidAbsoluteLocalPath(file, platform)) {
+      throw new Error(formatMessage("file.invalidPath", deps.getLocale()));
+    }
+    const stat = await statFn(file);
+    if (!stat || (!stat.isFile() && !stat.isDirectory())) {
+      throw new Error(formatMessage("file.notFound", deps.getLocale()));
+    }
+    await deps.trashItem(path.normalize(file));
+  });
+
+  ipc.handle("haoagent:open-in-editor", async (event, target: unknown) => {
+    assertTrusted(event);
+    if (!isValidAbsoluteLocalPath(target, platform)) {
+      throw new Error(formatMessage("file.invalidPath", deps.getLocale()));
+    }
+    const stat = await statFn(target);
+    if (!stat || (!stat.isFile() && !stat.isDirectory())) {
+      throw new Error(formatMessage("file.notFound", deps.getLocale()));
+    }
+    const normalized = path.normalize(target);
+    if (deps.openInEditor) {
+      const err = await deps.openInEditor(normalized);
+      if (!err) return;
+    }
+    const openError = await deps.openPath(normalized);
     if (openError) {
       throw new Error(openError);
     }

@@ -1,4 +1,5 @@
 import { codeSelection, type CodeSelection } from "../code-references.js";
+import type { EditorPreferences } from "@haoagent/shared";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
@@ -33,6 +34,16 @@ export interface MonacoJumpTarget {
   nonce?: number;
 }
 
+export interface EditorCursorStatus {
+  line: number;
+  column: number;
+  selectedChars: number;
+  tabSize: number;
+  insertSpaces: boolean;
+  eol: "LF" | "CRLF";
+  language: string;
+}
+
 export interface MonacoCodeEditorProps {
   jump?: MonacoJumpTarget;
   tabId: string;
@@ -44,12 +55,14 @@ export interface MonacoCodeEditorProps {
   wrap: boolean;
   readOnly?: boolean;
   hidden?: boolean;
+  editorPrefs?: EditorPreferences;
   onChange?: (value: string) => void;
   onReference?: (selection: CodeSelection) => void;
   onSave?: () => void;
   onNavigateBack?: () => void;
   onNavigateForward?: () => void;
   onEditorReady?: (editor: MonacoEditorNS.IStandaloneCodeEditor | null) => void;
+  onCursorStatusChange?: (status: EditorCursorStatus) => void;
 }
 
 function detectEol(text: unknown): "\r\n" | "\n" {
@@ -116,12 +129,14 @@ function MonacoCodeEditorImpl({
   wrap,
   readOnly = false,
   hidden = false,
+  editorPrefs,
   onChange,
   onSave,
   onReference,
   onNavigateBack,
   onNavigateForward,
   onEditorReady,
+  onCursorStatusChange,
 }: MonacoCodeEditorProps) {
   const { t } = useTranslation("editor");
   const safeValue = typeof value === "string" ? value : "";
@@ -133,8 +148,8 @@ function MonacoCodeEditorImpl({
   const latestValueRef = useRef(safeValue);
   latestValueRef.current = safeValue;
   const eolRef = useRef<"\r\n" | "\n" | null>(null);
-  const callbacksRef = useRef({ onChange, onSave, onReference, onNavigateBack, onNavigateForward, onEditorReady });
-  callbacksRef.current = { onChange, onSave, onReference, onNavigateBack, onNavigateForward, onEditorReady };
+  const callbacksRef = useRef({ onChange, onSave, onReference, onNavigateBack, onNavigateForward, onEditorReady, onCursorStatusChange });
+  callbacksRef.current = { onChange, onSave, onReference, onNavigateBack, onNavigateForward, onEditorReady, onCursorStatusChange };
   const jumpRef = useRef(jump);
   jumpRef.current = jump;
 
@@ -223,20 +238,71 @@ function MonacoCodeEditorImpl({
       }
     }
 
+    const emitStatus = () => {
+      const m = editor.getModel();
+      const pos = editor.getPosition();
+      const sel = editor.getSelection();
+      if (!m || !pos) return;
+      const opts = m.getOptions();
+      const selectedChars = sel && !sel.isEmpty() ? m.getValueInRange(sel).length : 0;
+      callbacksRef.current.onCursorStatusChange?.({
+        line: pos.lineNumber,
+        column: pos.column,
+        selectedChars,
+        tabSize: opts.tabSize,
+        insertSpaces: opts.insertSpaces,
+        eol: m.getEOL() === "\r\n" ? "CRLF" : "LF",
+        language: m.getLanguageId(),
+      });
+    };
+
     if (jumpRef.current) {
       reveal(editor, jumpRef.current);
     } else {
       const savedView = globalViewStateCache.get(viewStateKeyRef.current);
       if (savedView) {
-        try {
-          editor.restoreViewState(savedView);
-        } catch {
-          // Ignore incompatible view state after external reload.
-        }
+        let cancelled = false;
+        const dom = editor.getDomNode();
+        const cancelRestore = () => { cancelled = true; };
+        dom?.addEventListener("keydown", cancelRestore, { once: true, passive: true });
+        dom?.addEventListener("pointerdown", cancelRestore, { once: true, passive: true });
+        dom?.addEventListener("wheel", cancelRestore, { once: true, passive: true });
+        requestAnimationFrame(() => {
+          dom?.removeEventListener("keydown", cancelRestore);
+          dom?.removeEventListener("pointerdown", cancelRestore);
+          dom?.removeEventListener("wheel", cancelRestore);
+          if (cancelled) return;
+          try {
+            editor.restoreViewState(savedView);
+            emitStatus();
+          } catch {
+            // Ignore incompatible view state after external reload.
+          }
+        });
       }
     }
+    emitStatus();
+    const dPos = editor.onDidChangeCursorPosition(emitStatus);
+    const dSel = editor.onDidChangeCursorSelection(emitStatus);
+    const dModelOpts = editor.onDidChangeModelOptions(emitStatus);
+    let scrollPersistTimer: ReturnType<typeof setTimeout> | null = null;
+    const dScroll = editor.onDidScrollChange(() => {
+      if (scrollPersistTimer !== null) return;
+      scrollPersistTimer = setTimeout(() => {
+        scrollPersistTimer = null;
+        globalViewStateCache.save(viewStateKeyRef.current, editor.saveViewState());
+      }, 150);
+    });
     const disposeFindAriaGuard = attachFindWidgetAriaGuard(editor);
     editor.onDidDispose(() => {
+      if (scrollPersistTimer !== null) {
+        clearTimeout(scrollPersistTimer);
+        scrollPersistTimer = null;
+      }
+      dPos.dispose();
+      dSel.dispose();
+      dModelOpts.dispose();
+      dScroll.dispose();
       disposeFindAriaGuard();
       if (highlightTimerRef.current !== null) {
         clearTimeout(highlightTimerRef.current);
@@ -335,16 +401,21 @@ function MonacoCodeEditorImpl({
     callbacksRef.current.onChange?.(next);
   }, []);
 
+  const fontSize = editorPrefs?.fontSize ?? 13;
+  const lineHeight = Math.round(fontSize * 1.54);
+  const minimapEnabled = Boolean(editorPrefs?.minimap) && !isLargeFile;
+  const stickyScrollEnabled = Boolean(editorPrefs?.stickyScroll) && !isLargeFile;
+
   const options = useMemo<MonacoEditorNS.IStandaloneEditorConstructionOptions>(
     () => ({
       readOnly,
       wordWrap: wrap && !isLargeFile ? "on" : "off",
       largeFileOptimizations: true,
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-      fontSize: 13,
-      lineHeight: 20,
+      fontSize,
+      lineHeight,
       fontLigatures: false,
-      minimap: { enabled: false },
+      minimap: { enabled: minimapEnabled },
       scrollBeyondLastLine: false,
       automaticLayout: true,
       smoothScrolling: !isLargeFile,
@@ -361,7 +432,7 @@ function MonacoCodeEditorImpl({
       padding: { top: 10, bottom: 16 },
       cursorBlinking: "smooth",
       renderWhitespace: "selection",
-      stickyScroll: { enabled: false },
+      stickyScroll: { enabled: stickyScrollEnabled },
       overviewRulerBorder: false,
       hideCursorInOverviewRuler: true,
       scrollbar: {
@@ -375,7 +446,7 @@ function MonacoCodeEditorImpl({
         seedSearchStringFromSelection: "selection",
       },
     }),
-    [readOnly, wrap, isLargeFile],
+    [readOnly, wrap, isLargeFile, fontSize, lineHeight, minimapEnabled, stickyScrollEnabled],
   );
 
   return (

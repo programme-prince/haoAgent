@@ -1,7 +1,10 @@
 import { contentVersion, type CodeSelection } from "../code-references.js";
 import { invalidateWorkspaceNavCaches } from "../code-nav/index.js";
+import { autoSaveHolds } from "../editor-autosave-holds.js";
+import type { EditorPreferences } from "@haoagent/shared";
 import { createTwoFilesPatch } from "diff";
 import type { editor as MonacoEditorNS } from "monaco-editor";
+import type { EditorCursorStatus } from "./MonacoCodeEditor.js";
 import React, { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
@@ -83,6 +86,9 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   onNavigateForward?: () => void;
   /** Incremented when the daemon file watcher reports changes affecting this file/workspace. */
   diskChangeSignal?: number;
+  editorPrefs?: EditorPreferences;
+  /** True while a Bot turn is actively running in this channel (pauses auto-save). */
+  botBusy?: boolean;
 }) {
   const { t } = useTranslation("inspector");
   const lowerName = props.tab.fileName.toLowerCase();
@@ -92,7 +98,24 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const langMeta = useMemo(() => detectLanguage(props.tab.fileName), [props.tab.fileName]);
 
   const [viewMode, setViewMode] = useState<"browser" | "preview" | "formatted" | "edit">("preview");
-  const [wordWrap, setWordWrap] = useState(false);
+  const [wordWrap, setWordWrap] = useState(Boolean(props.editorPrefs?.wordWrap));
+  const [cursorStatus, setCursorStatus] = useState<EditorCursorStatus>({
+    line: 1,
+    column: 1,
+    selectedChars: 0,
+    tabSize: 2,
+    insertSpaces: true,
+    eol: "LF",
+    language: langMeta.hljsLang || "plaintext",
+  });
+  const [holdVersion, setHoldVersion] = useState(0);
+  useEffect(() => autoSaveHolds.subscribe(() => setHoldVersion((v) => v + 1)), []);
+  const holdScopeKey = props.tab.channelId ? `${props.tab.channelId}:${props.tab.relPath}` : `bot:${props.tab.botId}:${props.tab.relPath}`;
+  const channelHoldKey = props.tab.channelId ? `channel:${props.tab.channelId}` : "";
+  const isAutoSaveHeld = useMemo(
+    () => Boolean(props.botBusy) || autoSaveHolds.isHeld(holdScopeKey) || (channelHoldKey ? autoSaveHolds.isHeld(channelHoldKey) : false),
+    [props.botBusy, holdScopeKey, channelHoldKey, holdVersion],
+  );
   const [copiedCode, setCopiedCode] = useState(false);
   const [content, setContent] = useState(props.resume?.content ?? "");
   const [savedContent, setSavedContent] = useState(props.resume?.original ?? "");
@@ -214,33 +237,66 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
     if (props.tab.jump && !isVisualPreview) setViewMode("edit");
   }, [props.tab.jump, isVisualPreview]);
 
-  const handleSave = async () => {
+  const handleSave = async (opts?: { isAutoSave?: boolean }) => {
     if (readonly || isVisualPreview || !dirty || saving || loading || error) return;
+    if (opts?.isAutoSave && (diskConflict || isAutoSaveHeld)) return;
     setSaving(true);
     try {
-      let persisted = content;
+      let nextContent = content;
+      if (props.editorPrefs?.formatOnSave && isEditing && !formattedMarkdown && monacoEditorRef.current) {
+        try {
+          const ed = monacoEditorRef.current;
+          const formatAction = ed.getAction("editor.action.formatDocument");
+          if (formatAction) {
+            await Promise.race([
+              formatAction.run(),
+              new Promise<never>((_, reject) => setTimeout(() => reject(new Error("format timeout")), 1500)),
+            ]);
+            const formatted = ed.getModel()?.getValue();
+            if (typeof formatted === "string") nextContent = formatted;
+          }
+        } catch {
+          // Graceful degradation: save original content if formatter fails or times out.
+          if (!opts?.isAutoSave) props.onToast(t("fileEditorPane.formatOnSaveFailed"));
+        }
+      }
+      let persisted = nextContent;
       if (isChannelScope) {
-        await api.writeChannelFile(props.tab.channelId!, props.tab.relPath, content, {
+        await api.writeChannelFile(props.tab.channelId!, props.tab.relPath, nextContent, {
           scope: props.tab.scope === "workspace" ? "workspace" : "channel",
           originalContent: savedContent,
         });
       } else {
-        const res = await api.writeBotFile(props.tab.botId, props.tab.relPath, content, savedContent);
-        persisted = res.content ?? content;
+        const res = await api.writeBotFile(props.tab.botId, props.tab.relPath, nextContent, savedContent);
+        persisted = res.content ?? nextContent;
       }
       setSavedContent(persisted);
       lastDiskVersionRef.current = contentVersion(persisted);
       setDiskConflict(null);
-      setContent(current => current === content ? persisted : current);
+      setContent(current => (current === content || current === nextContent) ? persisted : current);
       if (isHtml) setBrowserReloadNonce((n) => n + 1);
       await props.onSaved();
-      props.onToast(t("fileEditorPane.saved", { path: props.tab.relPath }));
+      if (!opts?.isAutoSave) {
+        props.onToast(t("fileEditorPane.saved", { path: props.tab.relPath }));
+      }
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
   };
+
+  // Debounced auto-save when enabled; automatically pauses during Bot writes / holds / disk conflicts.
+  useEffect(() => {
+    if (!props.editorPrefs?.autoSave || !dirty || readonly || saving || loading || error || diskConflict || isAutoSaveHeld) {
+      return;
+    }
+    const delayMs = Math.max(300, Math.min(10_000, props.editorPrefs.autoSaveDelayMs ?? 1200));
+    const timer = setTimeout(() => {
+      void handleSave({ isAutoSave: true });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [props.editorPrefs?.autoSave, props.editorPrefs?.autoSaveDelayMs, dirty, content, readonly, saving, loading, error, diskConflict, isAutoSaveHeld]);
 
   const displayCode = useMemo(() => {
     if (!isJson || isEditing) return content;
@@ -675,6 +731,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                   wrap={wordWrap}
                   readOnly={readonly || saving}
                   hidden={props.hidden}
+                  editorPrefs={props.editorPrefs}
                   onChange={readonly ? undefined : setContent}
                   onSave={readonly ? undefined : () => void handleSave()}
                   onNavigateBack={props.onNavigateBack}
@@ -682,6 +739,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                   onEditorReady={(editor) => {
                     monacoEditorRef.current = editor;
                   }}
+                  onCursorStatusChange={setCursorStatus}
                 />
               </Suspense>
             </ErrorBoundary>
@@ -711,6 +769,55 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
               </div>
             )}
           </div>}
+        </div>
+      )}
+      {!loading && !error && !isVisualPreview && !isBrowserView && isEditing && !formattedMarkdown && (
+        <div className="file-status-bar" role="status" aria-label={t("fileEditorPane.statusBarAria")}>
+          <button
+            type="button"
+            className="file-status-item file-status-btn"
+            title={t("fileEditorPane.statusGoToLineTitle")}
+            onClick={() => {
+              const ed = monacoEditorRef.current;
+              if (!ed) return;
+              ed.focus();
+              void ed.getAction("editor.action.gotoLine")?.run();
+            }}
+          >
+            {t("fileEditorPane.statusLnCol", { line: cursorStatus.line, column: cursorStatus.column })}
+          </button>
+          {cursorStatus.selectedChars > 0 && (
+            <span className="file-status-item">
+              {t("fileEditorPane.statusSelected", { count: cursorStatus.selectedChars })}
+            </span>
+          )}
+          <span className="file-status-item">
+            {cursorStatus.insertSpaces
+              ? t("fileEditorPane.statusSpaces", { count: cursorStatus.tabSize })
+              : t("fileEditorPane.statusTabs", { count: cursorStatus.tabSize })}
+          </span>
+          <button
+            type="button"
+            className="file-status-item file-status-btn"
+            disabled={readonly}
+            title={t("fileEditorPane.statusToggleEol")}
+            onClick={() => {
+              const ed = monacoEditorRef.current;
+              const model = ed?.getModel();
+              if (!model || readonly) return;
+              const nextSeq = model.getEOL() === "\r\n" ? 0 : 1; // 0 = LF, 1 = CRLF
+              model.setEOL(nextSeq);
+              setContent(model.getValue());
+              setCursorStatus((prev) => ({ ...prev, eol: nextSeq === 1 ? "CRLF" : "LF" }));
+            }}
+          >
+            {cursorStatus.eol}
+          </button>
+          <span className="file-status-item file-status-lang">{cursorStatus.language}</span>
+          {readonly && <span className="file-status-item file-status-readonly">{t("fileEditorPane.readonly")}</span>}
+          {props.editorPrefs?.autoSave && isAutoSaveHeld && !readonly && (
+            <span className="file-status-item file-status-held">{t("fileEditorPane.autoSavePaused")}</span>
+          )}
         </div>
       )}
     </div>

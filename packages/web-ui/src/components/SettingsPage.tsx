@@ -186,9 +186,10 @@ import {
 import { LanguageSettings } from "./LanguageSettings.js";
 import { ThemeAccentSettings } from "./ThemeAccentSettings.js";
 import { StartupAnimationSettings } from "../startup/StartupAnimationSettings.js";
+import { EditorSettings } from "./EditorSettings.js";
 
 export const SETTINGS_TABS = [
-  "usage", "runtimes", "accounts", "routing", "mcp", "hooks", "integrations", "swarm", "hosts", "bots", "notifications", "appearance", "shortcuts", "browser", "terminal", "git", "rearview", "storage",
+  "usage", "runtimes", "accounts", "routing", "mcp", "hooks", "integrations", "swarm", "hosts", "bots", "notifications", "appearance", "shortcuts", "browser", "terminal", "editor", "git", "rearview", "storage",
 ] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
@@ -1717,6 +1718,13 @@ export function SettingsPage(props: {
           >
             <IconTerminal size={15} />
             <span>{ts("nav.tabs.terminal")}</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "editor" ? "active" : ""}`}
+            onClick={() => props.onTabChange("editor")}
+          >
+            <IconTerminal size={15} />
+            <span>{ts("nav.tabs.editor")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "git" ? "active" : ""}`}
@@ -3624,6 +3632,15 @@ export function SettingsPage(props: {
               preferences={shortcutPrefs}
               onSave={updateShortcutPrefs}
               onToast={props.onToast}
+            />
+          )}
+          {props.activeTab === "editor" && (
+            <EditorSettings
+              value={props.systemInfo?.settings.editor}
+              onSave={async (patch) => {
+                await api.updateSettings({ editor: patch });
+                await props.onRefresh();
+              }}
             />
           )}
           {props.activeTab === "git" && (

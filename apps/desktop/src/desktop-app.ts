@@ -1004,6 +1004,34 @@ async function createMainWindow(
     getLocale: getDesktopLocale,
     showItemInFolder: (fullPath) => shell.showItemInFolder(fullPath),
     openPath: (fullPath) => shell.openPath(fullPath),
+    trashItem: (fullPath) => shell.trashItem(fullPath),
+    openInEditor: async (fullPath) => {
+      // Cross-platform lookup for popular editors on PATH (cursor / code); fallback to OS default app.
+      const candidates = process.platform === "win32"
+        ? ["cursor.cmd", "code.cmd", "cursor", "code"]
+        : ["cursor", "code"];
+      const { spawn } = await import("node:child_process");
+      for (const cmd of candidates) {
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const child = spawn(cmd, [fullPath], {
+              detached: true,
+              stdio: "ignore",
+              shell: process.platform === "win32" && cmd.endsWith(".cmd"),
+            });
+            child.once("error", reject);
+            child.once("spawn", () => {
+              child.unref();
+              resolve();
+            });
+          });
+          return "";
+        } catch {
+          // Try next editor binary
+        }
+      }
+      return shell.openPath(fullPath);
+    },
   });
   registerDownloadFileIpc(win.webContents.ipc, {
     isTrustedFrame: (frame) => frame === win.webContents.mainFrame && frame?.url === entryUrl.href,
