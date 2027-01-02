@@ -295,8 +295,12 @@ describe("desktop terminal", () => {
       expect(bindings[openId]).toEqual({ tabOpen: true, attached: true });
       expect(bindings[orphanId]).toEqual({ tabOpen: false, attached: false });
 
-      // Untrusted sender must be denied.
+      // Untrusted sender must be denied with ok: false.
       expect(await handlers.get("haoagent:terminal-bindings")!({ sender: {}, senderFrame: frame })).toEqual({});
+      expect(await handlers.get("haoagent:terminal-kill")!({ sender: {}, senderFrame: frame }, { ids: [orphanId] })).toMatchObject({
+        ok: false,
+        results: [],
+      });
 
       const killRes = (await handlers.get("haoagent:terminal-kill")!(event, {
         ids: [openId, orphanId, claimedId],
@@ -308,6 +312,16 @@ describe("desktop terminal", () => {
       expect(sentArg.claimedIds).toEqual([claimedId]);
       expect(killRes.killedCount).toBe(1);
       expect(killRes.refusedCount).toBe(2);
+
+      // Errors thrown by daemonClient.killSessions must be sanitized before crossing IPC.
+      killSpy.mockRejectedValueOnce(new Error("Bearer super_secret_token_value_123\nboom"));
+      const failedKill = (await handlers.get("haoagent:terminal-kill")!(event, {
+        ids: [orphanId],
+        requireIdle: true,
+      })) as { ok: boolean; results: Array<{ outcome: string; error?: string }> };
+      expect(failedKill.ok).toBe(false);
+      expect(failedKill.results[0].outcome).toBe("unverifiable");
+      expect(failedKill.results[0].error).toBe("Bearer [REDACTED] boom");
     } finally {
       listSpy.mockRestore();
       killSpy.mockRestore();

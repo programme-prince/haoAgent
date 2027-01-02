@@ -37,6 +37,7 @@ import { TerminalDaemonClient } from "./terminal-daemon-client.js";
 import { openRemoteTerminal, remoteSocketUrl, remoteTerminalStart } from "./remote-terminal-host.js";
 import {
   evaluatePtyKill,
+  sanitizePtyError,
   terminatePtyProcessTree,
   validateKillRequest,
   validPtySessionId,
@@ -367,6 +368,7 @@ export function registerTerminalBridge(
       })
     : undefined;
   const stopping = new WeakSet<ChildProcess>();
+  const hostAgentLaunched = new WeakSet<ChildProcess>();
   const stop = (host: ChildProcess) => {
     if (stopping.has(host)) return;
     stopping.add(host);
@@ -499,7 +501,16 @@ export function registerTerminalBridge(
     return buildBindingsSnapshot();
   });
   contents.ipc.handle("haoagent:terminal-kill", async (event, rawReq: unknown): Promise<TerminalKillBatchResult> => {
-    if (!trusted(event)) return summarizeKillResults([]);
+    if (!trusted(event)) {
+      return {
+        ok: false,
+        results: [],
+        killedCount: 0,
+        alreadyExitedCount: 0,
+        refusedCount: 0,
+        unverifiableCount: 0,
+      };
+    }
     const req = validateKillRequest(rawReq);
     if (!req) {
       return {
@@ -557,7 +568,7 @@ export function registerTerminalBridge(
         }
         return summarizeKillResults([...immediateResults, ...batch.results]);
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = sanitizePtyError(err);
         const failed = localIds.map<TerminalKillItemResult>((id) => ({
           id,
           outcome: "unverifiable",
@@ -568,16 +579,12 @@ export function registerTerminalBridge(
     }
 
     // Legacy non-daemon child-process host fallback (uses strict kill gate).
-    const registeredPids = new Set<number>();
-    for (const child of hosts.values()) {
-      if (child.exitCode === null && !child.killed && typeof child.pid === "number" && child.pid > 0) {
-        registeredPids.add(child.pid);
-      }
-    }
     const hostResults: TerminalKillItemResult[] = [];
     for (const id of localIds) {
       const host = hosts.get(id);
       const status = host && host.exitCode === null && !host.killed ? "running" : "exited";
+      const agentOwnership: TerminalAgentOwnership =
+        host && status === "running" && hostAgentLaunched.has(host) ? "present" : "absent";
       const decision = evaluatePtyKill(
         host
           ? {
@@ -585,7 +592,7 @@ export function registerTerminalBridge(
               status,
               pid: host.pid,
               attachedClientCount: openTabIds.has(id) ? 1 : 0,
-              agentOwnership: "absent",
+              agentOwnership,
             }
           : undefined,
         {
@@ -603,10 +610,16 @@ export function registerTerminalBridge(
         });
         continue;
       }
+      const registeredPids = new Set<number>();
+      for (const child of hosts.values()) {
+        if (child.exitCode === null && !child.killed && typeof child.pid === "number" && child.pid > 0) {
+          registeredPids.add(child.pid);
+        }
+      }
       const res = await terminatePtyProcessTree(host!.pid, registeredPids, {
         ptyKill: () => stop(host!),
       });
-      if (res.ok) {
+      if (res.ok && hosts.get(id) === host) {
         stop(host!);
         openTabIds.delete(id);
       }
@@ -837,6 +850,7 @@ export function registerTerminalBridge(
       execPath: process.execPath, execArgv: [], windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
       env: { ...process.env, HAOAGENT_GIT_BASH: bash, ELECTRON_RUN_AS_NODE: "1" },
     });
+    if (options.agentLaunch) hostAgentLaunched.add(host);
     hosts.set(id, host);
     let exited = false;
     const deliver = (message: TerminalEvent) => {

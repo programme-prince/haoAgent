@@ -26,6 +26,7 @@ import {
 } from "./terminal-redaction.js";
 import {
   evaluatePtyKill,
+  sanitizePtyError,
   terminatePtyProcessTree,
   validateKillRequest,
 } from "./terminal-pty-safety.js";
@@ -256,7 +257,6 @@ async function killSessionsBatch(req: {
   }
   const claimedSet = new Set(Array.isArray(req.claimedIds) ? req.claimedIds : []);
   const attachedSet = new Set(Array.isArray(req.attachedIds) ? req.attachedIds : []);
-  const registeredPids = getRegisteredPtyPids();
   const results: TerminalKillItemResult[] = [];
   let stateChanged = false;
 
@@ -297,12 +297,14 @@ async function killSessionsBatch(req: {
     const targetPid = s.pid;
     if (s.status !== "running" || !s.pty) {
       s.closedByUser = true;
-      sessions.delete(id);
+      if (sessions.get(id) === s) sessions.delete(id);
       stateChanged = true;
       results.push({ id, outcome: "already_exited", ...(targetPid !== undefined ? { pid: targetPid } : {}) });
       continue;
     }
 
+    // Recompute live registered PIDs immediately before terminating this session.
+    const registeredPids = getRegisteredPtyPids();
     s.closedByUser = true;
     s.stopping = true;
     const ptyRef = s.pty;
@@ -312,6 +314,7 @@ async function killSessionsBatch(req: {
         ptyRef.kill();
       },
     });
+    const sameInstance = sessions.get(id) === s;
     if (termRes.ok) {
       try {
         ptyRef.resume();
@@ -328,7 +331,7 @@ async function killSessionsBatch(req: {
         sendMsg(viewer, { type: "event", id: s.id, event: { type: "exit", code: s.exitCode } });
       }
       s.attachedSockets.clear();
-      sessions.delete(id);
+      if (sameInstance) sessions.delete(id);
       stateChanged = true;
       results.push({
         id,
@@ -336,8 +339,10 @@ async function killSessionsBatch(req: {
         ...(targetPid !== undefined ? { pid: targetPid } : {}),
       });
     } else {
-      s.closedByUser = false;
-      s.stopping = false;
+      if (sameInstance && s.status === "running") {
+        s.closedByUser = false;
+        s.stopping = false;
+      }
       results.push({
         id,
         outcome: termRes.outcome,
@@ -701,7 +706,7 @@ const server = net.createServer((socket) => {
                 type: "response",
                 reqId: req.reqId,
                 ok: false,
-                error: err instanceof Error ? err.message : String(err),
+                error: sanitizePtyError(err),
               });
             });
         } else if (req.type === "shutdown_all") {

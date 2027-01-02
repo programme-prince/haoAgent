@@ -49,9 +49,11 @@ export function validateKillRequest(raw: unknown): TerminalKillRequest | null {
     }
     expectedStartedAt = {};
     for (const [k, v] of Object.entries(candidate.expectedStartedAt as Record<string, unknown>)) {
-      if (validPtySessionId(k) && typeof v === "number" && Number.isFinite(v) && v > 0) {
-        expectedStartedAt[k] = v;
+      if (!validPtySessionId(k)) continue;
+      if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) {
+        return null;
       }
+      expectedStartedAt[k] = v;
     }
   }
   return {
@@ -73,7 +75,7 @@ export function isPidAllowedByKillGate(
   selfPid = process.pid,
   parentPid = process.ppid
 ): pid is number {
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1) return false;
   if (pid === selfPid) return false;
   if (typeof parentPid === "number" && parentPid > 0 && pid === parentPid) return false;
   return registeredPids.has(pid);
@@ -108,7 +110,6 @@ export function evaluatePtyKill(
   }
   if (
     options.expectedStartedAt !== undefined &&
-    candidate.startedAt !== undefined &&
     options.expectedStartedAt !== candidate.startedAt
   ) {
     return { allow: false, outcome: "refused", reason: "replaced" };

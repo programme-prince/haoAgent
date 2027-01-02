@@ -379,7 +379,28 @@ export const ResourcePopoverContent: React.FC<ResourcePopoverContentProps> = ({
         </div>
       </div>
 
-      <div className="resource-tablist" role="tablist" aria-label={t("popoverTitle")}>
+      <div
+        className="resource-tablist"
+        role="tablist"
+        aria-label={t("popoverTitle")}
+        onKeyDown={(e) => {
+          if (!onSelectTab) return;
+          if (e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === "Home" || e.key === "End") {
+            e.preventDefault();
+            const nextTab: ResourcePanelTab =
+              e.key === "Home"
+                ? "resources"
+                : e.key === "End"
+                  ? "ptys"
+                  : activeTab === "resources"
+                    ? "ptys"
+                    : "resources";
+            onSelectTab(nextTab);
+            const targetId = nextTab === "resources" ? "resource-tab-resources" : "resource-tab-ptys";
+            e.currentTarget.ownerDocument.getElementById(targetId)?.focus();
+          }
+        }}
+      >
         <button
           id="resource-tab-resources"
           type="button"
@@ -858,6 +879,7 @@ export const ResourceStatusBar: React.FC<ResourceStatusBarProps> = ({
       requestSeqRef.current += 1;
       ptySeqRef.current += 1;
       setLoading(false);
+      setPtyState((prev) => (prev.loading ? { ...prev, loading: false } : prev));
       setPtyPendingConfirm(null);
       return;
     }

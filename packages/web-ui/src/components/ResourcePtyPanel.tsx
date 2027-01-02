@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
@@ -142,6 +142,13 @@ export const ResourcePtyPanel: React.FC<ResourcePtyPanelProps> = ({
     text: string;
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
 
   const rows = useMemo(() => buildPtyRowModels(sessions, bindings), [sessions, bindings]);
   const runningRows = useMemo(() => rows.filter((r) => r.session.status === "running"), [rows]);
@@ -250,6 +257,7 @@ export const ResourcePtyPanel: React.FC<ResourcePtyPanelProps> = ({
   };
 
   const handleConfirmEndOrphans = async () => {
+    if (busyAction) return;
     const ids = orphanRows.map((r) => r.session.id);
     onPendingConfirmChange(null);
     await runKill(ids, true, false);
@@ -283,7 +291,9 @@ export const ResourcePtyPanel: React.FC<ResourcePtyPanelProps> = ({
     try {
       await navigator.clipboard?.writeText(id);
       setCopiedId(id);
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopiedId((cur) => (cur === id ? null : cur));
       }, 1500);
     } catch {

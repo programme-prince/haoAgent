@@ -1204,14 +1204,14 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     const ids: string[] = [];
     for (const g of terminals.groups) {
       for (const p of g.panes) {
-        if (!p.hostId && p.recoveryKind !== "readonly_history" && p.status !== "exited") {
+        if ((!p.hostId || Boolean(p.wslDistro)) && p.recoveryKind !== "readonly_history" && p.status !== "exited") {
           ids.push(p.id);
         }
       }
     }
     for (const g of floating.groups) {
       for (const p of g.panes) {
-        if (!p.hostId && p.recoveryKind !== "readonly_history" && p.status !== "exited") {
+        if ((!p.hostId || Boolean(p.wslDistro)) && p.recoveryKind !== "readonly_history" && p.status !== "exited") {
           ids.push(p.id);
         }
       }

@@ -50,6 +50,14 @@ describe("terminal-pty-safety", () => {
       outcome: "refused",
       reason: "replaced",
     });
+    // Incarnation guard must fail closed when candidate.startedAt is missing.
+    expect(
+      evaluatePtyKill({ ...base, startedAt: undefined }, { requireIdle: true, expectedStartedAt: base.startedAt })
+    ).toEqual({
+      allow: false,
+      outcome: "refused",
+      reason: "replaced",
+    });
     expect(
       evaluatePtyKill({ ...base, hasActiveWork: true }, { requireIdle: true })
     ).toEqual({
@@ -81,6 +89,7 @@ describe("terminal-pty-safety", () => {
     expect(isPidAllowedByKillGate(5100, registered, 999, 888)).toBe(true);
     expect(isPidAllowedByKillGate(9999, registered, 999, 888)).toBe(false);
     expect(isPidAllowedByKillGate(0, registered, 999, 888)).toBe(false);
+    expect(isPidAllowedByKillGate(1, new Set([1]), 999, 888)).toBe(false);
     expect(isPidAllowedByKillGate(-5100, registered, 999, 888)).toBe(false);
     expect(isPidAllowedByKillGate(5100.5, registered, 999, 888)).toBe(false);
     expect(isPidAllowedByKillGate(999, new Set([999]), 999, 888)).toBe(false);
@@ -113,6 +122,19 @@ describe("terminal-pty-safety", () => {
     expect(deniedPosix.ok).toBe(false);
     expect(deniedPosix.outcome).toBe("unverifiable");
     expect(deniedPosix.reason).toBe("unsupported");
+    expect(killSpy).not.toHaveBeenCalled();
+    expect(ptyKillSpy).not.toHaveBeenCalled();
+
+    const deniedPidOne = await terminatePtyProcessTree(1, new Set([1]), {
+      platform: "linux",
+      selfPid: 999,
+      parentPid: 888,
+      killFn: killSpy,
+      ptyKill: ptyKillSpy,
+    });
+    expect(deniedPidOne.ok).toBe(false);
+    expect(deniedPidOne.outcome).toBe("unverifiable");
+    expect(deniedPidOne.reason).toBe("unsupported");
     expect(killSpy).not.toHaveBeenCalled();
     expect(ptyKillSpy).not.toHaveBeenCalled();
   });
@@ -213,6 +235,16 @@ describe("terminal-pty-safety", () => {
       ids: [validId],
       requireIdle: true,
       force: false,
+    });
+    // Malformed expectedStartedAt entries must reject the entire request instead of failing open.
+    expect(validateKillRequest({ ids: [validId], expectedStartedAt: { [validId]: -1 } })).toBeNull();
+    expect(validateKillRequest({ ids: [validId], expectedStartedAt: { [validId]: Number.NaN } })).toBeNull();
+    expect(validateKillRequest({ ids: [validId], expectedStartedAt: { [validId]: "123" } })).toBeNull();
+    expect(validateKillRequest({ ids: [validId], expectedStartedAt: { [validId]: 12345 } })).toEqual({
+      ids: [validId],
+      requireIdle: false,
+      force: false,
+      expectedStartedAt: { [validId]: 12345 },
     });
     expect(sanitizePtyError("Bearer secret_token_123456\nline2")).toBe("Bearer [REDACTED] line2");
     expect(sanitizePtyError("sk-proj-1234567890abcdef")).toBe("[REDACTED]");
@@ -366,6 +398,89 @@ describe("terminal-pty-safety", () => {
       expect(onDisconnect).not.toHaveBeenCalled();
     } finally {
       await client.shutdownAll().catch(() => {});
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (process.platform !== "win32" && existsSync(pipePath)) {
+        rmSync(pipePath, { force: true });
+      }
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it("ignores unintentional close of a stale socket after replacement and rejects pending waiters on shutdownAll", async () => {
+    const stateDir = mkdtempSync(path.join(os.tmpdir(), "haoagent-pty-stale-"));
+    const pipePath = buildPipePath(stateDir);
+    const metaPath = path.join(stateDir, "terminal-daemon.json");
+    const token = "stale-token-456";
+    const onDisconnect = vi.fn();
+    const serverSockets = new Set<net.Socket>();
+    let shutdownCount = 0;
+
+    const server = net.createServer((socket) => {
+      serverSockets.add(socket);
+      socket.once("close", () => serverSockets.delete(socket));
+      let buf = "";
+      socket.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        let nl = buf.indexOf("\n");
+        while (nl !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          nl = buf.indexOf("\n");
+          if (!line) continue;
+          const req = JSON.parse(line) as { reqId: string; type: string };
+          if (req.type === "auth") {
+            socket.write(JSON.stringify({ type: "response", reqId: req.reqId, ok: true, data: { pid: 22222 } }) + "\n");
+          } else if (req.type === "list") {
+            // Intentionally hang to verify shutdownAll rejects in-flight waiters.
+          } else if (req.type === "shutdown_all") {
+            shutdownCount += 1;
+            socket.write(JSON.stringify({ type: "response", reqId: req.reqId, ok: true }) + "\n");
+            rmSync(metaPath, { force: true });
+          }
+        }
+      });
+    });
+
+    const client = new TerminalDaemonClient({
+      stateDir,
+      onEvent: () => {},
+      onDisconnect,
+    });
+
+    try {
+      await new Promise<void>((resolve) => server.listen(pipePath, () => resolve()));
+      writeFileSync(
+        metaPath,
+        JSON.stringify({ pid: 22222, pipePath, token, startedAt: Date.now() }),
+        "utf8"
+      );
+
+      await client.ensureConnected();
+      const firstSocket = (client as unknown as { socket: net.Socket }).socket;
+
+      // Replace socket without marking firstSocket as intentional, then close firstSocket.
+      const replacementSocket = net.createConnection(pipePath);
+      await new Promise<void>((resolve) => replacementSocket.once("connect", () => resolve()));
+      (client as unknown as { socket: net.Socket }).socket = replacementSocket;
+      firstSocket.destroy();
+      await new Promise((r) => setTimeout(r, 80));
+      expect(onDisconnect).not.toHaveBeenCalled();
+
+      // Re-attach cleanly via real connect, hang a list request, then shutdownAll must reject it.
+      replacementSocket.destroy();
+      await new Promise((r) => setTimeout(r, 50));
+      onDisconnect.mockClear();
+      await client.ensureConnected();
+      const hungList = client.listSessions();
+      await new Promise((r) => setTimeout(r, 20));
+      await client.shutdownAll();
+      await expect(hungList).rejects.toThrow();
+      expect(client.pid).toBe(0);
+      expect(shutdownCount).toBe(1);
+      expect(onDisconnect).not.toHaveBeenCalled();
+    } finally {
+      await client.shutdownAll().catch(() => {});
+      for (const s of serverSockets) s.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       if (process.platform !== "win32" && existsSync(pipePath)) {
         rmSync(pipePath, { force: true });

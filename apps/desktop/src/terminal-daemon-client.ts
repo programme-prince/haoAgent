@@ -47,7 +47,8 @@ export class TerminalDaemonClient {
   private socket: net.Socket | null = null;
   private socketIntentionalDisconnect = new WeakSet<net.Socket>();
   private connecting: Promise<void> | null = null;
-  private pending = new Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void }>();
+  private restarting: Promise<{ ok: boolean; pid?: number }> | null = null;
+  private pending = new Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void; socket?: net.Socket }>();
   private lineBuf = "";
   private daemonPid = 0;
   private intentionalDisconnect = false;
@@ -123,19 +124,14 @@ export class TerminalDaemonClient {
       const wasIntentional =
         this.socketIntentionalDisconnect.has(socket) ||
         (this.socket === socket && this.intentionalDisconnect);
-      // Ignore stale socket close events after a replacement socket has connected.
+      this.rejectPendingForSocket(socket, new Error(dtCurrent("terminal.daemonDisconnected")));
+      // Always ignore stale socket close events after a replacement socket has connected
+      // so they cannot clear the new daemon's state or fire spurious disconnect notices.
       if (this.socket !== socket) {
-        if (!wasIntentional) {
-          this.options.onDisconnect(dtCurrent("terminal.daemonReadOnly"));
-        }
         return;
       }
       this.socket = null;
       this.daemonPid = 0;
-      for (const [, waiter] of this.pending.entries()) {
-        waiter.reject(new Error(dtCurrent("terminal.daemonDisconnected")));
-      }
-      this.pending.clear();
       if (!wasIntentional) {
         this.options.onDisconnect(dtCurrent("terminal.daemonReadOnly"));
       }
@@ -209,13 +205,22 @@ export class TerminalDaemonClient {
     return this.connecting;
   }
 
-  private sendRaw(req: DaemonClientRequest): Promise<unknown> {
-    if (!this.socket || this.socket.destroyed) {
+  private rejectPendingForSocket(socket: net.Socket | null, err: Error): void {
+    for (const [reqId, waiter] of this.pending.entries()) {
+      if (!socket || waiter.socket === socket) {
+        this.pending.delete(reqId);
+        waiter.reject(err);
+      }
+    }
+  }
+
+  private sendRaw(req: DaemonClientRequest, targetSocket = this.socket): Promise<unknown> {
+    if (!targetSocket || targetSocket.destroyed) {
       return Promise.reject(new Error(dtCurrent("terminal.daemonNotConnected")));
     }
     return new Promise((resolve, reject) => {
-      this.pending.set(req.reqId, { resolve, reject });
-      this.socket!.write(`${JSON.stringify(req)}\n`, (err) => {
+      this.pending.set(req.reqId, { resolve, reject, socket: targetSocket });
+      targetSocket.write(`${JSON.stringify(req)}\n`, (err) => {
         if (err) {
           this.pending.delete(req.reqId);
           reject(err);
@@ -287,7 +292,11 @@ export class TerminalDaemonClient {
       sock.end();
       sock.destroy();
     }
-    if (this.socket === sock) this.socket = null;
+    if (sock) this.rejectPendingForSocket(sock, new Error(dtCurrent("terminal.daemonDisconnected")));
+    if (this.socket === sock) {
+      this.socket = null;
+      this.daemonPid = 0;
+    }
   }
 
   async shutdownAll(): Promise<void> {
@@ -296,24 +305,62 @@ export class TerminalDaemonClient {
     if (sock) {
       this.socketIntentionalDisconnect.add(sock);
       if (!sock.destroyed) {
-        await this.sendRaw({ reqId: crypto.randomUUID(), type: "shutdown_all" }).catch(() => {});
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          this.sendRaw({ reqId: crypto.randomUUID(), type: "shutdown_all" }, sock).catch(() => {}),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 2_000);
+            timer.unref?.();
+          }),
+        ]).finally(() => {
+          if (timer !== undefined) clearTimeout(timer);
+        });
         sock.destroy();
       }
+      this.rejectPendingForSocket(sock, new Error(dtCurrent("terminal.daemonDisconnected")));
     }
-    if (this.socket === sock) this.socket = null;
+    if (this.socket === sock) {
+      this.socket = null;
+      this.daemonPid = 0;
+    }
   }
 
   async restartDaemon(): Promise<{ ok: boolean; pid?: number }> {
-    const oldPid = this.daemonPid;
+    if (this.restarting) return this.restarting;
+    this.restarting = this.doRestartDaemon().finally(() => {
+      this.restarting = null;
+    });
+    return this.restarting;
+  }
+
+  private async doRestartDaemon(): Promise<{ ok: boolean; pid?: number }> {
+    let oldPid = this.daemonPid;
+    let waitForMetaExit = Boolean(this.socket && !this.socket.destroyed);
+    if (!waitForMetaExit && oldPid === 0) {
+      const existing = this.readMeta();
+      if (existing) {
+        oldPid = existing.pid;
+        try {
+          await this.connectPipe(existing.pipePath, existing.token);
+          if (this.daemonPid > 0) oldPid = this.daemonPid;
+          waitForMetaExit = true;
+        } catch {
+          // Existing meta file is stale; proceed to unlink and spawn a fresh daemon.
+          waitForMetaExit = false;
+        }
+      }
+    }
     await this.shutdownAll();
     // The dying daemon needs ~300ms of PTY cleanup before it unlinks the meta
     // file and closes the pipe. Waiting for the meta file to disappear avoids
     // reconnecting to (and then losing) the old daemon, which would surface a
     // spurious "daemon crashed" disconnect.
     const meta = this.metaPath();
-    for (let attempt = 0; attempt < 50; attempt++) {
-      if (!fs.existsSync(meta)) break;
-      await new Promise((r) => setTimeout(r, 100));
+    if (waitForMetaExit) {
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (!fs.existsSync(meta)) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
     }
     if (fs.existsSync(meta)) {
       try {
