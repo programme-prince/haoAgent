@@ -3218,8 +3218,16 @@ describe("haoAgent Daemon end-to-end", () => {
     const legacy = new DatabaseSync(dbPath);
     try {
       legacy.exec(DAEMON_SCHEMA_SQL
-        .replace("child_id TEXT NOT NULL,", "child_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,")
-        .replace(/    created_at TEXT(?: NOT NULL DEFAULT '')?,\r?\n(?:    report_recorded INTEGER NOT NULL DEFAULT 0,\r?\n)?(?=    updated_at TEXT NOT NULL)/, ""));
+        .replace("child_id TEXT NOT NULL,", "child_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,"));
+      legacy.exec(`
+        ALTER TABLE subsession_tasks DROP COLUMN created_at;
+        ALTER TABLE subsession_tasks DROP COLUMN report_recorded;
+        ALTER TABLE subsession_tasks DROP COLUMN formation_id;
+      `);
+      const legacyCols = legacy.prepare("PRAGMA table_info(subsession_tasks)").all().map(({ name }) => name);
+      expect(legacyCols).not.toContain("created_at");
+      expect(legacyCols).not.toContain("report_recorded");
+      expect(legacyCols).not.toContain("formation_id");
       const insertChannel = legacy.prepare("INSERT INTO channels (id, type, name, created_at, updated_at) VALUES (?, 'dm', ?, ?, ?)");
       const oldUpdatedAt = "2026-01-01T00:12:00.000Z";
       for (const id of ["parent", "child"]) insertChannel.run(id, id, oldUpdatedAt, oldUpdatedAt);

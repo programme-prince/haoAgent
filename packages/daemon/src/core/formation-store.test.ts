@@ -129,6 +129,13 @@ describe("formation schema migrations", () => {
     } finally {
       db2.close();
     }
+
+    const db3 = openDaemonDatabase(dbPath);
+    try {
+      expect(db3.prepare("PRAGMA table_info(subsession_tasks)").all().filter((c) => (c as { name: string }).name === "formation_id")).toHaveLength(1);
+    } finally {
+      db3.close();
+    }
   });
 
   it("migrates legacy cascade subsession_tasks that lack formation_id", () => {
@@ -176,6 +183,10 @@ describe("formation schema migrations", () => {
     try {
       const sCols = db2.prepare("PRAGMA table_info(subsession_tasks)").all() as Array<{ name: string }>;
       expect(sCols.some((c) => c.name === "formation_id")).toBe(true);
+      const indexes = db2.prepare("PRAGMA index_list(subsession_tasks)").all() as Array<{ name: string }>;
+      expect(indexes.some((idx) => idx.name === "idx_subtask_formation")).toBe(true);
+      const fks = db2.prepare("PRAGMA foreign_key_list(subsession_tasks)").all() as Array<{ from: string }>;
+      expect(fks.some((fk) => fk.from === "child_id")).toBe(false);
       const kept = db2.prepare("SELECT id, formation_id FROM subsession_tasks WHERE id = 'task_old_cascade'").get() as {
         id: string;
         formation_id: string | null;
