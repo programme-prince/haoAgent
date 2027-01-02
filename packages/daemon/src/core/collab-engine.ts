@@ -5480,11 +5480,10 @@ export class CollabEngine implements HubBackendBridge {
         stallTimer = null;
         if (turnApprovalSignal.aborted || waitingApprovals > 0) return;
         const currentKind = runtimeNoticeMeta?.kind;
-        // Preserve explicit upstream retry/error notices and active background waits rather than overwriting them.
+        // Preserve explicit upstream retry/error notices and active background waits (only while tasks are actually pending).
         if (
-          currentKind === "background_wait" ||
           activeBackgroundTasks.size > 0 ||
-          (runtimeNotice && !activeStallNotice && currentKind !== "thinking" && currentKind !== "compacting")
+          (runtimeNotice && !activeStallNotice && currentKind !== "thinking" && currentKind !== "compacting" && currentKind !== "background_wait")
         ) return;
         const sinceAt = new Date(lastActivityAtMs).toISOString();
         const runningTool = getRunningToolLabel();
@@ -6547,7 +6546,12 @@ export class CollabEngine implements HubBackendBridge {
               toolCall: mergedTool,
             });
           }
-          const activeCount = typeof ev.activeCount === "number" ? ev.activeCount : activeBackgroundTasks.size;
+          const activeCount =
+            activeBackgroundTasks.size > 0
+              ? typeof ev.activeCount === "number" && ev.activeCount > 0
+                ? ev.activeCount
+                : activeBackgroundTasks.size
+              : 0;
           if (runtimeNoticeMeta?.kind === "background_wait") {
             if (activeCount > 0) {
               setRuntimeNotice(

@@ -1100,11 +1100,13 @@ function ClaudeAgentDetailCard({
   title,
   effectiveStatus,
   childSteps,
+  childStepsByParent,
 }: {
   tc: ToolCallSnapshot;
   title: string;
   effectiveStatus: ToolCallSnapshot["status"];
   childSteps: ResolvedToolStep[];
+  childStepsByParent: Map<string, ResolvedToolStep[]>;
 }) {
   const { t } = useTranslation("activity");
   const args = tc.args ?? {};
@@ -1136,6 +1138,21 @@ function ClaudeAgentDetailCard({
   const usage = tc.backgroundUsage;
   const durationMs = tc.durationMs ?? usage?.durationMs;
   const copyText = errorText || tc.resultPreview || prompt || title;
+
+  const flattenedSteps: Array<{ step: ResolvedToolStep; depth: number }> = [];
+  const visited = new Set<string>([tc.callId]);
+  const collectNested = (list: ResolvedToolStep[], depth: number) => {
+    for (const child of list) {
+      if (visited.has(child.tc.callId)) continue;
+      visited.add(child.tc.callId);
+      flattenedSteps.push({ step: child, depth });
+      const grandchildren = childStepsByParent.get(child.tc.callId);
+      if (grandchildren && grandchildren.length > 0) {
+        collectNested(grandchildren, Math.min(depth + 1, 6));
+      }
+    }
+  };
+  collectNested(childSteps, 0);
 
   return (
     <div className="trace-detail-card trace-subagent-card">
@@ -1185,14 +1202,18 @@ function ClaudeAgentDetailCard({
             <div className="trace-subagent-summary-line">{tc.backgroundSummary}</div>
           </div>
         )}
-        {childSteps.length > 0 && (
+        {flattenedSteps.length > 0 ? (
           <div className="trace-detail-section">
             <div className="trace-detail-label">
-              {t("trace.subagentDetail.stepsLabel", { count: childSteps.length })}
+              {t("trace.subagentDetail.stepsLabel", { count: flattenedSteps.length })}
             </div>
             <div className="trace-subagent-steps">
-              {childSteps.map((child) => (
-                <div key={child.tc.callId} className="trace-subagent-step">
+              {flattenedSteps.map(({ step: child, depth }) => (
+                <div
+                  key={child.tc.callId}
+                  className="trace-subagent-step"
+                  style={depth > 0 ? { paddingLeft: depth * 14 } : undefined}
+                >
                   <span className={`trace-card-dot ${child.effectiveStatus}`} aria-hidden="true" />
                   <span className="trace-subagent-step-name mono">
                     {child.info.verb || child.tc.toolName}
@@ -1213,7 +1234,11 @@ function ClaudeAgentDetailCard({
               ))}
             </div>
           </div>
-        )}
+        ) : isBackground ? (
+          <div className="trace-detail-section">
+            <div className="trace-subagent-empty">{t("trace.subagentDetail.nestedStepsEmpty")}</div>
+          </div>
+        ) : null}
         {prompt && (
           <div className="trace-detail-section">
             <div className="trace-detail-label">{t("trace.subagentDetail.promptLabel")}</div>
@@ -2196,6 +2221,7 @@ export function MessageTimeline(props: {
               title={info.fullTarget || tc.toolName}
               effectiveStatus={effectiveStatus}
               childSteps={childSteps}
+              childStepsByParent={childStepsByParent}
             />
           ) : isCommand ? (
             <div className="trace-detail-card trace-detail-cmd">

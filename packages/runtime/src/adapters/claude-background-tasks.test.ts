@@ -727,7 +727,9 @@ describe("ClaudeSdkAdapter background task lifecycle (Batch 1)", () => {
   it("Batch 3: detects legacy CLI versions (< 2.0) and auto-degrades session options", async () => {
     expect(supportsClaudeBackgroundTaskProtocol("2.1.358 (Claude Code)")).toBe(true);
     expect(supportsClaudeBackgroundTaskProtocol("2.0.0")).toBe(true);
+    expect(supportsClaudeBackgroundTaskProtocol("v2.1.0")).toBe(true);
     expect(supportsClaudeBackgroundTaskProtocol("1.0.88 (Claude Code)")).toBe(false);
+    expect(supportsClaudeBackgroundTaskProtocol("v1.0.88")).toBe(false);
     expect(supportsClaudeBackgroundTaskProtocol("0.9.5")).toBe(false);
     expect(supportsClaudeBackgroundTaskProtocol(undefined)).toBe(true);
     expect(probeClaudeBackgroundTaskSupport("1.0.88")).toMatchObject({ available: false, version: "1.0.88" });
@@ -808,5 +810,212 @@ describe("ClaudeSdkAdapter background task lifecycle (Batch 1)", () => {
         task: expect.objectContaining({ taskId: "t_cl", state: "stopped" }),
       })
     );
+  });
+
+  it("tracks multi-level nested background tasks (parent_task_id / spawn_depth) until all settle", async () => {
+    const { session } = await createFakeSession({
+      messages: [
+        {
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "tu_outer", name: "Agent", input: { description: "Outer", run_in_background: true } },
+            ],
+          },
+        },
+        {
+          type: "system",
+          subtype: "task_started",
+          task_id: "t_outer",
+          tool_use_id: "tu_outer",
+          description: "Outer",
+          spawn_depth: 1,
+          is_backgrounded: true,
+        },
+        {
+          type: "system",
+          subtype: "task_started",
+          task_id: "t_inner",
+          tool_use_id: "tu_inner",
+          parent_task_id: "t_outer",
+          description: "Inner",
+          spawn_depth: 2,
+          is_backgrounded: true,
+        },
+        { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_outer", content: "launched" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Started outer", stop_reason: "end_turn" },
+        // Outer finishes before inner -> must keep waiting for inner!
+        {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "t_outer",
+          tool_use_id: "tu_outer",
+          status: "completed",
+          output_file: "/tmp/outer",
+          summary: "Outer done",
+        },
+        { type: "assistant", message: { content: [{ type: "text", text: "Outer done, waiting inner." }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Outer done, waiting inner.", stop_reason: "end_turn" },
+        {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "t_inner",
+          tool_use_id: "tu_inner",
+          status: "completed",
+          output_file: "/tmp/inner",
+          summary: "Inner done",
+        },
+        { type: "assistant", message: { content: [{ type: "text", text: "All nested tasks finished." }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "All nested tasks finished.", stop_reason: "end_turn" },
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("nested")) events.push(ev);
+
+    const completions = events.filter((e) => e.type === "turn_complete");
+    expect(completions).toHaveLength(1);
+    expect(completions[0]).toMatchObject({
+      stopReason: "end_turn",
+      finalText: "Started outer\n\nOuter done, waiting inner.\n\nAll nested tasks finished.",
+    });
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    const taskUpdates = events.filter((e): e is Extract<RuntimeEvent, { type: "task_update" }> => e.type === "task_update");
+    expect(taskUpdates.find((e) => e.task.taskId === "t_inner" && e.task.state === "started")?.task).toMatchObject({
+      parentTaskId: "t_outer",
+      spawnDepth: 2,
+    });
+  });
+
+  it("background_tasks_changed emits newly discovered tasks and preserves real task_notification failure reason over synthetic early-exit fallback", async () => {
+    const { session } = await createFakeSession({
+      messages: [
+        { type: "assistant", message: { content: [{ type: "tool_use", id: "tu_drop", name: "Agent", input: { description: "Drop test", run_in_background: true } }] } },
+        {
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: "t_discovered", task_type: "local_agent", description: "Discovered via snapshot" }],
+        },
+        {
+          type: "system",
+          subtype: "task_started",
+          task_id: "t_drop",
+          tool_use_id: "tu_drop",
+          description: "Drop test",
+          is_backgrounded: true,
+        },
+        { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_drop", content: "launched" }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Launched", stop_reason: "end_turn" },
+        // Snapshot drops t_drop BEFORE its real failed task_notification arrives
+        { type: "system", subtype: "background_tasks_changed", tasks: [] },
+        {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "t_drop",
+          tool_use_id: "tu_drop",
+          status: "failed",
+          output_file: "/tmp/drop",
+          summary: "Real failure reason: EACCES",
+        },
+        { type: "assistant", message: { content: [{ type: "text", text: "Done." }] } },
+        { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Done.", stop_reason: "end_turn" },
+      ],
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("snapshot")) events.push(ev);
+
+    const taskUpdates = events.filter((e): e is Extract<RuntimeEvent, { type: "task_update" }> => e.type === "task_update");
+    expect(taskUpdates.some((e) => e.task.taskId === "t_discovered" && e.task.state === "started")).toBe(true);
+    const finalDrop = taskUpdates.filter((e) => e.task.taskId === "t_drop").at(-1)?.task;
+    expect(finalDrop).toMatchObject({
+      state: "failed",
+      error: "Real failure reason: EACCES",
+    });
+  });
+
+  it("ignores stale task_progress and duplicate terminal task_notification, and does not cut off follow-up turn on transient idle", async () => {
+    const { session } = await createFakeSession({
+      runtimeConfig: {
+        backgroundTaskIdleTimeoutMs: 5_000,
+        backgroundTaskMaxWaitMs: 10_000,
+      },
+      generator: async function* () {
+        yield { type: "assistant", message: { content: [{ type: "tool_use", id: "tu_dup", name: "Agent", input: { description: "Dup", run_in_background: true } }] } };
+        yield { type: "system", subtype: "task_started", task_id: "t_dup", run_id: "r1", tool_use_id: "tu_dup", description: "Dup", is_backgrounded: true };
+        yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_dup", content: "launched" }] } };
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Started", stop_reason: "end_turn" };
+        yield { type: "system", subtype: "task_notification", task_id: "t_dup", run_id: "r1", tool_use_id: "tu_dup", status: "completed", output_file: "/tmp/dup", summary: "Final summary" };
+        // Duplicate terminal notification & stale progress after completion
+        yield { type: "system", subtype: "task_notification", task_id: "t_dup", run_id: "r1", tool_use_id: "tu_dup", status: "completed", output_file: "/tmp/dup", summary: "Should ignore" };
+        yield { type: "system", subtype: "task_progress", task_id: "t_dup", run_id: "r1", description: "Dup", usage: { total_tokens: 999, tool_uses: 9, duration_ms: 999 }, last_tool_name: "Grep", summary: "Stale progress" };
+        // Transient idle signal while awaitingNotificationTurn is true must NOT cut off follow-up reply after 1.5s
+        yield { type: "system", subtype: "session_state_changed", state: "idle" };
+        await new Promise((r) => setTimeout(r, 1_700));
+        yield { type: "assistant", message: { content: [{ type: "text", text: "Follow-up arrived after transient idle." }] } };
+        yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Follow-up arrived after transient idle.", stop_reason: "end_turn" };
+      },
+    });
+
+    const events: RuntimeEvent[] = [];
+    for await (const ev of session.sendTurn("dup")) events.push(ev);
+
+    const dupUpdates = events
+      .filter((e): e is Extract<RuntimeEvent, { type: "task_update" }> => e.type === "task_update")
+      .filter((e) => e.task.taskId === "t_dup");
+    expect(dupUpdates.map((e) => e.task.state)).toEqual(["started", "completed"]);
+    expect(dupUpdates[1].task.summary).toBe("Final summary");
+    expect(events.at(-1)).toMatchObject({
+      type: "turn_complete",
+      stopReason: "end_turn",
+      finalText: "Started\n\nFollow-up arrived after transient idle.",
+    });
+  });
+
+  it("close() bounds a hung stopTask() instead of deadlocking", async () => {
+    vi.useFakeTimers();
+    try {
+      const hungStop = vi.fn(() => new Promise<void>(() => {}));
+      const closeSpy = vi.fn();
+      vi.mocked(query).mockImplementation(() => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "assistant", message: { content: [{ type: "tool_use", id: "tu_h", name: "Agent", input: { description: "Hung stop", run_in_background: true } }] } };
+          yield { type: "system", subtype: "task_started", task_id: "t_h", tool_use_id: "tu_h", description: "Hung stop", is_backgrounded: true };
+          yield { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_h", content: "launched" }] } };
+          yield { type: "result", subtype: "success", is_error: false, num_turns: 1, result: "Launched", stop_reason: "end_turn" };
+          await new Promise<void>(() => {});
+        },
+        stopTask: hungStop,
+        close: closeSpy,
+      }) as unknown as Query);
+
+      const session = await new ClaudeSdkAdapter().createSession({
+        botId: "bot",
+        botName: "bot",
+        channelId: "ch",
+        cwd: process.cwd(),
+        systemPrompt: "",
+        mcpServers: [],
+        runtimeConfig: { binary: process.execPath },
+        approvalPolicy: "ask-all",
+      });
+
+      const iter = session.sendTurn("go")[Symbol.asyncIterator]();
+      while (true) {
+        const next = await iter.next();
+        if (next.done) break;
+        if (next.value.type === "runtime_activity" && next.value.phase === "background_wait") {
+          break;
+        }
+      }
+
+      const closePromise = session.close();
+      await vi.advanceTimersByTimeAsync(3_100);
+      await expect(closePromise).resolves.toBeUndefined();
+      expect(hungStop).toHaveBeenCalledWith("t_h");
+      expect(closeSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

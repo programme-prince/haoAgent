@@ -295,5 +295,85 @@ describe("CollabEngine background task observability & stall exemption (Batch 2)
     expect(startOpts.runtimeConfig.disableBackgroundTasks).toBe(true);
     expect(startOpts.runtimeConfig.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe("1");
     expect(startOpts.systemPrompt).toContain("run_in_background");
+
+    // Flipping the toggle back off must NOT inject the env flag or foreground constraint
+    const patchOffRes = await fetch(`http://127.0.0.1:${daemon.port}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ disableClaudeBackgroundTasks: false }),
+    });
+    expect(patchOffRes.status).toBe(200);
+    await engine.runBotTurn({
+      botId: bot.id,
+      channel,
+      prompt: "inspect again",
+      traceId: "bg_setting_off_test",
+      parentMessageId: null,
+      hopDepth: 0,
+    });
+    const [, startOptsOff] = createSpy.mock.calls[1];
+    expect(startOptsOff.runtimeConfig.disableBackgroundTasks).toBeUndefined();
+    expect(startOptsOff.runtimeConfig.env?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBeUndefined();
+    expect(startOptsOff.systemPrompt).not.toContain("run_in_background");
+  });
+
+  it("does not exempt a stranded background_wait notice from stall watchdog when 0 background tasks are active", async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-bg-strand-"));
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath: path.join(tmpDir, "haoagent.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+
+    const bot = daemon.botRegistry.createBot({
+      id: "bgstrand",
+      name: "bgstrand",
+      avatar: "",
+      role: "",
+      persona: "",
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      extraMcpServers: [],
+      isMaster: false,
+      approvalPolicy: "ask-all",
+    });
+    const engine = daemon.collabEngine;
+    const channel = engine.createChannel({ type: "dm", name: "bg-strand", memberBotIds: [bot.id] });
+    let kindAfterStall: string | undefined;
+
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "test-bg-strand",
+      async *sendTurn() {
+        // Emit background_wait WITHOUT any active task_update(started)
+        yield {
+          type: "runtime_activity",
+          phase: "background_wait",
+          message: "等待后台子代理完成",
+        };
+        await vi.advanceTimersByTimeAsync(120_000);
+        kindAfterStall = engine.listMessages(channel.id)[0]?.runtimeNoticeMeta?.kind;
+        yield { type: "text_delta", text: "done" };
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "done" };
+      },
+      async close() {},
+      async cancelTurn() {},
+      async resolveApproval() {},
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await engine.runBotTurn({
+      botId: bot.id,
+      channel,
+      prompt: "stranded",
+      traceId: "bg_strand_test",
+      parentMessageId: null,
+      hopDepth: 0,
+    });
+
+    expect(kindAfterStall).toBe("stall_model");
   });
 });

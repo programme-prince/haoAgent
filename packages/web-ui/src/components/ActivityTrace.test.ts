@@ -717,4 +717,60 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     });
     expect(interruptedHtml).toContain("有 2 个后台子代理尚未完成，Claude Code 进程已提前退出");
   });
+
+  it("renders multi-level nested subagent steps without dropping grandchildren and shows empty hint when no nested steps exist", () => {
+    const nestedHtml = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      toolCalls: [
+        {
+          callId: "tu_outer",
+          toolName: "Agent",
+          args: { description: "Outer agent", run_in_background: true },
+          status: "error",
+          backgroundTaskId: "t_outer",
+          backgroundState: "failed",
+          backgroundError: "Inner step failed",
+        },
+        {
+          callId: "tu_inner_agent",
+          toolName: "Agent",
+          args: { description: "Inner agent", run_in_background: true },
+          status: "error",
+          parentCallId: "tu_outer",
+        },
+        {
+          callId: "tu_grandchild_read",
+          toolName: "Read",
+          args: { file_path: "deep/secret.ts" },
+          status: "error",
+          parentCallId: "tu_inner_agent",
+        },
+      ],
+    });
+    // Only tu_outer is counted at top level; both inner agent and grandchild Read are visible
+    expect(nestedHtml).toContain("调用 1 次工具");
+    expect(nestedHtml).toContain("Inner agent");
+    expect(nestedHtml).toContain("deep/secret.ts");
+    expect(nestedHtml).toContain("padding-left:14px");
+
+    const emptyNestedHtml = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      toolCalls: [
+        {
+          callId: "tu_empty_bg",
+          toolName: "Agent",
+          args: { description: "Empty bg", run_in_background: true },
+          status: "error",
+          backgroundTaskId: "t_empty",
+          backgroundState: "stopped",
+          backgroundError: "Stopped early",
+        },
+      ],
+    });
+    expect(emptyNestedHtml).toContain("暂无嵌套工具调用记录");
+  });
 });

@@ -128,6 +128,7 @@ interface TrackedBackgroundTask {
   lastToolName?: string;
   summary?: string;
   error?: string;
+  errorIsSynthetic?: boolean;
   reason?: string;
   outputFile?: string;
   durationMs?: number;
@@ -260,6 +261,37 @@ async function probeClaudeAutomatic(
   return { available: true };
 }
 
+/** Bounds a single stopTask() call so a hung CLI never deadlocks timeout handling or session close(). */
+async function callStopTaskWithTimeout(
+  activeQuery: Query | undefined,
+  taskId: string,
+  timeoutMs: number
+): Promise<boolean> {
+  if (!activeQuery || typeof activeQuery.stopTask !== "function") return false;
+  const clamped = Math.max(1, Math.min(Math.floor(timeoutMs), MAX_BACKGROUND_TIMEOUT_MS));
+  let timer: NodeJS.Timeout | undefined;
+  let callPromise: Promise<unknown>;
+  try {
+    callPromise = Promise.resolve(activeQuery.stopTask(taskId));
+  } catch {
+    return false;
+  }
+  try {
+    return await Promise.race([
+      callPromise.then(
+        () => true,
+        () => false
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), clamped);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Returns false only when a Claude Code CLI version is explicitly identified as < 2.0.0
  * (which predates the `task_started` / `task_notification` / `background_tasks_changed` protocol).
@@ -267,7 +299,7 @@ async function probeClaudeAutomatic(
  */
 export function supportsClaudeBackgroundTaskProtocol(version?: string): boolean {
   if (!version) return true;
-  const match = /\b(\d+)\.(\d+)\.(\d+)\b/.exec(version);
+  const match = /(?:^|[^\d.])(\d+)\.(\d+)\.(\d+)\b/.exec(version);
   if (!match) return true;
   const major = Number.parseInt(match[1], 10);
   if (!Number.isFinite(major)) return true;
@@ -474,18 +506,18 @@ class ClaudeCodeSession implements RuntimeSession {
 
     const handleBackgroundSystemMessage = (
       raw: Record<string, unknown>,
-      opts?: { suppressNotificationTurnExpectation?: boolean }
-    ): boolean => {
-      if (raw.type !== "system") return false;
+      opts?: { suppressNotificationTurnTaskIds?: ReadonlySet<string> }
+    ): { handled: boolean; isActivity: boolean } => {
+      if (raw.type !== "system") return { handled: false, isActivity: false };
       const subtype = String(raw.subtype || "");
       const now = Date.now();
 
       if (subtype === "task_started") {
         const taskId = typeof raw.task_id === "string" ? raw.task_id : "";
-        if (!taskId) return true;
+        if (!taskId) return { handled: true, isActivity: false };
         const runId = typeof raw.run_id === "string" ? raw.run_id : undefined;
         const prev = trackedTasks.get(taskId);
-        if (isStaleRunId(prev?.runId, runId)) return true;
+        if (isStaleRunId(prev?.runId, runId)) return { handled: true, isActivity: false };
         const toolUseId = typeof raw.tool_use_id === "string" ? raw.tool_use_id : prev?.toolUseId;
         const taskType = typeof raw.task_type === "string" ? raw.task_type : prev?.taskType;
         const linkedTool = toolUseId ? toolCalls.get(toolUseId) : undefined;
@@ -525,15 +557,18 @@ class ClaudeCodeSession implements RuntimeSession {
           });
           if (awaitingBackground) emitBackgroundWaitActivity();
         }
-        return true;
+        return { handled: true, isActivity: !ambient };
       }
 
       if (subtype === "task_progress") {
         const taskId = typeof raw.task_id === "string" ? raw.task_id : "";
-        if (!taskId) return true;
+        if (!taskId) return { handled: true, isActivity: false };
         const runId = typeof raw.run_id === "string" ? raw.run_id : undefined;
         const prev = trackedTasks.get(taskId);
-        if (isStaleRunId(prev?.runId, runId)) return true;
+        if (isStaleRunId(prev?.runId, runId)) return { handled: true, isActivity: false };
+        if (prev && isTerminalTaskState(prev.state) && (!runId || runId === prev.runId)) {
+          return { handled: true, isActivity: false };
+        }
         const usage = parseBackgroundTaskUsage(raw.usage);
         const summary = typeof raw.summary === "string" && raw.summary.trim() ? raw.summary.trim() : undefined;
         const lastToolName =
@@ -590,15 +625,15 @@ class ClaudeCodeSession implements RuntimeSession {
             queue.push({ type: "runtime_activity" });
           }
         }
-        return true;
+        return { handled: true, isActivity: !entry.ambient };
       }
 
       if (subtype === "task_updated") {
         const taskId = typeof raw.task_id === "string" ? raw.task_id : "";
-        if (!taskId) return true;
+        if (!taskId) return { handled: true, isActivity: false };
         const runId = typeof raw.run_id === "string" ? raw.run_id : undefined;
         const prev = trackedTasks.get(taskId);
-        if (isStaleRunId(prev?.runId, runId)) return true;
+        if (isStaleRunId(prev?.runId, runId)) return { handled: true, isActivity: false };
         const patch = (raw.patch && typeof raw.patch === "object" ? raw.patch : {}) as Record<string, unknown>;
         const entry: TrackedBackgroundTask = prev ?? {
           taskId,
@@ -616,6 +651,7 @@ class ClaudeCodeSession implements RuntimeSession {
         }
         if (typeof patch.error === "string" && patch.error.trim()) {
           entry.error = patch.error.trim();
+          entry.errorIsSynthetic = false;
         }
         const wasBackgrounded = entry.isBackgrounded;
         if (patch.is_backgrounded === true) {
@@ -632,18 +668,28 @@ class ClaudeCodeSession implements RuntimeSession {
           });
           if (awaitingBackground) emitBackgroundWaitActivity();
         }
-        return true;
+        return { handled: true, isActivity: !entry.ambient };
       }
 
       if (subtype === "task_notification") {
         const taskId = typeof raw.task_id === "string" ? raw.task_id : "";
-        if (!taskId) return true;
+        if (!taskId) return { handled: true, isActivity: false };
         const runId = typeof raw.run_id === "string" ? raw.run_id : undefined;
         const prev = trackedTasks.get(taskId);
-        if (isStaleRunId(prev?.runId, runId)) return true;
+        if (isStaleRunId(prev?.runId, runId)) return { handled: true, isActivity: false };
         const statusRaw = String(raw.status || "completed");
         const status: "completed" | "failed" | "stopped" =
           statusRaw === "failed" ? "failed" : statusRaw === "stopped" ? "stopped" : "completed";
+        const isDuplicateTerminal = Boolean(
+          prev &&
+            isTerminalTaskState(prev.state) &&
+            !prev.errorIsSynthetic &&
+            (!runId || runId === prev.runId) &&
+            prev.state === status
+        );
+        if (isDuplicateTerminal) {
+          return { handled: true, isActivity: false };
+        }
         const ambient = Boolean(raw.ambient || raw.skip_transcript || prev?.ambient);
         const toolUseId = typeof raw.tool_use_id === "string" ? raw.tool_use_id : prev?.toolUseId;
         const reason = typeof raw.reason === "string" ? raw.reason : undefined;
@@ -654,10 +700,11 @@ class ClaudeCodeSession implements RuntimeSession {
           typeof raw.duration_ms === "number" && Number.isFinite(raw.duration_ms)
             ? raw.duration_ms
             : usage?.durationMs ?? prev?.durationMs;
+        const realPrevError = prev?.error && !prev.errorIsSynthetic ? prev.error : undefined;
         const errorText =
           status === "completed"
             ? undefined
-            : prev?.error ||
+            : realPrevError ||
               summary ||
               reason ||
               formatMessage(status === "failed" ? "notice.bgTaskFailed" : "notice.bgTaskStopped", "zh-CN");
@@ -682,6 +729,7 @@ class ClaudeCodeSession implements RuntimeSession {
           usage,
           durationMs,
           error: errorText,
+          errorIsSynthetic: false,
         };
         trackedTasks.set(taskId, entry);
         pendingBackgroundTasks.delete(taskId);
@@ -697,7 +745,7 @@ class ClaudeCodeSession implements RuntimeSession {
           });
         }
         const noTurnExpected =
-          opts?.suppressNotificationTurnExpectation ||
+          Boolean(opts?.suppressNotificationTurnTaskIds?.has(taskId)) ||
           reason === "unfinished_at_resume" ||
           reason === "worker_restart";
         if (!ambient && !noTurnExpected && awaitingBackground) {
@@ -710,7 +758,7 @@ class ClaudeCodeSession implements RuntimeSession {
             queue.push({ type: "runtime_activity", phase: "thinking" });
           }
         }
-        return true;
+        return { handled: true, isActivity: !ambient };
       }
 
       if (subtype === "background_tasks_changed") {
@@ -724,8 +772,10 @@ class ClaudeCodeSession implements RuntimeSession {
           if (isStaleRunId(prev?.runId, runId)) continue;
           if (prev && isTerminalTaskState(prev.state) && (!runId || runId === prev.runId)) continue;
           liveIds.add(taskId);
+          const wasPending = pendingBackgroundTasks.has(taskId);
+          let entry: TrackedBackgroundTask;
           if (!prev) {
-            const entry: TrackedBackgroundTask = {
+            entry = {
               taskId,
               runId,
               description: typeof item.description === "string" ? item.description : "",
@@ -740,11 +790,20 @@ class ClaudeCodeSession implements RuntimeSession {
             };
             trackedTasks.set(taskId, entry);
           } else {
-            prev.isBackgrounded = true;
-            prev.ambient = false;
-            if (runId) prev.runId = runId;
+            entry = prev;
+            entry.isBackgrounded = true;
+            entry.ambient = false;
+            if (runId) entry.runId = runId;
           }
           pendingBackgroundTasks.add(taskId);
+          if (!wasPending) {
+            syncToolCallForTask(entry, { forceRunning: true });
+            queue.push({
+              type: "task_update",
+              task: toBackgroundTaskSnapshot(entry),
+              activeCount: pendingBackgroundTasks.size,
+            });
+          }
         }
         for (const existingId of [...pendingBackgroundTasks]) {
           if (!liveIds.has(existingId)) {
@@ -752,7 +811,10 @@ class ClaudeCodeSession implements RuntimeSession {
             const entry = trackedTasks.get(existingId);
             if (entry && !isTerminalTaskState(entry.state)) {
               entry.state = "stopped";
-              entry.error = entry.error || formatMessage("notice.bgTaskExitedEarly", "zh-CN");
+              if (!entry.error) {
+                entry.error = formatMessage("notice.bgTaskExitedEarly", "zh-CN");
+                entry.errorIsSynthetic = true;
+              }
               syncToolCallForTask(entry, { terminalPreview: entry.error });
               queue.push({
                 type: "task_update",
@@ -766,7 +828,7 @@ class ClaudeCodeSession implements RuntimeSession {
         if (awaitingBackground && pendingBackgroundTasks.size > 0) {
           emitBackgroundWaitActivity();
         }
-        return true;
+        return { handled: true, isActivity: true };
       }
 
       if (subtype === "session_state_changed") {
@@ -775,14 +837,15 @@ class ClaudeCodeSession implements RuntimeSession {
           awaitingBackground &&
           pendingBackgroundTasks.size === 0 &&
           pendingQueuedTurns === 0 &&
+          !awaitingNotificationTurn &&
           !this.steeredSinceLastResult
         ) {
           awaitingIdleDrain = true;
         }
-        return true;
+        return { handled: true, isActivity: raw.state !== "idle" };
       }
 
-      return false;
+      return { handled: false, isActivity: false };
     };
     const pushApproval = (toolName: string, input: Record<string, unknown>, context: { signal: AbortSignal; decisionReason?: string }) =>
       new Promise<PermissionResult>((resolve) => {
@@ -927,21 +990,19 @@ class ClaudeCodeSession implements RuntimeSession {
         stopReasonMessage: string
       ): Promise<void> => {
         if (targetIds.length === 0) return;
-        for (const taskId of targetIds) {
-          try {
-            await this.activeQuery?.stopTask?.(taskId);
-          } catch {
-            // CLI may already have exited or may not support stopTask.
-          }
-        }
-        const drainDeadline = Date.now() + Math.min(STOP_TASK_DRAIN_MS, Math.max(150, idleTimeoutMs));
+        const targetIdSet = new Set(targetIds);
+        const perStopTimeoutMs = Math.min(STOP_TASK_DRAIN_MS, Math.max(150, idleTimeoutMs));
+        await Promise.all(
+          targetIds.map((taskId) => callStopTaskWithTimeout(this.activeQuery, taskId, perStopTimeoutMs))
+        );
+        const drainDeadline = Date.now() + perStopTimeoutMs;
         while (targetIds.some((id) => pendingBackgroundTasks.has(id))) {
           const remaining = drainDeadline - Date.now();
           if (remaining <= 0) break;
           const step = await nextWithin(iterator, remaining);
           if (step === "timeout" || step.done) break;
           const drainRaw = step.value as unknown as Record<string, unknown>;
-          handleBackgroundSystemMessage(drainRaw, { suppressNotificationTurnExpectation: true });
+          handleBackgroundSystemMessage(drainRaw, { suppressNotificationTurnTaskIds: targetIdSet });
         }
         for (const taskId of targetIds) {
           if (!pendingBackgroundTasks.has(taskId)) continue;
@@ -950,6 +1011,7 @@ class ClaudeCodeSession implements RuntimeSession {
           if (entry && !isTerminalTaskState(entry.state)) {
             entry.state = "stopped";
             entry.error = stopReasonMessage;
+            entry.errorIsSynthetic = false;
             syncToolCallForTask(entry, { terminalPreview: stopReasonMessage });
             queue.push({
               type: "task_update",
@@ -1059,12 +1121,12 @@ class ClaudeCodeSession implements RuntimeSession {
           break;
         }
         if (step.done) break;
-        awaitingAfterNoop = false;
-        awaitingAfterSteerResult = false;
-        awaitingIdleDrain = false;
-        lastBgActivityAt = Date.now();
         const message = step.value;
         if (message.type === "system" && message.subtype === "api_retry") {
+          awaitingAfterNoop = false;
+          awaitingAfterSteerResult = false;
+          awaitingIdleDrain = false;
+          lastBgActivityAt = Date.now();
           const cause = message.error_status ? `HTTP ${message.error_status}` :
             message.error === "unknown" ? "未返回具体错误信息" : message.error;
           const delay = Math.ceil(message.retry_delay_ms / 1000);
@@ -1073,6 +1135,10 @@ class ClaudeCodeSession implements RuntimeSession {
           continue;
         }
         if (message.type === "tool_progress") {
+          awaitingAfterNoop = false;
+          awaitingAfterSteerResult = false;
+          awaitingIdleDrain = false;
+          lastBgActivityAt = Date.now();
           queue.push({ type: "runtime_activity" });
           continue;
         }
@@ -1089,9 +1155,22 @@ class ClaudeCodeSession implements RuntimeSession {
           }
         }
         const raw = message as unknown as Record<string, unknown>;
-        if (handleBackgroundSystemMessage(raw)) {
+        const bgResult = handleBackgroundSystemMessage(raw);
+        if (bgResult.handled) {
+          if (bgResult.isActivity) {
+            awaitingAfterNoop = false;
+            awaitingAfterSteerResult = false;
+            if (raw.subtype !== "session_state_changed") {
+              awaitingIdleDrain = false;
+            }
+            lastBgActivityAt = Date.now();
+          }
           continue;
         }
+        awaitingAfterNoop = false;
+        awaitingAfterSteerResult = false;
+        awaitingIdleDrain = false;
+        lastBgActivityAt = Date.now();
         const live = turnUsage.observe(raw);
         if (live) queue.push(live);
         this.handleStreamJson(
@@ -1290,11 +1369,13 @@ class ClaudeCodeSession implements RuntimeSession {
       !this.controller.signal.aborted
     ) {
       const pendingIds = [...this.activePendingTaskIds];
-      const results = await Promise.allSettled(
-        pendingIds.map((id) => Promise.resolve(this.activeQuery?.stopTask?.(id)))
+      const deadline = Date.now() + CLOSE_STOP_TASK_TIMEOUT_MS;
+      const results = await Promise.all(
+        pendingIds.map((id) => callStopTaskWithTimeout(this.activeQuery, id, CLOSE_STOP_TASK_TIMEOUT_MS))
       );
-      const anySucceeded = results.some((r) => r.status === "fulfilled");
-      if (anySucceeded && this.activePendingTaskIds.size > 0 && !this.turnEnded) {
+      const anySucceeded = results.some(Boolean);
+      const remainingMs = deadline - Date.now();
+      if (anySucceeded && remainingMs > 0 && this.activePendingTaskIds.size > 0 && !this.turnEnded) {
         await new Promise<void>((resolve) => {
           if (this.activePendingTaskIds.size === 0 || this.turnEnded) {
             resolve();
@@ -1306,7 +1387,7 @@ class ClaudeCodeSession implements RuntimeSession {
             resolve();
           };
           this.pendingEmptyWaiters.push(done);
-          timer = setTimeout(done, CLOSE_STOP_TASK_TIMEOUT_MS);
+          timer = setTimeout(done, remainingMs);
           timer.unref?.();
         });
       }
