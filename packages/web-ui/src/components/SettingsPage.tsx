@@ -153,6 +153,7 @@ import {
   localizeRuntimeDisplayName,
 } from "../i18n/daemon-compat.js";
 import { AddMcpCatalogModal, CustomMcpModal, type McpPresetItem } from "./McpModals.js";
+import { HubMcpToolsModal } from "./HubMcpToolsModal.js";
 import { BackgroundFxLayer } from "../bgfx/BackgroundFxLayer.js";
 import { isPondBgMode, triggerHeartDance, useBgFxPrefs } from "../bgfx/prefs.js";
 import {
@@ -656,6 +657,7 @@ export function SettingsPage(props: {
   const [openDiscoveredMenu, setOpenDiscoveredMenu] = useState<string | null>(null);
   const [showMcpCatalog, setShowMcpCatalog] = useState(false);
   const [showCustomMcpModal, setShowCustomMcpModal] = useState(false);
+  const [showHubMcpTools, setShowHubMcpTools] = useState(false);
   const [editingMcpServer, setEditingMcpServer] = useState<GlobalMcpServerRecord | null>(null);
   const [customMcpDraft, setCustomMcpDraft] = useState<{
     quickValue?: string;
@@ -2059,6 +2061,15 @@ export function SettingsPage(props: {
                       <div className="mcp-row-sub mono">
                         {props.systemInfo?.hubMcpUrl || "http://127.0.0.1:18790/mcp"}
                       </div>
+                    </div>
+                    <div className="mcp-row-actions">
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => setShowHubMcpTools(true)}
+                      >
+                        {ts("mcp.servers.viewTools")}
+                      </button>
                     </div>
                   </div>
 
@@ -4607,6 +4618,11 @@ export function SettingsPage(props: {
           onSelectCustom={openBlankCustomMcp}
           onSelectPreset={openPresetCustomMcp}
         />
+      )}
+
+      {/* ── Built-in hub MCP tools modal ── */}
+      {showHubMcpTools && (
+        <HubMcpToolsModal onClose={() => setShowHubMcpTools(false)} />
       )}
 
       {/* ── Custom MCP server modal ── */}

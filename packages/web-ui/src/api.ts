@@ -43,6 +43,7 @@ import type {
   DiscoveredMcpServersResponse,
   ForgetMemoryResult,
   GlobalMcpServerRecord,
+  HubMcpToolsResponse,
   HookEventName,
   HookExecutionLogEntry,
   HookAuditEntry,
@@ -875,6 +876,10 @@ export const api = {
   listDiscoveredMcpServers: () =>
     request<DiscoveredMcpServersResponse>("/api/v1/mcp-servers/discovered"),
   listMcpServers: (options?: ApiRequestOptions) => request<{ servers: GlobalMcpServerRecord[] }>("/api/v1/mcp-servers", options),
+  listHubMcpTools: (locale?: "zh-CN" | "en-US", options?: ApiRequestOptions) => {
+    const qs = locale ? `?locale=${encodeURIComponent(locale)}` : "";
+    return request<HubMcpToolsResponse>(`/api/v1/hub-mcp/tools${qs}`, options);
+  },
   createMcpServer: (input: CreateGlobalMcpInput) =>
     request<{ server: GlobalMcpServerRecord }>("/api/v1/mcp-servers", {
       method: "POST",
