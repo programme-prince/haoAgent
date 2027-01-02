@@ -124,4 +124,25 @@ describe("listWorkspaceFiles", () => {
     await expect(listWorkspaceFiles(createLocalWorkspaceFs(), root, { timeBudgetMs: 0 }))
       .resolves.toEqual({ files: [], truncated: true });
   });
+
+  it("normalizes remote roots with trailing slashes and uses POSIX joins", async () => {
+    const seen: string[] = [];
+    const remoteFs = {
+      ...createLocalWorkspaceFs(),
+      kind: "remote" as const,
+      async readdir(dir: string) {
+        seen.push(dir);
+        if (dir === "/srv/app") return [{ name: "src", isDirectory: true, isSymbolicLink: false }];
+        if (dir === "/srv/app/src") return [{ name: "a.ts", isDirectory: false, isSymbolicLink: false }];
+        return [];
+      },
+    };
+    const result = await listWorkspaceFiles(remoteFs, "///");
+    expect(seen).toEqual(["/"]);
+    expect(result.files).toEqual([]);
+    seen.length = 0;
+    const listed = await listWorkspaceFiles(remoteFs, "/srv/app///");
+    expect(seen).toEqual(["/srv/app", "/srv/app/src"]);
+    expect(listed.files).toEqual([{ path: "src/a.ts", name: "a.ts" }]);
+  });
 });

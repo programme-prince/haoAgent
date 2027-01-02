@@ -8,6 +8,13 @@ const MAX_SCANNED_ENTRIES = 200_000;
 /** Soft wall-clock budget so a huge local tree or slow SSH scan still returns a partial list promptly. */
 const DEFAULT_TIME_BUDGET_MS = 10_000;
 
+/** Regex-free trailing slash trim (avoids CodeQL js/polynomial-redos on repeated '/'). */
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(0, end);
+}
+
 interface IgnoreRule {
   pattern: string;
   regex: RegExp;
@@ -123,7 +130,7 @@ export async function listWorkspaceFiles(
   // Resolve the root first so a symlinked workspace root lists its target, matching workspace reads.
   let root: string;
   try {
-    root = fsImpl.kind === "remote" ? rootDir.replace(/\/+$/, "") || "/" : await fsImpl.realpath(rootDir);
+    root = fsImpl.kind === "remote" ? stripTrailingSlashes(rootDir) || "/" : await fsImpl.realpath(rootDir);
   } catch {
     return { files: [], truncated: false };
   }
