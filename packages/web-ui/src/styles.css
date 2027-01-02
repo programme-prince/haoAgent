@@ -8488,6 +8488,37 @@ textarea.input {
   0% { background: color-mix(in srgb, var(--color-accent) 28%, transparent); }
   100% { background: transparent; }
 }
+.file-disk-conflict-banner {
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--amber) 12%, var(--bg-chrome));
+  padding: var(--space-xs) var(--space-lg);
+  font-size: var(--font-label-sm-size);
+  flex-shrink: 0;
+}
+.file-disk-conflict-banner.deleted {
+  background: color-mix(in srgb, var(--red) 10%, var(--bg-chrome));
+}
+.file-disk-conflict-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.file-disk-conflict-msg { color: var(--text); font-weight: 500; }
+.file-disk-conflict-actions { display: flex; align-items: center; gap: var(--space-xs); }
+.file-disk-conflict-diff {
+  margin: var(--space-xs) 0 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: var(--space-sm);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+}
 
 /* ── Tiptap WYSIWYG Rich Markdown Editor (Orca-aligned) ── */
 .rich-md-editor {

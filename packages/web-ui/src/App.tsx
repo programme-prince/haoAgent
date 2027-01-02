@@ -192,7 +192,7 @@ import { resolveActiveChannelPlan } from "./plan-steps.js";
 import { AnnotationDialog, CodeReferences, useCodeReferences } from "./components/CodeReferences.js";
 import { type Annotate, type CodeReference, type CodeSelection, type DiffAnchor, formatReferences } from "./code-references.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
-import { globalNavHistory, registerWorkspaceNavHost, type NavLocation } from "./code-nav/index.js";
+import { globalNavHistory, invalidateWorkspaceNavCaches, registerWorkspaceNavHost, type NavLocation } from "./code-nav/index.js";
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
 import { dataUrlToFile } from "./components/browser-utils.js";
 import { LinkRoutingProvider } from "./components/LinkRoutingContext.js";
@@ -858,6 +858,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const quickOpen = useQuickOpen(shortcutPrefs, !child);
   const quickOpenKeyLabel = formatShortcutLabel(resolveShortcutChord("files.quickOpen", shortcutPrefs));
   const [navHistoryState, setNavHistoryState] = useState({ canGoBack: false, canGoForward: false });
+  const [diskChangeSignals, setDiskChangeSignals] = useState<Record<string, number>>({});
   useEffect(() => {
     const sync = () =>
       setNavHistoryState({
@@ -3656,6 +3657,36 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               : item
           );
         });
+      } else if (ev.type === "workspace.files_changed") {
+        for (const p of ev.paths) {
+          invalidateWorkspaceNavCaches(env.channelId, p);
+        }
+        setDiskChangeSignals((prev) => ({
+          ...prev,
+          [env.channelId]: (prev[env.channelId] ?? 0) + 1,
+        }));
+        // Incrementally refresh only affected directories in the active project tree without collapsing expanded folders.
+        if (env.channelId === activeChannelRef.current && projectKeyRef.current) {
+          const reqKey = projectKeyRef.current;
+          const reqEpoch = projectExpandEpochRef.current;
+          const affectedDirs = ev.dirs ?? [];
+          if (ev.truncated || affectedDirs.includes("")) {
+            refreshProject();
+          } else {
+            const expandedMap = projectExpandedDirsRef.current.key === reqKey ? projectExpandedDirsRef.current.dirs : {};
+            for (const dir of affectedDirs) {
+              if (!expandedMap[dir]) continue;
+              void api.listChannelFiles(env.channelId, dir).then((sub) => {
+                if (projectExpandEpochRef.current !== reqEpoch || projectKeyRef.current !== reqKey || sub.dirPath == null) {
+                  return;
+                }
+                setProject((prev) => prev && prev.key === reqKey
+                  ? { ...prev, data: { ...prev.data, tree: mergeLazySubtree(prev.data.tree, sub.dirPath!, sub.tree) } }
+                  : prev);
+              }).catch(() => {});
+            }
+          }
+        }
       } else if (ev.type === "queue.updated") {
         setChannelQueues((prev) => ({ ...prev, [env.channelId]: ev.queue }));
       } else if (ev.type === "dispatch.progress") {
@@ -10114,6 +10145,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                 canGoForward={navHistoryState.canGoForward}
                 onNavigateBack={navigateHistoryBack}
                 onNavigateForward={navigateHistoryForward}
+                diskChangeSignal={tab.channelId ? diskChangeSignals[tab.channelId] : undefined}
               />
             );
           })}

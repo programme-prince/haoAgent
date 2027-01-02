@@ -1,9 +1,11 @@
 import { contentVersion, type CodeSelection } from "../code-references.js";
+import { invalidateWorkspaceNavCaches } from "../code-nav/index.js";
+import { createTwoFilesPatch } from "diff";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import React, { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
-import { api, type DocumentFormat, resolveApiUrl } from "../api.js";
+import { api, ApiError, type DocumentFormat, resolveApiUrl } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
 import { IconCheck, IconClose, IconCopy, IconRefresh } from "../icons.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
@@ -79,6 +81,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   canGoForward?: boolean;
   onNavigateBack?: () => void;
   onNavigateForward?: () => void;
+  /** Incremented when the daemon file watcher reports changes affecting this file/workspace. */
+  diskChangeSignal?: number;
 }) {
   const { t } = useTranslation("inspector");
   const lowerName = props.tab.fileName.toLowerCase();
@@ -109,6 +113,10 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [diskConflict, setDiskConflict] = useState<{ diskContent: string; deleted: boolean; showDiff: boolean } | null>(null);
+  const lastDiskVersionRef = useRef<string>(contentVersion(props.resume?.original ?? ""));
+  const lastFocusCheckRef = useRef(0);
+  const syncSeqRef = useRef(0);
 
   const isVisualPreview = isImage || isModel3d || Boolean(documentPreview);
   const isBrowserView = isHtml && Boolean(htmlPreviewUrl) && viewMode === "browser";
@@ -144,6 +152,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       const safeContent = typeof res.content === "string" ? res.content : "";
       setContent(safeContent);
       setSavedContent(safeContent);
+      lastDiskVersionRef.current = contentVersion(safeContent);
+      setDiskConflict(null);
       const remote = "hostId" in res && Boolean(res.hostId);
       const detached = Boolean(props.tab.channelId && window.__HAOAGENT_WINDOW__?.channelId === props.tab.channelId);
       setReadonly(Boolean(res.readonly) || (remote && detached));
@@ -219,6 +229,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
         persisted = res.content ?? content;
       }
       setSavedContent(persisted);
+      lastDiskVersionRef.current = contentVersion(persisted);
+      setDiskConflict(null);
       setContent(current => current === content ? persisted : current);
       if (isHtml) setBrowserReloadNonce((n) => n + 1);
       await props.onSaved();
@@ -246,6 +258,80 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
     if (isEditing || isMarkdown || isVisualPreview || !displayCode || isLargePlainPreview) return [];
     return highlightCodeLines(displayCode, langMeta.hljsLang);
   }, [displayCode, isMarkdown, isVisualPreview, langMeta.hljsLang, isEditing, isLargePlainPreview]);
+
+  const checkDiskSync = async () => {
+    if (loading || saving || isVisualPreview || error) return;
+    const seq = ++syncSeqRef.current;
+    try {
+      const res = isChannelScope
+        ? await api.readChannelFile(
+          props.tab.channelId!,
+          props.tab.relPath,
+          props.tab.scope === "group-attachment" ? "group" : props.tab.scope === "workspace",
+        )
+        : await api.readBotFile(props.tab.botId, props.tab.relPath);
+      if (seq !== syncSeqRef.current) return;
+      const diskContent = typeof res.content === "string" ? res.content : "";
+      const diskVer = contentVersion(diskContent);
+      if (diskVer === lastDiskVersionRef.current) {
+        if (diskConflict?.deleted) setDiskConflict(null);
+        return;
+      }
+      if (props.tab.channelId) {
+        invalidateWorkspaceNavCaches(props.tab.channelId, props.tab.relPath);
+      }
+      if (!dirty) {
+        // Clean tab: silently reload without interrupting the user.
+        setContent(diskContent);
+        setSavedContent(diskContent);
+        lastDiskVersionRef.current = diskVer;
+        setDiskConflict(null);
+      } else {
+        // Dirty tab: keep user draft intact and surface non-destructive banner.
+        setDiskConflict((prev) => ({
+          diskContent,
+          deleted: false,
+          showDiff: prev?.showDiff ?? false,
+        }));
+      }
+    } catch (err) {
+      if (seq !== syncSeqRef.current) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      if ((err instanceof ApiError && err.status === 404) || /404|not found|ENOENT|no such file/i.test(msg)) {
+        setDiskConflict({ diskContent: "", deleted: true, showDiff: false });
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!props.diskChangeSignal) return;
+    void checkDiskSync();
+  }, [props.diskChangeSignal]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (props.hidden) return;
+      const now = Date.now();
+      if (now - lastFocusCheckRef.current < 1500) return;
+      lastFocusCheckRef.current = now;
+      void checkDiskSync();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  });
+
+  const conflictPatch = useMemo(() => {
+    if (!diskConflict || diskConflict.deleted || !diskConflict.showDiff) return "";
+    return createTwoFilesPatch(
+      `${props.tab.relPath} (mine)`,
+      `${props.tab.relPath} (disk)`,
+      content,
+      diskConflict.diskContent,
+      "",
+      "",
+      { context: 3 },
+    );
+  }, [diskConflict, content, props.tab.relPath]);
 
   const handleCopyCode = async () => {
     try {
@@ -424,6 +510,56 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
           </button>
         </div>
       </div>
+
+      {diskConflict && (
+        <div className={`file-disk-conflict-banner${diskConflict.deleted ? " deleted" : ""}`} role="status">
+          <div className="file-disk-conflict-row">
+            <span className="file-disk-conflict-msg">
+              {diskConflict.deleted ? t("fileEditorPane.diskDeletedBanner") : t("fileEditorPane.diskChangedBanner")}
+            </span>
+            <div className="file-disk-conflict-actions">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  if (!diskConflict.deleted) {
+                    lastDiskVersionRef.current = contentVersion(diskConflict.diskContent);
+                  }
+                  setDiskConflict(null);
+                }}
+              >
+                {t("fileEditorPane.conflictKeepMine")}
+              </button>
+              {!diskConflict.deleted && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => setDiskConflict((prev) => (prev ? { ...prev, showDiff: !prev.showDiff } : null))}
+                  >
+                    {diskConflict.showDiff ? t("fileEditorPane.conflictHideDiff") : t("fileEditorPane.conflictViewDiff")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => {
+                      setContent(diskConflict.diskContent);
+                      setSavedContent(diskConflict.diskContent);
+                      lastDiskVersionRef.current = contentVersion(diskConflict.diskContent);
+                      setDiskConflict(null);
+                    }}
+                  >
+                    {t("fileEditorPane.conflictReloadDisk")}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          {diskConflict.showDiff && !diskConflict.deleted && (
+            <pre className="file-disk-conflict-diff mono">{conflictPatch}</pre>
+          )}
+        </div>
+      )}
 
       {loading ? (
         <div className="file-pane-empty">{t("fileEditorPane.loading", { path: props.tab.relPath })}</div>

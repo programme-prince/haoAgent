@@ -29,6 +29,7 @@ import {
 } from "./core/workspace-fs.js";
 import { listWorkspaceFiles } from "./core/workspace-file-list.js";
 import { checkWorkspacePathsExist } from "./core/workspace-paths-exist.js";
+import { WorkspaceWatcherManager } from "./core/workspace-watcher.js";
 import { searchWorkspaceFiles, WorkspaceSearchError, type WorkspaceSearchErrorCode } from "./core/workspace-file-search.js";
 import {
   remoteAddWorktree,
@@ -7107,6 +7108,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     },
   });
   getWsMetrics = () => wsHub.getMetrics();
+  const workspaceWatcher = new WorkspaceWatcherManager({
+    onChange: (channelIds, batch) => {
+      for (const chId of channelIds) {
+        eventBus.emit(chId, "workspace-watch", {
+          type: "workspace.files_changed",
+          paths: batch.paths,
+          dirs: batch.dirs,
+          ...(batch.truncated ? { truncated: true } : {}),
+          source: "watch",
+        });
+      }
+    },
+  });
 
   wss.on("connection", (ws, req) => {
     const url = new URL(req.url || "/", "http://localhost");
@@ -7121,6 +7135,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             msg.channelIds,
             Array.isArray(msg.globalEvents) ? msg.globalEvents : undefined
           );
+          for (const chId of msg.channelIds) {
+            if (typeof chId !== "string") continue;
+            const ch = collabEngine.getChannel(chId);
+            if (!ch || ch.hostId) continue; // Remote SSH degrades to focus revalidation on frontend.
+            const root = previewRoot(ch);
+            if (root) workspaceWatcher.watchChannel(ch.id, root);
+          }
         } else if (msg.type === "ping") {
           ws.send(JSON.stringify({ type: "pong", timestamp: new Date().toISOString() }));
         }
@@ -7580,6 +7601,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       notificationService.dispose();
       unsubscribeBus();
       if (watcher) await watcher.stop();
+      workspaceWatcher.close();
       wsHub.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => {

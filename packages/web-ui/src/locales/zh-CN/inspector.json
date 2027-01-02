@@ -209,7 +209,13 @@
     "readonlyLinkHint": "符号链接和硬链接文件仅支持预览。",
     "navigateBack": "返回上一位置 (Alt+←)",
     "navigateForward": "前进到下一位置 (Alt+→)",
-    "outline": "转到符号 / 文件大纲 (Ctrl+Shift+O)"
+    "outline": "转到符号 / 文件大纲 (Ctrl+Shift+O)",
+    "diskChangedBanner": "此文件已在磁盘上被外部修改，当前标签有未保存编辑。",
+    "diskDeletedBanner": "此文件已在磁盘上被删除或移动。",
+    "conflictKeepMine": "保留当前编辑",
+    "conflictViewDiff": "查看差异",
+    "conflictHideDiff": "收起差异",
+    "conflictReloadDisk": "重新加载"
   },
   "quickOpen": {
     "buttonLabel": "打开文件",

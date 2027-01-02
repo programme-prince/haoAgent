@@ -209,7 +209,13 @@
     "readonlyLinkHint": "Symbolic links and hard-linked files are preview-only.",
     "navigateBack": "Go Back (Alt+Left)",
     "navigateForward": "Go Forward (Alt+Right)",
-    "outline": "Go to Symbol / Outline (Ctrl+Shift+O)"
+    "outline": "Go to Symbol / Outline (Ctrl+Shift+O)",
+    "diskChangedBanner": "This file changed on disk while you have unsaved edits.",
+    "diskDeletedBanner": "This file was deleted or moved on disk.",
+    "conflictKeepMine": "Keep mine",
+    "conflictViewDiff": "View diff",
+    "conflictHideDiff": "Hide diff",
+    "conflictReloadDisk": "Reload from disk"
   },
   "quickOpen": {
     "buttonLabel": "Open file",
