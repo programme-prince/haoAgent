@@ -245,6 +245,7 @@ import { handleHooksRoute } from "./routes/hooks.js";
 import { handleSkillCandidatesRoute } from "./routes/skill-candidates.js";
 import { handlePlanWeaveRoute } from "./routes/plan-weave.js";
 import { handleMcpOAuthRoute } from "./routes/mcp-oauth.js";
+import { handleHubMcpRoute } from "./routes/hub-mcp.js";
 import { handleImGatewaysRoute } from "./routes/im-gateways.js";
 import { handleChromeRelayRoute } from "./routes/chrome-relay.js";
 import { handleDesktopControlRoute } from "./routes/desktop-control.js";
@@ -6867,6 +6868,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         handleSkillCandidatesRoute,
         handlePlanWeaveRoute,
         handleMcpOAuthRoute,
+        handleHubMcpRoute,
         handleImGatewaysRoute,
         handleChromeRelayRoute,
         handleDesktopControlRoute,
