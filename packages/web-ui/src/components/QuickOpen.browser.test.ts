@@ -76,7 +76,7 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
             import { createRoot } from "react-dom/client";
             import { QuickOpen, useQuickOpen } from "./src/components/QuickOpen.tsx";
             import { ShortcutsSettings } from "./src/components/ShortcutsSettings.tsx";
-            import { cloneDefaultKeyboardShortcuts } from "@haoagent/shared";
+            import { cloneDefaultKeyboardShortcuts, mergeKeyboardShortcuts } from "@haoagent/shared";
 
             window.__mode = "ok";
             window.__setMode = (mode) => { window.__mode = mode; };
@@ -105,34 +105,26 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
               id: "ch_1", type: "dm", name: "Test Session", masterBotId: null, memberBotIds: [],
               workspaceRoot: "/tmp/ws", maxHops: 1,
             };
-            function SettingsHarness() {
-              const [preferences, setPreferences] = React.useState(cloneDefaultKeyboardShortcuts());
+            function SettingsHarness({ preferences, onSave }) {
               return React.createElement(ShortcutsSettings, {
                 preferences,
-                onSave: async (patch) => {
-                  if (patch.resetAll) {
-                    setPreferences(cloneDefaultKeyboardShortcuts());
-                    return;
-                  }
-                  setPreferences((previous) => ({
-                    bindings: { ...previous.bindings, ...(patch.bindings ?? {}) },
-                  }));
-                },
-                onToast: () => {},
+                onSave,
+                onToast: (msg) => { window.__shortcutToast = msg; },
               });
             }
             function Harness() {
               const [shortcutPrefs, setShortcutPrefs] = React.useState(cloneDefaultKeyboardShortcuts());
               const qo = useQuickOpen(shortcutPrefs);
-              window.__setQuickOpenBinding = (binding) => {
-                setShortcutPrefs({ bindings: { "files.quickOpen": binding } });
+              const onSaveShortcuts = async (patch) => {
+                setShortcutPrefs((previous) => mergeKeyboardShortcuts(previous, patch));
               };
               return React.createElement(
                 "div",
                 null,
                 React.createElement("footer", { className: "statusbar" },
                   React.createElement("div", { className: "status-group" })),
-                React.createElement("div", { id: "shortcuts-settings" }, React.createElement(SettingsHarness)),
+                React.createElement("div", { id: "shortcuts-settings" },
+                  React.createElement(SettingsHarness, { preferences: shortcutPrefs, onSave: onSaveShortcuts })),
                 React.createElement("button", { id: "open", type: "button", onClick: qo.show }, "open"),
                 qo.open
                   ? React.createElement(QuickOpen, {
@@ -255,10 +247,20 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
       await call("Input.dispatchKeyEvent", { type: "keyDown", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 2 });
       await call("Input.dispatchKeyEvent", { type: "keyUp", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 2 });
     };
-    const pressAltP = async () => {
-      await call("Input.dispatchKeyEvent", { type: "keyDown", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 1 });
-      await call("Input.dispatchKeyEvent", { type: "keyUp", key: "p", code: "KeyP", windowsVirtualKeyCode: 80, modifiers: 1 });
+    const pressCtrlShiftY = async () => {
+      await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Y", code: "KeyY", windowsVirtualKeyCode: 89, modifiers: 10 });
+      await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Y", code: "KeyY", windowsVirtualKeyCode: 89, modifiers: 10 });
     };
+    const focusQuickOpenRowControl = () => evaluate(`(() => {
+      const row = Array.from(document.querySelectorAll("#shortcuts-settings .shortcut-row"))
+        .find((el) => (el.textContent ?? "").includes("打开文件（快速打开）"));
+      const btn = row?.querySelector(".shortcut-recorder-btn");
+      if (!btn) return false;
+      btn.focus();
+      btn.click();
+      return true;
+    })()`);
+    const quickOpenRowText = `Array.from(document.querySelectorAll("#shortcuts-settings .shortcut-row")).filter((el) => (el.textContent ?? "").includes("打开文件（快速打开）")).map((el) => el.textContent ?? "")`;
     const pressKey = async (key: string, code: string, keyCode: number) => {
       await call("Input.dispatchKeyEvent", {
         type: "keyDown", key, code, windowsVirtualKeyCode: keyCode,
@@ -390,21 +392,48 @@ it("opens Quick Open with Ctrl+P and supports filtering, keyboard navigation, :l
     expect(await waitFor(`!document.querySelector(".quick-open")`)).toBe(true);
     await evaluate(`window.__setMode("ok")`);
 
-    // Rebinding and explicit unbinding update the window listener without remounting the harness.
-    await evaluate(`window.__setQuickOpenBinding("Alt+P")`);
-    await delay(50);
+    // Settings UI flow: search -> record new chord -> old chord stops working -> Backspace unbinds -> reset restores default.
+    await evaluate(`window.__changeLang("zh-CN")`);
+    await evaluate(`(() => {
+      const input = document.querySelector("#shortcuts-settings .settings-search-input-wrap input");
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      setter.call(input, "打开文件");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    expect(await waitFor(`Array.from(document.querySelectorAll("#shortcuts-settings .shortcut-row")).some((el) => (el.textContent ?? "").includes("打开文件（快速打开）"))`)).toBe(true);
+
+    // Record Ctrl+Shift+Y via the real ShortcutsSettings recorder button.
+    expect(await focusQuickOpenRowControl()).toBe(true);
+    await pressCtrlShiftY();
+    expect(await waitFor(`!(${quickOpenRowText})[0]?.includes("按下组合键") && (${quickOpenRowText})[0]?.includes("Y")`)).toBe(true);
     await pressCtrlP();
-    await delay(100);
+    await delay(120);
     expect(await evaluate(`Boolean(document.querySelector(".quick-open"))`)).toBe(false);
-    await pressAltP();
+    await pressCtrlShiftY();
     expect(await waitFor(`Boolean(document.querySelector(".quick-open"))`)).toBe(true);
     await pressKey("Escape", "Escape", 27);
     expect(await waitFor(`!document.querySelector(".quick-open")`)).toBe(true);
-    await evaluate(`window.__setQuickOpenBinding(null)`);
-    await delay(50);
-    await pressAltP();
-    await delay(100);
+
+    // Unbind via Backspace in the recorder: chord shows 未绑定 and no chord triggers Quick Open.
+    expect(await focusQuickOpenRowControl()).toBe(true);
+    await pressKey("Backspace", "Backspace", 8);
+    expect(await waitFor(`(${quickOpenRowText})[0]?.includes("未绑定")`)).toBe(true);
+    await pressCtrlShiftY();
+    await pressCtrlP();
+    await delay(120);
     expect(await evaluate(`Boolean(document.querySelector(".quick-open"))`)).toBe(false);
+
+    // Reset this action to default restores Mod+P (Ctrl+P).
+    await evaluate(`(() => {
+      const row = Array.from(document.querySelectorAll("#shortcuts-settings .shortcut-row"))
+        .find((el) => (el.textContent ?? "").includes("打开文件（快速打开）"));
+      row?.querySelector("button[aria-label='恢复此项默认快捷键']")?.click();
+    })()`);
+    expect(await waitFor(`!(${quickOpenRowText})[0]?.includes("未绑定")`)).toBe(true);
+    await pressCtrlP();
+    expect(await waitFor(`Boolean(document.querySelector(".quick-open"))`)).toBe(true);
+    await pressKey("Escape", "Escape", 27);
+    expect(await waitFor(`!document.querySelector(".quick-open")`)).toBe(true);
 
     const fetchCount = await evaluate(`window.__fetchCount`);
     expect(Number(fetchCount)).toBeGreaterThanOrEqual(5);

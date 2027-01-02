@@ -92,6 +92,11 @@ describe("quick open matching", () => {
     expect(matchShortcutEvent({ ...winCtrlP, ctrlKey: false, altKey: true }, "Alt+P", "Win32")).toBe(true);
   });
 
+  it("reports conflicts when rebinding files.quickOpen onto another global shortcut", () => {
+    expect(findConflictsForCandidate("files.quickOpen", "Mod+Shift+P", null, "Win32")).toEqual(["app.commandPalette"]);
+    expect(findConflictsForCandidate("files.quickOpen", "Ctrl+Shift+Y", null, "Win32")).toEqual([]);
+  });
+
   it("does not match Mod+P after an explicit unbind", () => {
     const prefs = { bindings: { "files.quickOpen": null } };
     expect(resolveShortcutChord("files.quickOpen", prefs)).toBeNull();
