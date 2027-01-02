@@ -301,6 +301,187 @@ it("reads Antigravity CLI conversation summaries and transcript chunks", async (
   expect(page.messages.map((message) => message.content)).toEqual(["Antigravity prompt", "Antigravity answer"]);
 });
 
+it("discovers Antigravity Desktop and CLI stores, filters mirrors/subagents, and prefers transcript.jsonl with safe fallback", async () => {
+  const desktopDir = path.join(root, "gemini", "antigravity");
+  const cliDir = path.join(root, "gemini", "antigravity-cli");
+  const multiEnv: NodeJS.ProcessEnv = {
+    ANTIGRAVITY_APP_DATA_DIR: desktopDir,
+    ANTIGRAVITY_CLI_HOME: cliDir,
+  };
+  await Promise.all([mkdir(desktopDir, { recursive: true }), mkdir(cliDir, { recursive: true })]);
+  const desktopId = "4a1f6a76-dbb7-4e8a-865a-6f22fab6bf51";
+  const desktopDepthSubId = "desktop-depth-sub";
+  const desktopParentSubId = "desktop-parent-sub";
+  const desktopFtsFallbackId = "desktop-fts-only";
+  const desktopSymlinkSubId = "desktop-symlink-transcript";
+  const cliId = "cli-top-level";
+  const encodedWorkspace = process.platform === "win32"
+    ? "file:///d%3A/Desktop/Agent/haoAgent"
+    : "file:///tmp/Desktop/Agent/haoAgent";
+
+  const appDb = new DatabaseSync(path.join(desktopDir, "conversation_summaries.db"));
+  try {
+    // Desktop schema intentionally omits `non_top_level`.
+    appDb.exec(
+      "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER," +
+      " last_modified_time TEXT, workspace_uris TEXT, last_user_input_time TEXT, app_data_dir TEXT," +
+      " nesting_depth INTEGER, parent_conversation_id TEXT);" +
+      "CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, chunk_index UNINDEXED, title, workspace," +
+      " project, user_body, agent_body);",
+    );
+    const ins = appDb.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)");
+    ins.run(desktopId, "Desktop top session", "Fix migration", 10, "2027-01-02 02:44:57.3255391+00:00",
+      JSON.stringify([encodedWorkspace]), "2027-01-02 02:28:58.4869714+00:00", "antigravity", 0, "");
+    ins.run(desktopDepthSubId, "Depth sub", "Hidden", 2, "2027-01-02 02:00:00+00:00",
+      JSON.stringify([encodedWorkspace]), "2027-01-02 02:00:00+00:00", "antigravity", 1, "");
+    ins.run(desktopParentSubId, "Parent sub", "Hidden", 2, "2027-01-02 02:00:00+00:00",
+      JSON.stringify([encodedWorkspace]), "2027-01-02 02:00:00+00:00", "antigravity", 0, desktopId);
+    ins.run(desktopFtsFallbackId, "FTS fallback", "Fallback preview", 2, "2027-01-02 02:10:00+00:00",
+      JSON.stringify([encodedWorkspace]), "2027-01-02 02:09:00+00:00", "antigravity", 0, "");
+    ins.run(desktopSymlinkSubId, "Symlink fallback", "Safe fallback", 2, "2027-01-02 02:11:00+00:00",
+      JSON.stringify([encodedWorkspace]), "2027-01-02 02:10:00+00:00", "antigravity", 0, "");
+    // Mirrored CLI row in desktop DB (must be ignored).
+    ins.run(cliId, "Mirrored CLI row", "", 5, "2027-01-02 01:00:00+00:00",
+      JSON.stringify([encodedWorkspace]), "2027-01-02 01:00:00+00:00", "antigravity-cli", 0, "");
+    const fts = appDb.prepare("INSERT INTO conversations_fts VALUES (?,?,?,?,?,?,?)");
+    fts.run(desktopId, 0, "", "", "", "FTS user text", "FTS assistant text");
+    fts.run(desktopFtsFallbackId, 0, "", "", "", "FTS only user", "FTS only assistant");
+    fts.run(desktopSymlinkSubId, 0, "", "", "", "Safe FTS user", "Safe FTS assistant");
+  } finally {
+    appDb.close();
+  }
+
+  const cliDb = new DatabaseSync(path.join(cliDir, "conversation_summaries.db"));
+  try {
+    cliDb.exec(
+      "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER," +
+      " last_modified_time TEXT, workspace_uris TEXT, last_user_input_time TEXT, app_data_dir TEXT," +
+      " non_top_level INTEGER, nesting_depth INTEGER, parent_conversation_id TEXT);" +
+      "CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, chunk_index UNINDEXED, title, workspace," +
+      " project, user_body, agent_body);",
+    );
+    const ins = cliDb.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)");
+    ins.run(cliId, "CLI real session", "CLI prompt", 4, "2027-01-02 02:30:00+00:00",
+      JSON.stringify([encodedWorkspace]), "2027-01-02 02:20:00+00:00", "antigravity-cli", 0, 0, "");
+    // Mirrored desktop row in CLI DB (empty FTS, must be ignored).
+    ins.run(desktopId, "Mirrored desktop row", "", 10, "2027-01-02 02:44:57+00:00",
+      JSON.stringify([encodedWorkspace]), "2027-01-02 02:28:58+00:00", "antigravity", 0, 0, "");
+    cliDb.prepare("INSERT INTO conversations_fts VALUES (?,?,?,?,?,?,?)")
+      .run(cliId, 0, "", "", "", "CLI user", "CLI assistant");
+  } finally {
+    cliDb.close();
+  }
+
+  const transcriptFile = path.join(desktopDir, "brain", desktopId, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(transcriptFile), { recursive: true });
+  await writeFile(transcriptFile, [
+    { source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2027-01-02T02:28:58Z",
+      content: "<USER_REQUEST>\nFirst transcript prompt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>" },
+    { source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", created_at: "2027-01-02T02:28:59Z", content: "Hidden system message" },
+    { source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2027-01-02T02:29:00Z", tool_calls: [{ name: "read_file" }] },
+    { source: "MODEL", type: "GENERIC", created_at: "2027-01-02T02:29:01Z", content: "Hidden tool output" },
+    { source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2027-01-02T02:29:10Z", content: "First transcript answer" },
+    { source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2027-01-02T02:44:00Z", content: "Follow-up prompt" },
+    { source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2027-01-02T02:44:57Z", content: "Follow-up answer" },
+  ].map((row) => JSON.stringify(row)).join("\n") + "\n");
+
+  // Create a symlinked logs directory pointing outside brain/ — reader must refuse it and fall back to FTS.
+  const outsideLogs = path.join(root, "outside-logs");
+  await mkdir(outsideLogs, { recursive: true });
+  await writeFile(path.join(outsideLogs, "transcript.jsonl"), JSON.stringify({
+    source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2027-01-02T02:10:00Z", content: "ESCAPED SECRET",
+  }) + "\n");
+  const symlinkParent = path.join(desktopDir, "brain", desktopSymlinkSubId, ".system_generated");
+  await mkdir(symlinkParent, { recursive: true });
+  await symlink(outsideLogs, path.join(symlinkParent, "logs"), "junction");
+
+  const found: HistorySource[] = [];
+  for await (const source of discoverHistorySources("antigravity", multiEnv)) found.push(source);
+  expect(found).toHaveLength(2);
+  const appSource = found.find((item) => path.dirname(item.path).toLowerCase() === desktopDir.toLowerCase())!;
+  const cliSource = found.find((item) => path.dirname(item.path).toLowerCase() === cliDir.toLowerCase())!;
+  expect(appSource).toBeTruthy();
+  expect(cliSource).toBeTruthy();
+
+  const appSessions = await scanHistorySource(appSource, multiEnv);
+  expect(appSessions.map((item) => item.providerSessionId).sort()).toEqual(
+    [desktopFtsFallbackId, desktopId, desktopSymlinkSubId].sort(),
+  );
+  const target = appSessions.find((item) => item.providerSessionId === desktopId)!;
+  expect(target).toMatchObject({
+    title: "Desktop top session",
+    nativeResumeSupported: false,
+    cwd: process.platform === "win32" ? path.normalize("d:\\Desktop\\Agent\\haoAgent") : path.normalize("/tmp/Desktop/Agent/haoAgent"),
+  });
+
+  const cliSessions = await scanHistorySource(cliSource, multiEnv);
+  expect(cliSessions.map((item) => item.providerSessionId)).toEqual([cliId]);
+  expect(cliSessions[0]?.nativeResumeSupported).not.toBe(false);
+
+  // Transcript is preferred and preserves per-message timestamps + strips <USER_REQUEST> envelope.
+  const transcriptPage = await readHistoryMessages(appSource, desktopId, undefined, 10, multiEnv);
+  expect(transcriptPage.messages).toEqual([
+    { role: "user", content: "First transcript prompt", createdAt: "2027-01-02T02:28:58.000Z" },
+    { role: "assistant", content: "First transcript answer", createdAt: "2027-01-02T02:29:10.000Z" },
+    { role: "user", content: "Follow-up prompt", createdAt: "2027-01-02T02:44:00.000Z" },
+    { role: "assistant", content: "Follow-up answer", createdAt: "2027-01-02T02:44:57.000Z" },
+  ]);
+  const paged = await readHistoryMessages(appSource, desktopId, undefined, 2, multiEnv);
+  expect(paged.nextBefore).toBe(2);
+  expect(paged.messages.map((item) => item.content)).toEqual(["Follow-up prompt", "Follow-up answer"]);
+
+  // Missing transcript falls back to conversations_fts.
+  const fallbackPage = await readHistoryMessages(appSource, desktopFtsFallbackId, undefined, 10, multiEnv);
+  expect(fallbackPage.messages.map((item) => item.content)).toEqual(["FTS only user", "FTS only assistant"]);
+
+  // Symlinked transcript directory is refused and falls back safely to conversations_fts.
+  const symlinkPage = await readHistoryMessages(appSource, desktopSymlinkSubId, undefined, 10, multiEnv);
+  expect(symlinkPage.messages.map((item) => item.content)).toEqual(["Safe FTS user", "Safe FTS assistant"]);
+  expect(JSON.stringify(symlinkPage)).not.toContain("ESCAPED SECRET");
+
+  // Mirrored row cannot be read from the wrong DB.
+  await expect(readHistoryMessages(cliSource, desktopId, undefined, 10, multiEnv)).rejects.toThrow("metadata missing");
+  await expect(readHistoryMessages(appSource, cliId, undefined, 10, multiEnv)).rejects.toThrow("metadata missing");
+
+  // Source outside configured Antigravity directories is rejected.
+  await expect(assertHistorySource(appSource, { ANTIGRAVITY_APP_DATA_DIR: path.join(root, "other-app"), ANTIGRAVITY_CLI_HOME: path.join(root, "other-cli") }))
+    .rejects.toMatchObject({ code: "EACCES" });
+});
+
+it("accepts Antigravity database without app_data_dir or non_top_level columns and ignores inherited host ANTIGRAVITY_APP_DATA_DIR", async () => {
+  const legacyDir = path.join(root, "legacy-agy");
+  const hostAppDir = path.join(root, "host-app");
+  const legacyEnv: NodeJS.ProcessEnv = { ANTIGRAVITY_CLI_HOME: legacyDir };
+  await Promise.all([mkdir(legacyDir, { recursive: true }), mkdir(hostAppDir, { recursive: true })]);
+  const db = new DatabaseSync(path.join(legacyDir, "conversation_summaries.db"));
+  const hostDb = new DatabaseSync(path.join(hostAppDir, "conversation_summaries.db"));
+  try {
+    db.exec(
+      "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, workspace_uris TEXT);" +
+      "INSERT INTO conversation_summaries VALUES ('legacy-1', 'Legacy title', 'Legacy preview', '[]');",
+    );
+    hostDb.exec(
+      "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, workspace_uris TEXT);" +
+      "INSERT INTO conversation_summaries VALUES ('host-1', 'Host leak', 'Should not appear', '[]');",
+    );
+  } finally {
+    db.close();
+    hostDb.close();
+  }
+  const prevAppDataDir = process.env.ANTIGRAVITY_APP_DATA_DIR;
+  process.env.ANTIGRAVITY_APP_DATA_DIR = hostAppDir;
+  try {
+    const found: HistorySource[] = [];
+    for await (const source of discoverHistorySources("antigravity", legacyEnv)) found.push(source);
+    expect(found).toHaveLength(1);
+    const sessions = await scanHistorySource(found[0]!, legacyEnv);
+    expect(sessions).toEqual([expect.objectContaining({ providerSessionId: "legacy-1", title: "Legacy title" })]);
+  } finally {
+    if (prevAppDataDir === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+    else process.env.ANTIGRAVITY_APP_DATA_DIR = prevAppDataDir;
+  }
+});
+
 it("changes fingerprints on writes and reports an in-progress or deleted file", async () => {
   expect(await sources("codex")).toEqual([]);
   const filename = await fixture(env.CODEX_HOME!, "sessions/2026/02/03/rollout-" + codexId + ".jsonl", [codexMeta()]);

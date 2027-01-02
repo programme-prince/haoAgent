@@ -18,7 +18,7 @@ import { HistoryReadError, withHistoryReader } from "./reader.js";
 import {
   REMOTE_TRANSCRIPT_LIMIT_MIB, RemoteHistoryScanner, RemoteTranscriptError, type RemoteHistoryGateway,
 } from "./remote-scanner.js";
-import { resolveHistoryHome, type HistorySource, type SourceSession } from "./sources.js";
+import { resolveHistoryHomes, type HistorySource, type SourceSession } from "./sources.js";
 
 const NATIVE_RUNTIMES = {
   codex: "codex-app",
@@ -36,6 +36,12 @@ const HISTORY_ENV = {
   dsh: "DSH_HOME",
   antigravity: "ANTIGRAVITY_CLI_HOME",
 } as const;
+const ANTIGRAVITY_HISTORY_ENV_KEYS = [
+  "ANTIGRAVITY_CLI_HOME",
+  "ANTIGRAVITY_CLI_DATA_DIR",
+  "ANTIGRAVITY_APP_DATA_DIR",
+  "ANTIGRAVITY_DATA_DIR",
+] as const;
 type Project = { id: string; root: string; host_id: string | null };
 type Location = { projectId: string; path: string; worktreePath?: string; branch?: string };
 type SourceState = ExternalAgentSessionRecord["sourceState"];
@@ -57,7 +63,7 @@ type SessionRow = {
   cwd: string | null; canonical_cwd: string | null; project_id: string | null; worktree_path: string | null;
   worktree_branch: string | null; created_at: string | null; updated_at: string; message_count: number;
   total_tokens: number | null; channel_id: string | null; channel_archived: number | null;
-  is_internal: number;
+  is_internal: number; native_resume_supported: number;
 };
 type ListQuery = {
   scope: AgentHistoryScope; worktreePath?: string; query: string; agents: ExternalAgentName[];
@@ -118,7 +124,7 @@ function record(row: SessionRow): ExternalAgentSessionRecord {
     cwd: row.cwd ?? undefined, projectId: row.project_id ?? undefined, worktreePath: row.worktree_path ?? undefined,
     worktreeBranch: row.worktree_branch ?? undefined, createdAt: row.created_at ?? undefined, updatedAt: row.updated_at,
     messageCount: row.message_count, totalTokens: row.total_tokens ?? undefined, sourceState: row.state,
-    supportsNativeResume: row.state === "indexed" && Boolean(row.canonical_cwd && row.project_id),
+    supportsNativeResume: row.state === "indexed" && row.native_resume_supported !== 0 && Boolean(row.canonical_cwd && row.project_id),
     transcriptAvailable: true,
     sourcePath: row.source_path,
     sourceKind: "local",
@@ -372,13 +378,24 @@ export class AgentHistoryService {
   }
 
   private async scanEnvironments(agent: ExternalAgentName): Promise<Map<string, NodeJS.ProcessEnv | undefined>> {
-    const variable = HISTORY_ENV[agent];
-    const managed = this.runtimeEnv(NATIVE_RUNTIMES[agent])?.[variable];
+    const runtimeVars = this.runtimeEnv(NATIVE_RUNTIMES[agent]);
+    let managed: NodeJS.ProcessEnv | undefined;
+    if (agent === "antigravity") {
+      const picked: NodeJS.ProcessEnv = {};
+      for (const name of ANTIGRAVITY_HISTORY_ENV_KEYS) {
+        if (runtimeVars?.[name]) picked[name] = runtimeVars[name];
+      }
+      if (Object.keys(picked).length > 0) managed = picked;
+    } else {
+      const variable = HISTORY_ENV[agent];
+      if (runtimeVars?.[variable]) managed = { [variable]: runtimeVars[variable] };
+    }
     // Only the native storage location goes to the worker. Account credentials stay in the runtime launcher.
     const environments = new Map<string, NodeJS.ProcessEnv | undefined>();
-    for (const env of [undefined, ...(managed ? [{ [variable]: managed }] : [])]) {
-      const key = await resolveHistoryHome(agent, env);
-      if (key !== undefined && !environments.has(key)) environments.set(key, env);
+    for (const env of [undefined, ...(managed ? [managed] : [])]) {
+      for (const key of await resolveHistoryHomes(agent, env)) {
+        if (!environments.has(key)) environments.set(key, env);
+      }
     }
     return environments;
   }
@@ -399,7 +416,7 @@ export class AgentHistoryService {
           const seen = new Set<string>();
           const environments = await this.scanEnvironments(agent);
           async function* sources() {
-            for (const env of environments.values()) {
+            for (const env of new Set(environments.values())) {
               await call({ type: "discover", agent, env });
               let source: HistorySource | undefined;
               while ((source = await call<HistorySource | undefined>({ type: "next" }))) yield { source, env };
@@ -473,8 +490,8 @@ export class AgentHistoryService {
 
       const insert = this.db.prepare(`INSERT INTO external_agent_sessions
         (id, source_path, provider_session_id, title, first_prompt, last_preview, cwd, canonical_cwd, project_id, worktree_path,
-          worktree_branch, created_at, updated_at, message_count, total_tokens, internal)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+          worktree_branch, created_at, updated_at, message_count, total_tokens, internal, native_resume_supported)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
       const internalIds = new Set(this.db.prepare("SELECT id FROM external_agent_sessions WHERE source_path=? AND internal=1")
         .all(source.path).map(row => row.id));
       this.db.prepare("DELETE FROM external_agent_sessions WHERE source_path=?").run(source.path);
@@ -483,7 +500,8 @@ export class AgentHistoryService {
         insert.run(id, source.path, session.providerSessionId, publicText(session.title, 200) || session.providerSessionId,
           publicText(session.firstPrompt, 600), publicText(session.lastMessagePreview, 600), session.cwd ?? null, directory ?? null,
           location?.projectId ?? null, location?.worktreePath ?? null, location?.branch ?? null, session.createdAt ?? null,
-          session.updatedAt, session.messageCount, session.totalTokens ?? null, Number(internalIds.has(id)));
+          session.updatedAt, session.messageCount, session.totalTokens ?? null, Number(internalIds.has(id)),
+          Number(session.nativeResumeSupported !== false));
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -533,7 +551,7 @@ export class AgentHistoryService {
         OR last_preview LIKE ? ESCAPE '\\' OR cwd LIKE ? ESCAPE '\\')`);
       params.push(pattern, pattern, pattern, pattern);
     }
-    if (options.restorable) predicates.push("state='indexed' AND canonical_cwd IS NOT NULL AND project_id IS NOT NULL");
+    if (options.restorable) predicates.push("state='indexed' AND native_resume_supported = 1 AND canonical_cwd IS NOT NULL AND project_id IS NOT NULL");
     if (options.linked) predicates.push("channel_id IS NOT NULL");
     if (options.cursor) {
       const cursor = decodeHistoryCursor(options.cursor);
@@ -727,6 +745,9 @@ export class AgentHistoryService {
     const project = this.project(projectId);
     if (project.host_id) throw AgentHistoryError.coded(409, "agentHistory.localRestoreOnly");
     const row = this.session(id, "restore");
+    if (row.native_resume_supported === 0) {
+      throw AgentHistoryError.coded(409, "agentHistory.readOnlySession");
+    }
     if (row.project_id !== projectId || !row.cwd || !row.canonical_cwd) {
       throw AgentHistoryError.coded(409, "agentHistory.cwdUnavailable");
     }
