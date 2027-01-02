@@ -828,6 +828,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [fileSearchFocusSignal, setFileSearchFocusSignal] = useState(0);
+  const [fileSearchQueryRequest, setFileSearchQueryRequest] = useState<{ query: string; nonce: number } | undefined>();
   const [inspectorSubviewRequest, setInspectorSubviewRequest] = useState<{ subview: "memory" | null } | null>(null);
   const [tourAutomationsCreateOpen, setTourAutomationsCreateOpen] = useState(false);
   const [tourInspectorRevealed, setTourInspectorRevealed] = useState(false);
@@ -2267,9 +2268,13 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     line?: number,
     column?: number,
     jumpMeta?: { endLine?: number; endColumn?: number; highlight?: boolean; initialDiff?: boolean },
+    activate = true,
   ) => {
-    saveVisibleChatScroll();
-    if (!ownsSession(channel.id)) return host?.focus(channel.id);
+    if (activate) saveVisibleChatScroll();
+    if (!ownsSession(channel.id)) {
+      if (activate) host?.focus(channel.id);
+      return;
+    }
     if (scope === "workspace") {
       setRecentWorkspacePaths((prev) => [relPath, ...prev.filter((path) => path !== relPath)].slice(0, 50));
     }
@@ -2279,8 +2284,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     const nextJump = line
       ? { line, column, endLine: jumpMeta?.endLine, endColumn: jumpMeta?.endColumn, highlight: jumpMeta?.highlight, nonce: Date.now() }
       : undefined;
-    closeSettings();
-    setWorkspaceView("chat");
+    if (activate) {
+      closeSettings();
+      setWorkspaceView("chat");
+    }
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
@@ -2318,10 +2325,12 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       }
       return [...prev, nextTab];
     });
-    terminals.setExpanded("");
-    toolOutputs.setExpanded("");
-    setActiveBrowserTabId("");
-    setActiveFileTabId(tabId);
+    if (activate) {
+      terminals.setExpanded("");
+      toolOutputs.setExpanded("");
+      setActiveBrowserTabId("");
+      setActiveFileTabId(tabId);
+    }
   };
 
   const navigateToHistoryEntry = (entry: { channelId: string; scope: "workspace" | "channel" | "group-attachment"; relPath: string; line: number; column: number } | null) => {
@@ -2391,10 +2400,14 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
 
   const openGitChangesInCenter = (
     channel: ChannelRecord,
-    opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }
+    opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string },
+    activate = true,
   ) => {
-    saveVisibleChatScroll();
-    if (!ownsSession(channel.id)) return host?.focus(channel.id);
+    if (activate) saveVisibleChatScroll();
+    if (!ownsSession(channel.id)) {
+      if (activate) host?.focus(channel.id);
+      return;
+    }
     const tabId = `gitchanges:${channel.id}`;
     const gitChanges = {
       scope: opts.scope,
@@ -2402,8 +2415,10 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       focusPath: opts.focusPath,
       focusNonce: Date.now(),
     };
-    closeSettings();
-    setWorkspaceView("chat");
+    if (activate) {
+      closeSettings();
+      setWorkspaceView("chat");
+    }
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
@@ -2426,11 +2441,16 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
       };
       return [...prev, nextTab];
     });
-    terminals.setExpanded("");
-    toolOutputs.setExpanded("");
-    setActiveBrowserTabId("");
-    setActiveFileTabId(tabId);
+    if (activate) {
+      terminals.setExpanded("");
+      toolOutputs.setExpanded("");
+      setActiveBrowserTabId("");
+      setActiveFileTabId(tabId);
+    }
   };
+
+  const openGitChangesRef = useRef(openGitChangesInCenter);
+  openGitChangesRef.current = openGitChangesInCenter;
 
   const pinFileTab = (tabId: string) => {
     setOpenFileTabs((prev) =>
@@ -3733,6 +3753,23 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
               }).catch(() => {});
             }
           }
+        }
+      } else if (ev.type === "workspace.file_open_requested") {
+        const target = channelMapRef.current.get(env.channelId);
+        if (!target) return;
+        if (ev.action === "changed") {
+          openGitChangesRef.current(target, { scope: "all" }, ev.focus);
+        } else if (ev.path) {
+          openChannelFileRef.current(
+            target,
+            ev.path,
+            true,
+            "workspace",
+            ev.line,
+            ev.column,
+            { initialDiff: ev.action === "diff" },
+            ev.focus,
+          );
         }
       } else if (ev.type === "queue.updated") {
         setChannelQueues((prev) => ({ ...prev, [env.channelId]: ev.queue }));
@@ -6124,18 +6161,27 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
     if (!workspace) return showToastMsg(tc("toast.workspaceNotReady"));
     setAnnotation({ anchor, channel: target, workspace });
   };
-  const referenceSelection = async (tab: OpenFileTab, selection: CodeSelection, savedVersion: string) => {
+  const referenceSelection = async (tab: OpenFileTab, selection: CodeSelection, savedVersion: string): Promise<boolean> => {
     const target = tab.channelId ? channelMap.get(tab.channelId) : activeChannel;
-    if (!target) return showToastMsg(tc("toast.openTargetSessionForRef"));
+    if (!target) {
+      showToastMsg(tc("toast.openTargetSessionForRef"));
+      return false;
+    }
     const scope = tab.channelId ? tab.scope === "workspace" ? "workspace" : "channel" : "bot";
-    if (!systemInfo) return showToastMsg(tc("toast.workspaceNotReady"));
+    if (!systemInfo) {
+      showToastMsg(tc("toast.workspaceNotReady"));
+      return false;
+    }
     let workspace = channelWorkspace(target);
     if (scope === "bot") workspace = `${systemInfo.botsDir}/${tab.botId}`;
     if (scope === "channel") {
       const groupDir = `${systemInfo.groupsDir}/${target.id}`.replaceAll("\\", "/");
       if (workspace?.replaceAll("\\", "/") === `${groupDir}/workspace`) workspace = groupDir;
     }
-    if (!workspace) return showToastMsg(tc("toast.workspaceNotReady"));
+    if (!workspace) {
+      showToastMsg(tc("toast.workspaceNotReady"));
+      return false;
+    }
     if (
       (target.id !== activeChannelId || scope !== "workspace") &&
       !(await confirmDialog(tc("confirm.crossQuoteMessage", { workspace, relPath: tab.relPath, target: target.name }), {
@@ -6143,12 +6189,61 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
         confirmLabel: tc("confirm.addToDraft"),
       }))
     ) {
-      return;
+      return false;
     }
     codeRefs.add({ ...selection, savedVersion, workspace, scope, botId: tab.botId, channelId: target.id,
       id: crypto.randomUUID(), tabId: tab.tabId, path: tab.relPath });
     openChannelTab(target.id);
     focusComposer();
+    return true;
+  };
+
+  const askBotAboutSelection = async (tab: OpenFileTab, selection: CodeSelection, savedVersion: string) => {
+    const added = await referenceSelection(tab, selection, savedVersion);
+    if (!added) return;
+    setDraft(previous => previous.trim() ? `${previous.trimEnd()}\n\n${tc("toast.selectionAskPrompt")}` : tc("toast.selectionAskPrompt"));
+    focusComposer();
+  };
+
+  const copyEditorLinePath = async (tab: OpenFileTab, startLine: number, endLine: number) => {
+    try {
+      await navigator.clipboard.writeText(`${tab.relPath.replaceAll("\\", "/")}:${startLine}${endLine > startLine ? `-${endLine}` : ""}`);
+      showToastMsg(tc("toast.editorPathCopied"));
+    } catch {
+      showToastMsg(tc("toast.editorPathCopyFailed"));
+    }
+  };
+
+  const copyEditorRemoteLink = async (tab: OpenFileTab, startLine: number, endLine: number) => {
+    const tabChannelId = tab.channelId || activeChannelId;
+    let info = tabChannelId === activeChannelId ? git.git : null;
+    if (!info && tabChannelId) {
+      try {
+        info = await api.gitWorkspace("channels", tabChannelId);
+      } catch {
+        info = null;
+      }
+    }
+    const repo = info?.githubRepo || info?.codeHostRepo;
+    const host = info?.codeHostProvider === "gitee" ? "gitee.com" : info?.githubRepo ? "github.com" : undefined;
+    const rawBranch = info?.branch || channelMap.get(tabChannelId || "")?.worktreeBranch;
+    const branch = rawBranch && rawBranch !== "HEAD" ? rawBranch : undefined;
+    if (!repo || !host || !branch) {
+      showToastMsg(tc("toast.editorRemoteLinkUnavailable"));
+      return;
+    }
+    let cleanRel = tab.relPath.replaceAll("\\", "/");
+    while (cleanRel.startsWith("./")) cleanRel = cleanRel.slice(2);
+    while (cleanRel.startsWith("/")) cleanRel = cleanRel.slice(1);
+    const path = cleanRel.split("/").map(encodeURIComponent).join("/");
+    const ref = branch.split("/").map(encodeURIComponent).join("/");
+    const suffix = `#L${startLine}${endLine > startLine ? `-L${endLine}` : ""}`;
+    try {
+      await navigator.clipboard.writeText(`https://${host}/${repo}/blob/${ref}/${path}${suffix}`);
+      showToastMsg(tc("toast.editorRemoteLinkCopied"));
+    } catch {
+      showToastMsg(tc("toast.editorPathCopyFailed"));
+    }
   };
 
   const jumpToReference = (ref: CodeReference) => {
@@ -10193,6 +10288,17 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
                   onClose={() => closeFileTab(tab.tabId)}
                   onDirtyChange={setFileTabDirty}
                   onReference={(selection, saved) => referenceSelection(tab, selection, saved)}
+                  onAskBot={(selection, saved) => void askBotAboutSelection(tab, selection, saved)}
+                  onSearchInFiles={(query) => {
+                    if (!tab.channelId) return;
+                    setFileSearchQueryRequest((prev) => ({ query, nonce: (prev?.nonce ?? 0) + 1 }));
+                    setShowInspector(true);
+                    setInspectorTab("files");
+                    setWorkspaceView("chat");
+                    setFileSearchFocusSignal((value) => value + 1);
+                  }}
+                  onCopyPathWithLines={(start, end) => void copyEditorLinePath(tab, start, end)}
+                  onCopyRemoteLink={(start, end) => void copyEditorRemoteLink(tab, start, end)}
                   resume={buffers.current.get(tab.tabId)}
                   onBuffer={trackBuffer}
                   workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
@@ -10492,6 +10598,7 @@ export function App({ bootCallbacks, startupOverlayActive = false }: { bootCallb
             onOpenFile={openFileInCenter}
             onOpenChannelFile={openChannelFileInCenter}
             focusFileSearchSignal={fileSearchFocusSignal}
+            fileSearchQueryRequest={fileSearchQueryRequest}
             onAnalyzePull={(text) => {
               openChannelTab(activeChannelId);
               setDraft(prev => prev ? prev.trimEnd() + "\n\n" + text : text);

@@ -350,7 +350,15 @@ export type WsServerEvent =
       summary: BootStatusSummary;
     }
   | { type: "skill_candidate.updated"; candidate: import("./after-turn.js").SkillCandidateRecord }
-  | { type: "workspace.files_changed"; paths: string[]; dirs: string[]; truncated?: boolean; source: "watch" };
+  | { type: "workspace.files_changed"; paths: string[]; dirs: string[]; truncated?: boolean; source: "watch" }
+  | {
+      type: "workspace.file_open_requested";
+      action: "open" | "diff" | "changed";
+      path?: string;
+      line?: number;
+      column?: number;
+      focus: boolean;
+    };
 
 export interface WsServerEnvelope {
   seq: number;

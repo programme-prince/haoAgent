@@ -9,6 +9,26 @@ export interface ToolTextTranslation {
  * required fields, and defaults can never drift between zh-CN and en-US.
  */
 export const HUB_TOOL_DESCRIPTIONS_EN: Record<string, ToolTextTranslation> = {
+  open_file: {
+    description: "Open a workspace file in the right file-tab bar, optionally revealing a line and column. It opens silently without taking focus by default.",
+    properties: {
+      path: "Relative file path inside the workspace root",
+      line: "Optional 1-based line number",
+      column: "Optional 1-based column number",
+      focus: "Whether to activate and focus the file tab (default false)",
+    },
+  },
+  file_diff: {
+    description: "Open a workspace file's Git diff in the right file-tab bar. It opens silently without taking focus by default.",
+    properties: {
+      path: "Relative file path inside the workspace root",
+      focus: "Whether to activate and focus the diff tab (default false)",
+    },
+  },
+  open_changed_files: {
+    description: "Open the current workspace changed-files list in the right file-tab bar. It opens silently without taking focus by default.",
+    properties: { focus: "Whether to activate and focus the changed-files tab (default false)" },
+  },
   list_hooks: { description: "List effective lifecycle hooks and their metadata.", properties: { workspace_root: "Optional registered workspace root" } },
   validate_hook: { description: "Validate a hook rule and return risk analysis without executing it. All dispatch.before hooks must exit with code 0 before the runtime starts. A nonzero exit, timeout, launch failure, or signal blocks the dispatch.", properties: { rule: "Hook rule object" } },
   create_hook: { description: "Propose a lifecycle hook change. The hook is written only after user confirmation.", properties: { scope: "Hook scope, global or workspace", workspace_root: "Registered trusted workspace root", rule: "Hook rule object" } },

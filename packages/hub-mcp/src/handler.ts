@@ -128,6 +128,16 @@ export interface HubBackendBridge {
     ctx: HubCallerContext,
     steps: TaskProgressStep[]
   ): Promise<{ ok: true } | { ok: false; reason: string }>;
+  openWorkspaceFile?(
+    ctx: HubCallerContext,
+    params: {
+      action: "open" | "diff" | "changed";
+      path?: string;
+      line?: number;
+      column?: number;
+      focus: boolean;
+    }
+  ): Promise<Record<string, unknown>>;
   listBots(ctx: HubCallerContext, channelOnly: boolean): Promise<BotConfig[]>;
   updateBot?(
     ctx: HubCallerContext,
@@ -558,6 +568,45 @@ export const HUB_REMOTE_WORKSPACE_TOOLS = [
 ] as const;
 
 export const HUB_MCP_TOOLS = [
+  {
+    name: "open_file",
+    description: "在工作台右侧文件标签栏打开工作区文件，可选定位到行列。默认静默打开且不抢用户焦点。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["path"],
+      properties: {
+        path: { type: "string", minLength: 1, maxLength: 4096, description: "工作区根目录内的相对文件路径" },
+        line: { type: "integer", minimum: 1, description: "可选的 1-based 行号" },
+        column: { type: "integer", minimum: 1, description: "可选的 1-based 列号" },
+        focus: { type: "boolean", default: false, description: "是否切换到并聚焦该文件标签" },
+      },
+    },
+  },
+  {
+    name: "file_diff",
+    description: "在工作台文件标签栏打开工作区文件的 Git Diff，默认静默打开且不抢用户焦点。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["path"],
+      properties: {
+        path: { type: "string", minLength: 1, maxLength: 4096, description: "工作区根目录内的相对文件路径" },
+        focus: { type: "boolean", default: false, description: "是否切换到并聚焦 Diff 标签" },
+      },
+    },
+  },
+  {
+    name: "open_changed_files",
+    description: "在工作台打开当前工作区的变更文件列表，默认静默打开且不抢用户焦点。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        focus: { type: "boolean", default: false, description: "是否切换到并聚焦变更列表标签" },
+      },
+    },
+  },
   {
     name: "report_task_progress",
     description: "创建或更新当前回合的任务进度卡片。每次提交完整步骤清单，替换本回合先前的清单。空清单无效。",
@@ -2569,6 +2618,26 @@ export class HubMcpHandler {
     const isEn = locale === "en-US";
     const t = (zh: string, en: string) => (isEn ? en : zh);
     switch (toolName) {
+      case "open_file":
+      case "file_diff":
+      case "open_changed_files": {
+        if (!this.bridge.openWorkspaceFile) {
+          throw new Error(t("当前 Daemon 未启用工作区文件工具", "Workspace file tools are not enabled on this Daemon"));
+        }
+        const path = typeof args.path === "string" ? args.path.trim() : undefined;
+        if (toolName !== "open_changed_files" && !path) throw new Error(t("path 不能为空", "path is required"));
+        const line = args.line === undefined ? undefined : Number(args.line);
+        const column = args.column === undefined ? undefined : Number(args.column);
+        if (line !== undefined && (!Number.isSafeInteger(line) || line < 1)) throw new Error(t("line 必须是正整数", "line must be a positive integer"));
+        if (column !== undefined && (!Number.isSafeInteger(column) || column < 1)) throw new Error(t("column 必须是正整数", "column must be a positive integer"));
+        return this.bridge.openWorkspaceFile(ctx, {
+          action: toolName === "open_file" ? "open" : toolName === "file_diff" ? "diff" : "changed",
+          path,
+          line,
+          column,
+          focus: args.focus === true,
+        });
+      }
       case "report_task_progress": {
         if (typeof args !== "object" || Array.isArray(args) || Object.keys(args).some((key) => key !== "steps")) {
           throw new Error(t("只接受 steps 参数。", "Only the steps argument is accepted."));

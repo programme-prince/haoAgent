@@ -20,6 +20,9 @@ describe("classifyHubMcpToolCategory", () => {
     expect(classifyHubMcpToolCategory("create_automation")).toBe("automation");
     expect(classifyHubMcpToolCategory("create_worktree")).toBe("workspace");
     expect(classifyHubMcpToolCategory("execute_terminal_command")).toBe("workspace");
+    expect(classifyHubMcpToolCategory("open_file")).toBe("workspace");
+    expect(classifyHubMcpToolCategory("file_diff")).toBe("workspace");
+    expect(classifyHubMcpToolCategory("open_changed_files")).toBe("workspace");
     expect(classifyHubMcpToolCategory("list_hooks")).toBe("hooks");
     expect(classifyHubMcpToolCategory("browser_snapshot")).toBe("browser");
     expect(classifyHubMcpToolCategory("code_host_pr_create")).toBe("codeHost");

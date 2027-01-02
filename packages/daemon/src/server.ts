@@ -192,6 +192,8 @@ import {
   gitCommit,
   gitCompare,
   gitDiff,
+  gitBlame,
+  parseGitBlameOutput,
   gitFileContent,
   gitDiscard,
   gitLog,
@@ -3937,7 +3939,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendCaughtError(res, req, 400, error, "无法移除 Worktree");
         }
       }
-      const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(?:\/(diff|file-content|refs|compare|log|stage|unstage|discard|commit|sync|suggest-message))?$/);
+      const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(?:\/(diff|file-content|blame|refs|compare|log|stage|unstage|discard|commit|sync|suggest-message))?$/);
       if (gitMatch && (req.method === "GET" || req.method === "POST")) {
         const [, scope, key, action] = gitMatch;
         const id = decodeURIComponent(key);
@@ -4023,6 +4025,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
                 );
                 return sendJson(res, 200, { diff });
               }
+              if (action === "blame") {
+                const relPath = url.searchParams.get("path") || "";
+                if (!resolveSafeRemotePath(root, relPath)) throw new Error("Path outside workspace");
+                const output = await runGit(["blame", "--line-porcelain", "--", relPath], { maxBuffer: 2 * 1024 * 1024 }).catch((error) => {
+                  const msg = error instanceof Error ? error.message : String(error);
+                  if (/no such path|does not exist|not a git repository|ambiguous argument|unknown revision|bad revision|no commit/i.test(msg)) {
+                    return "";
+                  }
+                  throw error;
+                });
+                return sendJson(res, 200, { rows: parseGitBlameOutput(output) });
+              }
               if (action === "refs") return sendJson(res, 200, await remoteGitRefs(runGit));
               if (action === "compare") {
                 return sendJson(res, 200, await remoteGitCompare(runGit, url.searchParams.get("base") || ""));
@@ -4101,6 +4115,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             if (action === "file-content") {
               const ref = url.searchParams.get("ref") || "HEAD";
               return sendJson(res, 200, await gitFileContent(directory, url.searchParams.get("path") || "", ref));
+            }
+            if (action === "blame") {
+              return sendJson(res, 200, await gitBlame(directory, url.searchParams.get("path") || ""));
             }
             if (action === "refs") return sendJson(res, 200, await gitRefs(directory));
             if (action === "compare") return sendJson(res, 200, await gitCompare(directory, url.searchParams.get("base") || ""));

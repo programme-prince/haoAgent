@@ -17,6 +17,11 @@
     "lastUpdatedAt": "Last updated at"
   },
   "toast": {
+    "selectionAskPrompt": "Please answer my question using the code snippet I just referenced.",
+    "editorPathCopied": "Copied path with line numbers",
+    "editorPathCopyFailed": "Failed to copy path",
+    "editorRemoteLinkUnavailable": "This repository has no usable GitHub or Gitee remote link",
+    "editorRemoteLinkCopied": "Copied remote Git link",
     "remoteHostNotFound": "Remote host not found. Check Settings -> Remote Hosts first.",
     "remoteHostNotFoundShort": "Remote host not found. Check remote host settings first.",
     "remoteHostConnecting": "Connecting to remote host \"{{label}}\", please wait…",

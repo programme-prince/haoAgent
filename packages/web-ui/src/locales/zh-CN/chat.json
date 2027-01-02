@@ -17,6 +17,11 @@
     "lastUpdatedAt": "最后更新于"
   },
   "toast": {
+    "selectionAskPrompt": "请结合刚引用的代码片段回答我的问题。",
+    "editorPathCopied": "已复制带行号路径",
+    "editorPathCopyFailed": "复制路径失败",
+    "editorRemoteLinkUnavailable": "当前仓库没有可用的 GitHub/Gitee 远程链接",
+    "editorRemoteLinkCopied": "已复制远程 Git 链接",
     "remoteHostNotFound": "未找到该远程主机，请先在「设置 → 远程主机」检查配置",
     "remoteHostNotFoundShort": "未找到该远程主机，请先在设置中检查远程主机",
     "remoteHostConnecting": "正在连接远程主机「{{label}}」，请稍候…",
