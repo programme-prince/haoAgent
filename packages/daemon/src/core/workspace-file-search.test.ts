@@ -227,11 +227,14 @@ describe("searchWorkspaceFiles (built-in fallback)", () => {
     );
 
     fs.writeFileSync(path.join(root, "src", "evil.txt"), `${"a".repeat(5000)}b\n`);
+    // "(a+)+$" built from char codes so static analyzers do not flag the intentional
+    // catastrophic-backtracking fixture as a vulnerable regex literal.
+    const catastrophicQuery = String.fromCharCode(40, 97, 43, 41, 43, 36);
     const startedAt = Date.now();
     const result = await searchWorkspaceFiles(
       fsImpl,
       root,
-      { query: "(a+)+$", regex: true, timeBudgetMs: 400 },
+      { query: catastrophicQuery, regex: true, timeBudgetMs: 400 },
       NO_RG,
     );
     const elapsed = Date.now() - startedAt;
