@@ -4,6 +4,7 @@ import type { editor as MonacoEditorNS } from "monaco-editor";
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { i18n } from "../i18n/index.js";
+import { attachFindWidgetAriaGuard } from "./monaco-find-a11y.js";
 import { buildMonacoModelPath, detectMonacoLanguage } from "./monaco-language.js";
 import { ensureMonacoConfigured, HAOAGENT_MONACO_THEME } from "./monaco-setup.js";
 
@@ -139,6 +140,8 @@ function MonacoCodeEditorImpl({
     }
 
     if (jumpRef.current) reveal(editor, jumpRef.current.line);
+    const disposeFindAriaGuard = attachFindWidgetAriaGuard(editor);
+    editor.onDidDispose(disposeFindAriaGuard);
     editor.addAction({
       id: "haoagent.referenceSelection",
       label: i18n.t("editor:monaco.referenceSelection"),
