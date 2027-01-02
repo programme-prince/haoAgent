@@ -164,6 +164,11 @@
 - 以后怎么做：多行 PR 正文一律先 `cat > /tmp/pr.md <<'EOF' ... EOF` 再 `gh pr create/edit --body-file`；任何 `gh`/`curl` 正文参数避免双引号内出现反引号与 `$`。
 - Seen 1× (2027-01-01)
 
+### 13. 给已有 SQLite 表新增列并建索引时，迁移分支与旧库测试必须覆盖真实生产表形态
+- 现象 → 根因（PR #206，`4ebc49b`）：重启桌面端时 Daemon 启动即崩溃 `Error: no such column: formation_id`（`openDaemonDatabase` 创建 `idx_subtask_formation` 失败）。PR #206 往 `SUBSESSION_TASK_COLUMNS` 加了 `formation_id` 并补了 `bot_dispatches` 的 `ALTER TABLE`，但对 `subsession_tasks` 只改了 `hasChildTaskCascade()` 旧表重建分支，漏了把 `formation_id` 加入 `taskUpgradeColumns` 与增量 `ALTER TABLE`；而 `formation-store.test.ts` 的旧库迁移测试构造的 `subsession_legacy` 同时带了 `child_id ... ON DELETE CASCADE` 和 `formation_id` 列，未覆盖「已完成早期迁移（无 cascade）但缺少新列」的真实生产库。
+- 以后怎么做：给已有表新增列（尤其紧接着要 `CREATE INDEX`）时，核对所有升级路径（新库 / 已完成历史迁移的当前生产库 / 更老版本触发重建的旧库）；迁移单测必须直接 `DROP INDEX` + `ALTER TABLE ... DROP COLUMN <新列>` 模拟上一版生产库再重开 `openDaemonDatabase`，并验证旧行数据保留且索引创建成功。
+- Seen 1× (2027-01-02)
+
 ---
 
 ## 四、Provider 抽象与第三方托管平台（G3–G6 实战）

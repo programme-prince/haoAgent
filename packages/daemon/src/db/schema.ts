@@ -807,7 +807,7 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   const subtaskCols = db.prepare("PRAGMA table_info(subsession_tasks)").all();
   const hasChildTaskCascade = () => db.prepare("PRAGMA foreign_key_list(subsession_tasks)").all()
     .some(key => key.from === "child_id");
-  const taskUpgradeColumns = ["created_at", "report_recorded", "batch_id", "wake_trace_id"];
+  const taskUpgradeColumns = ["created_at", "report_recorded", "batch_id", "wake_trace_id", "formation_id"];
   if (hasChildTaskCascade() || taskUpgradeColumns.some(col => !subtaskCols.some(({ name }) => name === col))) {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -821,14 +821,16 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       if (!columns.some(({ name }) => name === "report_recorded")) {
         db.exec("ALTER TABLE subsession_tasks ADD COLUMN report_recorded INTEGER NOT NULL DEFAULT 0");
       }
+      if (!columns.some(({ name }) => name === "formation_id")) {
+        db.exec("ALTER TABLE subsession_tasks ADD COLUMN formation_id TEXT");
+      }
       // A completed receipt belongs to the parent until it has been delivered.
       if (hasChildTaskCascade()) {
-        const formationExpr = columns.some(({ name }) => name === "formation_id") ? "formation_id" : "NULL";
         db.exec(`CREATE TABLE subsession_tasks_new (${SUBSESSION_TASK_COLUMNS});
           INSERT INTO subsession_tasks_new (rowid, id, parent_id, child_id, title, state, delivery, batch_id,
             wake_trace_id, result, activity, created_at, report_recorded, formation_id, updated_at)
           SELECT rowid, id, parent_id, child_id, title, state, delivery, batch_id,
-            wake_trace_id, result, activity, created_at, report_recorded, ${formationExpr}, updated_at FROM subsession_tasks;
+            wake_trace_id, result, activity, created_at, report_recorded, formation_id, updated_at FROM subsession_tasks;
           DROP TABLE subsession_tasks;
           ALTER TABLE subsession_tasks_new RENAME TO subsession_tasks;
           ${SUBSESSION_TASK_INDEXES}`);

@@ -92,6 +92,110 @@ describe("formation schema migrations", () => {
     expect(db3.prepare("PRAGMA table_info(bot_dispatches)").all().filter((c) => (c as { name: string }).name === "formation_id")).toHaveLength(1);
     db3.close();
   });
+
+  it("adds formation_id to existing non-cascade subsession_tasks before creating idx_subtask_formation", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-fmt-legacy-subtask-"));
+    tmpDirs.push(dir);
+    const dbPath = path.join(dir, "hao.db");
+    const db1 = openDaemonDatabase(dbPath);
+    try {
+      db1.exec(`
+        INSERT INTO channels (id, type, name, created_at, updated_at)
+          VALUES ('ch_1', 'group', 'G', '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z')
+          ON CONFLICT(id) DO NOTHING;
+        INSERT INTO channels (id, type, name, created_at, updated_at)
+          VALUES ('ch_child', 'dm', 'C', '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z')
+          ON CONFLICT(id) DO NOTHING;
+        INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
+          VALUES ('task_pre_formation', 'ch_1', 'ch_child', 't', 'pending', 'b1', '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z');
+        DROP INDEX IF EXISTS idx_subtask_formation;
+        ALTER TABLE subsession_tasks DROP COLUMN formation_id;
+      `);
+    } finally {
+      db1.close();
+    }
+
+    const db2 = openDaemonDatabase(dbPath);
+    try {
+      const sCols = db2.prepare("PRAGMA table_info(subsession_tasks)").all() as Array<{ name: string }>;
+      expect(sCols.some((c) => c.name === "formation_id")).toBe(true);
+      const indexes = db2.prepare("PRAGMA index_list(subsession_tasks)").all() as Array<{ name: string }>;
+      expect(indexes.some((idx) => idx.name === "idx_subtask_formation")).toBe(true);
+      const kept = db2.prepare("SELECT id, formation_id FROM subsession_tasks WHERE id = 'task_pre_formation'").get() as {
+        id: string;
+        formation_id: string | null;
+      };
+      expect(kept).toEqual({ id: "task_pre_formation", formation_id: null });
+    } finally {
+      db2.close();
+    }
+
+    const db3 = openDaemonDatabase(dbPath);
+    try {
+      expect(db3.prepare("PRAGMA table_info(subsession_tasks)").all().filter((c) => (c as { name: string }).name === "formation_id")).toHaveLength(1);
+    } finally {
+      db3.close();
+    }
+  });
+
+  it("migrates legacy cascade subsession_tasks that lack formation_id", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-fmt-legacy-cascade-"));
+    tmpDirs.push(dir);
+    const dbPath = path.join(dir, "hao.db");
+    const db1 = openDaemonDatabase(dbPath);
+    try {
+      db1.exec(`PRAGMA foreign_keys = OFF;`);
+      db1.exec(`
+        INSERT INTO channels (id, type, name, created_at, updated_at)
+          VALUES ('ch_1', 'group', 'G', '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z')
+          ON CONFLICT(id) DO NOTHING;
+        INSERT INTO channels (id, type, name, created_at, updated_at)
+          VALUES ('ch_child', 'dm', 'C', '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z')
+          ON CONFLICT(id) DO NOTHING;
+        DROP TRIGGER IF EXISTS prune_deleted_child_tasks;
+        DROP INDEX IF EXISTS idx_subtask_formation;
+        CREATE TABLE subsession_legacy_no_fmt (
+          id TEXT PRIMARY KEY,
+          parent_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+          child_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'running',
+          delivery TEXT NOT NULL,
+          batch_id TEXT,
+          wake_trace_id TEXT,
+          result TEXT NOT NULL DEFAULT '',
+          activity TEXT NOT NULL DEFAULT 'legacy',
+          created_at TEXT,
+          report_recorded INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO subsession_legacy_no_fmt (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
+          VALUES ('task_old_cascade', 'ch_1', 'ch_child', 't', 'pending', 'b1', '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z');
+        DROP TABLE subsession_tasks;
+        ALTER TABLE subsession_legacy_no_fmt RENAME TO subsession_tasks;
+      `);
+      db1.exec(`PRAGMA foreign_keys = ON;`);
+    } finally {
+      db1.close();
+    }
+
+    const db2 = openDaemonDatabase(dbPath);
+    try {
+      const sCols = db2.prepare("PRAGMA table_info(subsession_tasks)").all() as Array<{ name: string }>;
+      expect(sCols.some((c) => c.name === "formation_id")).toBe(true);
+      const indexes = db2.prepare("PRAGMA index_list(subsession_tasks)").all() as Array<{ name: string }>;
+      expect(indexes.some((idx) => idx.name === "idx_subtask_formation")).toBe(true);
+      const fks = db2.prepare("PRAGMA foreign_key_list(subsession_tasks)").all() as Array<{ from: string }>;
+      expect(fks.some((fk) => fk.from === "child_id")).toBe(false);
+      const kept = db2.prepare("SELECT id, formation_id FROM subsession_tasks WHERE id = 'task_old_cascade'").get() as {
+        id: string;
+        formation_id: string | null;
+      };
+      expect(kept).toEqual({ id: "task_old_cascade", formation_id: null });
+    } finally {
+      db2.close();
+    }
+  });
 });
 
 describe("FormationStore", () => {
