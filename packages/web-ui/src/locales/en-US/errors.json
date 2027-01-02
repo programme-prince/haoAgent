@@ -176,6 +176,7 @@
     "scanInProgress": "Wait for the current scan to finish before clearing this index entry.",
     "localRestoreOnly": "Local sessions can only be resumed in local projects.",
     "internalSession": "This internal haoAgent session cannot be resumed as a project session.",
+    "readOnlySession": "This history session is read-only and cannot be resumed natively.",
     "cwdUnavailable": "This session has no valid working directory in the current project. Refresh the index.",
     "cwdChanged": "The original working directory has changed. Rescan session history.",
     "originalWorktree": "Resume the session in its original project worktree.",

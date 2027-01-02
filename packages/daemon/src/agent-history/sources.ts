@@ -6,7 +6,7 @@ import path from "node:path";
 import type { DatabaseSync as SqliteDatabase } from "node:sqlite";
 import { zstdDecompressSync } from "node:zlib";
 import { redactSensitiveText } from "@haoagent/memory";
-import { resolveAgentHome } from "@haoagent/shared";
+import { resolveAgentHome, resolveAntigravityDataDirs } from "@haoagent/shared";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof SqliteDatabase };
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -15,6 +15,7 @@ const MAX_PREVIEW_CHARS = 320;
 const MAX_BASENAME_CHARS = 255;
 const MAX_DSH_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_DSH_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
+const MAX_ANTIGRAVITY_TRANSCRIPT_BYTES = 128 * 1024 * 1024;
 
 export type SourceAgent = "codex" | "claude" | "opencode" | "pi" | "dsh" | "antigravity";
 export type JsonlHistoryAgent = Exclude<SourceAgent, "opencode" | "antigravity">;
@@ -36,6 +37,7 @@ export interface SourceSession {
   updatedAt: string;
   messageCount: number;
   totalTokens?: number;
+  nativeResumeSupported?: boolean;
 }
 
 export interface SourceMessage {
@@ -104,6 +106,13 @@ function unsafeSource(): Error {
   return Object.assign(new Error("History source is outside its configured directory or is a symbolic link"), { code: "EACCES" });
 }
 
+const ANTIGRAVITY_DIR_ENV_KEYS = new Set([
+  "ANTIGRAVITY_CLI_HOME",
+  "ANTIGRAVITY_CLI_DATA_DIR",
+  "ANTIGRAVITY_APP_DATA_DIR",
+  "ANTIGRAVITY_DATA_DIR",
+]);
+
 function mergeEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (!env || env === process.env) return process.env;
   const merged: NodeJS.ProcessEnv = { ...process.env };
@@ -113,11 +122,71 @@ function mergeEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return merged;
 }
 
+/**
+ * When a caller explicitly supplies any Antigravity storage override env var,
+ * do not inherit unrelated ANTIGRAVITY_* directory vars from the host process
+ * (for example, `ANTIGRAVITY_APP_DATA_DIR` injected by an Antigravity CLI parent).
+ */
+function mergeAntigravityEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!env || env === process.env) return process.env;
+  const overridesAntigravityDir = Object.keys(env).some((key) =>
+    env[key] !== undefined && ANTIGRAVITY_DIR_ENV_KEYS.has(key.toUpperCase()));
+  if (!overridesAntigravityDir) return mergeEnv(env);
+  const merged: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!ANTIGRAVITY_DIR_ENV_KEYS.has(key.toUpperCase())) merged[key] = value;
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged;
+}
+
+interface ResolvedHistoryHome {
+  home: string;
+  key: string;
+  kind?: "app" | "cli";
+}
+
 function sourceHome(agent: SourceAgent, env: NodeJS.ProcessEnv = process.env): string {
-  return resolveAgentHome(agent, { env: mergeEnv(env) });
+  return resolveAgentHome(agent, { env: agent === "antigravity" ? mergeAntigravityEnv(env) : mergeEnv(env) });
+}
+
+async function allowedHistoryHomes(agent: SourceAgent, env?: NodeJS.ProcessEnv): Promise<ResolvedHistoryHome[]> {
+  if (agent !== "antigravity") {
+    try {
+      const home = await realpath(sourceHome(agent, env));
+      return [{ home, key: pathKey(home) }];
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+      return [];
+    }
+  }
+  const resolved: ResolvedHistoryHome[] = [];
+  const seen = new Set<string>();
+  for (const entry of resolveAntigravityDataDirs({ env: mergeAntigravityEnv(env) })) {
+    try {
+      const home = await realpath(entry.dir);
+      const key = pathKey(home);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      resolved.push({ home, key, kind: entry.kind });
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+  }
+  return resolved;
+}
+
+export async function resolveHistoryHomes(agent: SourceAgent, env?: NodeJS.ProcessEnv): Promise<string[]> {
+  return (await allowedHistoryHomes(agent, env)).map((entry) => entry.key);
 }
 
 export async function resolveHistoryHome(agent: SourceAgent, env?: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (agent === "antigravity") {
+    const homes = await allowedHistoryHomes(agent, env);
+    return homes.find((entry) => entry.kind === "cli")?.key;
+  }
   try {
     return pathKey(await realpath(sourceHome(agent, env)));
   } catch (error) {
@@ -204,9 +273,13 @@ async function currentFingerprint(agent: SourceAgent, filename: string, home: st
 }
 
 async function checkedFingerprint(source: HistorySource, env?: NodeJS.ProcessEnv) {
-  const home = await realpath(sourceHome(source.agent, env));
-  if (source.key !== pathKey(home)) throw unsafeSource();
-  return currentFingerprint(source.agent, path.resolve(source.path), home);
+  const matched = (await allowedHistoryHomes(source.agent, env)).find((entry) => entry.key === source.key);
+  if (!matched) throw unsafeSource();
+  return {
+    fingerprint: await currentFingerprint(source.agent, path.resolve(source.path), matched.home),
+    home: matched.home,
+    kind: matched.kind,
+  };
 }
 
 export async function assertHistorySource(source: HistorySource, env?: NodeJS.ProcessEnv): Promise<void> {
@@ -250,6 +323,22 @@ async function* dshSessionFiles(sessionsDir: string): AsyncIterable<string> {
 }
 
 export async function* discoverHistorySources(agent: SourceAgent, env?: NodeJS.ProcessEnv): AsyncIterable<HistorySource> {
+  if (agent === "antigravity") {
+    for (const entry of await allowedHistoryHomes(agent, env)) {
+      const filename = path.join(entry.home, "conversation_summaries.db");
+      try {
+        yield {
+          agent,
+          path: filename,
+          key: entry.key,
+          fingerprint: await currentFingerprint(agent, filename, entry.home),
+        };
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") throw error;
+      }
+    }
+    return;
+  }
   let home: string;
   try {
     home = await realpath(sourceHome(agent, env));
@@ -257,10 +346,8 @@ export async function* discoverHistorySources(agent: SourceAgent, env?: NodeJS.P
     if (errorCode(error) === "ENOENT") return;
     throw error;
   }
-  if (agent === "opencode" || agent === "antigravity") {
-    const filename = agent === "opencode"
-      ? path.join(home, "opencode", "opencode.db")
-      : path.join(home, "conversation_summaries.db");
+  if (agent === "opencode") {
+    const filename = path.join(home, "opencode", "opencode.db");
     try {
       yield { agent, path: filename, key: pathKey(home), fingerprint: await currentFingerprint(agent, filename, home) };
     } catch (error) {
@@ -889,19 +976,167 @@ function antigravityTimestamp(value: unknown): string | undefined {
   return timestamp(normalized);
 }
 
-function antigravitySessions(db: SqliteDatabase, updatedAt: string): SourceSession[] {
+function antigravityAppDataDir(kind?: "app" | "cli"): "antigravity" | "antigravity-cli" {
+  return kind === "app" ? "antigravity" : "antigravity-cli";
+}
+
+function isSafeAntigravitySessionId(id: string): boolean {
+  return id.length > 0 && id.length <= MAX_BASENAME_CHARS && id !== "." && id !== ".." && /^[A-Za-z0-9._-]+$/.test(id);
+}
+
+function extractAntigravityUserText(raw: string): string {
+  const trimmed = raw.trim();
+  const startTag = "<USER_REQUEST>";
+  const endTag = "</USER_REQUEST>";
+  if (trimmed.startsWith(startTag)) {
+    const end = trimmed.lastIndexOf(endTag);
+    if (end > startTag.length) {
+      const inner = trimmed.slice(startTag.length, end).trim();
+      if (inner) return inner;
+    }
+  }
+  return trimmed;
+}
+
+async function resolveAntigravityTranscriptPath(
+  home: string,
+  providerSessionId: string,
+): Promise<{ filename: string; stat: Awaited<ReturnType<typeof lstat>> } | undefined> {
+  if (!isSafeAntigravitySessionId(providerSessionId)) return undefined;
+  const parts = ["brain", providerSessionId, ".system_generated", "logs", "transcript.jsonl"];
+  let candidate = home;
+  try {
+    let fileStat: Awaited<ReturnType<typeof lstat>> | undefined;
+    for (const [index, part] of parts.entries()) {
+      candidate = path.join(candidate, part);
+      const stat = await lstat(candidate);
+      const isFile = index === parts.length - 1;
+      if (stat.isSymbolicLink() || (isFile ? !stat.isFile() : !stat.isDirectory())) return undefined;
+      if (isFile) fileStat = stat;
+    }
+    if (!fileStat) return undefined;
+    const brainPrefix = pathKey(path.join(home, "brain")) + path.sep;
+    const resolved = pathKey(await realpath(candidate));
+    if (resolved !== pathKey(candidate) || !resolved.startsWith(brainPrefix)) return undefined;
+    return { filename: candidate, stat: fileStat };
+  } catch {
+    return undefined;
+  }
+}
+
+async function readAntigravityTranscript(
+  home: string,
+  providerSessionId: string,
+  before: number | undefined,
+  limit: number,
+): Promise<{ messages: SourceMessage[]; nextBefore?: number; totalCount: number } | undefined> {
+  const initial = await resolveAntigravityTranscriptPath(home, providerSessionId);
+  if (!initial) return undefined;
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(initial.filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const stat = await handle.stat();
+    const verified = await resolveAntigravityTranscriptPath(home, providerSessionId);
+    if (
+      !stat.isFile() ||
+      !verified ||
+      stat.dev !== verified.stat.dev ||
+      stat.ino !== verified.stat.ino ||
+      stat.size === 0 ||
+      stat.size > MAX_ANTIGRAVITY_TRANSCRIPT_BYTES
+    ) {
+      return undefined;
+    }
+    const messages: SourceMessage[] = [];
+    let total = 0;
+    let foundAny = false;
+    let stopped = false;
+    let remaining = stat.size;
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let fragments: Buffer[] = [];
+    let lineLength = 0;
+    let skipping = false;
+    const processLine = (line: Buffer) => {
+      const entry = parseLine(line);
+      if (!entry) return;
+      let msg: SourceMessage | undefined;
+      if (entry.source === "USER_EXPLICIT" && entry.type === "USER_INPUT") {
+        const raw = string(entry.content);
+        if (raw) msg = historyMessage("user", extractAntigravityUserText(raw), antigravityTimestamp(entry.created_at));
+      } else if (entry.source === "MODEL" && entry.type === "PLANNER_RESPONSE") {
+        msg = historyMessage("assistant", entry.content, antigravityTimestamp(entry.created_at));
+      }
+      if (!msg) return;
+      foundAny = true;
+      if (before !== undefined && total >= before) {
+        stopped = true;
+        return;
+      }
+      total += 1;
+      if (limit > 0) {
+        messages.push(msg);
+        if (messages.length > limit) messages.shift();
+      }
+    };
+    while (!stopped && remaining > 0) {
+      const toRead = Math.min(chunk.length, remaining);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, null);
+      if (bytesRead === 0) break;
+      remaining -= bytesRead;
+      let start = 0;
+      while (!stopped && start < bytesRead) {
+        const newline = chunk.indexOf(10, start);
+        const hasNewline = newline !== -1 && newline < bytesRead;
+        const end = hasNewline ? newline : bytesRead;
+        const slice = chunk.subarray(start, end);
+        if (skipping) {
+          if (hasNewline) skipping = false;
+        } else if (lineLength + slice.length > MAX_LINE_BYTES) {
+          fragments = [];
+          lineLength = 0;
+          if (!hasNewline) skipping = true;
+        } else if (hasNewline) {
+          const line = fragments.length === 0 ? slice : Buffer.concat([...fragments, slice], lineLength + slice.length);
+          fragments = [];
+          lineLength = 0;
+          processLine(line);
+        } else if (slice.length > 0) {
+          fragments.push(Buffer.from(slice));
+          lineLength += slice.length;
+        }
+        start = hasNewline ? newline + 1 : bytesRead;
+      }
+    }
+    if (!stopped && !skipping && lineLength > 0) {
+      const line = fragments.length === 1 ? fragments[0]! : Buffer.concat(fragments, lineLength);
+      processLine(line);
+    }
+    return foundAny ? messagePage(messages, total, limit) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+function antigravitySessions(db: SqliteDatabase, updatedAt: string, kind?: "app" | "cli"): SourceSession[] {
   if (!hasTable(db, "conversation_summaries")) throw new Error("Unsupported Antigravity session database schema");
   const columns = new Set(db.prepare("PRAGMA table_info(conversation_summaries)").all().map((column) => String(column.name)));
   if (!columns.has("conversation_id") || !columns.has("workspace_uris")) {
     throw new Error("Unsupported Antigravity session database schema");
   }
-  const optional = ["title", "preview", "step_count", "last_modified_time", "last_user_input_time", "app_data_dir", "non_top_level"]
-    .filter((name) => columns.has(name));
+  const optional = [
+    "title", "preview", "step_count", "last_modified_time", "last_user_input_time",
+    "app_data_dir", "non_top_level", "nesting_depth", "parent_conversation_id",
+  ].filter((name) => columns.has(name));
   const select = ["conversation_id", "workspace_uris", ...optional].join(", ");
+  const expectedAppDataDir = antigravityAppDataDir(kind);
   const sessions: SourceSession[] = [];
   for (const row of db.prepare("SELECT " + select + " FROM conversation_summaries").iterate()) {
-    if (columns.has("app_data_dir") && row.app_data_dir !== "antigravity-cli") continue;
-    if (columns.has("non_top_level") && Number(row.non_top_level) !== 0) continue;
+    if (columns.has("app_data_dir") && row.app_data_dir !== expectedAppDataDir) continue;
+    if (columns.has("non_top_level") && row.non_top_level != null && Number(row.non_top_level) !== 0) continue;
+    if (columns.has("nesting_depth") && row.nesting_depth != null && Number(row.nesting_depth) > 0) continue;
+    if (columns.has("parent_conversation_id") && string(row.parent_conversation_id)) continue;
     const providerSessionId = string(row.conversation_id);
     if (!providerSessionId) continue;
     let cwd: string | undefined;
@@ -923,21 +1158,33 @@ function antigravitySessions(db: SqliteDatabase, updatedAt: string): SourceSessi
       firstPrompt: previewText ? preview(redact(previewText)) : undefined,
       lastMessagePreview: previewText ? preview(redact(previewText)) : undefined,
       messageCount: typeof row.step_count === "number" && row.step_count >= 0 ? row.step_count : 0,
+      ...(kind === "app" ? { nativeResumeSupported: false } : {}),
     });
   }
   return sessions;
 }
 
-function antigravityMessages(db: SqliteDatabase, providerSessionId: string): SourceMessage[] {
+function assertAntigravitySession(db: SqliteDatabase, providerSessionId: string, kind?: "app" | "cli"): Record<string, unknown> {
   if (!hasTable(db, "conversation_summaries")) throw new Error("Unsupported Antigravity session database schema");
-  const known = db.prepare("SELECT conversation_id, last_modified_time FROM conversation_summaries WHERE conversation_id = ?")
+  const columns = new Set(db.prepare("PRAGMA table_info(conversation_summaries)").all().map((column) => String(column.name)));
+  const select = columns.has("app_data_dir")
+    ? "conversation_id, last_modified_time, app_data_dir"
+    : "conversation_id, last_modified_time";
+  const known = db.prepare(`SELECT ${select} FROM conversation_summaries WHERE conversation_id = ?`)
     .get(providerSessionId) as Record<string, unknown> | undefined;
   if (!known) throw new Error("Session metadata missing from native transcript");
+  if (columns.has("app_data_dir") && known.app_data_dir !== antigravityAppDataDir(kind)) {
+    throw new Error("Session metadata missing from native transcript");
+  }
+  return known;
+}
+
+function antigravityFtsMessages(db: SqliteDatabase, providerSessionId: string, lastModifiedTime: unknown): SourceMessage[] {
   if (!hasTable(db, "conversations_fts")) return [];
   const messages: SourceMessage[] = [];
   for (const row of db.prepare(`SELECT user_body, agent_body FROM conversations_fts
     WHERE conversation_id = ? AND chunk_index >= 0 ORDER BY chunk_index`).iterate(providerSessionId)) {
-    const time = antigravityTimestamp(known.last_modified_time);
+    const time = antigravityTimestamp(lastModifiedTime);
     const user = historyMessage("user", row.user_body, time);
     if (user) messages.push(user);
     const assistant = historyMessage("assistant", row.agent_body, time);
@@ -961,17 +1208,17 @@ export async function scanHistorySource(source: HistorySource, env?: NodeJS.Proc
   // created while we read a consistent snapshot, so their stat fingerprint is
   // advisory rather than a hard gate. The path is still validated twice.
   const stable = source.agent !== "opencode" && source.agent !== "antigravity";
-  if (stable && await checkedFingerprint(source, env) !== source.fingerprint) {
+  const checked = await checkedFingerprint(source, env);
+  if (stable && checked.fingerprint !== source.fingerprint) {
     throw new Error("History source changed after discovery. Refresh the index to retry.");
   }
-  if (!stable) await checkedFingerprint(source, env);
   const updatedAt = (await lstat(source.path)).mtime.toISOString();
   const sessions = source.agent === "opencode"
     ? withOpenCodeDatabase(source.path, (db) => openCodeSessions(db, updatedAt))
     : source.agent === "antigravity"
-      ? withOpenCodeDatabase(source.path, (db) => antigravitySessions(db, updatedAt))
+      ? withOpenCodeDatabase(source.path, (db) => antigravitySessions(db, updatedAt, checked.kind))
       : [(await readJsonl(source.agent, path.parse(source.path).name, localJsonlEntries(source, env), updatedAt)).session];
-  if (stable && await checkedFingerprint(source, env) !== source.fingerprint) {
+  if (stable && (await checkedFingerprint(source, env)).fingerprint !== source.fingerprint) {
     throw new Error("History source changed while being indexed. Refresh the index to retry.");
   }
   return sessions;
@@ -984,19 +1231,25 @@ export async function readHistoryMessages(
   limit: number,
   env?: NodeJS.ProcessEnv,
 ): Promise<{ messages: SourceMessage[]; nextBefore?: number; totalCount: number }> {
-  await assertHistorySource(source, env);
+  const checked = await checkedFingerprint(source, env);
   if (source.agent !== "opencode" && source.agent !== "antigravity") {
     const { session, messages } = await readJsonl(
       source.agent, path.parse(source.path).name, localJsonlEntries(source, env), "", { providerSessionId, before, limit },
     );
     return messagePage(messages, session.messageCount, limit);
   }
-  const page = withOpenCodeDatabase(source.path, (db) => {
-    if (source.agent === "antigravity") {
-      const all = antigravityMessages(db, providerSessionId);
+  if (source.agent === "antigravity") {
+    const known = withOpenCodeDatabase(source.path, (db) => assertAntigravitySession(db, providerSessionId, checked.kind));
+    const fromTranscript = await readAntigravityTranscript(checked.home, providerSessionId, before, limit);
+    const page = fromTranscript ?? (() => {
+      const all = withOpenCodeDatabase(source.path, (db) => antigravityFtsMessages(db, providerSessionId, known.last_modified_time));
       const selected = before !== undefined ? all.slice(0, before) : all;
       return messagePage(selected.slice(-limit), selected.length, limit);
-    }
+    })();
+    await assertHistorySource(source, env);
+    return page;
+  }
+  const page = withOpenCodeDatabase(source.path, (db) => {
     if (!db.prepare("SELECT 1 FROM session WHERE id = ?").get(providerSessionId)) {
       throw new Error("Session metadata missing from native transcript");
     }

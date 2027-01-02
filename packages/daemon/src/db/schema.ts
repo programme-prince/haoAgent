@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS external_agent_sessions (
     message_count INTEGER NOT NULL,
     total_tokens INTEGER,
     internal INTEGER NOT NULL DEFAULT 0,
+    native_resume_supported INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (source_path, id)
 );
 CREATE INDEX IF NOT EXISTS external_agent_session_id ON external_agent_sessions(id);
@@ -640,6 +641,10 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   if (!db.prepare("PRAGMA table_info(external_agent_sessions)").all().some(column => column.name === "internal")) {
     db.exec("ALTER TABLE external_agent_sessions ADD COLUMN internal INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!db.prepare("PRAGMA table_info(external_agent_sessions)").all().some(column => column.name === "native_resume_supported")) {
+    db.exec("ALTER TABLE external_agent_sessions ADD COLUMN native_resume_supported INTEGER NOT NULL DEFAULT 1");
+    db.exec("UPDATE external_agent_sources SET fingerprint = '' WHERE agent = 'antigravity'");
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_runtime_sessions_external ON runtime_sessions(runtime_type, external_session_id, status)");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_work_item_github_issue ON work_items(github_issue_url) WHERE github_issue_url IS NOT NULL");

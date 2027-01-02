@@ -38,6 +38,9 @@ it("scopes history and keeps idempotent native links across rescans, cache clear
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(temp, "pi"));
   vi.stubEnv("DSH_HOME", path.join(temp, "dsh"));
   vi.stubEnv("ANTIGRAVITY_CLI_HOME", path.join(temp, "antigravity"));
+  vi.stubEnv("ANTIGRAVITY_CLI_DATA_DIR", "");
+  vi.stubEnv("ANTIGRAVITY_APP_DATA_DIR", path.join(temp, "antigravity-app"));
+  vi.stubEnv("ANTIGRAVITY_DATA_DIR", "");
   await mkdir(root);
   await mkdir(logs, { recursive: true });
   git(root, "init");
@@ -172,6 +175,9 @@ it("hides group runtime history before pagination and blocks restoring stale or 
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(temp, "pi"));
   vi.stubEnv("DSH_HOME", path.join(temp, "dsh"));
   vi.stubEnv("ANTIGRAVITY_CLI_HOME", path.join(temp, "antigravity"));
+  vi.stubEnv("ANTIGRAVITY_CLI_DATA_DIR", "");
+  vi.stubEnv("ANTIGRAVITY_APP_DATA_DIR", path.join(temp, "antigravity-app"));
+  vi.stubEnv("ANTIGRAVITY_DATA_DIR", "");
   await Promise.all([mkdir(root), mkdir(codexLogs, { recursive: true }), mkdir(claudeLogs, { recursive: true })]);
 
   const writeCodex = async (prompt: string) => {
@@ -346,6 +352,9 @@ it("reuses native runtime sessions, handles reset and unarchive, and records the
   vi.stubEnv("PI_CODING_AGENT_DIR", path.join(temp, "pi"));
   vi.stubEnv("DSH_HOME", path.join(temp, "dsh"));
   vi.stubEnv("ANTIGRAVITY_CLI_HOME", path.join(temp, "antigravity"));
+  vi.stubEnv("ANTIGRAVITY_CLI_DATA_DIR", "");
+  vi.stubEnv("ANTIGRAVITY_APP_DATA_DIR", path.join(temp, "antigravity-app"));
+  vi.stubEnv("ANTIGRAVITY_DATA_DIR", "");
   await mkdir(root);
   await mkdir(logs, { recursive: true });
   git(root, "init");
@@ -438,4 +447,165 @@ it("reuses native runtime sessions, handles reset and unarchive, and records the
   expect(beforeCutoff.messages.map((item) => item.content)).toEqual([
     "First historical prompt", "First historical reply", "Second historical prompt",
   ]);
+}, 45_000);
+
+it("indexes Antigravity Desktop sessions as read-only without wrongAccount errors and migrates legacy DB schema", async () => {
+  temp = await mkdtemp(path.join(tmpdir(), "hao-history-agy-desktop-"));
+  const root = path.join(temp, "project");
+  const dbPath = path.join(temp, "daemon.db");
+  const agyApp = path.join(temp, "gemini", "antigravity");
+  const agyCli = path.join(temp, "gemini", "antigravity-cli");
+  vi.stubEnv("CODEX_HOME", path.join(temp, "codex"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(temp, "claude"));
+  vi.stubEnv("XDG_DATA_HOME", path.join(temp, "xdg"));
+  vi.stubEnv("PI_CODING_AGENT_DIR", path.join(temp, "pi"));
+  vi.stubEnv("DSH_HOME", path.join(temp, "dsh"));
+  vi.stubEnv("ANTIGRAVITY_APP_DATA_DIR", agyApp);
+  vi.stubEnv("ANTIGRAVITY_DATA_DIR", "");
+  vi.stubEnv("ANTIGRAVITY_CLI_HOME", agyCli);
+  vi.stubEnv("ANTIGRAVITY_CLI_DATA_DIR", "");
+  await Promise.all([mkdir(root), mkdir(agyApp, { recursive: true }), mkdir(agyCli, { recursive: true })]);
+
+  const toFileUri = (dir: string) => {
+    const posix = dir.replace(/\\/g, "/");
+    return process.platform === "win32"
+      ? "file:///" + encodeURIComponent(posix.slice(0, 2)) + posix.slice(2).split("/").map(encodeURIComponent).join("/")
+      : "file://" + posix.split("/").map(encodeURIComponent).join("/");
+  };
+  const desktopId = "4a1f6a76-dbb7-4e8a-865a-6f22fab6bf51";
+  const cliId = "22222222-3333-4444-5555-666666666666";
+  const workspaceUri = JSON.stringify([toFileUri(root)]);
+
+  const appDb = new DatabaseSync(path.join(agyApp, "conversation_summaries.db"));
+  try {
+    appDb.exec(
+      "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER," +
+      " last_modified_time TEXT, workspace_uris TEXT, last_user_input_time TEXT, app_data_dir TEXT," +
+      " nesting_depth INTEGER, parent_conversation_id TEXT);" +
+      "CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, chunk_index UNINDEXED, title, workspace," +
+      " project, user_body, agent_body);",
+    );
+    appDb.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+      desktopId, "Desktop session", "Desktop preview", 2, "2027-01-02 02:44:57+00:00",
+      workspaceUri, "2027-01-02 02:28:58+00:00", "antigravity", 0, "",
+    );
+    appDb.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+      "desktop-sub", "Subagent", "Hidden", 1, "2027-01-02 02:40:00+00:00",
+      workspaceUri, "2027-01-02 02:39:00+00:00", "antigravity", 1, desktopId,
+    );
+    appDb.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+      cliId, "CLI mirror", "", 2, "2027-01-02 02:30:00+00:00",
+      workspaceUri, "2027-01-02 02:20:00+00:00", "antigravity-cli", 0, "",
+    );
+    appDb.prepare("INSERT INTO conversations_fts VALUES (?,?,?,?,?,?,?)")
+      .run(desktopId, 0, "", "", "", "FTS prompt", "FTS answer");
+  } finally {
+    appDb.close();
+  }
+
+  const cliDb = new DatabaseSync(path.join(agyCli, "conversation_summaries.db"));
+  try {
+    cliDb.exec(
+      "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER," +
+      " last_modified_time TEXT, workspace_uris TEXT, last_user_input_time TEXT, app_data_dir TEXT," +
+      " non_top_level INTEGER, nesting_depth INTEGER, parent_conversation_id TEXT);" +
+      "CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, chunk_index UNINDEXED, title, workspace," +
+      " project, user_body, agent_body);",
+    );
+    cliDb.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(
+      cliId, "CLI session", "CLI preview", 2, "2027-01-02 02:30:00+00:00",
+      workspaceUri, "2027-01-02 02:20:00+00:00", "antigravity-cli", 0, 0, "",
+    );
+    cliDb.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(
+      desktopId, "Desktop mirror", "", 2, "2027-01-02 02:44:57+00:00",
+      workspaceUri, "2027-01-02 02:28:58+00:00", "antigravity", 0, 0, "",
+    );
+    cliDb.prepare("INSERT INTO conversations_fts VALUES (?,?,?,?,?,?,?)")
+      .run(cliId, 0, "", "", "", "CLI prompt", "CLI answer");
+  } finally {
+    cliDb.close();
+  }
+
+  const transcriptPath = path.join(agyApp, "brain", desktopId, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(transcriptPath), { recursive: true });
+  await writeFile(transcriptPath, [
+    { source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2027-01-02T02:28:58Z", content: "<USER_REQUEST>\nDesktop user ask\n</USER_REQUEST>" },
+    { source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2027-01-02T02:44:57Z", content: "Desktop assistant reply" },
+  ].map((row) => JSON.stringify(row)).join("\n") + "\n");
+
+  // Simulate pre-upgrade DB missing `native_resume_supported` column and keep an existing row
+  // plus a stale Antigravity source fingerprint that must be invalidated on upgrade.
+  const legacyDb = openDaemonDatabase(dbPath);
+  legacyDb.exec("INSERT INTO external_agent_sources VALUES ('legacy-src', 'codex', 'legacy-key', 'fp', 'indexed')");
+  legacyDb.exec("INSERT INTO external_agent_sources VALUES ('legacy-agy-src', 'antigravity', 'legacy-agy-key', 'stale-fp', 'indexed')");
+  legacyDb.exec(`INSERT INTO external_agent_sessions
+    (id, source_path, provider_session_id, title, updated_at, message_count)
+    VALUES ('ahs_legacy', 'legacy-src', 'legacy-sid', 'Legacy row', '2026-01-01T00:00:00.000Z', 1)`);
+  legacyDb.exec("ALTER TABLE external_agent_sessions DROP COLUMN native_resume_supported");
+  legacyDb.close();
+
+  const migratedDb = openDaemonDatabase(dbPath);
+  expect(migratedDb.prepare("SELECT native_resume_supported FROM external_agent_sessions WHERE id='ahs_legacy'").get())
+    .toEqual({ native_resume_supported: 1 });
+  expect(migratedDb.prepare("SELECT fingerprint FROM external_agent_sources WHERE path='legacy-agy-src'").get())
+    .toEqual({ fingerprint: "" });
+  expect(migratedDb.prepare("SELECT fingerprint FROM external_agent_sources WHERE path='legacy-src'").get())
+    .toEqual({ fingerprint: "fp" });
+  migratedDb.exec("DELETE FROM external_agent_sources WHERE path IN ('legacy-src', 'legacy-agy-src')");
+  migratedDb.close();
+
+  const instance = daemon = await startDaemonServer({
+    port: 0, dbPath, dataDir: path.join(temp, "data"), seedDefaults: false,
+    watchMemoryFiles: false, startAutomationScheduler: false,
+  });
+  instance.botRegistry.createBot({
+    id: "fixture", name: "Fixture", role: "test", persona: "", runtimeType: "mock", runtimeConfig: {},
+    workspaceRoot: root, isMaster: true, extraMcpServers: [],
+  });
+
+  const call = (route: string, body?: unknown, locale = "zh-CN") => fetch(instance.baseUrl + "/api/v1/" + route, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", "X-HaoAgent-Locale": locale, Authorization: "Bearer " + instance.sshDesktop.control },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const projectRes = await call("projects", { root });
+  expect(projectRes.ok).toBe(true);
+  const { project } = await projectRes.json() as { project: { id: string } };
+  const history = "projects/" + project.id + "/agent-history";
+
+  const scanRes = await call(history + "/scan", { freshness: "wait-until-current" });
+  expect(scanRes.ok).toBe(true);
+  expect(await scanRes.json()).toMatchObject({ scan: { status: "finished", sessionsSeen: 2, errors: 0 } });
+
+  const listRes = await call(history);
+  expect(listRes.ok).toBe(true);
+  const listed = await listRes.json() as AgentHistoryList;
+  expect(listed.sessions.map((item) => item.providerSessionId)).toEqual([desktopId, cliId]);
+
+  const desktopRow = listed.sessions.find((item) => item.providerSessionId === desktopId)!;
+  const cliRow = listed.sessions.find((item) => item.providerSessionId === cliId)!;
+  expect(desktopRow.supportsNativeResume).toBe(false);
+  expect(cliRow.supportsNativeResume).toBe(true);
+
+  const restorableRes = await call(history + "?restorable=1");
+  expect(restorableRes.ok).toBe(true);
+  const restorable = await restorableRes.json() as AgentHistoryList;
+  expect(restorable.sessions.map((item) => item.providerSessionId)).toEqual([cliId]);
+
+  // Preview must succeed without wrongAccount error and prefer transcript.jsonl.
+  const msgRes = await call("agent-history/" + desktopRow.id + "/messages");
+  expect(msgRes.ok).toBe(true);
+  const transcript = await msgRes.json() as AgentHistoryTranscript;
+  expect(transcript.messages).toEqual([
+    { role: "user", content: "Desktop user ask", createdAt: "2027-01-02T02:28:58.000Z" },
+    { role: "assistant", content: "Desktop assistant reply", createdAt: "2027-01-02T02:44:57.000Z" },
+  ]);
+
+  // Desktop restore is blocked with a clear coded error.
+  const restoreRes = await call("agent-history/" + desktopRow.id + "/restore", { projectId: project.id, botId: "fixture" }, "en-US");
+  expect(restoreRes.status).toBe(409);
+  expect(await restoreRes.json()).toMatchObject({
+    code: "agentHistory.readOnlySession",
+    error: formatMessage("agentHistory.readOnlySession", "en-US"),
+  });
 }, 45_000);
