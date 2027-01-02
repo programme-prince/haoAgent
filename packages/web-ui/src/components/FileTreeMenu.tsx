@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { BotFileNode } from "@haoagent/shared";
 import type { FileTreeAction, FileTreeBatchAction } from "../api.js";
 import { dedupeNestedNodes } from "../file-tree-selection.js";
-import { IconTerminal, IconCopy, IconEdit, IconExternalLink, IconFile, IconFolder, IconTrash, IconDownload } from "../icons.js";
+import { IconTerminal, IconCopy, IconEdit, IconExternalLink, IconFile, IconFolder, IconTrash, IconDownload, IconSearch } from "../icons.js";
 
 export interface FileTreeMenuTarget {
   x: number;
@@ -13,13 +13,15 @@ export interface FileTreeMenuTarget {
   nodes?: BotFileNode[];
 }
 
-export function FileTreeMenu({ target, onClose, onAction, onBatchAction, onOpen, onCopy, onReveal, onDownload, onTerminal, managed, isManaged, readOnly }: {
+export function FileTreeMenu({ target, onClose, onAction, onBatchAction, onOpen, onCopy, onReveal, onDownload, onTerminal, onSearchInFolder, managed, isManaged, readOnly }: {
   readOnly?: boolean;
   target: FileTreeMenuTarget;
   onClose: () => void;
   onAction: (action: FileTreeAction) => void;
   onBatchAction?: (action: FileTreeBatchAction, nodes: BotFileNode[]) => void;
   onOpen: () => void;
+  /** Present when the files panel supports combined workspace search. */
+  onSearchInFolder?: () => void;
   onCopy: (relative: boolean) => void;
   onTerminal?: () => void;
   onReveal?: () => void;
@@ -108,6 +110,7 @@ export function FileTreeMenu({ target, onClose, onAction, onBatchAction, onOpen,
           {divider}
           </>}
           {node && action(node.type === "file" ? t("fileTreeMenu.openAndPin") : t("fileTreeMenu.toggleDir"), <IconFile size={14} />, onOpen)}
+          {node?.type === "dir" && onSearchInFolder && action(t("fileSearch.findInFolder"), <IconSearch size={14} />, onSearchInFolder)}
           {action(t("fileTreeMenu.copyPath"), <IconCopy size={14} />, () => onCopy(false))}
           {node && action(t("fileTreeMenu.copyRelPath"), <IconCopy size={14} />, () => onCopy(true))}
           {node?.type === "file" && !managed && !readOnly && action(t("fileTreeMenu.duplicate"), <IconCopy size={14} />, () => onAction("duplicate"))}

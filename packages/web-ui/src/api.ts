@@ -128,6 +128,8 @@ import type {
   WorkItemRecord,
   WsServerEnvelope,
   WorkspaceFileListResponse,
+  WorkspaceFileSearchRequest,
+  WorkspaceFileSearchResponse,
 } from "@haoagent/shared";
 
 const DEFAULT_API_BASE =
@@ -304,7 +306,7 @@ export function parseSseDataEvents(buffer: string): { events: string[]; rest: st
 }
 
 export function requiresSshControl(path: string): boolean {
-  return /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files(?:\/list)?|file|file\/raw|file-action|file-upload|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|offers(?:\?|$|\/[^/]+\/decide$)|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path);
+  return /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history|pinned-refs)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files(?:\/(?:list|search))?|file|file\/raw|file-action|file-upload|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$|offers(?:\?|$|\/[^/]+\/decide$)|hooks(?:\/|$|\?)|skill-candidates(?:\/|$|\?)|thread-briefs\/|plan-weave(?:\/|$|\?)|mcp\/oauth(?:\/|$|\?)|im-gateways(?:\/|$|\?)|chrome-relay(?:\/|$|\?)|references(?:\/|$|\?)|rearview(?:\/|$|\?)|swarm(?:\/|$|\?)|settings(?:\?|$))/.test(path);
 }
 
 export interface ApiRequestOptions {
@@ -1357,15 +1359,25 @@ export const api = {
       writable?: boolean;
       hostId?: string;
     }>(`/api/v1/channels/${encodeURIComponent(channelId)}/files${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`),
-  listWorkspaceFiles: (channelId: string, options?: { query?: string; maxResults?: number }) => {
+  listWorkspaceFiles: (
+    channelId: string,
+    options?: { query?: string; maxResults?: number },
+    requestOptions?: ApiRequestOptions
+  ) => {
     const qs = new URLSearchParams();
     if (options?.query) qs.set("query", options.query);
     if (options?.maxResults !== undefined) qs.set("maxResults", String(options.maxResults));
     const suffix = qs.toString() ? `?${qs}` : "";
     return request<WorkspaceFileListResponse>(
-      `/api/v1/channels/${encodeURIComponent(channelId)}/files/list${suffix}`
+      `/api/v1/channels/${encodeURIComponent(channelId)}/files/list${suffix}`,
+      requestOptions?.signal ? { signal: requestOptions.signal } : undefined
     );
   },
+  searchWorkspaceFiles: (channelId: string, body: WorkspaceFileSearchRequest, options?: ApiRequestOptions) =>
+    request<WorkspaceFileSearchResponse>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/files/search`,
+      { method: "POST", body: JSON.stringify(body), ...(options?.signal ? { signal: options.signal } : {}) }
+    ),
   readChannelFile: (channelId: string, relPath: string, workspacePreview: boolean | "group" = false) =>
     request<{
       path: string;

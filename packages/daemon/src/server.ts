@@ -23,6 +23,7 @@ import {
   resolveSafeRemotePath,
 } from "./core/workspace-fs.js";
 import { listWorkspaceFiles } from "./core/workspace-file-list.js";
+import { searchWorkspaceFiles, WorkspaceSearchError, type WorkspaceSearchErrorCode } from "./core/workspace-file-search.js";
 import {
   remoteAddWorktree,
   remoteGitCommit,
@@ -116,6 +117,8 @@ import {
   UpdateGlobalMcpInputSchema,
   UpdateWorkItemInputSchema,
   WorkspaceFileListQuerySchema,
+  WorkspaceFileSearchRequestSchema,
+  type WorkspaceFileSearchResult,
   type AiAccountProvider,
   type AiAccountsSnapshot,
   type AiProviderAccountGroup,
@@ -5277,6 +5280,71 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         } catch (error) {
           if (error instanceof SshError) return sendJson(res, 409, { error: error.localizedMessage(resolveRequestLocale(req)) });
           return sendJson(res, 400, { error: "Unable to list workspace files" });
+        }
+      }
+
+      // ── 工作区全文搜索（ripgrep 优先，缺失时降级为 Node 扫描；与 files/list 共用工作区根与安全边界） ──
+      const chFilesSearchMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/files\/search$/);
+      if (chFilesSearchMatch && req.method === "POST") {
+        const origin = req.headers.origin;
+        if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+          return sendError(res, req, 403, "server.fileSearchLocalOnly", undefined, resolveRequestLocale(req));
+        }
+        if (!req.headers["content-type"]?.startsWith("application/json")) {
+          return sendError(res, req, 415, "server.submitJsonRequired", undefined, resolveRequestLocale(req));
+        }
+        const channelId = decodeURIComponent(chFilesSearchMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
+        const parsed = WorkspaceFileSearchRequestSchema.safeParse(await readJsonBody(req));
+        if (!parsed.success) {
+          return sendError(res, req, 400, "server.fileSearchInvalidQuery", undefined, resolveRequestLocale(req));
+        }
+        const controller = new AbortController();
+        const onClose = () => controller.abort();
+        res.on("close", onClose);
+        try {
+          let result: WorkspaceFileSearchResult;
+          if (channel.hostId) {
+            if (!ssh.authorized(req)) {
+              return sendError(res, req, 403, "server.remoteFilesReadDesktopOnly", undefined, resolveRequestLocale(req));
+            }
+            if (!channel.workspaceRoot) {
+              return sendError(res, req, 400, "server.fileSearchUnsupported", undefined, resolveRequestLocale(req));
+            }
+            result = await ssh.withWorkspaceFs(channel.hostId, (fsImpl) =>
+              searchWorkspaceFiles(fsImpl, channel.workspaceRoot, { ...parsed.data, signal: controller.signal })
+            );
+          } else {
+            result = await searchWorkspaceFiles(createLocalWorkspaceFs(), previewRoot(channel), {
+              ...parsed.data,
+              signal: controller.signal,
+            });
+          }
+          if (!controller.signal.aborted && !res.destroyed && !res.writableEnded) {
+            return sendJson(res, 200, { channelId, ...result });
+          }
+        } catch (error) {
+          if (controller.signal.aborted || res.destroyed) return;
+          if (error instanceof WorkspaceSearchError) {
+            if (error.code === "cancelled") return;
+            const mapping: Record<Exclude<WorkspaceSearchErrorCode, "cancelled">, { status: number; key: SharedMessageKey }> = {
+              empty_query: { status: 400, key: "server.fileSearchEmptyQuery" },
+              invalid_query: { status: 400, key: "server.fileSearchInvalidQuery" },
+              invalid_regex: { status: 400, key: "server.fileSearchInvalidRegex" },
+              invalid_scope: { status: 400, key: "server.fileSearchInvalidScope" },
+              unsupported: { status: 400, key: "server.fileSearchUnsupported" },
+              failed: { status: 500, key: "server.fileSearchFailed" },
+            };
+            const mapped = mapping[error.code];
+            return sendError(res, req, mapped.status, mapped.key, undefined, resolveRequestLocale(req));
+          }
+          if (error instanceof SshError) {
+            return sendJson(res, 409, { error: error.localizedMessage(resolveRequestLocale(req)) });
+          }
+          return sendError(res, req, 500, "server.fileSearchFailed", undefined, resolveRequestLocale(req));
+        } finally {
+          res.off("close", onClose);
         }
       }
 

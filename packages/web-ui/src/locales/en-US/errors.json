@@ -390,7 +390,14 @@
     "botConfigInvalidValues": "Invalid configuration values: {{fields}}",
     "uploadDirOutsideWorkspace": "Target directory is outside the session workspace",
     "uploadDirMissing": "Target directory does not exist",
-    "uploadDirNotDirectory": "Target is not a directory"
+    "uploadDirNotDirectory": "Target is not a directory",
+    "fileSearchLocalOnly": "Search the workspace inside haoAgent",
+    "fileSearchEmptyQuery": "Enter a search query",
+    "fileSearchInvalidQuery": "Invalid search options. Check the query length and glob patterns.",
+    "fileSearchInvalidRegex": "Invalid regular expression",
+    "fileSearchInvalidScope": "Invalid search scope. Pick a folder inside the workspace.",
+    "fileSearchUnsupported": "Workspace search is not supported in this environment",
+    "fileSearchFailed": "Workspace search failed"
   },
   "core": {
     "accountDirOutOfBounds": "Account directory is outside managed scope: {{path}}",

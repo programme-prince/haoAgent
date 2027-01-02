@@ -17017,6 +17017,305 @@ textarea.input {
   color: #9ca3af;
 }
 
+/* ── Combined Files/Text search (Inspector files tab) ─────────────────── */
+
+.ins-file-search {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.ins-file-search.has-results {
+  flex: 1;
+  min-height: 0;
+}
+
+.ins-search-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--motion-state-change-duration) ease, color var(--motion-state-change-duration) ease;
+}
+
+.ins-search-mini-btn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.ins-search-mini-btn.active {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.ins-search-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  min-width: 0;
+}
+
+.ins-search-toggles {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ins-search-toggle {
+  min-width: 30px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-secondary);
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background var(--motion-state-change-duration) ease, color var(--motion-state-change-duration) ease;
+}
+
+.ins-search-toggle:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.ins-search-toggle.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.ins-search-glob {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+  box-shadow: none;
+}
+
+.ins-search-glob:focus {
+  border-color: var(--color-border-strong);
+}
+
+.ins-search-glob::placeholder {
+  color: var(--color-muted);
+}
+
+.ins-search-hint {
+  font-size: 11px;
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+
+.ins-search-scope {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-soft);
+  color: var(--color-primary);
+  font-size: 12px;
+}
+
+.ins-search-scope-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 16px;
+}
+
+.ins-search-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ins-search-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--color-muted);
+  text-transform: uppercase;
+}
+
+.ins-search-count {
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-secondary);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  padding: 0 6px;
+}
+
+.ins-search-empty {
+  padding: 6px;
+  font-size: 12px;
+  color: var(--color-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ins-search-error {
+  color: var(--color-error);
+}
+
+.ins-search-retry {
+  font-size: 12px;
+  padding: 2px 6px;
+}
+
+.ins-search-notice {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  overflow-wrap: anywhere;
+}
+
+.ins-search-degraded {
+  background: var(--color-surface-subtle);
+  color: var(--color-secondary);
+  border: 1px solid var(--color-border);
+}
+
+.ins-search-file-row,
+.ins-search-group-head,
+.ins-search-match {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--motion-state-change-duration) ease, color var(--motion-state-change-duration) ease;
+}
+
+.ins-search-file-row:hover,
+.ins-search-group-head:hover,
+.ins-search-match:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.ins-search-file-path,
+.ins-search-group-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-search-group-head {
+  font-weight: 500;
+  color: var(--color-primary);
+}
+
+.ins-search-group-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.ins-search-matches {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 14px;
+  min-width: 0;
+}
+
+.ins-search-match {
+  align-items: flex-start;
+}
+
+.ins-search-line {
+  flex-shrink: 0;
+  min-width: 28px;
+  text-align: right;
+  padding-right: 4px;
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  color: var(--color-muted);
+  line-height: 18px;
+}
+
+.ins-search-snippet {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.ins-search-hit {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.ins-search-more {
+  padding: 2px 6px;
+}
+
 .ins-file-selection-bar {
   display: flex;
   align-items: center;

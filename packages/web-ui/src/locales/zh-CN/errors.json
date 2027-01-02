@@ -390,7 +390,14 @@
     "botConfigInvalidValues": "配置值无效：{{fields}}",
     "uploadDirOutsideWorkspace": "目标目录不在会话工作区内",
     "uploadDirMissing": "目标目录不存在",
-    "uploadDirNotDirectory": "目标不是目录"
+    "uploadDirNotDirectory": "目标不是目录",
+    "fileSearchLocalOnly": "仅允许在 haoAgent 工作台内搜索工作区",
+    "fileSearchEmptyQuery": "请输入搜索内容",
+    "fileSearchInvalidQuery": "搜索条件无效，请检查关键词长度与 glob 写法",
+    "fileSearchInvalidRegex": "正则表达式无效",
+    "fileSearchInvalidScope": "搜索范围无效，请选择工作区内的文件夹",
+    "fileSearchUnsupported": "当前环境不支持工作区搜索",
+    "fileSearchFailed": "工作区搜索失败"
   },
   "core": {
     "accountDirOutOfBounds": "账号目录超出托管范围: {{path}}",

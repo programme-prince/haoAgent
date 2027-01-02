@@ -2,7 +2,9 @@ import path from "node:path";
 import type { WorkspaceFileListEntry } from "@haoagent/shared";
 import type { WorkspaceFs } from "./workspace-fs.js";
 
-const ALWAYS_IGNORED = new Set([".git", "node_modules", "__pycache__", ".next", ".turbo", "dist", "build"]);
+export const WORKSPACE_ALWAYS_IGNORED: ReadonlySet<string> = new Set([
+  ".git", "node_modules", "__pycache__", ".next", ".turbo", "dist", "build",
+]);
 /** Hard ceiling on visited dirents so a filtered query can never walk an unbounded tree forever. */
 const MAX_SCANNED_ENTRIES = 200_000;
 /** Soft wall-clock budget so a huge local tree or slow SSH scan still returns a partial list promptly. */
@@ -56,7 +58,7 @@ function parseIgnoreFile(content: string, base: string): IgnoreRule[] {
   return rules;
 }
 
-function globToRegExp(pattern: string): RegExp {
+export function globToRegExp(pattern: string): RegExp {
   let source = "";
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i];
@@ -169,7 +171,7 @@ export async function listWorkspaceFiles(
       }
       scanned += 1;
       if (!entry.name || entry.name === "." || entry.name === ".." || entry.name.includes("/") || entry.name.includes("\\")) continue;
-      if (ALWAYS_IGNORED.has(entry.name)) continue;
+      if (WORKSPACE_ALWAYS_IGNORED.has(entry.name)) continue;
       // Never follow symlinks while walking: a link inside the workspace may point outside it.
       if (entry.isSymbolicLink) continue;
       const relPath = current.relDir ? `${current.relDir}/${entry.name}` : entry.name;

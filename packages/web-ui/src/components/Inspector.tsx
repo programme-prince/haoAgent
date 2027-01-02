@@ -58,6 +58,8 @@ import { GitMark, GitPanel, type useGitWorkspace } from "./GitPanel.js";
 import type { GitChangesScope } from "./GitChangesPane.js";
 import { useIdleScrollbar } from "../use-idle-scrollbar.js";
 import { FileTreeActionDialog, FileTreeMenu, type FileTreeMenuTarget } from "./FileTreeMenu.js";
+import { FilePanelSearch } from "./FilePanelSearch.js";
+import { mapTreePathToSearchScope } from "../file-search.js";
 import { FileTypeIcon, FolderIcon } from "./FileTypeIcon.js";
 import { GroupMembersModal } from "./GroupMembersModal.js";
 import { GroupDigestPanel } from "./GroupDigestPanel.js";
@@ -313,7 +315,9 @@ export function Inspector(props: {
   onJumpToMessage?: (messageId: string) => void;
   onJumpToSession?: (sessionId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
-  onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean, scope?: "workspace" | "channel", line?: number) => void;
+  onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean, scope?: "workspace" | "channel", line?: number, column?: number) => void;
+  /** Incremented by the files.searchInWorkspace shortcut to focus the combined search box. */
+  focusFileSearchSignal?: number;
   onOpenGitChanges?: (channel: ChannelRecord, opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }) => void;
   onTerminal?: (directory: string) => void;
   onFileTreeMutation?: (
@@ -399,6 +403,11 @@ export function Inspector(props: {
   const fileTree = currentFiles?.tree ?? [];
   const fileDirPath = currentFiles?.dir ?? "";
   const [fileFilter, setFileFilter] = useState("");
+  const [fileSearchScope, setFileSearchScope] = useState("");
+  const fileSearchInputRef = useRef<HTMLInputElement>(null);
+  const lastFocusSearchSignalRef = useRef(0);
+  const searchChannel = projectView ? props.activeChannel : groupFileChannel;
+  const searchSupported = Boolean(searchChannel);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [expandedSource, setExpandedSource] = useState(fileSource);
   const expandedDirsRef = useRef<Record<string, boolean>>(expandedDirs);
@@ -447,6 +456,7 @@ export function Inspector(props: {
     setFilterBotId("");
     setOnlyNeedsYou(false);
     setFileFilter("");
+    setFileSearchScope("");
   }, [defaultBotId, isGroup, props.activeChannel?.id]);
   useEffect(() => {
     // The composer can open Git while a nested inspector view is showing.
@@ -470,7 +480,26 @@ export function Inspector(props: {
     setExpandedDirs({});
     setLoadingDirs(new Set());
     setFailedDirs({});
+    setFileSearchScope("");
   }, [fileSource]);
+
+  useEffect(() => {
+    const signal = props.focusFileSearchSignal ?? 0;
+    if (!signal || signal === lastFocusSearchSignalRef.current) return;
+    if (!searchSupported) {
+      // Bot scope has no workspace search box (DM -> project, group -> workspace tree).
+      setFileScope(isGroup ? "group" : "project");
+      return;
+    }
+    lastFocusSearchSignalRef.current = signal;
+    // Leave a nested subview (settings/memory/automations) so the files search box is mounted.
+    setSubview(null);
+    const frame = requestAnimationFrame(() => {
+      fileSearchInputRef.current?.focus();
+      fileSearchInputRef.current?.select();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [props.focusFileSearchSignal, searchSupported, isGroup, props.activeChannel]);
 
   useEffect(() => {
     if (projectView && expandedSource === fileSource) {
@@ -839,6 +868,19 @@ export function Inspector(props: {
     loadingDirs,
     failedDirs,
   ]);
+
+  /**
+   * Maps a file-tree directory path to the workspace search scopePath. The DM
+   * project tree and remote/custom group trees are rooted at the workspace; the
+   * default group tree is rooted one level above its `workspace` subdirectory.
+   */
+  const fileTreePathToSearchScope = (treePath: string): string | null =>
+    mapTreePathToSearchScope(treePath, {
+      projectView,
+      group: Boolean(groupFileChannel),
+      treeIsWorkspaceRoot:
+        listedFiles?.source === fileSource && Boolean(listedFiles.groupWorkspace || listedFiles.remote),
+    });
 
   const openTreeFile = (relativePath: string, pin: boolean) => {
     if (projectView) props.onOpenChannelFile?.(props.activeChannel!, relativePath, pin, "workspace");
@@ -2468,15 +2510,32 @@ export function Inspector(props: {
                   </div>
                 </div>
 
-                <div className="ins-search-pill">
-                  <IconSearch size={13} />
-                  <input
-                    placeholder={t("inspector.searchPlaceholder")}
-                    value={fileFilter}
-                    onChange={(e) => setFileFilter(e.target.value)}
+                {searchSupported && searchChannel ? (
+                  <FilePanelSearch
+                    key={fileSource}
+                    channel={searchChannel}
+                    query={fileFilter}
+                    onQueryChange={setFileFilter}
+                    scopePath={fileSearchScope}
+                    onClearScope={() => setFileSearchScope("")}
+                    inputRef={fileSearchInputRef}
+                    sourceKey={fileSource}
+                    onOpenMatch={(path, line, column) =>
+                      props.onOpenChannelFile?.(searchChannel, path, true, "workspace", line, column)
+                    }
                   />
-                </div>
+                ) : (
+                  <div className="ins-search-pill">
+                    <IconSearch size={13} />
+                    <input
+                      placeholder={t("inspector.searchPlaceholder")}
+                      value={fileFilter}
+                      onChange={(e) => setFileFilter(e.target.value)}
+                    />
+                  </div>
+                )}
 
+                {(!searchSupported || !fileFilter.trim()) && (<>
                 {selectedNodes.length > 1 && (
                   <div className="ins-file-selection-bar" role="status" aria-live="polite">
                     <span className="ins-file-selection-count">{t("inspector.selectedCount", { count: selectedNodes.length })}</span>
@@ -2552,6 +2611,7 @@ export function Inspector(props: {
                     renderTreeNodes(filteredTree)
                   )}
                 </div>
+                </>)}
               </>
             )}
           </div>
@@ -2592,6 +2652,14 @@ export function Inspector(props: {
             if (node?.type === "dir") toggleDir(node.path);
             else if (node) openTreeFile(node.path, true);
           }}
+          onSearchInFolder={searchSupported ? () => {
+            const targetPath = fileMenu.node?.path;
+            if (!targetPath) return;
+            const scope = fileTreePathToSearchScope(targetPath);
+            if (scope === null) return;
+            setFileSearchScope(scope);
+            requestAnimationFrame(() => fileSearchInputRef.current?.focus());
+          } : undefined}
           onReveal={revealFile ? () => {
             void revealFile(fileMenuAbsolutePath(fileMenu.node?.path)).catch(() => props.onToast(t("inspector.revealFailed")));
           } : undefined}
