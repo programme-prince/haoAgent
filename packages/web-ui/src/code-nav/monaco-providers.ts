@@ -2,6 +2,8 @@ import type * as Monaco from "monaco-editor";
 import { globalNavHistory } from "./history.js";
 import { globalModelLru } from "./model-lru.js";
 import { getSupportedNavLanguages, parseDocumentWithRegistry } from "./parser-registry.js";
+import { resolveMultiLangImport } from "./multilang-resolver.js";
+import { TREE_SITTER_SUPPORTED_LANGUAGES } from "./tree-sitter-extract.js";
 import { TsModuleResolver } from "./ts-module-resolver.js";
 import {
   isTestFilePath,
@@ -265,6 +267,21 @@ async function resolveExportedSymbol(
   return null;
 }
 
+const TS_FAMILY_LANGS = new Set(["typescript", "javascript", "typescriptreact", "javascriptreact"]);
+
+async function resolveModuleForLanguage(
+  language: string,
+  fromRelPath: string,
+  specifier: string,
+  resolver: TsModuleResolver,
+  fs: NavWorkspaceFs,
+): Promise<string | null> {
+  if (TS_FAMILY_LANGS.has(language)) {
+    return resolver.resolve(fromRelPath, specifier);
+  }
+  return resolveMultiLangImport(language, fromRelPath, specifier, fs);
+}
+
 async function resolveDefinitionForPosition(
   channelId: string,
   relPath: string,
@@ -283,7 +300,7 @@ async function resolveDefinitionForPosition(
   // L1: Cursor directly inside an import/export/require module specifier string
   for (const imp of doc.imports) {
     if (positionInRange(line, column, imp.specifierRange)) {
-      const targetPath = await resolver.resolve(relPath, imp.specifier);
+      const targetPath = await resolveModuleForLanguage(language, relPath, imp.specifier, resolver, host.fs);
       if (targetPath) {
         const targetCode = await host.fs.readFile(targetPath);
         return [{
@@ -313,7 +330,7 @@ async function resolveDefinitionForPosition(
   for (const imp of doc.imports) {
     const binding = imp.bindings.find((b) => b.local === word);
     if (!binding) continue;
-    const targetPath = await resolver.resolve(relPath, imp.specifier);
+    const targetPath = await resolveModuleForLanguage(language, relPath, imp.specifier, resolver, host.fs);
     if (!targetPath) continue;
     if (binding.imported === "*") {
       const targetCode = await host.fs.readFile(targetPath);
@@ -392,6 +409,7 @@ export function ensureCodeNavigationProviders(monaco: typeof Monaco): void {
   const languages = Array.from(
     new Set([
       ...getSupportedNavLanguages(),
+      ...TREE_SITTER_SUPPORTED_LANGUAGES,
       "typescript",
       "javascript",
     ]),

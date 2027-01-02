@@ -3,7 +3,12 @@ import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { ensureCodeNavigationProviders, globalModelLru, globalViewStateCache } from "../code-nav/index.js";
+import {
+  ensureCodeNavigationProviders,
+  ensureTreeSitterNavRegistered,
+  globalModelLru,
+  globalViewStateCache,
+} from "../code-nav/index.js";
 import { i18n } from "../i18n/index.js";
 import { attachFindWidgetAriaGuard } from "./monaco-find-a11y.js";
 import {
@@ -194,6 +199,7 @@ function MonacoCodeEditorImpl({
     editorRef.current = editor;
     callbacksRef.current.onEditorReady?.(editor);
     if (monacoInstance?.languages) {
+      ensureTreeSitterNavRegistered();
       ensureCodeNavigationProviders(monacoInstance);
     }
     const model = editor.getModel();

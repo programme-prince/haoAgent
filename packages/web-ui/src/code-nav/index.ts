@@ -5,4 +5,7 @@ export * from "./parser-registry.js";
 export * from "./history.js";
 export * from "./model-lru.js";
 export * from "./workspace-symbol-search.js";
+export * from "./multilang-resolver.js";
+export * from "./tree-sitter-extract.js";
+export * from "./tree-sitter-client.js";
 export * from "./monaco-providers.js";
